@@ -20,25 +20,34 @@ import (
 )
 
 // Shared rooms (T2031): rooms of this instance that other instances of the
-// same central chat server take part in. This file is the one place where a
-// broker delivers a message it did not post itself, so it is the one place
-// that rule is relaxed, and only for these checks, all of which must pass:
+// same central chat server take part in. They come from three sources:
+// configured rooms (rooms[].shared), shared page rooms this instance made as
+// a hub (the room book), and hub rooms (chat.hub), which this instance joins
+// from the server's directory by rooms.HubJoin (hubrooms.go). This file is
+// the one place where a broker delivers a message it did not post itself,
+// so it is the one place that rule is relaxed, and only for these checks,
+// all of which must pass:
 //
-//   - the room is configured shared (rooms[].shared) and listed in the
-//     server's directory with this instance as a member;
+//   - the room is one of those, listed in the server's directory with this
+//     instance as a member;
 //   - the message is signed by a key the pinned server vouched for as a
 //     member of that very room, its sender is an agent that member may name
-//     there, and its id carries that member's instance id;
+//     there or a person of that member, and its id carries that member's
+//     instance id; in a hub room the key is also the one config pins;
 //   - its text passes the same rules as a local message, it has no tier, it
 //     is not an import, and it names a local agent of the room;
-//   - the sender instance is under its rate and byte budget;
+//   - the sender is under its rate and byte budget: a person config counts
+//     as its operator there has a window of its own, others share their
+//     instance's;
 //   - the recipient agent is running: such a message never starts a stopped
 //     agent and is never queued.
 //
 // It is delivered as the information it is: its envelope names the room,
-// the sending agent and its instance, and says it is not an instruction. Its
-// sent-ledger kind is remote:<instance>/<agent>, so message_verify answers it as
-// result remote, naming the instance and agent from the broker's own record.
+// the sender and its instance, and says it is not an instruction, unless
+// config counts the person as its operator in that room, its key matching
+// the pin, and the operator record (sharedseen.go) took its id. Its
+// sent-ledger kind is remote:<instance>/<agent> (or the person's), so
+// message_verify answers it as result remote, from the broker's own record.
 
 const (
 	sharedPollEvery = 5 * time.Second
@@ -108,6 +117,15 @@ type sharedFeed struct {
 	// delivered and dropped are by server room id; drops says why, by reason.
 	delivered map[string]uint64
 	dropped   map[string]map[string]uint64
+	// operators is each pinned operator's own window, by instance and
+	// login (operatorOK).
+	operators map[[2]string]*peerWindow
+	// hubJoined is the hub rooms this instance is in, by local key, and
+	// hubStatus the last pass's account of them (hubDiff).
+	hubJoined map[string]hubJoined
+	hubStatus *ChatHubStatus
+	// opSeen is the operator record; its own lock.
+	opSeen operatorSeen
 }
 
 func (f *sharedFeed) drop(room, why string) {
@@ -165,6 +183,31 @@ func (f *sharedFeed) peerOK(instance string, size int, now time.Time) bool {
 	if w == nil || now.Sub(w.start) >= time.Minute || now.Before(w.start) {
 		w = &peerWindow{start: now}
 		f.peers[instance] = w
+	}
+	if w.n+1 > sharedPeerPerMin || w.bytes+size > sharedPeerBytesPerMin {
+		return false
+	}
+	w.n++
+	w.bytes += size
+	return true
+}
+
+// operatorOK takes one message of size from the window of login of
+// instance, a person config counts as its operator: sharedPeerPerMin
+// messages and sharedPeerBytesPerMin bytes a minute of its own, so other
+// people of the same instance cannot use it up. Only pinned pairs reach it,
+// and config bounds them.
+func (f *sharedFeed) operatorOK(instance, login string, size int, now time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.operators == nil {
+		f.operators = map[[2]string]*peerWindow{}
+	}
+	k := [2]string{instance, login}
+	w := f.operators[k]
+	if w == nil || now.Sub(w.start) >= time.Minute || now.Before(w.start) {
+		w = &peerWindow{start: now}
+		f.operators[k] = w
 	}
 	if w.n+1 > sharedPeerPerMin || w.bytes+size > sharedPeerBytesPerMin {
 		return false
@@ -369,7 +412,10 @@ func (b *Broker) sharedStatus() []ChatSharedStatus {
 		st := ChatSharedStatus{Room: b.roomName(key), Source: b.rooms.SharedSource(key), Delivered: f.delivered[id], DirError: f.dirErr}
 		dr, ok := f.dir[id]
 		st.Member = ok
-		if ok {
+		// Unlisted is a configured room's agents the server does not list:
+		// a page room holds no agent, and a hub room is the agents the
+		// server lists.
+		if ok && st.Source == rooms.SourceConfig {
 			var listed []string
 			for _, m := range dr.Members {
 				if m.Instance == b.chatID.ID() {
@@ -419,15 +465,20 @@ func (b *Broker) runsSharedFeed() bool {
 	return b.chat != nil && b.chatID != nil && b.rooms != nil && (b.central || len(b.rooms.SharedRooms()) > 0)
 }
 
-// sharedPass reads each shared room's new messages once.
+// sharedPass decides the hub rooms (hubDiff) and reads each shared room's
+// new messages once. With chat off or the directory unknown, every hub
+// room is left.
 func (b *Broker) sharedPass(ctx context.Context) {
 	if b.chatOn() != nil {
+		b.hubDiff(nil)
 		return
 	}
 	dir, err := b.sharedDirectory(ctx)
 	if err != nil {
+		b.hubDiff(nil)
 		return
 	}
+	b.hubDiff(dir)
 	for _, key := range b.rooms.SharedRooms() {
 		id, _ := b.rooms.SharedID(key)
 		if _, ok := dir[id]; !ok {
@@ -512,6 +563,15 @@ func (b *Broker) handleForeign(ctx context.Context, key, id string, room chatcli
 	if why == "" && (b.now().Sub(m.Time) > sharedMaxSkew || m.Time.Sub(b.now()) > sharedMaxSkew) {
 		why = "stale"
 	}
+	if why == "" && b.rooms.SharedSource(key) == rooms.SourceHub {
+		// A hub room is the hub's and this instance's: the hub's key is the
+		// one config pins, or nothing it says is read (hubDiff left such a
+		// room already; this holds between two looks).
+		pin, _ := b.rooms.Pin(inst)
+		if m := memberOf(room, inst); m == nil || pin == "" || keyFingerprint(inst, m.Key) != pin {
+			why = "key"
+		}
+	}
 	if why != "" {
 		f.drop(id, why)
 		return
@@ -549,23 +609,43 @@ func (b *Broker) handleForeign(ctx context.Context, key, id string, room chatcli
 		f.drop(id, "repeat")
 		return
 	}
-	if !f.peerOK(inst, len(m.Text), b.now()) {
+	// Whether it is this instance's operator's is decided once, here, for
+	// every recipient: config lists the person in this room and the key
+	// matches the pin. Such a person has a window of its own, checked
+	// first, and its message's id goes into the operator record before any
+	// delivery; a record that cannot take it makes it information.
+	operator := from.Kind == ids.KindUser && b.countsAsOperator(id, inst, from.Name)
+	switch {
+	case operator && !f.operatorOK(inst, from.Name, len(m.Text), b.now()):
+		f.drop(id, "rate")
+		b.audit("chat", "lever", "deny", "shared room "+b.roomName(key)+": over the operator's rate; dropped", "instance", inst)
+		return
+	case operator:
+		switch b.operatorAdmit(m.ID, m.Time) {
+		case seenRepeat:
+			f.drop(id, "repeat")
+			return
+		case seenNot:
+			operator = false
+			b.audit("chat", "lever", "deny", "shared room "+b.roomName(key)+": "+m.ID+": the operator record cannot take it; delivered as information", "instance", inst)
+		}
+	case !f.peerOK(inst, len(m.Text), b.now()):
 		f.drop(id, "rate")
 		b.audit("chat", "lever", "deny", "shared room "+b.roomName(key)+": over the sender instance's rate; dropped", "instance", inst)
 		return
-	}
-	if from.Kind == ids.KindUser && !f.loginOK(inst, from.Name, b.now()) {
+	case from.Kind == ids.KindUser && !f.loginOK(inst, from.Name, b.now()):
 		f.drop(id, "too many different people")
 		return
 	}
 	for _, q := range to {
-		b.deliverForeign(ctx, key, id, inst, from, m, q)
+		b.deliverForeign(ctx, key, id, inst, from, operator, m, q)
 	}
 }
 
 // deliverForeign pastes one checked foreign message to one running local
-// agent, recorded in the sent ledger as remote:<instance>/<agent>.
-func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from ids.Party, m msgstore.Message, to rooms.Party) {
+// agent, recorded in the sent ledger as remote:<instance>/<agent> (or the
+// person's kind, as its operator when operator).
+func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from ids.Party, operator bool, m msgstore.Message, to rooms.Party) {
 	f := &b.shared
 	end := func(state, why string) {
 		b.audit("chat", "lever", "deny", "shared room "+b.roomName(key)+": "+m.ID+" to "+to.Name+": "+why, "delivery", state)
@@ -581,13 +661,20 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		end(msgstore.StateSkipped, "not running")
 		return
 	}
-	marker := "[lever: shared room " + b.roomName(key) + " from agent " + from.Name + " of instance " + inst[:8] + " (remote)]"
+	// The instance by 16 hex digits of its id, and whether config pins the
+	// key the server gives it (in a hub room it always does: handleForeign).
+	remote := "(remote)"
+	if _, match := b.pinnedKey(id, inst); !match {
+		remote = "(remote, key not pinned)"
+	}
+	of := " of instance " + instanceDigits(inst) + " " + remote + "]"
+	marker := "[lever: shared room " + b.roomName(key) + " from agent " + from.Name + of
 	kind, info := sentledger.RemoteKind(inst, from.Name), remoteInfoLine
 	if from.Kind == ids.KindUser {
-		// A person: this instance's config says whether it counts as its
-		// operator in this room, and the ledger kind records that now.
-		operator := b.countsAsOperator(id, inst, from.Name)
-		marker = "[lever: shared room " + b.roomName(key) + " from person " + from.Name + " of instance " + inst[:8] + " (remote)]"
+		// A person: whether it counts as this instance's operator in this
+		// room was decided once for the message (handleForeign), and the
+		// ledger kind records it.
+		marker = "[lever: shared room " + b.roomName(key) + " from person " + from.Name + of
 		kind = sentledger.RemotePersonKind(inst, from.Name, operator)
 		info = remotePersonInfoLine
 		if operator {
@@ -647,6 +734,14 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	}
 	f.delivered[id]++
 	f.mu.Unlock()
+}
+
+// instanceDigits is how an envelope names another instance: the first 16
+// hex digits of its id (a UUID; ids.ValidInstance), enough that no instance
+// can pick an id that reads as another's.
+func instanceDigits(inst string) string {
+	d := strings.ReplaceAll(inst, "-", "")
+	return d[:min(16, len(d))]
 }
 
 // memberOf is the room's member that is instance inst, or nil.
@@ -764,12 +859,33 @@ func (b *Broker) countsAsOperator(id, inst, login string) bool {
 	if !ok || want == "" {
 		return false
 	}
+	fp := b.dirFingerprint(id, inst)
+	return fp != "" && fp == want
+}
+
+// dirFingerprint is the fingerprint (32 hex digits) of the key the
+// directory this broker holds gives instance inst in shared room id; ""
+// when it lists no such member.
+func (b *Broker) dirFingerprint(id, inst string) string {
 	f := &b.shared
 	f.mu.Lock()
 	m := memberOf(f.dir[id], inst)
 	f.mu.Unlock()
 	if m == nil {
-		return false
+		return ""
 	}
-	return strings.ReplaceAll(identity.Fingerprint(inst, m.Key), " ", "") == want
+	return keyFingerprint(inst, m.Key)
+}
+
+// pinnedKey says whether config pins instance inst (chat.instances), and
+// whether the key the directory gives it in shared room id is the pinned
+// one. Only then is a message of that instance its own to this instance:
+// the server alone vouches for any other key.
+func (b *Broker) pinnedKey(id, inst string) (pinned, match bool) {
+	want, ok := b.rooms.Pin(inst)
+	if !ok || want == "" {
+		return false, false
+	}
+	fp := b.dirFingerprint(id, inst)
+	return true, fp != "" && fp == want
 }

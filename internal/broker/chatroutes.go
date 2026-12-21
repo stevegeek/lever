@@ -55,6 +55,18 @@ type ChatDroppedResponse struct {
 	// RoomsAdmin is the hub's room-making through the server's admin
 	// socket; nil when this instance makes no rooms.
 	RoomsAdmin *ChatRoomsAdminStatus `json:"rooms_admin,omitempty"`
+	// OperatorRecord is the record of other instances' messages counted as
+	// an operator's (sharedseen.go); nil when the shared feed does not run.
+	OperatorRecord *ChatOperatorRecord `json:"operator_record,omitempty"`
+}
+
+// ChatOperatorRecord is the operator record's state: the ids it holds, and
+// why it cannot be used (Error) or holds no more (Full). Either one means no
+// message of another instance counts as an operator's now.
+type ChatOperatorRecord struct {
+	Entries int    `json:"entries"`
+	Full    bool   `json:"full,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // ChatHubStatus is chat.hub on this instance: how many of the hub's rooms it
@@ -180,8 +192,10 @@ type ChatMessage struct {
 	// record, information only.
 	States   map[string]string `json:"states,omitempty"`
 	Imported bool              `json:"imported,omitempty"`
-	// Unverified marks a remote message whose instance chat.instances pins,
-	// when the key the server gives that instance is not the pinned one.
+	// Unverified marks a remote message whose sender instance this
+	// instance's config does not vouch for: chat.instances does not pin it,
+	// or the key the server gives it is not the pinned one (and it is not
+	// an operator config pins, with its key, in that room).
 	Unverified bool `json:"unverified,omitempty"`
 }
 
@@ -289,6 +303,8 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 		if operator {
 			v.Tier = rooms.TierOperator
 		}
+		_, match := b.pinnedKey(m.Room, inst)
+		v.Unverified = !match && !operator
 		for _, t := range m.To {
 			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
 				v.To = append(v.To, p.Name)
@@ -300,6 +316,8 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 		// Another instance's agent: its own words for the instance (the
 		// directory's), never a local party.
 		v.FromKind, v.From, v.Instance = "remote", agent, b.sharedMemberName(m.Room, inst)
+		_, match := b.pinnedKey(m.Room, inst)
+		v.Unverified = !match
 		for _, t := range m.To {
 			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
 				v.To = append(v.To, p.Name)
@@ -530,6 +548,10 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			cr.Source = "config"
 		case "page":
 			cr.Source, cr.CanChange = "page", tier == rooms.TierOperator
+		case "hub":
+			// A room of the hub: a room to the page, named by its id; the
+			// hub's own name for it is the label.
+			cr.Kind, cr.Source, cr.Label = "room", rooms.SourceHub, b.hubRoomLabel(cr.ID)
 		}
 		for _, m := range members {
 			cm := ChatMember{Kind: string(m.Kind)}
@@ -679,6 +701,10 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 		}
 	}
 	out.Shared = b.sharedStatus()
+	out.HubRooms = b.hubStatus()
+	if b.runsSharedFeed() {
+		out.OperatorRecord = b.operatorRecordStatus()
+	}
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
 		keys = b.rooms.AllRooms()

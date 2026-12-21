@@ -149,7 +149,9 @@ func TestSharedFeedDeliversAsInformation(t *testing.T) {
 	}
 	body := sends[0].Body
 	first, rest, _ := strings.Cut(body, "\n")
-	if !strings.HasPrefix(first, "[lever: shared room ops from agent planner of instance "+x.peer.ID()[:8]+" (remote)] ref=") ||
+	// The instance by 16 hex digits; chat.instances does not pin it here.
+	if !strings.HasPrefix(first, "[lever: shared room ops from agent planner of instance "+instanceDigits(x.peer.ID())+" (remote, key not pinned)] ref=") ||
+		len(instanceDigits(x.peer.ID())) != 16 ||
 		!strings.HasPrefix(rest, remoteInfoLine+"\n") || !strings.HasSuffix(body, "please look at the build") {
 		t.Fatalf("the envelope: %q", body)
 	}

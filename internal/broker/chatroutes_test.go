@@ -87,6 +87,7 @@ func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 	f.rt = &chatRT{WorkerRuntime: f.fleet}
 	cfg := testConfig(t, withManager("manager", "assistant"), withRuntime(f.rt, msgWorkers...), withChat(f.chat), func(c *Config) {
 		c.Chat.UsedPath, c.Chat.SentLedgerDir = filepath.Join(dir, "chat-verified.jsonl"), f.sent
+		c.Chat.OperatorSeenPath = filepath.Join(dir, "operator-seen")
 		c.Dispatch.Rooms = chatRooms("assistant", []string{"scratch", "worker"})
 	})
 	for _, o := range opts {

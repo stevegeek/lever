@@ -207,7 +207,9 @@ func printAdminState(w io.Writer, st chatserver.AdminState) {
 			if p.Description != "" {
 				fmt.Fprintf(w, "    says: %q\n", clean(p.Description))
 			}
-			fmt.Fprintf(w, "    approve:  lever chat admin approve %s %q --config ...\n", clean(p.ID), clean(p.Fingerprint))
+			// Never the request's own fingerprint: approve exists so the
+			// operator types the one received by another channel.
+			fmt.Fprintf(w, "    approve:  lever chat admin approve %s \"<the fingerprint its operator sent you>\" --config ...\n", clean(p.ID))
 		}
 	}
 	fmt.Fprintf(w, "%d shared room(s):\n", len(st.Rooms))

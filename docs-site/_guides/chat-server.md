@@ -413,8 +413,11 @@ lever chat admin revoke ID  --config chat-server.yaml           # cut off now; i
 lever chat admin forget ID  --config chat-server.yaml           # a refused or revoked one may ask again
 ```
 
-The name and description in a request are the instance's own words, shown as text and not verified:
-decide by the fingerprint. An instance pinned in `chat-server.yaml` cannot be revoked here.
+`FINGERPRINT` is the one the instance's operator sent you by another channel, not the one in the
+request. `list` shows the request's fingerprint so you can compare the two, and its approve line
+leaves the fingerprint out: type the one you received, and the server approves only if it matches
+the request's key. The name and description in a request are the instance's own words, shown as text
+and not verified. An instance pinned in `chat-server.yaml` cannot be revoked here.
 
 **The admin web page.** The same operations as a page, with the instances' messages in shared rooms
 readable. It is off until you set a loopback address in `chat-server.yaml`:

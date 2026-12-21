@@ -251,6 +251,22 @@ func TestPrintAdminStateCleansText(t *testing.T) {
 	}
 }
 
+// The list shows a request's fingerprint to compare, but its approve line
+// never carries it: the operator types the one sent by another channel.
+func TestPrintAdminStateApproveLineHasNoFingerprint(t *testing.T) {
+	var out strings.Builder
+	fp := "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+	printAdminState(&out, chatserver.AdminState{Pending: []chatserver.AdminPending{{ID: "req1", Name: "n", Addr: "a", Fingerprint: fp}}})
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "approve") && strings.Contains(line, fp) {
+			t.Fatalf("approve line carries the request's fingerprint: %q", line)
+		}
+	}
+	if !strings.Contains(out.String(), "approve req1 \"<the fingerprint its operator sent you>\"") || !strings.Contains(out.String(), "fingerprint "+fp) {
+		t.Fatalf("list: %q", out.String())
+	}
+}
+
 func TestChatAdminWebPrintsTheLink(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")

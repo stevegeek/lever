@@ -121,6 +121,9 @@ version bump moves the block under the new version heading.
 - **A worker can no longer interrupt another agent's turn.** `msg send --interrupt` is honoured by the wake
   rule's sender check: from the operator, or from the manager to a worker it may reach. From any other sender
   the broker drops the flag (an audit line says so) and sends the message without it, on the queued path too.
+- **`lever chat admin list` no longer prints a ready approve command.** Its approve line carried the
+  request's own fingerprint, so pasting it approved whatever key had asked. The line now ends in a
+  placeholder for the fingerprint the instance's operator sent by another channel.
 
 ### Fixed
 

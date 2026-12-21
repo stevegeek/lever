@@ -338,10 +338,10 @@ func TestDecorateConfigWiresVerification(t *testing.T) {
 	}
 }
 
-// The stale-shares record read fails closed only while a folder is
-// configured; without one it is wired as the best-effort reader, so a hub
-// read failure never refuses a resume or a heal there (broker.refuseStaleShares).
-func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
+// The stale-shares record reader is wired with or without a folder: a
+// record may keep a mount the config has since dropped, and a failed read
+// refuses (broker.refuseStaleShares).
+func TestDispatchConfigWiresTheRecordReader(t *testing.T) {
 	stubGuestHome(t)
 	be, err := registry.Select("orbstack", proc.RealRunner{}, "lever-demo")
 	if err != nil {
@@ -358,9 +358,8 @@ func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
 	if d.EnsureManager == nil {
 		t.Fatal("the broker's changes to the manager must go through its lifecycle")
 	}
-	if d.RecordVolumes != nil || d.LeftoverShareVolumes == nil {
-		t.Fatalf("no folders: RecordVolumes wired=%v LeftoverShareVolumes wired=%v, want only the best-effort reader",
-			d.RecordVolumes != nil, d.LeftoverShareVolumes != nil)
+	if d.RecordVolumes == nil {
+		t.Fatal("no folders: RecordVolumes not wired")
 	}
 
 	app.SharedFolders = []config.SharedFolder{{Path: "shared/x", Readers: []string{"a"}}}
@@ -368,9 +367,8 @@ func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispatchConfig: %v", err)
 	}
-	if d.RecordVolumes == nil || d.LeftoverShareVolumes != nil {
-		t.Fatalf("with folders: RecordVolumes wired=%v LeftoverShareVolumes wired=%v, want only the fail-closed reader",
-			d.RecordVolumes != nil, d.LeftoverShareVolumes != nil)
+	if d.RecordVolumes == nil {
+		t.Fatal("with folders: RecordVolumes not wired")
 	}
 }
 

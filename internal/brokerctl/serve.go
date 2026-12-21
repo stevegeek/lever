@@ -424,15 +424,11 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		},
 	}
 	d.EnsureManager = managerLifecycle(app, managerDeps)
-	// A resume is refused when the worker's record holds a shared mount the
-	// config does not grant (broker.refuseStaleShares). With a folder
-	// configured a failed read refuses the resume; with none, only a record
-	// holding a /shared mount is refused and a failed read is ignored.
-	if len(app.SharedFolders) > 0 {
-		d.RecordVolumes = pr.Volumes
-	} else {
-		d.LeftoverShareVolumes = pr.Volumes
-	}
+	// A resume is refused when the worker's record holds a shared folder or
+	// cache mount the config does not grant, or cannot be read
+	// (broker.refuseStaleShares): a record may keep a mount the config has
+	// since dropped.
+	d.RecordVolumes = pr.Volumes
 	return d, nil
 }
 

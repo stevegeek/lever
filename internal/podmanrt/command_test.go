@@ -75,6 +75,40 @@ func TestCommandArgv(t *testing.T) {
 	}
 }
 
+// A command run mounts its template's caches read-only, and the mount
+// check holds each to that; a writable one is refused before podman runs.
+func TestCommandCacheMounts(t *testing.T) {
+	r, g, m := verbRuntime(t)
+	o := commandOpts("g-aaaaaa")
+	o.Mounts = []Mount{{Source: testTree + "/caches/go-mod", Target: "/cache/go-mod", ReadOnly: true}}
+	startCommand(t, r, o)
+	argv := g.callsOf("create")[0].argv
+	if !slices.Contains(argv, "type=bind,src="+testTree+"/caches/go-mod,dst=/cache/go-mod,ro") {
+		t.Fatalf("argv %q", argv)
+	}
+	if got := m.calls[0]; !slices.Contains(got, jail.LiveMount{Target: "/cache/go-mod", Source: testTree + "/caches/go-mod", ReadOnly: true}) {
+		t.Fatalf("mount check %+v", got)
+	}
+
+	for name, mount := range map[string]Mount{
+		"writable":         {Source: testTree + "/caches/go-mod", Target: "/cache/go-mod"},
+		"outside the tree": {Source: "/etc", Target: "/cache/etc", ReadOnly: true},
+		"over /workspace":  {Source: testTree + "/caches/go-mod", Target: "/workspace/x", ReadOnly: true},
+		"ro at /etc":       {Source: testTree + "/caches/go-mod", Target: "/etc", ReadOnly: true},
+		"ro at /cache":     {Source: testTree + "/caches", Target: "/cache", ReadOnly: true},
+		"ro at /cache/a/b": {Source: testTree + "/caches/go-mod", Target: "/cache/a/b", ReadOnly: true},
+	} {
+		o := commandOpts("g-bbbbbb")
+		o.Mounts = []Mount{mount}
+		if err := r.StartCommand(context.Background(), o); err == nil {
+			t.Errorf("%s: a cache mount was accepted", name)
+		}
+	}
+	if n := len(g.callsOf("create")); n != 1 {
+		t.Fatalf("podman create ran %d times", n)
+	}
+}
+
 func argvPATH(argv []string) string {
 	for _, a := range argv {
 		if p, ok := strings.CutPrefix(a, "PATH="); ok {
@@ -395,7 +429,13 @@ func TestCommandRecordCheck(t *testing.T) {
 		"an auth mode":     func(r *Record) { r.LLMAuth = LLMAuthAPIKey },
 		"a model":          func(r *Record) { r.Model = "claude-opus-5-6" },
 		"an env":           func(r *Record) { r.Env = map[string]string{"LEVER_START": startPath} },
-		"a mount":          func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/x"}} },
+		"a writable mount": func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/x"}} },
+		"a start directory": func(r *Record) {
+			r.Mounts = []Mount{{Source: testTree + "/x", Target: containerStartDir, ReadOnly: true}}
+		},
+		"ro at /etc":       func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/etc", ReadOnly: true}} },
+		"ro at /cache":     func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/cache", ReadOnly: true}} },
+		"ro at /cache/a/b": func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/cache/a/b", ReadOnly: true}} },
 		"no command":       func(r *Record) { r.Command = nil },
 		"no run":           func(r *Record) { r.Run = nil },
 		"no timeout":       func(r *Record) { r.Run.TimeoutSeconds = 0 },

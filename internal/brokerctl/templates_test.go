@@ -61,3 +61,28 @@ func TestCheckRegistryNames(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A template's caches reach each instance's spec read-only, from the
+// in-jail tree, at /cache/<name>; a template with none mounts none.
+func TestTemplateSpecsCache(t *testing.T) {
+	app := &config.App{Name: "app", Tree: "/tree", Templates: []config.Template{
+		{Name: "ci", DirRoot: "runs", Resources: config.Resources{Memory: "1GiB"}, MaxInstances: 1, MaxRunning: 1,
+			Cache: []config.TemplateCache{{Host: "caches/go-mod", Path: "/cache/go-mod"}}},
+		{Name: "plain", DirRoot: "plain", Resources: config.Resources{Memory: "1GiB"}, MaxInstances: 1, MaxRunning: 1},
+	}}
+	specs := TemplateSpecs(app, "/lever", "1000", "v1")
+	w := specs[0].Worker("ci-abc234")
+	if len(w.Cache) != 1 {
+		t.Fatalf("cache = %+v", w.Cache)
+	}
+	m := w.Cache[0]
+	if m.Rel != "caches/go-mod" || m.Volume.Source != "/lever/caches/go-mod" || m.Volume.Target != "/cache/go-mod" || !m.Volume.ReadOnly {
+		t.Fatalf("cache mount = %+v", m)
+	}
+	if w.Shared != nil {
+		t.Fatalf("a cache is no shared folder: %+v", w.Shared)
+	}
+	if p := specs[1].Worker("plain-abc234"); p.Cache != nil {
+		t.Fatalf("a template with no cache mounts %+v", p.Cache)
+	}
+}

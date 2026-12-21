@@ -60,6 +60,7 @@ type fakeGH struct {
 	statuses          map[string][]fakeStatus
 	mergeStatus       int              // forces the merge answer's status
 	created           []map[string]any // POST /pulls bodies
+	patches           []map[string]any // PATCH /pulls/N bodies
 	refs              []map[string]any // POST /git/refs bodies
 	hideOpenList      int              // list calls that miss the open PRs (a race)
 	tagRace           bool             // the tag appears before the ref is created
@@ -216,6 +217,18 @@ func (f *fakeGH) serve(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			f.json(w, 404, map[string]string{"message": "Not Found"})
 			return
+		}
+		f.json(w, 200, pl)
+	case rePull.MatchString(p) && r.Method == "PATCH":
+		n, _ := strconv.Atoi(rePull.FindStringSubmatch(p)[1])
+		pl, ok := f.pulls[n]
+		if !ok {
+			f.json(w, 404, map[string]string{"message": "Not Found"})
+			return
+		}
+		f.patches = append(f.patches, body)
+		for k, v := range body {
+			pl[k] = v
 		}
 		f.json(w, 200, pl)
 	case reMerge.MatchString(p) && r.Method == "PUT":
@@ -1080,5 +1093,93 @@ func TestPRMergeReportsARetarget(t *testing.T) {
 	log := logBuf.String()
 	if !strings.Contains(log, "event=retargeted") || !strings.Contains(log, "base=release") || !strings.Contains(log, "retargeted=true") {
 		t.Fatalf("audit %s", log)
+	}
+}
+
+// pr_edit changes the title and/or the body of a PR from an agent/ branch of
+// the repository itself, open or merged, and sends nothing else.
+func TestPREdit(t *testing.T) {
+	f := newFakeGH(t)
+	f.addPull(7, nil)
+	o, tk, logBuf := newOps(t, f)
+	ctx := context.Background()
+	res, err := o.PREdit(ctx, "manager", repo, "7", "A better title", "")
+	if err != nil || !res.OK || res.Number != 7 || len(res.Changed) != 1 || res.Changed[0] != "title" {
+		t.Fatalf("title only: %+v %v", res, err)
+	}
+	if len(f.patches) != 1 || len(f.patches[0]) != 1 || f.patches[0]["title"] != "A better title" {
+		t.Fatalf("what was sent: %v", f.patches)
+	}
+	body := "A new description\nwith a second line, secret-ish."
+	res, err = o.PREdit(ctx, "manager", repo, "7", "", body)
+	if err != nil || len(res.Changed) != 1 || res.Changed[0] != "body" || len(f.patches[1]) != 1 || f.patches[1]["body"] != body {
+		t.Fatalf("body only: %+v %v %v", res, err, f.patches)
+	}
+	if _, err := o.PREdit(ctx, "manager", repo, "7", "Both", "and both"); err != nil || len(f.patches[2]) != 2 {
+		t.Fatalf("both: %v %v", err, f.patches)
+	}
+	// The token is narrowed to the one repository with the permission the call needs.
+	last := tk.calls[len(tk.calls)-1]
+	if last.repo != repo || len(last.perms) != 1 || last.perms["pull_requests"] != "write" {
+		t.Fatalf("token %+v", last)
+	}
+	// The audit line has the digests, never the text.
+	log := logBuf.String()
+	if strings.Contains(log, "secret-ish") || strings.Contains(log, "A better title") || !strings.Contains(log, "github.pr_edit") || !strings.Contains(log, "body_sha256=") {
+		t.Fatalf("audit line %s", log)
+	}
+	// A merged PR may be edited too.
+	f.addPull(8, func(p map[string]any) { p["state"], p["merged"] = "closed", true })
+	if _, err := o.PREdit(ctx, "manager", repo, "8", "", "fixed wording"); err != nil {
+		t.Fatalf("a merged PR: %v", err)
+	}
+}
+
+func TestPREditRefusals(t *testing.T) {
+	f := newFakeGH(t)
+	f.addPull(1, func(p map[string]any) { p["head"].(map[string]any)["ref"] = "feature/x" }) // not an agent/ branch
+	f.addPull(2, func(p map[string]any) { p["head"].(map[string]any)["repo"] = map[string]any{"full_name": "evil/fork"} })
+	f.addPull(3, func(p map[string]any) { p["base"].(map[string]any)["repo"] = map[string]any{"full_name": "other/repo"} })
+	f.addPull(4, func(p map[string]any) { p["state"] = "closed" }) // closed, not merged
+	f.addPull(5, nil)
+	o, _, _ := newOps(t, f)
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		repo, number, title, body, want string
+	}{
+		"another branch prefix":  {repo, "1", "t", "", "head"},
+		"a fork":                 {repo, "2", "t", "", "fork"},
+		"another base":           {repo, "3", "t", "", "another repository"},
+		"closed, not merged":     {repo, "4", "t", "", "closed without being merged"},
+		"nothing to change":      {repo, "5", "", "", "nothing to change"},
+		"a bad number":           {repo, "5x", "t", "", "number"},
+		"a repo not allowed":     {"other/repo", "5", "t", "", "may push"},
+		"a title with a newline": {repo, "5", "a\nb", "", "title"},
+		"a body too long":        {repo, "5", "", strings.Repeat("x", 9000), "body"},
+		"a closing keyword":      {repo, "5", "", "fixes #3", "close"},
+		"a team mention":         {repo, "5", "", "cc @org/team", "team"},
+		"a missing PR":           {repo, "99", "t", "", "not found"},
+	} {
+		if _, err := o.PREdit(ctx, "manager", tc.repo, tc.number, tc.title, tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v (want %q)", name, err, tc.want)
+		}
+	}
+	if len(f.patches) != 0 {
+		t.Fatalf("a refused edit sent %v", f.patches)
+	}
+	// With the App's slug known, only a PR the App wrote may be edited.
+	f.addPull(6, func(p map[string]any) { p["user"] = map[string]any{"login": "alice", "id": 1, "type": "User"} })
+	f.addPull(9, func(p map[string]any) {
+		p["user"] = map[string]any{"login": "lever-dev-pusher[bot]", "id": 2, "type": "Bot"}
+	})
+	o.AppSlug = "lever-dev-pusher"
+	if _, err := o.PREdit(ctx, "manager", repo, "6", "t", ""); err == nil || !strings.Contains(err.Error(), "not opened by this GitHub App") {
+		t.Fatalf("a person's PR on an agent/ branch: %v", err)
+	}
+	if _, err := o.PREdit(ctx, "manager", repo, "9", "t", ""); err != nil {
+		t.Fatalf("the App's PR: %v", err)
+	}
+	if len(f.patches) != 1 {
+		t.Fatalf("patches %v", f.patches)
 	}
 }

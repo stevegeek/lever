@@ -137,6 +137,8 @@ templates:
     obtain:
       - {tool: github, op: push, values: {repo: [acme/alpha]}}
       - {tool: github, op: fetch, values: {repo: [acme/alpha]}}
+      - {tool: github, op: pr_open, values: {repo: [acme/alpha]}}
+      - {tool: github, op: pr_edit, values: {repo: [acme/alpha]}}
   - name: other
     prefix: o
     dir_root: other
@@ -156,12 +158,14 @@ broker:
     - name: github
       command: [$WORK/bin/lever-tool-github, -tree, $INST/workspace, -state, $WORK/ghstate,
                 -app-id, "1", -installation-id, "2", -app-key, $WORK/app.pem,
-                -repos, "acme/alpha,acme/beta", -ops, "push,fetch",
+                -repos, "acme/alpha,acme/beta", -ops, "push,fetch,pr_open,pr_edit", -app-slug, e2e-app,
                 -e2e-github-api, "http://127.0.0.1:$GP", -e2e-github-web, "http://127.0.0.1:$GP"]
       backend: 127.0.0.1:$TP
       operations:
         - {name: push, params: [repo, branch, bundle]}
         - {name: fetch, params: [repo, branch, bundle]}
+        - {name: pr_open, params: [repo, branch, title, body]}
+        - {name: pr_edit, params: [repo, number, title, body]}
       allowed_values:
         repo: [acme/alpha, acme/beta]
 EOF
@@ -277,6 +281,17 @@ checkx "not in $D2's" '[ ! -e "$WSD/$D2/.lever-files/github/$D1-main.bundle" ]'
 checkx "and nothing at the tree's root" '[ ! -e "$INST/workspace/.lever-files" ] && [ ! -e "$INST/workspace/.lever-files/github" ]'
 r=$(gh "$D2" fetch "{\"repo\":\"acme/alpha\",\"branch\":\"main\",\"bundle\":\"$D2-main.bundle\"}")
 checkx "$D2 fetches into its own, and the two differ in place" '[[ "$r" == OK:* ]] && [ -f "$WSD/$D2/.lever-files/github/$D2-main.bundle" ] && [ ! -e "$WSD/$D1/.lever-files/github/$D2-main.bundle" ]'
+
+say "a PR's title and body can be changed afterwards (pr_edit)"
+r=$(gh "$D1" pr_open "{\"repo\":\"acme/alpha\",\"branch\":\"agent/$D1\",\"title\":\"first wording\",\"body\":\"a first description\"}"); echo "      | ${r:0:300}"
+checkx "$D1 opens a PR for its pushed branch" '[[ "$r" == OK:* && "$r" == *"\"number\":1"* ]]'
+r=$(gh "$D1" pr_edit "{\"repo\":\"acme/alpha\",\"number\":\"1\",\"title\":\"better wording\",\"body\":\"a description for strangers\"}"); echo "      | ${r:0:300}"
+checkx "pr_edit changes the title and the body" '[[ "$r" == OK:* && "$r" == *"title"* && "$r" == *"body"* ]]'
+checkx "the stub saw one edit of exactly those two fields, and refused nothing" 'grep -Eq "\"detail\":\"#1 (title,body|body,title)\",\"kind\":\"pr_edit\"" "$GH/log.jsonl" && ! grep -q "\"kind\":\"refused\"" "$GH/log.jsonl"'
+r=$(gh "$D1" pr_edit "{\"repo\":\"acme/alpha\",\"number\":\"1\",\"body\":\"this would close #3: fixes #3\"}"); echo "      | ${r:0:300}"
+checkx "an edit with an issue-closing keyword is refused" '[[ "$r" == "TOOL ERROR:"* && "$r" == *"close"* ]]'
+r=$(gh "$D1" pr_edit "{\"repo\":\"acme/alpha\",\"number\":\"1\"}"); echo "      | ${r:0:300}"
+checkx "an edit that changes nothing is refused" '[[ "$r" == "TOOL ERROR:"* && "$r" == *"nothing to change"* ]]'
 
 say "the template's values limit its agents to its own repository"
 BM0=$(mints beta)

@@ -16,6 +16,11 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **`github` tool: `pr_edit` changes a PR's title and body** (T2087). Opt-in (`-ops pr_edit`, and a grant of
+  `{tool: github, op: pr_edit}`). It takes the PR number and a new title and/or body, checked as `pr_open`
+  checks them, and sends nothing else. It edits only an open or merged PR from a branch of the repository itself
+  that starts with the tool's prefix and, when `-app-slug` is set, one the App wrote. A PR's description could
+  not be corrected after it was opened.
 - **People take part in shared rooms** (T2080). A shared room may list your people (never a contact). A
   person's post is signed by their instance and carries no tier; another instance's person reaches your
   agents as information, or, when `rooms[].shared.operators` lists that instance's id and their login, as your

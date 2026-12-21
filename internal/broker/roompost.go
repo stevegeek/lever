@@ -677,7 +677,7 @@ func (b *Broker) ledgerKind(sender rooms.Party, tier string) string {
 	switch {
 	case sender.Kind == rooms.KindUser:
 		return sentledger.WebKind(tier, sender.Name)
-	case sender.Name == b.managerSlug:
+	case sender.Name == b.managerSlug && sender.Name != "":
 		return sentledger.KindManager
 	}
 	return sentledger.WorkerKind(sender.Name)

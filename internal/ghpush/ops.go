@@ -1,6 +1,7 @@
 package ghpush
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -230,6 +231,7 @@ type ghPull struct {
 	Base           ghPullSide `json:"base"`
 	User           *ghUser    `json:"user"`
 	Title          string     `json:"title"`
+	Body           string     `json:"body"`
 }
 
 type ghUser struct {
@@ -471,6 +473,12 @@ func (o *Ops) PREdit(ctx context.Context, caller, repo, number, title, body stri
 	}
 	if o.AppSlug != "" && (p.User == nil || !strings.EqualFold(p.User.Login, o.AppSlug+"[bot]")) {
 		return res, fmt.Errorf("PR #%s was not opened by this GitHub App; refused", number)
+	}
+	// The mention limit counts the whole PR as it will read, not only what
+	// is written now (the other field stays as it is).
+	effTitle, effBody := cmp.Or(title, p.Title), cmp.Or(body, p.Body)
+	if err := ValidatePRText(effTitle, effBody); errors.Is(err, ErrTooManyMentions) {
+		return res, err
 	}
 	in := map[string]any{}
 	if title != "" {

@@ -68,6 +68,10 @@ func startupWarnings(o opts) []string {
 			"CI runs the agent's own code, so an agent that can open and merge PRs can make CI pass (for example by deleting tests) and merge. "+
 			"Require approvals in the default branch's ruleset, or turn the review gate back on")
 	}
+	if slices.Contains(o.ops, ghpush.OpPREdit) && o.appSlug == "" {
+		w = append(w, "pr_edit without -app-slug: a PR is edited when it is from a branch with the prefix, so a person's PR on such a branch can be edited too. "+
+			"Set -app-slug to the GitHub App's slug and only PRs the App wrote can be edited")
+	}
 	return w
 }
 

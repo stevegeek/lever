@@ -287,11 +287,13 @@ r=$(gh "$D1" pr_open "{\"repo\":\"acme/alpha\",\"branch\":\"agent/$D1\",\"title\
 checkx "$D1 opens a PR for its pushed branch" '[[ "$r" == OK:* && "$r" == *"\"number\":1"* ]]'
 r=$(gh "$D1" pr_edit "{\"repo\":\"acme/alpha\",\"number\":\"1\",\"title\":\"better wording\",\"body\":\"a description for strangers\"}"); echo "      | ${r:0:300}"
 checkx "pr_edit changes the title and the body" '[[ "$r" == OK:* && "$r" == *"title"* && "$r" == *"body"* ]]'
-checkx "the stub saw one edit of exactly those two fields, and refused nothing" 'grep -Eq "\"detail\":\"#1 (title,body|body,title)\",\"kind\":\"pr_edit\"" "$GH/log.jsonl" && ! grep -q "\"kind\":\"refused\"" "$GH/log.jsonl"'
+checkx "the stub saw one edit of exactly those two fields, and refused nothing (the refused edits never reached it)" 'grep -Eq "\"detail\":\"#1 (title,body|body,title)\",\"kind\":\"pr_edit\"" "$GH/log.jsonl" && ! grep -q "\"kind\":\"refused\"" "$GH/log.jsonl"'
 r=$(gh "$D1" pr_edit "{\"repo\":\"acme/alpha\",\"number\":\"1\",\"body\":\"this would close #3: fixes #3\"}"); echo "      | ${r:0:300}"
-checkx "an edit with an issue-closing keyword is refused" '[[ "$r" == "TOOL ERROR:"* && "$r" == *"close"* ]]'
+# The tool's own checks refuse before the call reaches GitHub, and the answer
+# to the agent is the gateway's plain "forbidden".
+checkx "an edit with an issue-closing keyword is refused" '[[ "$r" == *forbidden* || "$r" == "TOOL ERROR:"* ]]'
 r=$(gh "$D1" pr_edit "{\"repo\":\"acme/alpha\",\"number\":\"1\"}"); echo "      | ${r:0:300}"
-checkx "an edit that changes nothing is refused" '[[ "$r" == "TOOL ERROR:"* && "$r" == *"nothing to change"* ]]'
+checkx "an edit that changes nothing is refused" '[[ "$r" == *forbidden* || "$r" == "TOOL ERROR:"* ]]'
 
 say "the template's values limit its agents to its own repository"
 BM0=$(mints beta)

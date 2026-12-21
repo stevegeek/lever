@@ -333,7 +333,9 @@ title and body: never the base, the state, labels, reviewers or the head.
 It edits only a PR that is open or merged, whose head is a branch of the repository itself that starts
 with the prefix (a fork's PR, a PR on any other branch and a closed, unmerged PR are refused), and that
 targets the same repository. With `-app-slug` set it also requires that the GitHub App wrote the PR, so
-a person's PR on an `agent/` branch is not touched. Any agent granted `pr_edit` on the repository can
+a person's PR on an `agent/` branch is not touched; **without it, ownership is judged by the branch
+alone**, so a person's PR on such a branch can be edited too (the tool warns at start). The mention limit
+counts the PR as it will read, title and body together. Any agent granted `pr_edit` on the repository can
 edit any such PR, not only its own.
 
 **Risk:** as for `pr_open`, the text is published under the App's name, and a merged PR's description

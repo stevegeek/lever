@@ -1167,6 +1167,16 @@ func TestPREditRefusals(t *testing.T) {
 	if len(f.patches) != 0 {
 		t.Fatalf("a refused edit sent %v", f.patches)
 	}
+	// The mention limit counts the PR as it will read: a body of three people
+	// under a title that already names three is too many.
+	f.addPull(10, func(p map[string]any) { p["title"] = "thanks @a1 @b2 @c3" })
+	if _, err := o.PREdit(ctx, "manager", repo, "10", "", "cc @d4 @e5 @f6"); err == nil || !strings.Contains(err.Error(), "mention") {
+		t.Fatalf("mentions across the title and the new body: %v", err)
+	}
+	if _, err := o.PREdit(ctx, "manager", repo, "10", "", "cc @d4"); err != nil {
+		t.Fatalf("within the limit: %v", err)
+	}
+	f.patches = f.patches[:0]
 	// With the App's slug known, only a PR the App wrote may be edited.
 	f.addPull(6, func(p map[string]any) { p["user"] = map[string]any{"login": "alice", "id": 1, "type": "User"} })
 	f.addPull(9, func(p map[string]any) {

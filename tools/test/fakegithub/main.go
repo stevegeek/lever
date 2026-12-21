@@ -20,10 +20,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var repoSeg = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 type server struct {
 	root string
@@ -31,7 +34,9 @@ type server struct {
 	logf *os.File
 	mu   sync.Mutex
 	tok  map[string]string // token -> repository name (without owner)
-	// prs are the pull requests the API made, by repository name and number.
+	// prs are the pull requests the API made, by repository name and number,
+	// guarded by pmu.
+	pmu sync.Mutex
 	prs map[string]map[int]map[string]any
 }
 
@@ -112,6 +117,14 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The owner and the name are plain names: the repository path below is
+	// built from them.
+	for _, seg := range p[:2] {
+		if seg == "." || seg == ".." || !repoSeg.MatchString(seg) {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	full, name := p[0]+"/"+p[1], p[1]
 	tok := strings.TrimPrefix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "token ")
 	s.mu.Lock()
@@ -128,8 +141,9 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(v)
 	}
 	rest := p[2:]
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// The pull requests have their own lock: record takes s.mu.
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
 	if s.prs == nil {
 		s.prs = map[string]map[int]map[string]any{}
 	}

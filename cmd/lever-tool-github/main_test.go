@@ -268,7 +268,7 @@ func TestMergeRequireReview(t *testing.T) {
 }
 
 func TestOptInBackstops(t *testing.T) {
-	o := mustParse(t, "-ops", "push,pr_open,pr_status,pr_merge,release", "-merge-methods", "squash,merge", "-merge-checks", "none", "-text-max", "10")
+	o := mustParse(t, "-ops", "push,pr_open,pr_edit,pr_status,pr_merge,release", "-merge-methods", "squash,merge", "-merge-checks", "none", "-text-max", "10")
 	ops := map[string]captool.Operation{}
 	for _, op := range operations(o, nil, nil) {
 		ops[op.Name] = op
@@ -286,6 +286,13 @@ func TestOptInBackstops(t *testing.T) {
 		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "t", "body": "a\x07"}, false},
 		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "t", "body": "@o/t"}, false},
 		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "fixes #1"}, false},
+		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "title": "t"}, true},
+		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "body": "b\n"}, true},
+		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12"}, false},
+		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12/files", "title": "t"}, false},
+		{"pr_edit", map[string]string{"repo": "x/y", "number": "12", "title": "t"}, false},
+		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "body": "12345678901"}, false},
+		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "body": "fixes #1"}, false},
 		{"pr_status", map[string]string{"repo": "stevegeek/lever", "number": "12"}, true},
 		{"pr_status", map[string]string{"repo": "stevegeek/lever", "number": "12/files"}, false},
 		{"pr_merge", map[string]string{"repo": "stevegeek/lever", "number": "12"}, true},
@@ -493,5 +500,20 @@ func TestCallCtxNeedsAWorkspaceInTheTree(t *testing.T) {
 		if _, err := callCtx(tree, captool.ValidatedContext{Caller: "x", Workspace: ws}); err == nil {
 			t.Errorf("%s: %q was accepted", name, ws)
 		}
+	}
+}
+
+// pr_edit without the App's slug judges a PR's ownership by its branch alone:
+// the tool says so at start, and not when the slug is set or pr_edit is off.
+func TestPREditWithoutAppSlugWarns(t *testing.T) {
+	w := startupWarnings(mustParse(t, "-ops", "push,pr_edit"))
+	if len(w) != 1 || !strings.Contains(w[0], "-app-slug") {
+		t.Fatalf("warnings %v", w)
+	}
+	if w := startupWarnings(mustParse(t, "-ops", "push,pr_edit", "-app-slug", "lever-dev")); len(w) != 0 {
+		t.Fatalf("with the slug: %v", w)
+	}
+	if w := startupWarnings(mustParse(t, "-ops", "push,pr_open")); len(w) != 0 {
+		t.Fatalf("without pr_edit: %v", w)
 	}
 }

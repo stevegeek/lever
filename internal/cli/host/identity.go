@@ -282,7 +282,11 @@ func newIdentityRotateCmd() *cobra.Command {
 		Long: "Give the instance a new key under the same id, and print the new card and fingerprint.\n\n" +
 			"The old private key is not kept anywhere. Its public key is recorded in .lever-state/identity/retired.json,\n" +
 			"so messages it signed stay readable on the page as past messages; no agent ever reads them. With --forget\n" +
-			"(a leaked key) they are dropped as well. Every instance that pins this one must pin the new fingerprint.\n\n" +
+			"(a leaked key) they are dropped as well. --forget applies to the key this rotation retires: choose it at the\n" +
+			"rotation, since a key already retired cannot be marked later. Every instance that pins this one must pin the new\n" +
+			"fingerprint; until it does, it still trusts the old key as this instance's current one.\n\n" +
+			"A rotation that stopped midway leaves the current key listed in retired.json (doctor row chat keys says so):\n" +
+			"run it again.\n\n" +
 			"With --server, on a hub with chat.serve, replace the hub's chat server key instead: every instance it serves\n" +
 			"must then pin the new server card (lever identity show --server).",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -383,6 +387,8 @@ func newIdentityNewCmd() *cobra.Command {
 		Short: "Make a new identity for a copied state directory",
 		Long: "Make a new identity (a new id and key) for this state directory, for a copy of another instance.\n\n" +
 			"The old identity is gone: its messages no longer verify, and a central server must pin the new card.\n" +
+			"On a hub with chat.serve the chat server key is replaced too, and every instance it serves must pin the\n" +
+			"new server card (lever identity show --server).\n" +
 			"An identity that is already this directory's own is replaced only with --force.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("new", args)
@@ -393,6 +399,7 @@ func newIdentityNewCmd() *cobra.Command {
 			if err != nil {
 				return cli.WithExitCode(fmt.Errorf("identity new: %w", err), 1)
 			}
+			hadServer := identity.HasServerKey(dir)
 			id, err := identity.Replace(dir, instanceID, force)
 			if errors.Is(err, identity.ErrOwn) {
 				return cli.WithExitCode(errors.New("identity new: this identity is already this state directory's own; "+
@@ -403,6 +410,10 @@ func newIdentityNewCmd() *cobra.Command {
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
+			if hadServer {
+				fmt.Fprintln(w, "The hub's chat server key was replaced too: every instance it serves must pin the new server card "+
+					"(lever identity show --server) before it can reach this hub's chat again.")
+			}
 			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},
@@ -416,7 +427,8 @@ func newIdentityKeepCmd() *cobra.Command {
 		Use:   "keep [config]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Keep the identity of a moved or restored state directory",
-		Long: "Bind the identity to this state directory after a move or a restore, so chat comes back on.\n\n" +
+		Long: "Bind the identity to this state directory after a move or a restore, so chat comes back on. A hub's chat server\n" +
+			"key is kept with it: the instances it serves pin nothing new.\n\n" +
 			"Do not use it on a copy: two instances would then sign as one. Use `lever identity new` for a copy.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("keep", args)
@@ -436,6 +448,9 @@ func newIdentityKeepCmd() *cobra.Command {
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
+			if identity.HasServerKey(dir) {
+				fmt.Fprintln(w, "The hub's chat server key is kept as well.")
+			}
 			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},

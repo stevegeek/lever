@@ -257,6 +257,13 @@ func hubServerKey(app *config.App, st state.State, id *identity.Identity) (*iden
 	}
 	key, err := identity.LoadOrCreate(sh, instanceID)
 	sh.Unlock()
+	if errors.Is(err, identity.ErrOtherInstance) {
+		// The instance key loaded, so only the server key is another state
+		// directory's (one kept by an older lever's identity keep).
+		return nil, nil, errors.New("the chat server key in identity/server/ belongs to another state directory: " +
+			"run `lever identity keep` if this one was moved, or `lever identity rotate --server` for a new key " +
+			"(every instance this hub serves must then pin the new server card)")
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("the chat server key: %w", err)
 	}

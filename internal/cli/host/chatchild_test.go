@@ -414,3 +414,35 @@ func TestDoctorChatServerServes(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// identity keep keeps a hub's chat server key with the instance key, and
+// identity new replaces it, telling the operator what that means.
+func TestIdentityKeepNewServerKey(t *testing.T) {
+	dir, st := serveHubDir(t)
+	cfg := filepath.Join(dir, config.CanonicalName)
+	iid := mustReadInstanceID(t, st)
+	sh, err := identity.Lock(identity.ServerDir(identity.Dir(st.Dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := identity.Create(sh, iid)
+	sh.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runIdentity(t, "keep", cfg)
+	if err != nil || !strings.Contains(out, "chat server key is kept as well") {
+		t.Fatalf("keep: %v\n%s", err, out)
+	}
+	if k, err := identity.Load(identity.ServerDir(identity.Dir(st.Dir)), iid); err != nil || !k.Pin().Equal(key.Pin()) {
+		t.Fatalf("server key after keep: %v", err)
+	}
+	out, err = runIdentity(t, "new", "--force", cfg)
+	if err != nil || !strings.Contains(out, "every instance it serves must pin the new server card") {
+		t.Fatalf("new: %v\n%s", err, out)
+	}
+	k, err := identity.Load(identity.ServerDir(identity.Dir(st.Dir)), mustReadInstanceID(t, st))
+	if err != nil || k.Pin().Key.Equal(key.Pin().Key) {
+		t.Fatalf("server key after new: %v", err)
+	}
+}

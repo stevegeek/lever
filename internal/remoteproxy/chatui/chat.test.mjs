@@ -595,7 +595,7 @@ test('a draft survives a reload', async () => {
 });
 
 // Design 5.3 (gate C S9): a tab whose keys are of another format, or of
-// none (a page before the key), starts with every lever-chat key cleared.
+// none (a page before the key), starts with every lever-chat-* key cleared.
 for (const format of [null, '1']) {
   test(`keys of format ${format} are cleared at start`, async () => {
     // undefined: no key (the fake's store reads it as absent).

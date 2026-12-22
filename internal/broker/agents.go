@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
@@ -35,6 +36,21 @@ type agentRegistry struct {
 	declared []string
 	// persist saves the records, under mu; nil: not saved (tests).
 	persist func(AgentsState) error
+	// gen counts the changes: every write under mu adds one before mu is
+	// released, so whatever is built from the registry (the standing rooms,
+	// roomsnew.go) knows it is stale before the change is acknowledged.
+	// changed is signalled (never blocking) after each change.
+	gen     atomic.Uint64
+	changed chan struct{}
+}
+
+// bump records a change; the caller holds mu for writing.
+func (r *agentRegistry) bump() {
+	r.gen.Add(1)
+	select {
+	case r.changed <- struct{}{}:
+	default:
+	}
 }
 
 // Agent record states.
@@ -245,7 +261,8 @@ func stateRank(s string) int {
 var errTemplateFull = errors.New("template is at max_instances")
 
 func newAgentRegistry(specs []WorkerSpec) *agentRegistry {
-	r := &agentRegistry{specs: make(map[string]WorkerSpec, len(specs)), records: map[string]*AgentRecord{}, templates: map[string]TemplateSpec{}}
+	r := &agentRegistry{specs: make(map[string]WorkerSpec, len(specs)), records: map[string]*AgentRecord{}, templates: map[string]TemplateSpec{},
+		changed: make(chan struct{}, 1)}
 	for _, s := range specs {
 		r.specs[s.Name] = s
 		r.declared = append(r.declared, s.Name)
@@ -286,6 +303,7 @@ func (r *agentRegistry) saveDeclared(prev []string) error {
 func (r *agentRegistry) load(templates []TemplateSpec, st AgentsState, tree string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.bump()
 	for _, t := range templates {
 		r.templates[t.Name] = t
 	}
@@ -392,6 +410,7 @@ func (r *agentRegistry) names() []string {
 func (r *agentRegistry) put(spec WorkerSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.bump()
 	r.specs[spec.Name] = spec
 }
 
@@ -559,6 +578,7 @@ func (r *agentRegistry) retire(name string) error {
 	if r.retired == nil {
 		r.retired = map[string]bool{}
 	}
+	defer r.bump()
 	r.retired[name] = true
 	delete(r.records, name)
 	delete(r.specs, name)
@@ -632,6 +652,7 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 		}
 		rec.Input = o.input
 	}
+	defer r.bump()
 	r.records[name] = rec
 	if err := r.saveLocked(); err != nil {
 		delete(r.records, name)
@@ -652,6 +673,7 @@ func (r *agentRegistry) update(name string, change func(rec *AgentRecord)) (Agen
 		return AgentRecord{}, fmt.Errorf("agent %q has no record", name)
 	}
 	old := *rec
+	defer r.bump()
 	change(rec)
 	if stateRank(rec.State) < stateRank(old.State) {
 		// A record never goes back: a destroy that began wins over a spawn

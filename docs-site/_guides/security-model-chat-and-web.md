@@ -101,7 +101,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   with `kernel.yama.ptrace_scope` 0 that is all there is.
 - **Bounds.** Per instance on a central server: 2,000 posts and 16 MiB an hour (charged to the
   poster) and a 256 MiB store; 3,000 reads a minute in other owners' rooms. In an owner's store, other
-  instances hold at most 32 MiB each and 128 MiB together. Per owner: 512 live and retired records,
+  instances hold at most 32 MiB each and 128 MiB together (with a smaller `store_mib`, an eighth and
+  a half of that store). Per owner: 512 live and retired records,
   1,024 deleted ones (30 days each), 600 record writes an hour: these bound an owner's rooms. A full store refuses the post and
   nothing is delivered. The broker's client caps the bytes and messages of every response, closes on a
   breach and backs off.
@@ -130,8 +131,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   then sign as one instance.
 - **A card from another party** may carry anything in its name. Trust is the fingerprint the operator
   pinned, never the name. Parsing is strict: no control or hidden character, no unknown field, no loose
-  base64, exact lengths. Card text is shown as text. The card file may not be in the tree or behind a
-  symbolic link, and the fingerprint is in `lever.yaml`, so a swapped file fails the load.
+  base64, exact lengths. Card text is shown as text. The card file may not be in the tree, and the file itself
+  may not be a symbolic link, and the fingerprint is in `lever.yaml`, so a swapped file fails the load.
 - **Ids.** One package builds and validates every id, with anchored expressions and fixed lengths.
   Store directories are hashes of ids.
 - **One key, several uses.** Each signed byte string starts with its own line (`lever-card-v1`,

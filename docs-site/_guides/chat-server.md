@@ -133,8 +133,8 @@ There is no chat at all, and `msg send` between agents is refused ("chat is unav
   ([below](#upgrading-from-an-earlier-pre-release)).
 
 The broker log says why in a line that starts `no chat:`, and `lever doctor`'s `chat` row fails. A
-child that requires its sandbox and cannot apply it ([below](#the-sandbox-of-the-chat-server-child))
-exits at each start instead: chat answers 503 as while the child is down, and `lever doctor`'s `chat
+child in mode `require` whose sandbox fails to apply or fails its self-test
+([below](#the-sandbox-of-the-chat-server-child)) exits at each start instead: chat answers 503 as while the child is down, and `lever doctor`'s `chat
 server child` row says why.
 
 ### The sandbox of the chat server child
@@ -225,9 +225,9 @@ past messages, and **no agent ever reads them**.
   hub's operator moves that store away, and its error names the two paths to move. The instance's
   store on that server then starts empty.
 - **In rooms other instances own**, the server admits an open member only under the key that
-  member's entry in the record lists. While the record still lists the old key, the room is not
-  found (404) for the instance on every route (the room list, the record, history, posts, marks and
-  the summary), until the owner signs a record that lists the new key. A known limit: in a room
+  member's entry in the record lists. While the record still lists the old key, the record, history, posts and
+  marks answer not found (404) for the instance, and the room list and the summary leave the room
+  out, until the owner signs a record that lists the new key. A known limit: in a room
   where the instance's span is closed, the server still serves it the read-only past view, whatever
   its key.
 - **A hub's chat server key** is rotated with `lever identity rotate --server`; every instance it
@@ -622,7 +622,7 @@ start on it. **The operator moves the old state away and starts again**, and the
 | Row | What it checks |
 |---|---|
 | `chat server` | local, with the store's path; or central, with the host, the fingerprint and what its operator can see and do; on a hub with `chat.serve`, the listener and the number of instances (a warning on a loopback address); a recent change of server; a pinned card with this instance's own UUID or key (a failure) |
-| `chat sandbox` | what confines the chat server child here, the mode, and what the running child reported; fails when the child needs a sandbox it cannot have |
+| `chat sandbox` | what confines the chat server child here, the mode, and what the running child reported; warns when there is no sandbox, when the seccomp filter is missing, or when the running child reports something other than what this lever and kernel give; the row never fails |
 | `chat server child` | up with its process and starts, or why it is down |
 | `chat keys` | the identity key, `retired.json`, `pins.json` and, on a hub with `chat.serve`, the server key: proved by size and mode only, each 0600 or tighter and yours; a rotation that did not finish |
 | `message store` | the store directory is yours and not writable by group or others |

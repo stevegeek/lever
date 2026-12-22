@@ -13,8 +13,8 @@ import (
 // Quota is what one instance may use of a central server (plan 3.6), set
 // for each served instance (chat.serve.instances). Posts and Bytes are per hour;
 // Bytes counts the request bodies of posts and marks. Store bounds the bytes
-// of the instance's store's files; the records' bounds (MaxLiveRecords)
-// bound its rooms, and Rooms is checked but not applied. Conns bounds its
+// of the instance's store's files; Rooms bounds its own rooms that are not
+// deleted, under the records' bound (MaxLiveRecords). Conns bounds its
 // connections at once.
 //
 // A store that reaches Store refuses posts for good: nothing ages out of

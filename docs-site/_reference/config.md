@@ -159,6 +159,11 @@ For subscription mode instead: drop `egress`, set `broker.llm_auth: subscription
 
 ### Top level
 
+A top-level key the table below does not list is refused at load, naming it and the line (`config:
+unknown top-level key "romos" (line 12)`). Keys that a merge key (`<<:`) brings in are checked the
+same way. A key that starts with `x-` is allowed and ignored: a place for YAML anchors that other
+keys merge in.
+
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `name` | string | **yes** | - | Instance identity. The jail machine is named `lever-<name>` and the manager's agent name is `<name>` (its container is `<project>--<name>`). (Its capability identity at the broker is separate: `broker.manager_identity`, default `manager`.) Must match `^[a-z0-9][a-z0-9-]{0,62}$` (it becomes a machine name and a shell token). |
@@ -216,7 +221,7 @@ A config that sets `ssh:`, or Lever 1.x's engine block, fails to load, naming th
 
 ### `workers[]`
 
-An unknown key in an entry of `workers[]` or `templates[]`, at any depth, is refused at load.
+An unknown key in an entry of `workers[]`, `templates[]` or `rooms[]`, at any depth, is refused at load.
 
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -257,7 +262,7 @@ never purged or recycled: `lever agent destroy` ends it. See [spawned agents](/o
 | `prefix` | string | no | `name` | Start of every agent name. At most 56 characters. Two templates may not share one, and no worker, the app or the manager may have a name shaped like `<prefix>-<6 characters>`. |
 | `dir_root` | path | **yes** | - | Directory, **relative to `tree`**, that holds the agents' workspaces. Not the tree itself. Disjoint from every worker `dir`, every other template's `dir_root`, `manager.read_only`, every shared folder and `.lever-files`, as a worker `dir` is: it counts as one in every overlap check and pin. |
 | `image`, `image_tar`, `model`, `instructions_file`, `claude_settings`, `after_compact_note`, `llm_auth`, `obtain`, `delegate` | | no | as for `workers[]` | Same meaning as on a worker, for every agent of the template. A template's agents mount no shared folder. |
-| `image_build` | map | no | - | A recipe Lever builds the template's image from, in its own VM, instead of `image` or `image_tar` (naming both is refused): `context` (a directory at the instance root, **outside `tree`**, holding a Containerfile and the files it `COPY`s; no link in it, at most 64 MiB, 5000 files and 16 levels), `containerfile` (a file of the context; default `Containerfile`) and `args` (build arguments, `NAME: value` with upper-case names and values of letters, digits and `. _ : / @ = + , -` only, since a value reaches a command line; `BASE` is fixed; they are not secret: they show in the build output, its log and the image's history). The build runs on the manager's image, which the recipe names as `ARG BASE` and `FROM ${BASE}`, with no pull, and never gets a credential or the broker. The image's name is `lever.local/build-<template>:<16 hex>`, a hash of the context, the Containerfile, the arguments, the base image, Lever's version and the Jail ABI: a change to any of them is a new image, built at the next `lever up` or `lever apply` (step `build-image`), and one already in the VM is never built again. Agents already running keep the image they started on (`lever agent update` moves one); after a build, older built images that no agent record uses are removed. A failed build fails the step, names the template and keeps its output in `.lever-state/image-builds/<template>.log`. Only `lever.yaml` (or a [`templates_dir`](#top-level-keys) file) names a recipe, never an agent or a remote caller. See [Building a template's image](/operations/#building-a-templates-image-from-a-recipe). |
+| `image_build` | map | no | - | A recipe Lever builds the template's image from, in its own VM, instead of `image` or `image_tar` (naming both is refused): `context` (a directory at the instance root, **outside `tree`**, holding a Containerfile and the files it `COPY`s; no link in it, at most 64 MiB, 5000 files and 16 levels), `containerfile` (a file of the context; default `Containerfile`) and `args` (build arguments, `NAME: value` with upper-case names and values of letters, digits and `. _ : / @ = + , -` only, since a value reaches a command line; `BASE` is fixed; they are not secret: they show in the build output, its log and the image's history). The build runs on the manager's image, which the recipe names as `ARG BASE` and `FROM ${BASE}`, with no pull, and never gets a credential or the broker. The image's name is `lever.local/build-<template>:<16 hex>`, a hash of the context, the Containerfile, the arguments, the base image, Lever's version and the Jail ABI: a change to any of them is a new image, built at the next `lever up` or `lever apply` (step `build-image`), and one already in the VM is never built again. Agents already running keep the image they started on (`lever agent update` moves one); after a build, older built images that no agent record uses are removed. A failed build fails the step, names the template and keeps its output in `.lever-state/image-builds/<template>.log`. Only `lever.yaml` (or a [`templates_dir`](#top-level) file) names a recipe, never an agent or a remote caller. See [Building a template's image](/operations/#building-a-templates-image-from-a-recipe). |
 | `resources` | map | **yes** (`memory`) | - | Container limits, as for a worker. `memory` is required: it is what an agent counts against the memory budget (`broker.memory_budget`), and the default size when `memory_sizes` is set. |
 | `memory_sizes` | list | no | `[resources.memory]` | The memory limits a spawn may choose with `--memory`, such as `[4GiB, 8GiB, 14GiB]` (at most 8, each as `resources.memory` takes it, no size twice; lists, records and `--memory` spell them as whole `GiB`, else `MiB`, so `8Gi` is `8GiB`). `resources.memory` must be one of them: it is the default. The size is fixed when the agent is created and kept in its record; another size means a new agent. A size the template does not offer is refused (`bad-memory`). The largest size, with the manager and 1GiB for the guest, must fit in the VM's `memory`. |
 | `even_more_dangerously_skip_permissions` | bool | no | `false` | As for a worker, for every agent spawned from this template. |
@@ -335,6 +340,8 @@ templates:
 | `members` | list | no | `[]` | Declared workers, or the manager by the app name (the names `allowed_users[].agents` takes). None twice. A spawned agent joins through its template's `rooms`, never here. |
 | `people` | list | no | `[]` | Logins of `remote.allowed_users`, compared without case, none twice. A person is in a configured room only if this lists its login: being an operator puts nobody in one. A contact here must also be on `remote.room_contacts`, and then no template may name the room ([contacts in rooms](/contacts-in-rooms/)). People count as parties only while remote access is on. `members` and `people` together hold at most 64. |
 
+An unknown key in an entry is refused at load (`config: rooms[plans] has unknown key "shard" (line 9); keys are ...`).
+
 A room needs two parties: two members, one member and a template that names it, or a template that
 names it with `max_instances` of 2 or more. The names `candidates` and `instances` are reserved. An agent may also
 write to itself while it is in any room (the manager always may). The broker reads `rooms` at
@@ -390,7 +397,7 @@ chat:
 | `serve.listen` | string | **yes**, with `serve` | - | One literal IP address of this host and a port. An unspecified address in any form, an empty host, a host name, or the hub page's own address is refused. |
 | `serve.instances` | list | no | `[]` | The instances served: at most 64 entries, each `{instance, card, fingerprint, name, url, quota}`. The only way in: a key no entry pins fails the handshake, so with none the server serves no instance. `card` is that instance's card (`lever identity card` on it) and is required. |
 | `serve.instances[].url` | string | no | - | As `instances[].url`: the hub page links that instance's agents to its own page. |
-| `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `store_mib` (256). 0 or left out is the default. `rooms` (256) is accepted but not applied: an owner's rooms are bounded by its 512 live and retired records. |
+| `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `store_mib` (256), `rooms` (256). 0 or left out is the default. `rooms` bounds the instance's own rooms that are not deleted: a record that would add one more is refused (507 `full`); a new revision of a room it has is accepted, and a deletion frees a place. The cap of 512 live and retired records still applies. |
 
 **Removed keys.** The keys of an earlier pre-release's shared rooms, hub joins and standalone server
 are refused at load, each in one line that names the key, its line and its replacement: make the room

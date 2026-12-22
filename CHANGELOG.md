@@ -48,6 +48,8 @@ version bump moves the block under the new version heading.
   - `lever chat admin was removed: connection requests are gone: a hub serves the instances its lever.yaml
     lists in chat.serve.instances, and rooms with other instances are made on the owner's page` (every
     command under `lever chat admin` answers with this same line)
+- **Unknown keys now fail the load** at an instance's top level and in `rooms[]` entries (see Changed).
+  Fix a misspelt key, or rename a block of YAML anchors to start with `x-`.
 - **Rooms with other instances are made again** on their owner's page, and each instance whose agents take
   part gives its pin of the owner a `join` block (`lever identity show --hub` on the owner prints it, with
   `agents` to fill in).
@@ -196,6 +198,18 @@ version bump moves the block under the new version heading.
   history; `lever doctor`'s `chat rooms` row warns at 80 percent.
 - **Deleting a room deletes its messages** on the chat server, a page room and a retired room the cap
   removes alike, and they never come back when a room with its id is made again.
+- **`chat.serve.instances[].quota.rooms` is applied** (default 256): it bounds an instance's own rooms that
+  are not deleted on a central server. A record that would add one more is refused (507 `full`, "the
+  instance's quota of N rooms is used"); a new revision of a room the instance has is accepted, and
+  deleting a room frees a place. The cap of 512 live records still applies. A local server has no quota.
+- **A note to oneself is checked as a post.** `lever-manager msg send` to the caller's own name runs the
+  text check (400 `empty`, `bad-text` or `too-long`) and the sender's hourly budgets (120 addressed posts,
+  600 deliveries, 512 KiB of text kept apart from every room's; 429 `rate`), counted when it is accepted.
+- **Unknown config keys are refused** at an instance's top level and in `rooms[]` entries (`config:
+  rooms[plans] has unknown key "shard"`), as in `workers[]` and `templates[]`. Keys that a merge key
+  brings in are checked too. A top-level key that starts with `x-` is allowed and ignored, a place for
+  YAML anchors. A removed key is still refused first, with its own line.
+- **The new-room form shows no picker for other instances** when this instance pins none.
 
 - **Lever passes a model to every agent it creates: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml`
   names none.**
@@ -260,6 +274,14 @@ version bump moves the block under the new version heading.
   a minute, with at most 64 record fetches and 30 s per owner, a memory of refused records and a backoff of
   2 to 32 minutes. On the server, reads in other owners' rooms are bounded to 3,000 a minute per instance
   and record writes to 600 an hour per owner. On the page, one login's room lists share one broker call.
+- **A re-pinned instance has no view of another owner's room under its old key.** The server admits an
+  open member only when the record's open key for it is the key the server pins for it now; otherwise the
+  room is not found (404) on every route (list, record, history, posts, marks, summary) until the owner
+  signs a record that lists the new key. The instance's own store on a central server is bound to its old
+  key, and the server refuses to start until it is moved away (the error names the paths). Known limit: in
+  a room where its span is closed, the instance keeps its read-only past view.
+- **Refused `msg send` calls are audited at most once every 10 minutes** for one caller and cause, with a
+  count, so an agent that sends in a loop cannot flood the audit log.
 
 - **`lever hub serve` is strict about what it trusts.** It refuses root, sets umask 077, accepts operator socket
   connections only from its own user, and refuses a config or state directory another user owns or may write, any

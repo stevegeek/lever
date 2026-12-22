@@ -769,7 +769,10 @@ stored on the chat server before it is delivered. There is one path: while chat 
 server is down or restarting, or the state directory is inside the tree) such a send is refused
 with "chat is unavailable" and nothing is sent, the manager's messages to its workers included.
 `lever doctor` names it in its `chat` row. Your own host notes (`lever msg send`) and an agent's
-note to itself do not use chat.
+note to itself do not use chat. A note to itself is still checked as a post: its text (400 `empty`,
+`bad-text` or `too-long`) and the agent's hourly budgets ([limits](/remote-access/#verified-web-chat)), 429
+`rate` once they are used up; it counts once it is accepted. The broker writes the audit line of a
+refused send at most once every 10 minutes for one agent and cause, with a count.
 
 ### Messages to an agent that is not running
 

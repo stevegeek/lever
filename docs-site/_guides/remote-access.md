@@ -463,6 +463,10 @@ past a limit is refused with 429 and stored nowhere.
 | An agent's text in one room | 512 KiB, or 128 KiB in a room that holds a contact |
 | An agent's `chat_rooms` and `chat_history` calls | 120 together |
 
+An agent's note to itself (`lever-manager msg send` to its own name) is in no room, but counts as
+one addressed post with one delivery, and its text counts toward a 512 KiB budget kept apart from
+every room's.
+
 An agent's delivery queue holds 80 messages: operators 32, the manager 16, contacts together 16
 (one contact 8), the other agents together 16 (one agent 8), so no flood takes an operator's
 places. A full queue fails that recipient only. Just before the broker puts a post in a pane it
@@ -898,7 +902,8 @@ room. The two never mix:
   and operators too, never a contact. The other instances' agents are shown as members. Whether they
   take part is their instance's word: its pin of this one needs a `join` block that lists them
   ([joining another instance's rooms](/chat-server/#joining-another-instances-rooms)). A message of
-  another instance whose key this instance never pinned is marked unverified.
+  another instance whose key this instance never pinned is marked unverified. With no other instance
+  pinned, the form shows no such section.
 - **Rooms another instance owns** appear in the list for the logins its record names, when this
   instance pins the owner: at most 32 rooms of one owner, labelled by the pin's `name`. A room whose
   owner has not signed it again for 72 hours leaves the list, and this instance's agents leave it,

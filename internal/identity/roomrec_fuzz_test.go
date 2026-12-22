@@ -59,13 +59,20 @@ func FuzzParseRecord(f *testing.F) {
 
 // FuzzCanonical: a record the owner signs parses back to the same bytes,
 // its signed bytes decode back to it, it verifies, and any one changed byte
-// is refused.
+// is refused. spans gives the agent spans%8 earlier closed spans of the
+// same name, and the peer (when present) a closed key span before its
+// open one.
 func FuzzCanonical(f *testing.F) {
-	f.Add("named/review", uint64(7), int64(0), int64(time.Hour), "review", "scheduler", "op@example.com", int64(time.Minute), false, true, uint16(10))
-	f.Add("direct/a/b", uint64(MaxRev), int64(-1), int64(0), "", "a", "-", int64(0), true, false, uint16(0))
-	f.Add("x", uint64(1), int64(1<<40), int64(1), "a-b", "k", "\n", int64(-5), false, true, uint16(500))
+	f.Add("named/review", uint64(7), int64(0), int64(time.Hour), "review", "scheduler", "op@example.com", int64(time.Minute), false, true, uint16(10), uint8(0))
+	f.Add("direct/a/b", uint64(MaxRev), int64(-1), int64(0), "", "a", "-", int64(0), true, false, uint16(0), uint8(0))
+	f.Add("x", uint64(1), int64(1<<40), int64(1), "a-b", "k", "\n", int64(-5), false, true, uint16(500), uint8(0))
+	// Several spans: one name with several spans, and several keys.
+	f.Add("named/review", uint64(9), int64(0), int64(time.Hour), "review", "scheduler", "op@example.com", int64(time.Minute), false, true, uint16(77), uint8(3))
+	f.Add("named/review", uint64(2), int64(0), int64(2*time.Hour), "", "w", "op@example.com", int64(0), false, true, uint16(901), uint8(7))
+	f.Add("direct/a/b", uint64(3), int64(0), int64(time.Hour), "", "a", "b@x", int64(time.Second), false, false, uint16(3), uint8(5))
+	f.Add("named/review", uint64(4), int64(0), int64(time.Second), "", "a", "b@x", int64(0), false, true, uint16(3), uint8(6))
 	fx := newFx(f)
-	f.Fuzz(func(t *testing.T, slot string, rev uint64, tm, back int64, name, agent, login string, closeAfter int64, deleted, peer bool, flip uint16) {
+	f.Fuzz(func(t *testing.T, slot string, rev uint64, tm, back int64, name, agent, login string, closeAfter int64, deleted, peer bool, flip uint16, spans uint8) {
 		when := t0.Add(time.Duration(tm))
 		if back < 0 {
 			back = -back
@@ -81,12 +88,27 @@ func FuzzCanonical(f *testing.F) {
 		if closeAfter != 0 {
 			own.People[0].Until = cut.Add(time.Duration(closeAfter))
 		}
+		if n := int(spans % 8); n > 0 {
+			own.Agents = nil
+			for k := 0; k < n; k++ {
+				from := cut.Add(time.Duration(2*k) * time.Minute)
+				own.Agents = append(own.Agents, PartySpan{Name: agent, Span: Span{Since: from, Until: from.Add(time.Minute)}})
+			}
+			own.Agents = append(own.Agents, PartySpan{Name: agent, Span: Span{Since: cut.Add(time.Duration(2*n) * time.Minute)}})
+		}
 		r.Members = []Member{own}
 		if peer {
-			r.Members = append([]Member{{
+			pm := Member{
 				Instance: peerUUID, Span: Span{Since: cut},
 				Keys: []KeySpan{{Key: fx.peer.PublicKey(), Span: Span{Since: cut}}},
-			}}, r.Members...)
+			}
+			if spans > 0 {
+				pm.Keys = []KeySpan{
+					{Key: fx.old.PublicKey(), Span: Span{Since: cut, Until: cut.Add(time.Minute)}},
+					{Key: fx.peer.PublicKey(), Span: Span{Since: cut.Add(time.Minute)}},
+				}
+			}
+			r.Members = append([]Member{pm}, r.Members...)
 		}
 		b, err := fx.owner.SignRoom(r)
 		if err != nil {

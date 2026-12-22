@@ -397,7 +397,9 @@ func TestChatServeRules(t *testing.T) {
 		"quota bound": {func(c identity.Card) string {
 			return "  serve:\n    listen: 100.64.0.5:7443\n    instances:\n      - {instance: " + c.ID + ", fingerprint: \"" + c.Fingerprint() + "\", card: lab.card.json, quota: {posts: -1}}\n"
 		}, "a quota is at most"},
-		"serve key": {func(c identity.Card) string { return "  serve:\n    listen: 100.64.0.5:7443\n    admin: x\n" }, `unknown key "admin"`},
+		"serve key":          {func(c identity.Card) string { return "  serve:\n    listen: 100.64.0.5:7443\n    admin: x\n" }, `unknown key "admin"`},
+		"no instances":       {func(c identity.Card) string { return "  serve:\n    listen: 100.64.0.5:7443\n    instances: []\n" }, "chat.serve.instances lists no instance"},
+		"instances left out": {func(c identity.Card) string { return "  serve:\n    listen: 100.64.0.5:7443\n" }, "chat.serve.instances lists no instance"},
 	} {
 		p, _ := serveHub(t, tc.serve, hubRemote)
 		if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), tc.want) {

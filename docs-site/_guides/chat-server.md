@@ -331,8 +331,8 @@ remote:
   chat.serve.listen ...: name one address of this host"), and so is the hub page's own address.
   Listen on the address the served instances reach the hub by, such as a tailnet or LAN address: a
   loopback address is reachable by every agent container on the same host, and doctor warns of it.
-- **`chat.serve.instances`** are the hub's pins, and the only way in: at most 64 entries (with none,
-  the server serves no instance), each with the
+- **`chat.serve.instances`** are the hub's pins, and the only way in: at least 1 and at most 64
+  entries (an empty list fails the load), each with the
   instance's card file and the fingerprint its operator sent by another channel. A key no entry pins
   fails the TLS handshake before any HTTP byte; the server keeps the last 16 refused fingerprints with
   their counts. There are no connection requests and no approval step. On such a hub `chat.instances`

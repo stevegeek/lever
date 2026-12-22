@@ -210,6 +210,9 @@ version bump moves the block under the new version heading.
   brings in are checked too. A top-level key that starts with `x-` is allowed and ignored, a place for
   YAML anchors. A removed key is still refused first, with its own line.
 - **The new-room form shows no picker for other instances** when this instance pins none.
+- **`chat.serve.instances` must list at least one instance**: an empty or missing list fails the load
+  (`config: chat.serve.instances lists no instance: ...`), since a hub that serves chat for no one is a
+  config mistake.
 
 - **Lever passes a model to every agent it creates: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml`
   names none.**

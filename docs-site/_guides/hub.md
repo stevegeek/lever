@@ -93,7 +93,7 @@ remote:
   no host name, and not the page's own address. Use the address the served instances reach the hub
   by (a tailnet or LAN address). On a loopback address `lever doctor` warns: the agent containers of
   an instance on the same host may reach it (they still fail the handshake without a pinned key).
-- **`chat.serve.instances`**: at most 64 (with none, the server serves no instance), each with its card and fingerprint, an optional `name` (the
+- **`chat.serve.instances`**: at least 1 and at most 64 (an empty list fails the load), each with its card and fingerprint, an optional `name` (the
   hub's label for it on its page), an optional `url` (its own page, below) and an optional `quota`
   ([quotas](/chat-server/#on-the-hub)). This list is the only way in: there are no connection requests.
 - **`remote`** must be enabled. Only `enabled`, `port`, `base_url`, `allowed_users`,

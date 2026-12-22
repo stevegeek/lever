@@ -22,6 +22,14 @@
 // store of its own under the state directory and a quota (quota.go); the
 // handlers are the same in both modes.
 //
+// A keyed server (New) is the one the design runs as a child process
+// (child.go): it takes its listeners and its key from its caller and binds,
+// locks and reads no key file itself. It runs mutual TLS with pinned keys
+// on the Unix socket too, where the supervising instance's key is the only
+// one accepted, and on a hub's TCP listener, where it is refused. Listen
+// is the compat constructor of the standalone server and the old local
+// child, which binds and locks for itself.
+//
 // Every request is authenticated before any route runs: a connection the
 // transport did not prove answers 401 on every path, hello included.
 package chatserver
@@ -95,8 +103,19 @@ type Config struct {
 	// routes work either way.
 	RecordsRequired bool
 	// SupervisorKey is the public key of the local instance (local mode
-	// only): the pin the server verifies its records and posts with.
+	// only): the pin the server verifies its records and posts with. A
+	// keyed server (New) requires it in both modes: it is the one key its
+	// Unix listener accepts, and the hub's key on a hub.
 	SupervisorKey ed25519.PublicKey
+	// Store is a keyed server's store directory (New): "" is the working
+	// directory, which its parent set (design 3.3). A local server's store
+	// is the directory itself; a central server keeps one directory per
+	// served instance in it, the supervising instance's included. The
+	// compat Listen keeps its store under StateDir and ignores Store.
+	Store string
+	// Sandbox is what the server says of its process's sandbox in GET
+	// /v1/status (RunChild sets it); "" for a server outside a child.
+	Sandbox string
 }
 
 // quotaOf is instance's quota in cfg.
@@ -139,8 +158,12 @@ type transport interface {
 
 // Server is a bound chat server; Serve runs it.
 type Server struct {
-	cfg       Config
-	t         transport
+	cfg Config
+	t   transport
+	// local is a keyed central server's Unix transport, beside t (TCP).
+	// A keyed local server has its Unix transport in t and none here.
+	local     transport
+	root      string // the directory the instances' stores are in
 	tenantsMu sync.RWMutex
 	tenants   map[string]*tenant // by instance UUID
 	// stores are the opened stores by instance UUID. A revoked instance's
@@ -192,6 +215,12 @@ func Serve(ctx context.Context, cfg Config) error {
 // store for each pinned instance in central mode) and binds the transport.
 // Once it returns, clients can connect. The caller must run Serve, which
 // releases everything when it returns, or Close.
+//
+// Listen is the compat constructor of the standalone server and of the old
+// local child (`lever chat serve`): it binds, locks and serves the Unix
+// socket without TLS. A keyed server is made with New, from listeners and a
+// key its caller holds. Listen goes when the old commands go (design 10,
+// W11).
 func Listen(cfg Config) (*Server, error) {
 	central := cfg.Listen != ""
 	if err := cfg.check(central); err != nil {
@@ -211,7 +240,7 @@ func Listen(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("chatserver: lock: %w", err)
 	}
 	s := &Server{cfg: cfg, unlock: unlock, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now,
-		refused: &refusedKeys{}}
+		refused: &refusedKeys{}, root: filepath.Join(cfg.StateDir, storeDir)}
 	if cfg.Server != nil {
 		name := cfg.Name
 		if name == "" {
@@ -252,7 +281,7 @@ func Listen(cfg Config) (*Server, error) {
 		if p.ID == cfg.Server.ID() {
 			return errors.New("an instance cannot have the server's own id")
 		}
-		return storeBoundTo(filepath.Join(cfg.StateDir, storeDir, p.ID), p)
+		return storeBoundTo(filepath.Join(s.root, p.ID), p)
 	}
 	for _, p := range reg.Pins() {
 		if err := s.addTenant(p); err != nil {
@@ -307,11 +336,108 @@ func Listen(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+// Listeners are a keyed server's bound listeners. Its caller made them:
+// the child takes them from the descriptors its parent passed (RunChild).
+// The server never binds, locks or unlinks one.
+type Listeners struct {
+	// Unix is the local socket's listener. Only the supervising instance's
+	// key completes a handshake on it.
+	Unix net.Listener
+	// TCP is a hub's central listener (chat.serve), for the served list
+	// only; nil for a local server.
+	TCP net.Listener
+}
+
+// New is a keyed server on ls (design 1.2, 3.3). It serves mutual TLS 1.3
+// with cfg.Server's key on every listener: on Unix (after the peer-user
+// check) to cfg.Local with cfg.SupervisorKey and nobody else, and on TCP
+// (central mode, ls.TCP set) to cfg.Pins and nobody else, so the
+// supervising key is refused on TCP and a pinned instance's key on Unix.
+// It opens its store under cfg.Store, binds nothing, takes no lock and
+// reads no key file. Serve runs it; Close (or the end of Serve) closes the
+// listeners it was given.
+func New(cfg Config, ls Listeners) (*Server, error) {
+	central := ls.TCP != nil
+	if ls.Unix == nil {
+		return nil, errors.New("chatserver: a keyed server needs its Unix listener")
+	}
+	if err := cfg.checkKeyed(central); err != nil {
+		return nil, err
+	}
+	root := cfg.Store
+	if root == "" {
+		root = "."
+	}
+	name := cfg.Name
+	if name == "" {
+		name = "chat server"
+	}
+	s := &Server{cfg: cfg, unlock: func() {}, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now,
+		refused: &refusedKeys{}, root: root,
+		card: json.RawMessage(cfg.Server.Card(identity.KindServer, name, cfg.Description).Marshal())}
+	sup := identity.Pin{ID: cfg.Local, Key: cfg.SupervisorKey}
+	if !central {
+		st, err := msgstore.Open(root)
+		if err != nil {
+			return nil, err
+		}
+		t := &tenant{instance: cfg.Local, store: st}
+		if err := s.openRecords(t, root); err != nil {
+			return nil, err
+		}
+		s.tenants[cfg.Local] = t
+		u, err := newUnixTLS(ls.Unix, cfg.Server, sup, s.refused.add)
+		if err != nil {
+			return nil, err
+		}
+		s.t = u
+		return s, nil
+	}
+	// The served list is the whole of who is served: no registry file is
+	// read, and nothing is ever approved.
+	reg := &Registry{path: filepath.Join(root, registryFile), static: append([]identity.Pin(nil), cfg.Pins...), now: s.now,
+		canServe: func(identity.Pin) error { return errors.New("this server serves its served list only") }}
+	reg.publishLocked()
+	s.reg = reg
+	for _, p := range reg.Pins() {
+		if err := s.addTenant(p); err != nil {
+			return nil, err
+		}
+	}
+	// The hub's own store, bound to its key like any other; the hub is not
+	// charged a quota on its own server, as a local instance is not.
+	dir := filepath.Join(root, cfg.Local)
+	if err := bindStore(dir, sup); err != nil {
+		return nil, err
+	}
+	st, err := msgstore.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	st.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
+	t := &tenant{instance: cfg.Local, store: st}
+	if err := s.openRecords(t, dir); err != nil {
+		return nil, err
+	}
+	s.stores[cfg.Local], s.tenants[cfg.Local] = st, t
+	conf, err := serverTLSConfig(cfg.Server, reg, false, s.refused.add)
+	if err != nil {
+		return nil, err
+	}
+	u, err := newUnixTLS(ls.Unix, cfg.Server, sup, s.refused.add)
+	if err != nil {
+		return nil, err
+	}
+	s.local = u
+	s.t = newTLSTransport(ls.TCP, conf, reg, false, func(inst string) int { return cfg.quotaOf(inst).Conns }, false)
+	return s, nil
+}
+
 // addTenant opens the store of a served instance, bound to its key, and
 // serves it. The cache is shared by the most instances one server serves,
 // so approving one later never changes another's.
 func (s *Server) addTenant(p identity.Pin) error {
-	dir := filepath.Join(s.cfg.StateDir, storeDir, p.ID)
+	dir := filepath.Join(s.root, p.ID)
 	if err := bindStore(dir, p); err != nil {
 		return err
 	}
@@ -473,10 +599,61 @@ func (cfg Config) check(central bool) error {
 	return nil
 }
 
+// checkKeyed refuses a config New cannot serve. Every key is kept apart:
+// the server's own, the supervising instance's and each served one differ,
+// by id and by key.
+func (cfg Config) checkKeyed(central bool) error {
+	switch {
+	case cfg.StateDir != "" || cfg.Socket != "" || cfg.Listen != "" || cfg.AdminListen != "" || cfg.Requests:
+		return errors.New("chatserver: a keyed server takes its listeners and store from its caller: no state directory, socket, address, admin page or requests")
+	case cfg.SharedStore != 0:
+		return errors.New("chatserver: a keyed server keeps no shared book")
+	case identity.CheckText("name", cfg.Name, identity.MaxName) != nil ||
+		identity.CheckText("description", cfg.Description, identity.MaxDescription) != nil:
+		return errors.New("chatserver: the card's name or description holds a control or hidden character, or is too long")
+	case cfg.Server == nil:
+		return errors.New("chatserver: a keyed server needs its own key")
+	case !ids.ValidInstance(cfg.Local):
+		return errors.New("chatserver: a keyed server needs the supervising instance's id")
+	case len(cfg.SupervisorKey) != ed25519.PublicKeySize || identity.LowOrderKey(cfg.SupervisorKey):
+		return errors.New("chatserver: the supervising key is not an Ed25519 public key")
+	case !central && (len(cfg.Pins) != 0 || len(cfg.Quotas) != 0):
+		return errors.New("chatserver: a local server takes no pins and no quotas")
+	case len(cfg.Pins) > MaxInstances:
+		return fmt.Errorf("chatserver: a server serves at most %d instances", MaxInstances)
+	}
+	sup := identity.Pin{ID: cfg.Local, Key: cfg.SupervisorKey}
+	if err := cfg.Server.CheckNotSelf(sup); err != nil {
+		return fmt.Errorf("chatserver: the supervising instance: %w", err)
+	}
+	if !central {
+		return nil
+	}
+	if err := identity.CheckPins(append([]identity.Pin{sup}, cfg.Pins...)); err != nil {
+		return fmt.Errorf("chatserver: the served list and the supervising instance: %w", err)
+	}
+	pinned := map[string]bool{}
+	for _, p := range cfg.Pins {
+		if err := cfg.Server.CheckNotSelf(p); err != nil {
+			return fmt.Errorf("chatserver: %w", err)
+		}
+		pinned[p.ID] = true
+	}
+	for inst, q := range cfg.Quotas {
+		if !pinned[inst] {
+			return fmt.Errorf("chatserver: a quota for %s, which is not served", inst)
+		}
+		if err := q.Check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Addr is the address a central server listens on (for a test that binds
 // port 0); nil for a local server.
 func (s *Server) Addr() net.Addr {
-	if t, ok := s.t.(*tlsTransport); ok {
+	if t, ok := s.t.(*tlsTransport); ok && !t.unix {
 		return t.Addr()
 	}
 	return nil
@@ -498,11 +675,19 @@ func (s *Server) Serve(ctx context.Context) error {
 			if who, ok := s.t.Caller(c); ok {
 				return context.WithValue(ctx, callerKey{}, who)
 			}
+			if s.local != nil {
+				if who, ok := s.local.Caller(c); ok {
+					return context.WithValue(ctx, callerKey{}, who)
+				}
+			}
 			return ctx
 		},
 	}
-	errc := make(chan error, 1)
+	errc := make(chan error, 2)
 	go func() { errc <- hs.Serve(s.t.Listener()) }()
+	if s.local != nil {
+		go func() { errc <- hs.Serve(s.local.Listener()) }()
+	}
 	var ads *http.Server
 	aerr := make(chan error, 2)
 	if s.admin != nil {
@@ -549,7 +734,10 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := hs.Shutdown(sctx); err != nil {
 		_ = hs.Close()
 	}
-	<-errc // the accept loop has ended
+	<-errc // the accept loops have ended
+	if s.local != nil {
+		<-errc
+	}
 	return nil
 }
 
@@ -559,6 +747,11 @@ func (s *Server) Close() error {
 	var err error
 	s.once.Do(func() {
 		err = s.t.Close()
+		if s.local != nil {
+			if lerr := s.local.Close(); err == nil {
+				err = lerr
+			}
+		}
 		if s.admin != nil {
 			_ = s.admin.Close()
 		}
@@ -658,7 +851,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, WordNotFound, "")
 		return
 	}
-	writeJSON(w, Status{Refused: s.refused.list(), EqualRev: s.equalRev.Load()})
+	writeJSON(w, Status{Refused: s.refused.list(), EqualRev: s.equalRev.Load(), Sandbox: s.cfg.Sandbox})
 }
 
 // refusedKeys is the last MaxRefusedKeys keys no pin lists, with counts.

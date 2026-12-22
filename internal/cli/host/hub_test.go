@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,9 +138,72 @@ func TestHubRemoteConfig(t *testing.T) {
 	if c.Hub != "hub" || c.ChatAgent != "" || c.Chat == nil || c.RoomAdmin == nil || c.LoginCurrent == nil {
 		t.Fatalf("config %+v", c)
 	}
-	if c.AgentRecords != nil || c.Spawned != nil || c.Wake != nil || c.Files != nil || c.Voice != nil || c.Push != nil ||
-		c.Terminal != nil || c.Spawner != nil || c.ManagerVerb != nil || c.AgentVerb != nil || len(c.Workers) > 0 || len(c.Contacts) > 0 {
-		t.Fatalf("a hub's proxy has an agent source: %+v", c)
+	// Every field of the proxy's config is read here, so one added to
+	// remoteproxy.Config later (an agent source, a trust switch) fails this
+	// test when a hub sets it, until it is listed as a hub's.
+	hubFields := []string{"ServeHost", "ListenPort", "AllowedUsers", "LoginCurrent", "IdentityHeader", "BindHost", "Audit",
+		"Chat", "Operators", "Handles", "ChatCentral", "RoomAdmin", "Hub"}
+	v := reflect.ValueOf(c)
+	for i := range v.NumField() {
+		if f := v.Type().Field(i); !v.Field(i).IsZero() && !slices.Contains(hubFields, f.Name) {
+			t.Errorf("a hub's proxy sets %s", f.Name)
+		}
+	}
+}
+
+// hub serve refuses root before it touches anything.
+func TestHubServeRefusesRoot(t *testing.T) {
+	dir := writeNoJailHub(t, "")
+	hubEUID = func() int { return 0 }
+	t.Cleanup(func() { hubEUID = os.Geteuid })
+	_, err := runRoot(t, "hub", "serve", filepath.Join(dir, config.CanonicalName))
+	if err == nil || !strings.Contains(err.Error(), "refusing to run as root") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Lstat(state.ForConfig(dir).Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state dir made as root: %v", err)
+	}
+}
+
+// hub serve refuses a state directory that holds anything a hub does not
+// write, a config directory another user may write, and a state directory
+// of another user.
+func TestHubServeRefusesForeignState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(t *testing.T, dir string, st state.State)
+		want  string
+	}{
+		"push keys": {func(t *testing.T, _ string, st state.State) {
+			if err := os.MkdirAll(st.PushDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "is not something a hub keeps"},
+		"agent registry": {func(t *testing.T, _ string, st state.State) {
+			if err := os.WriteFile(st.Agents(), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "is not something a hub keeps"},
+		"writable parent": {func(t *testing.T, dir string, _ state.State) {
+			if err := os.Chmod(dir, 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}, "writable by group or others"},
+		"another user's state": {func(t *testing.T, _ string, _ state.State) {
+			hubEUID = func() int { return os.Geteuid() + 1 }
+			t.Cleanup(func() { hubEUID = os.Geteuid })
+		}, "does not belong to the hub's user"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, st, _ := hubWithIdentity(t)
+			tc.setup(t, dir, st)
+			_, err := runRoot(t, "hub", "serve", filepath.Join(dir, config.CanonicalName))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+			if _, err := os.Lstat(st.OperatorSock()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("operator socket: %v", err)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,12 +26,21 @@ type Hub struct{}
 // that from the document.
 func (h *Hub) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode || len(n.Content) > 0 {
-		return fmt.Errorf("config: line %d: %s", n.Line, hubFormMsg)
+		return hubFormError(n.Line)
 	}
 	return nil
 }
 
-const hubFormMsg = `hub: a hub has no settings; write "hub: {}"`
+// hubFormError is the refusal of a hub: key in any form but "hub: {}". It
+// is an ErrHubConfig all the same (errors.Is), so the commands that refuse
+// a hub's directory refuse it whatever the value's form: the key says what
+// the directory is meant to be.
+type hubFormError int
+
+func (e hubFormError) Error() string {
+	return fmt.Sprintf(`config: line %d: hub: a hub has no settings; write "hub: {}"`, int(e))
+}
+func (e hubFormError) Is(target error) bool { return target == ErrHubConfig }
 
 // IsHub reports whether the config is a hub (a top-level hub: block).
 func (a *App) IsHub() bool { return a.Hub != nil }
@@ -59,13 +70,28 @@ func detectHub(b []byte) (bool, error) {
 	}
 	n := deref(&probe.Hub)
 	if n.Kind != yaml.MappingNode || len(n.Content) > 0 {
-		return true, fmt.Errorf("config: line %d: %s", probe.Hub.Line, hubFormMsg)
+		return true, hubFormError(probe.Hub.Line)
 	}
 	return true, nil
 }
 
-// checkHubTopKeys refuses every top-level key a hub does not have, merge
-// keys included.
+// IsHubFile reports whether the config at path has a top-level hub: key,
+// in any form: the commands that read no config but build a jail
+// (provision) refuse such a directory.
+func IsHubFile(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	hub, _ := detectHub(b)
+	return hub
+}
+
+// checkHubTopKeys refuses every top-level key a hub does not have, and
+// every key under remote: but hubRemoteKeys', merge keys included. A key
+// that is not a plain scalar (an alias, whose node carries the anchor's
+// name and not the key it stands for, or a complex key) is refused before
+// its name is read.
 func checkHubTopKeys(b []byte) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
@@ -75,14 +101,58 @@ func checkHubTopKeys(b []byte) error {
 		return errors.New("config: a hub config must be a map")
 	}
 	top := doc.Content[0]
+	if err := checkHubKeys(top, "", hubTopKeys); err != nil {
+		return err
+	}
 	for i := 0; i+1 < len(top.Content); i += 2 {
-		k := top.Content[i]
-		if !slices.Contains(hubTopKeys, k.Value) || k.Tag == "!!merge" {
-			return fmt.Errorf("config: hub: %q (line %d) is not allowed on a hub (no jail, manager, agents or credential); "+
-				"a hub has only %s", k.Value, k.Line, strings.Join(hubTopKeys, ", "))
+		if top.Content[i].Value != "remote" {
+			continue
+		}
+		v := deref(top.Content[i+1])
+		switch {
+		case v.Kind == yaml.ScalarNode && v.Tag == "!!null":
+		case v.Kind != yaml.MappingNode:
+			return fmt.Errorf("config: hub: remote (line %d) must be a map", v.Line)
+		default:
+			if err := checkHubKeys(v, "remote.", hubRemoteYAMLKeys()); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// checkHubKeys refuses a key of the mapping m that is not a plain scalar
+// in allow; prefix names m in the error.
+func checkHubKeys(m *yaml.Node, prefix string, allow []string) error {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i]
+		if k.Kind != yaml.ScalarNode {
+			return fmt.Errorf("config: hub: line %d: a key is an alias or not a plain word; a hub writes each key of %s as itself",
+				k.Line, cmp.Or(strings.TrimSuffix(prefix, "."), "the top level"))
+		}
+		if k.Tag == "!!merge" || !slices.Contains(allow, k.Value) {
+			return fmt.Errorf("config: hub: %q (line %d) is not allowed on a hub (no jail, manager, agents or credential); "+
+				"a hub has only %s%s, written as plain keys", prefix+k.Value, k.Line, prefix, strings.Join(allow, ", "+prefix))
+		}
+	}
+	return nil
+}
+
+// hubRemoteYAMLKeys are the yaml keys of hubRemoteKeys, from the Remote
+// struct's tags: one list for the document check and the struct check.
+func hubRemoteYAMLKeys() []string {
+	t := reflect.TypeFor[Remote]()
+	out := make([]string, 0, len(hubRemoteKeys))
+	for _, name := range hubRemoteKeys {
+		f, ok := t.FieldByName(name)
+		if !ok {
+			panic("config: hubRemoteKeys names no Remote field " + name)
+		}
+		k, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		out = append(out, k)
+	}
+	return out
 }
 
 // LoadHubAware is Load for the commands that also serve a hub: a hub config
@@ -116,7 +186,7 @@ func loadHub(path string, b []byte) (*App, error) {
 	if err := checkHubTopKeys(b); err != nil {
 		return nil, err
 	}
-	if err := checkHubConfigFile(path); err != nil {
+	if err := CheckHubConfigFile(path, os.Geteuid()); err != nil {
 		return nil, err
 	}
 	var app App
@@ -139,18 +209,54 @@ func loadHub(path string, b []byte) (*App, error) {
 	return &app, nil
 }
 
-// checkHubConfigFile refuses a hub's lever.yaml that a group or other users
-// may write: it names the logins that act as the hub's operators.
-func checkHubConfigFile(path string) error {
-	fi, err := os.Stat(path)
+// CheckHubConfigFile refuses a hub's lever.yaml that another user could
+// change or replace: it names the logins that act as the hub's operators.
+// The file itself is not a symbolic link, belongs to uid (the hub's user)
+// or root, and is writable by neither group nor others. Its directory,
+// which also holds the hub's state directory, belongs to uid or root and is
+// writable by neither group nor others (a sticky bit does not stand in: a
+// rename of the directory's own entries is all it takes).
+func CheckHubConfigFile(path string, uid int) error {
+	fi, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		return fmt.Errorf("config: hub: %s is a symbolic link; name the file itself", path)
+	case !fi.Mode().IsRegular():
+		return fmt.Errorf("config: hub: %s is not a regular file", path)
+	case fi.Mode().Perm()&0o022 != 0:
 		return fmt.Errorf("config: hub: %s is writable by group or others (%#o); it lists who may act as the hub's operators: chmod go-w it",
 			path, fi.Mode().Perm())
 	}
+	if owner := statOwner(fi); owner != uid && owner != 0 {
+		return fmt.Errorf("config: hub: %s belongs to uid %d, neither the hub's user (uid %d) nor root; it lists who may act as the hub's operators: chown it",
+			path, owner, uid)
+	}
+	dir := filepath.Dir(path)
+	di, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if di.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("config: hub: the directory %s of the hub's config is writable by group or others (%v); "+
+			"another user could replace the config or the state directory in it: chmod go-w it", dir, di.Mode().Perm())
+	}
+	if owner := statOwner(di); owner != uid && owner != 0 {
+		return fmt.Errorf("config: hub: the directory %s of the hub's config belongs to uid %d, neither the hub's user (uid %d) nor root: chown it",
+			dir, owner, uid)
+	}
 	return nil
+}
+
+// statOwner is fi's owner uid, or -1 when the platform does not say (then
+// no owner passes).
+func statOwner(fi os.FileInfo) int {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return int(st.Uid)
+	}
+	return -1
 }
 
 // checkHubHostPaths stands in for checkHostPathsOutsideTree, which needs a

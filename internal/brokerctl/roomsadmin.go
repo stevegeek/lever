@@ -16,6 +16,20 @@ import (
 // and refuses unless the server there is the pinned chat.server. A room made
 // on another server would be hidden by the rooms table (its id's owner is
 // not the pinned server) and leak.
+//
+// The socket would let the hub act on any room of the server, so the
+// adapter narrows each call to what this hub made and pins:
+//   - Member, Leave and Delete act only on a room the server's state lists
+//     with Hub set to this instance (the hub member Open names). Another
+//     room, one made by another hub or with lever chat admin among them,
+//     is not found, so a damaged or copied room book cannot reach it.
+//   - On a hub (pins non-nil), Open and Member put in a room only this
+//     instance and the instances chat.instances pins: the operator's config
+//     is the list of instances the hub's page can reach. Leave may take any
+//     member out of the hub's own room.
+//
+// Otherwise the hub's user is the server's admin (approve, revoke, delete)
+// by the socket's permissions alone; only this adapter is linked to it.
 
 // roomsAdminClient is the part of chatserver.RoomsAdminClient the adapter
 // calls; a test gives a fake.
@@ -33,16 +47,48 @@ type roomsAdmin struct {
 	c      roomsAdminClient
 	server string
 	self   string
+	// pins, when not nil, are the only instances but self a room may hold.
+	pins map[string]bool
 }
 
 // errOtherServer is the refusal when the admin socket answers as a server
 // other than the pinned one.
 var errOtherServer = errors.New("the admin socket belongs to another chat server than the pinned chat.server")
 
+// errNotPinned is the refusal of a member that chat.instances does not pin.
+var errNotPinned = errors.New("the instance is not pinned in chat.instances, so this hub does not put it in a room")
+
 // newRoomsAdmin is the adapter over the admin socket at socket, for the
-// pinned server's id and this instance's id.
-func newRoomsAdmin(socket, server, self string) *roomsAdmin {
-	return &roomsAdmin{c: chatserver.NewRoomsAdminClient(socket), server: server, self: self}
+// pinned server's id and this instance's id; pins (nil for an instance
+// that is not a hub) are the only other instances a room may hold.
+func newRoomsAdmin(socket, server, self string, pins map[string]bool) *roomsAdmin {
+	return &roomsAdmin{c: chatserver.NewRoomsAdminClient(socket), server: server, self: self, pins: pins}
+}
+
+// member refuses an instance a hub does not pin.
+func (a *roomsAdmin) member(instance string) error {
+	if a.pins != nil && instance != a.self && !a.pins[instance] {
+		return fmt.Errorf("%w: %s", errNotPinned, instance)
+	}
+	return nil
+}
+
+// ownRoom asks the pinned server's state and refuses a room it does not
+// list as this instance's (Hub).
+func (a *roomsAdmin) ownRoom(ctx context.Context, room string) error {
+	st, err := a.pinned(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range st.Rooms {
+		if r.ID == room {
+			if r.Hub != a.self || a.self == "" {
+				break
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: room %s is not one this instance made on the server", broker.ErrRoomsAdminNotFound, room)
 }
 
 // pinned asks the socket's state and refuses a server that is not the pinned
@@ -75,6 +121,9 @@ func (a *roomsAdmin) Open(ctx context.Context, name string, members []broker.Roo
 	}
 	ms := make([]chatserver.SharedMember, 0, len(members))
 	for _, m := range members {
+		if err := a.member(m.Instance); err != nil {
+			return "", err
+		}
 		agents := append([]string{}, m.Agents...)
 		ms = append(ms, chatserver.SharedMember{Instance: m.Instance, Agents: agents})
 	}
@@ -86,21 +135,24 @@ func (a *roomsAdmin) Open(ctx context.Context, name string, members []broker.Roo
 }
 
 func (a *roomsAdmin) Member(ctx context.Context, room string, m broker.RoomsAdminMember) error {
-	if _, err := a.pinned(ctx); err != nil {
+	if err := a.member(m.Instance); err != nil {
+		return err
+	}
+	if err := a.ownRoom(ctx, room); err != nil {
 		return err
 	}
 	return notFound(a.c.Member(ctx, room, m.Instance, append([]string{}, m.Agents...)))
 }
 
 func (a *roomsAdmin) Leave(ctx context.Context, room, instance string) error {
-	if _, err := a.pinned(ctx); err != nil {
+	if err := a.ownRoom(ctx, room); err != nil {
 		return err
 	}
 	return notFound(a.c.Leave(ctx, room, instance))
 }
 
 func (a *roomsAdmin) Delete(ctx context.Context, room string) error {
-	if _, err := a.pinned(ctx); err != nil {
+	if err := a.ownRoom(ctx, room); err != nil {
 		return err
 	}
 	return notFound(a.c.Delete(ctx, room))

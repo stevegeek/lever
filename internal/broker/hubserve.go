@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
@@ -131,6 +133,9 @@ func (b *Broker) ServeHub(ctx context.Context, operatorLn net.Listener) error {
 		_ = operatorLn.Close()
 		return fmt.Errorf("broker: hub: the operator listener must be a unix socket, got %T", operatorLn)
 	}
+	// Every route takes the login from the request, so whoever connects is
+	// every operator: only the hub's own user may.
+	operatorLn = ownUserListener{Listener: operatorLn, uid: os.Geteuid()}
 	var err error
 	switch {
 	case !b.isHub() || b.managerSlug != "":
@@ -175,4 +180,42 @@ func (b *Broker) ServeHub(ctx context.Context, operatorLn net.Listener) error {
 		return nil
 	}
 	return err
+}
+
+// hubPeerUID reads a connection's peer user; a test plays another user.
+var hubPeerUID = chatserver.PeerUID
+
+// ownUserListener accepts only connections whose peer is the user uid, as
+// the chat server's local listener does; any other is closed before a byte
+// is read.
+type ownUserListener struct {
+	net.Listener
+	uid int
+}
+
+func (l ownUserListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.ownUser(c) {
+			return c, nil
+		}
+		_ = c.Close()
+	}
+}
+
+// ownUser reports whether c's peer is the user l.uid.
+func (l ownUserListener) ownUser(c net.Conn) bool {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return false
+	}
+	uid, err := hubPeerUID(uc)
+	if err != nil || uid != l.uid {
+		slog.Warn("hub: refused an operator socket connection from another user", "uid", uid, "err", err)
+		return false
+	}
+	return true
 }

@@ -13,6 +13,10 @@ func newProvisionCmd(factory BackendFactory) *cobra.Command {
 		Use:   "provision",
 		Short: "Provision the jail only (low-level; idempotent)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// It reads no lever.yaml, but a hub's host holds no jail.
+			if err := refuseHubDir(); err != nil {
+				return err
+			}
 			b, err := factory(backendName, machine)
 			if err != nil {
 				return err

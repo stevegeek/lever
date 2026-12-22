@@ -100,10 +100,15 @@ func checkInstanceAgents(agents []string) *refusal {
 }
 
 // checkOtherInstance refuses an instance id that may not be a member a
-// shared page room adds: not an instance id, this instance, or the server.
+// shared page room adds: not an instance id, this instance, or the server;
+// on a hub, also an instance chat.instances does not pin (the operator's
+// config is the list of instances a hub's page reaches).
 func (b *Broker) checkOtherInstance(inst string) *refusal {
 	if !ids.ValidInstance(inst) || inst == b.chatID.ID() || inst == b.roomsCfg.SharedServer {
 		return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "not another instance of the chat server: "+boundedLogin(inst))
+	}
+	if _, pinned := b.rooms.Pin(inst); b.isHub() && !pinned {
+		return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "not an instance this hub pins in chat.instances: "+boundedLogin(inst))
 	}
 	return nil
 }

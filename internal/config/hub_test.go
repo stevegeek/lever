@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -189,9 +190,9 @@ func TestHubRemoteRules(t *testing.T) {
 	for name, tc := range map[string]struct{ remote, want string }{
 		"remote off":  {"remote:\n  enabled: false\n", "needs remote.enabled: true"},
 		"no remote":   {"", "needs remote.enabled: true"},
-		"push":        {hubRemote + "  push: {enabled: true}\n", "remote.push is not available"},
-		"files":       {hubRemote + "  files: {enabled: true}\n", "remote.files is not available"},
-		"wildcard":    {hubRemote + "  bind: 0.0.0.0\n  allow_wildcard_bind: true\n", "remote.allow_wildcard_bind is not available"},
+		"push":        {hubRemote + "  push: {enabled: true}\n", `"remote.push" (line`},
+		"files":       {hubRemote + "  files: {enabled: true}\n", `"remote.files" (line`},
+		"wildcard":    {hubRemote + "  bind: 0.0.0.0\n  allow_wildcard_bind: true\n", `"remote.allow_wildcard_bind" (line`},
 		"private ip":  {hubRemote + "  bind: 10.1.2.3\n", "must be a loopback address"},
 		"contact":     {"remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@x, {login: c@x, tier: contact, agents: [hub]}]\n", "is a contact"},
 		"no operator": {"remote:\n  enabled: true\n  base_url: https://hub.example.com\n", "needs an operator login"},
@@ -259,5 +260,106 @@ func TestHubHostPaths(t *testing.T) {
 	inst := centralConfig(t, "pins/relay.card.json", c.Marshal(), c.Fingerprint())
 	if app, err := LoadHubAware(inst); err != nil || app.IsHub() {
 		t.Fatalf("ordinary config: %v", err)
+	}
+}
+
+// Under remote: only the keys a hub has, as plain keys: a mistyped
+// identity_header would otherwise leave the default header trusted.
+func TestHubRemoteKeysAreStrict(t *testing.T) {
+	for name, remote := range map[string]string{
+		"typo":          hubRemote + "  identity_headr: X-Auth-Request-Email\n",
+		"unknown":       hubRemote + "  a_future_key: 1\n",
+		"merge":         hubRemote + "  <<: {identity_header: X-Auth-Request-Email}\n",
+		"complex key":   hubRemote + "  ? [identity_header]\n  : X-Auth-Request-Email\n",
+		"remote a list": "remote: [enabled]\n",
+	} {
+		_, err := LoadHubAware(writeHub(t, "hub: {}\n", "", remote))
+		if err == nil || !strings.Contains(err.Error(), "not allowed on a hub") && !strings.Contains(err.Error(), "must be a map") &&
+			!strings.Contains(err.Error(), "is an alias") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// An alias key whose anchor names an allowed key.
+	p := writeHub(t, "hub: {}\n", "", hubRemote+"  *k : X-Auth-Request-Email\n")
+	b, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), "description: the rooms", "description: &k identity_header", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "is an alias") {
+		t.Errorf("alias key under remote: %v", err)
+	}
+	// Every key the struct check allows passes the document check.
+	remote := hubRemote + "  port: 7444\n  identity_header: X-Auth-Request-Email\n  bind: 127.0.0.1\n"
+	if _, err := LoadHubAware(writeHub(t, "hub: {}\n", "", remote)); err != nil {
+		t.Fatal(err)
+	}
+	if got := hubRemoteYAMLKeys(); len(got) != len(hubRemoteKeys) || slices.Contains(got, "") {
+		t.Fatalf("hubRemoteYAMLKeys = %v", got)
+	}
+}
+
+// A top-level key that is an alias is refused for being one, not read by
+// its anchor's name.
+func TestHubRefusesAliasKeys(t *testing.T) {
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	b, _ := os.ReadFile(p)
+	doc := strings.Replace(string(b), "description: the rooms\n", "description: &description manager\n", 1) + "*description : {model: x}\n"
+	if err := os.WriteFile(p, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "is an alias") {
+		t.Fatalf("alias key: %v", err)
+	}
+}
+
+// A hub: key in a malformed form is still a hub to every loader that
+// refuses one.
+func TestMalformedHubIsAHub(t *testing.T) {
+	for _, hub := range []string{"hub:\n", "hub: true\n", "hub: {x: 1}\n"} {
+		p := writeHub(t, hub, "", hubRemote)
+		for name, load := range map[string]func(string) (*App, error){
+			"Load": Load, "LoadNoHostChecks": LoadNoHostChecks, "LoadLever1x": LoadLever1x, "LoadHubAware": LoadHubAware,
+		} {
+			if _, err := load(p); !errors.Is(err, ErrHubConfig) || !strings.Contains(err.Error(), `write "hub: {}"`) {
+				t.Errorf("%q %s: %v", hub, name, err)
+			}
+		}
+	}
+}
+
+// The config and its directory belong to the hub's user or root and no
+// other user may write either.
+func TestCheckHubConfigFile(t *testing.T) {
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	dir := filepath.Dir(p)
+	uid := os.Geteuid()
+	if err := CheckHubConfigFile(p, uid); err != nil {
+		t.Fatal(err)
+	}
+	if uid != 0 {
+		if err := CheckHubConfigFile(p, uid+1); err == nil || !strings.Contains(err.Error(), "neither the hub's user") {
+			t.Fatalf("another owner: %v", err)
+		}
+	}
+	for _, mode := range []os.FileMode{0o777, 0o775, 0o777 | os.ModeSticky} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckHubConfigFile(p, uid); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+			t.Errorf("parent %v: %v", mode, err)
+		}
+		if _, err := LoadHubAware(p); err == nil {
+			t.Errorf("LoadHubAware, parent %v: loaded", mode)
+		}
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.yaml")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubConfigFile(link, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("link: %v", err)
 	}
 }

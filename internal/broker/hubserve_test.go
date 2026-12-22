@@ -3,22 +3,27 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/wire"
 )
 
 // hubWorld is a hub's broker (NewHub) over a fake central chat server and
@@ -98,22 +103,136 @@ func TestHubMuxAllowlist(t *testing.T) {
 			t.Errorf("%s: 404 from the mux", route)
 		}
 	}
-	for _, route := range []string{
-		"POST " + wire.PathOperatorNote, "GET " + PathOperatorHealth, "POST " + PathOperatorAgentsTerminal,
-		"GET " + PathOperatorAgentsState, "GET " + PathOperatorAgentsLive, "GET " + PathOperatorAgentsInfo,
-		"GET " + PathOperatorWorkerList, "POST " + PathOperatorWorkerStart, "POST " + PathOperatorAgentSpawn,
-		"POST " + PathOperatorManagerLine, "GET " + PathOperatorMsgQueue,
-		"POST " + wire.PathBootstrap, "POST " + wire.PathRegister, "POST " + wire.PathRevoke, "GET " + wire.PathEpoch,
-		"POST " + wire.PathBumpEpoch, "POST " + wire.PathWorkerTicket,
-		"POST /llm/v1/messages", "POST " + wire.PathRequest, "POST " + wire.PathEnrol, "POST " + wire.PathRenew,
-		"GET " + wire.PathTools, "POST /mcp/lever-capability/", "POST " + wire.PathMsgSend, "POST " + wire.PathChatSend,
-		"GET /a/route/added/later",
-	} {
-		method, path, _ := strings.Cut(route, " ")
-		if rec := w.call(method, path, "{}"); rec.Code != http.StatusNotFound {
+	// Every route the instance's handlers register, read from their source
+	// so a route added later is covered, and a few no handler has: all are
+	// 404 (or 405 on a hub path) on the hub's socket.
+	others := registeredRoutes(t)
+	for _, route := range HubRoutes {
+		if !slices.Contains(others["OperatorHandler"], route) {
+			t.Errorf("hub route %s is not one of OperatorHandler's", route)
+		}
+	}
+	var refused []string
+	for _, h := range []string{"OperatorHandler", "JailHandler", "AdminHandler"} {
+		for _, route := range others[h] {
+			if !slices.Contains(HubRoutes, route) {
+				refused = append(refused, route)
+			}
+		}
+	}
+	if len(refused) < 60 {
+		t.Fatalf("only %d routes read from the handlers: %q", len(refused), refused)
+	}
+	refused = append(refused, "POST /llm/v1/messages", "POST /mcp/lever-capability/", "GET /a/route/added/later")
+	for _, route := range refused {
+		method, path, ok := strings.Cut(route, " ")
+		if !ok {
+			method, path = http.MethodGet, route
+		}
+		if strings.HasSuffix(path, "/") {
+			path += "x"
+		}
+		if rec := w.call(method, path, "{}"); rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s: %d, want 404", route, rec.Code)
 		}
 	}
+}
+
+// registeredRoutes reads server.go and returns, by handler, the pattern of
+// every mux.Handle and mux.HandleFunc in JailHandler, AdminHandler and
+// OperatorHandler, with the broker's and wire's path constants put in and
+// any other name (a loop's tool name) as "x".
+func registeredRoutes(t *testing.T) map[string][]string {
+	t.Helper()
+	fset := token.NewFileSet()
+	consts := map[string]ast.Expr{} // "PathX" in broker, "wire.PathX" in wire
+	var server *ast.File
+	for _, pkg := range []struct{ dir, prefix string }{{".", ""}, {"../wire", "wire."}} {
+		files, err := filepath.Glob(filepath.Join(pkg.dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range files {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, name, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pkg.prefix == "" && filepath.Base(name) == "server.go" {
+				server = f
+			}
+			for _, d := range f.Decls {
+				gd, ok := d.(*ast.GenDecl)
+				if !ok || gd.Tok != token.CONST {
+					continue
+				}
+				for _, spec := range gd.Specs {
+					vs := spec.(*ast.ValueSpec)
+					for i, n := range vs.Names {
+						if i < len(vs.Values) {
+							consts[pkg.prefix+n.Name] = vs.Values[i]
+						}
+					}
+				}
+			}
+		}
+	}
+	var eval func(e ast.Expr, pkg string) string
+	eval = func(e ast.Expr, pkg string) string {
+		switch e := e.(type) {
+		case *ast.BasicLit:
+			v, err := strconv.Unquote(e.Value)
+			if err != nil {
+				t.Fatalf("pattern literal %s: %v", e.Value, err)
+			}
+			return v
+		case *ast.ParenExpr:
+			return eval(e.X, pkg)
+		case *ast.BinaryExpr:
+			return eval(e.X, pkg) + eval(e.Y, pkg)
+		case *ast.Ident:
+			if c, ok := consts[pkg+e.Name]; ok {
+				return eval(c, pkg)
+			}
+			return "x"
+		case *ast.SelectorExpr:
+			if x, ok := e.X.(*ast.Ident); ok {
+				if c, ok := consts[x.Name+"."+e.Sel.Name]; ok {
+					return eval(c, x.Name+".")
+				}
+			}
+		}
+		t.Fatalf("pattern expression %T at %s is not read", e, fset.Position(e.Pos()))
+		return ""
+	}
+	out := map[string][]string{}
+	for _, d := range server.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Recv == nil || !slices.Contains([]string{"JailHandler", "AdminHandler", "OperatorHandler"}, fd.Name.Name) {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
+				return true
+			}
+			if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "mux" {
+				return true
+			}
+			out[fd.Name.Name] = append(out[fd.Name.Name], eval(call.Args[0], ""))
+			return true
+		})
+	}
+	if len(out) != 3 {
+		t.Fatalf("server.go: handlers read: %v", slices.Collect(maps.Keys(out)))
+	}
+	return out
 }
 
 // No agent is known to a hub's broker, the empty name above all, and none
@@ -301,5 +420,47 @@ func TestServeHub(t *testing.T) {
 	al, _ := net.Listen("tcp", "127.0.0.1:0")
 	if err := w.b.ServeListeners(context.Background(), jl, al, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "ServeHub") {
 		t.Fatalf("ServeListeners of a hub: %v", err)
+	}
+}
+
+// The hub's socket closes a connection from another user before a byte is
+// read: every route takes the login from the request.
+func TestServeHubRefusesAnotherUser(t *testing.T) {
+	w := newHubWorld(t)
+	hubPeerUID = func(*net.UnixConn) (int, error) { return os.Geteuid() + 1, nil }
+	t.Cleanup(func() { hubPeerUID = chatserver.PeerUID })
+	ln := unixListener(t)
+	sock := ln.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.b.ServeHub(ctx, ln) }()
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}, Timeout: 5 * time.Second}
+	if resp, err := client.Get("http://hub" + PathOperatorRoomsCands + "?login=" + opLogin); err == nil {
+		resp.Body.Close()
+		t.Errorf("another user's request answered %d", resp.StatusCode)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A hub puts in a room only the instances chat.instances pins.
+func TestHubRefusesAnUnpinnedInstance(t *testing.T) {
+	w := newHubWorld(t)
+	other := newPeerIdentity(t).ID()
+	w.admin.names[other] = "other"
+	rec := w.post(t, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "launch",
+		Shared: []RoomInstance{{Instance: other, Agents: []string{"planner"}}}})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "pins") {
+		t.Fatalf("create with an unpinned instance: %d %s", rec.Code, rec.Body)
+	}
+	w.admin.mu.Lock()
+	n := len(w.admin.rooms)
+	w.admin.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d rooms made on the server", n)
 	}
 }

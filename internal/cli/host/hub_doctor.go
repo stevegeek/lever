@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/brokerctl"
@@ -31,7 +32,7 @@ func runHubDoctor(cmd *cobra.Command, configPath string) error {
 	}
 	cmd.Println("hub: no jail, manager or agents (lever hub serve)")
 	checks := runHubDoctorChecks(cmd.Context(), app, configPath, stateFor(configPath),
-		productionProbes(nil), roomsAdminState(app.Chat.Server.AdminSocket), os.Getuid())
+		productionProbes(nil), roomsAdminState(app.Chat.Server.AdminSocket), os.Geteuid())
 	if failed := printDoctorReport(cmd, checks); failed > 0 {
 		return fmt.Errorf("doctor: %d check(s) failed", failed)
 	}
@@ -40,7 +41,7 @@ func runHubDoctor(cmd *cobra.Command, configPath string) error {
 
 // runHubDoctorChecks are a hub's rows, in the order an operator reads: the
 // files first, then the running process, the page, the chat server and the
-// rooms. uid is the caller's.
+// rooms. uid is the caller's effective uid, as hub serve reads its own.
 func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string, st state.State, probes doctorProbes, stateOf adminStater, uid int) []checkResult {
 	checks := []func() checkResult{
 		func() checkResult { return checkHubConfig(configPath, uid) },
@@ -61,51 +62,43 @@ func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string,
 }
 
 // checkHubConfig: lever.yaml names who acts as the hub's operators, so no
-// other user may change it. It may be the caller's or root's (a config the
-// hub's service user only reads); never writable by group or others.
+// other user may change or replace it (config.CheckHubConfigFile, as hub
+// serve checks it): it and its directory are the caller's or root's (a
+// config the hub's service user only reads), never writable by group or
+// others.
 func checkHubConfig(path string, uid int) checkResult {
 	const name = "hub config"
+	if err := config.CheckHubConfigFile(path, uid); err != nil {
+		return checkResult{name, false, termsafe.Sanitize(err.Error()), "fix " + path + " and its directory"}
+	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		return checkResult{name, false, "cannot read " + path + ": " + termsafe.Sanitize(err.Error()), "check " + path}
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return checkResult{name, false, fmt.Sprintf("%s is %v: another user may change who acts as the hub's operators", path, fi.Mode().Perm()), "chmod go-w " + path}
-	}
-	owner, ok := fileOwner(fi)
-	if ok && !hubConfigOwnerOK(owner, uid) {
-		return checkResult{name, false, fmt.Sprintf("%s belongs to uid %d, neither you (uid %d) nor root", path, owner, uid), "chown it to root (read-only for the hub) or to the hub's user"}
-	}
 	who := "yours"
-	if ok && owner == 0 && uid != 0 {
+	if owner, ok := fileOwner(fi); ok && owner == 0 && uid != 0 {
 		who = "root's, read-only for the hub"
 	}
-	return checkResult{name, true, fmt.Sprintf("%s (%v, %s)", path, fi.Mode().Perm(), who), ""}
+	return checkResult{name, true, fmt.Sprintf("%s (%v, %s; its directory closed to other users)", path, fi.Mode().Perm(), who), ""}
 }
 
-// hubConfigOwnerOK: the caller's or root's.
-func hubConfigOwnerOK(owner, uid int) bool { return owner == uid || owner == 0 }
-
 // checkHubState: the state directory is the caller's and private, holds
-// nothing an agent instance leaves (brokerctl.CheckHubState), and the
-// identity key is 0600. A hub does not run as root.
+// only what a hub writes (brokerctl.CheckHubState), and the identity key is
+// 0600. A hub does not run as root (hub serve refuses it too).
 func checkHubState(st state.State, uid int) checkResult {
 	const name = "hub state"
 	if uid == 0 {
 		return checkResult{name, false, "running as root: the hub holds the page's listener and its key as root", "run the hub as its own user"}
 	}
-	if err := brokerctl.CheckHubState(st); err != nil {
+	if err := brokerctl.CheckHubState(st, uid); err != nil {
 		return checkResult{name, false, termsafe.Sanitize(err.Error()), "fix " + st.Dir}
 	}
-	fi, err := os.Lstat(st.Dir)
+	_, err := os.Lstat(st.Dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return checkResult{name, false, st.Dir + " does not exist: the hub has never run here", "start the hub (lever hub serve)"}
 	}
 	if err != nil {
 		return checkResult{name, false, "cannot read " + st.Dir + ": " + termsafe.Sanitize(err.Error()), "check " + st.Dir}
-	}
-	if owner, ok := fileOwner(fi); ok && owner != uid {
-		return checkResult{name, false, fmt.Sprintf("%s belongs to uid %d, not to you (uid %d)", st.Dir, owner, uid), "run doctor as the hub's user"}
 	}
 	key := identity.Path(identity.Dir(st.Dir))
 	kfi, err := os.Lstat(key)
@@ -125,8 +118,9 @@ func checkHubState(st state.State, uid int) checkResult {
 	return checkResult{name, true, st.Dir + " (0700, yours), identity key 0600, no agent state", ""}
 }
 
-// checkHubRunning: the hub's pid is alive and its operator socket is there.
-// The chat row asks the socket.
+// checkHubRunning: the hub's pid is alive and its operator socket answers:
+// a pid file and a socket file both outlive a killed hub, and the pid may
+// be reused.
 func checkHubRunning(st state.State) checkResult {
 	const name = "hub"
 	pid, found, alive := state.PIDStatus(st.PID())
@@ -141,7 +135,13 @@ func checkHubRunning(st state.State) checkResult {
 	} else if fi.Mode().Perm() != 0o600 {
 		return checkResult{name, false, fmt.Sprintf("the operator socket is %v, not 0600", fi.Mode().Perm()), hubRestartFix}
 	}
-	return checkResult{name, true, fmt.Sprintf("running, pid %d, operator socket 0600", pid), ""}
+	c, err := net.DialTimeout("unix", st.OperatorSock(), time.Second)
+	if err != nil {
+		return checkResult{name, false, fmt.Sprintf("pid %d runs, but nothing answers on %s: %s", pid, stateRel(st, st.OperatorSock()),
+			termsafe.Sanitize(err.Error())), hubRestartFix}
+	}
+	_ = c.Close()
+	return checkResult{name, true, fmt.Sprintf("running, pid %d, operator socket 0600 and answering", pid), ""}
 }
 
 // checkHubRemote is checkRemote with a hub's fix.
@@ -157,6 +157,8 @@ func checkHubRemote(ctx context.Context, app *config.App, st state.State, p doct
 // weakens any other default (RemoteWarnings): whoever reaches the listener
 // is any login, on every instance that pins this hub. A loopback port is
 // reachable by every local user, so the row names the firewall rule too.
+// It reads the config, not the live listener: hub serve binds what the
+// config says, and refuses a bind that is not loopback in code.
 func checkHubExposure(app *config.App) checkResult {
 	const name = "remote exposure"
 	bind := app.EffectiveRemoteBind()
@@ -167,7 +169,7 @@ func checkHubExposure(app *config.App) checkResult {
 	if w := app.RemoteWarnings(); len(w) > 0 {
 		return checkResult{name, false, strings.Join(w, "; "), "remove those settings: a hub keeps every default"}
 	}
-	return checkResult{name, true, fmt.Sprintf("loopback-only listener (%s), identity from %s; every local user can reach a loopback port, "+
+	return checkResult{name, true, fmt.Sprintf("config: loopback-only listener (%s), identity from %s; every local user can reach a loopback port, "+
 		"so allow only the front's user to it (the hub guide's firewall rule)", app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader()), ""}
 }
 

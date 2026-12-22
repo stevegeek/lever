@@ -797,12 +797,14 @@ export function unresolvedNote(body) {
 }
 
 // hiddenNote is the line above a room's first message when the server has
-// messages before it the page will never be given: after a key rotation,
-// before the reader joined, or rotated out of the log.
+// messages before it the page will never be given: the broker's dropped
+// class (before the room's cut, a key this instance forgot, no span, a bad
+// signature), before the reader joined, or rotated out of the log. A
+// retired key's rows are not among them: they are shown as past.
 export function hiddenNote(tier) {
   return tier === 'operator'
-    ? 'Older messages are hidden: they were signed with a key this instance no longer uses, or are no longer kept.'
-    : 'Older messages are hidden: they were sent before you joined, signed with a key this instance no longer uses, or are no longer kept.';
+    ? 'Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.'
+    : 'Older messages are hidden: they were sent before you joined or before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.';
 }
 
 const SEND_WORDS = {

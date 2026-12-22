@@ -769,7 +769,10 @@ stored on the chat server before it is delivered. There is one path: while chat 
 server is down or restarting, or the state directory is inside the tree) such a send is refused
 with "chat is unavailable" and nothing is sent, the manager's messages to its workers included.
 `lever doctor` names it in its `chat` row. Your own host notes (`lever msg send`) and an agent's
-note to itself do not use chat.
+note to itself do not use chat. A note to itself is still checked as a post: its text (400 `empty`,
+`bad-text` or `too-long`) and the agent's hourly budgets ([limits](/remote-access/#verified-web-chat)), 429
+`rate` once they are used up; it counts once it is accepted. The broker writes the audit line of a
+refused send at most once every 10 minutes for one agent and cause, with a count.
 
 ### Messages to an agent that is not running
 
@@ -1126,8 +1129,9 @@ starts without a login), with the same `PATH` your shell gives `lever` — the b
 commands go in a LaunchAgent (`RunAtLoad`), in the user's session; OrbStack itself must be running
 first.
 
-A [hub with no jail](/hub/) is the exception: `lever hub serve` is one foreground process made for
-a service manager, with its own unit in that guide.
+A [hub with no jail](/hub/) is the exception: `lever hub serve` is one foreground service made for
+a service manager (with `chat.serve`, its chat server runs as a child process), with its own unit in
+that guide.
 
 ## Agent session heals
 
@@ -2105,7 +2109,7 @@ lever tree snapshot -q; lever tree lock -- sh -c 'restic backup "$LEVER_TREE_BAC
 | `lever doctor` `chat server child` row: down, and `chat/chat.log` says the sandbox failed | this kernel has Landlock, so the chat server child requires its sandbox, and a layer of it or its self-test failed | read `chat/chat.log` in the state directory; see [the sandbox](/chat-server/#the-sandbox-of-the-chat-server-child). On a kernel without Landlock the `chat sandbox` row only warns, and chat stays on |
 | `lever doctor` `chat keys` row: "the current key is listed in retired.json" | a rotation stopped midway | run `lever identity rotate` again, with the broker stopped |
 | `lever doctor` `operator record` row fails | `.lever-state/chat-operator-seen.json` is not a 0600 regular file of yours: until fixed, no message of another instance counts as an operator's | `chmod 600` it, or move it aside and let the broker write a new one |
-| The page shows "Older messages are hidden" | the room was joined later, the messages rotated out, or they were signed with a key this instance no longer uses (for example one forgotten with `lever identity rotate --forget`) | nothing to fix |
+| The page shows "Older messages are hidden" | the room was joined later or reopened, the messages rotated out, or they were dropped: signed with a key this instance forgot (`lever identity rotate --forget`) or with a bad signature (`lever doctor`'s `chat messages` row counts them). Messages of a retired key are not hidden: they show as past | nothing to fix |
 | A message on the page is marked unverified | it is signed by a key of another instance this instance does not pin: an instance not in `chat.instances`, or one whose pin was forgotten | pin that instance (its id and fingerprint from its operator) if you trust it; no agent reads such a message either way |
 | `lever up` or `apply` fails: "stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever up`" | the first bring-up after upgrading to 2.0 writes a pasta drop-in without the loopback mapping, and a running container keeps the mapping it started with | `lever stop` (it powers the jail off, which ends every container), then `lever up`: it writes the new drop-in and resumes the agents, each on its conversation |
 | A worker reads phase `error` | its container exited, died or is gone (Claude exited, init failed, the guest restarted) | `podman logs <project>--<name>` in the jail and the exit code ([an agent that did not start](#an-agent-that-did-not-start)); `lever worker resume NAME` continues its conversation |

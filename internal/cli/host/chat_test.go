@@ -20,7 +20,7 @@ func TestChatCommandsRemoved(t *testing.T) {
 		{[]string{"chat"}, 1, chatServeReplacement},
 		{[]string{"chat", "serve", "--config", "x.yaml"}, 2, chatServeReplacement},
 		{[]string{"chat", "serve", "--local", "--state", "/s", "--socket", "/s.sock", "--instance", "x"}, 2, "run the chat server on a hub"},
-		{[]string{"chat", "card", "--config", "x.yaml"}, 2, "use lever identity show --server on the hub"},
+		{[]string{"chat", "card", "--config", "x.yaml"}, 2, "use lever identity card --server on the hub"},
 		{[]string{"chat", "admin", "list"}, 2, chatAdminReplacement},
 		{[]string{"chat", "admin", "approve"}, 2, chatAdminReplacement},
 		{[]string{"chat", "admin", "room", "create", "ops", "--help"}, 2, chatAdminReplacement},

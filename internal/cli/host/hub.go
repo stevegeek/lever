@@ -21,10 +21,11 @@ import (
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-// `lever hub serve`: a hub (config hub:) in one foreground process, for a
+// `lever hub serve`: a hub (config hub:) as one foreground service, for a
 // service manager. The broker (rooms, room records, chat identity; with
-// chat.serve, the central chat server as a child) and the remote proxy (the chat page) run side by side; there is no
-// backend, jail, manager or agent. Every other command that would act on a
+// chat.serve, the central chat server as a child process) and the remote
+// proxy (the chat page) run side by side; there is no backend, jail,
+// manager or agent. Every other command that would act on a
 // jail refuses a hub (config.ErrHubConfig, errHubNoJail).
 
 // errHubNoJail is what the commands that start, stop or reach a jail

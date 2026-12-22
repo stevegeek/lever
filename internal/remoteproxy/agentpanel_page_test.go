@@ -63,11 +63,22 @@ func runPageInChromium(t *testing.T, script string) {
 	gate := newTestHandler(cfg)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Tailscale-User-Login", chatOp)
-		// A front that strips any prefix, and checks nothing about it.
-		if i := strings.Index(r.URL.Path, "/lever/"); i > 0 {
-			r.URL.Path, r.URL.RawPath = r.URL.Path[i:], ""
-		} else if r.URL.Path == "/s/one/" {
-			r.URL.Path = "/"
+		// A front that strips any prefix, checks nothing about it and sends
+		// it, but for two prefixes it is set up badly for: /s/bare sends no
+		// header and /s/wrong another prefix.
+		prefix := strings.TrimSuffix(r.URL.Path, "/")
+		if i := strings.Index(r.URL.Path, "/lever/"); i >= 0 {
+			prefix = r.URL.Path[:i]
+		}
+		if prefix != "" {
+			r.URL.Path, r.URL.RawPath = strings.TrimPrefix(r.URL.Path, prefix), ""
+			r.Header.Set(prefixHeader, prefix)
+		}
+		switch prefix {
+		case "/s/bare":
+			r.Header.Del(prefixHeader)
+		case "/s/wrong":
+			r.Header.Set(prefixHeader, "/s/one")
 		}
 		gate.ServeHTTP(w, r)
 	}))

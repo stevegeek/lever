@@ -101,6 +101,7 @@ func TestChatPageServesItsFiles(t *testing.T) {
 	hub := newPageHub(t)
 	h := newTestHandler(chatConfig(t, hub))
 	for path, ctype := range map[string]string{
+		"/lever/chat":                  "text/html; charset=utf-8",
 		"/lever/chat.css":              "text/css; charset=utf-8",
 		"/lever/base.js":               "text/javascript; charset=utf-8",
 		"/lever/chat.js":               "text/javascript; charset=utf-8",
@@ -117,7 +118,7 @@ func TestChatPageServesItsFiles(t *testing.T) {
 		if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != ctype || rw.Body.Len() == 0 {
 			t.Errorf("%s: %d %q (%d bytes), want 200 %s", path, rw.Code, rw.Header().Get("Content-Type"), rw.Body.Len(), ctype)
 		}
-		if got := rw.Header().Get("Content-Security-Policy"); got != chatCSPFor(testServeHost, false) {
+		if got := rw.Header().Get("Content-Security-Policy"); got != chatCSPFor(testServeHost, "", false) {
 			t.Errorf("%s: CSP %q", path, got)
 		}
 		for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
@@ -157,14 +158,14 @@ func TestChatPageServesItsFiles(t *testing.T) {
 // Script and style come from /lever/ only: on this origin 'self' would also
 // admit an agent-written .js the hub serves under /api/.
 func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
-	csp := chatCSPFor("mac.ts.net", false)
+	csp := chatCSPFor("mac.ts.net", "", false)
 	for _, bad := range []string{"unsafe-inline", "unsafe-eval", "*", "data:", "blob:", "http:", "https:", "script-src 'self'", "style-src 'self'"} {
 		if strings.Contains(csp, bad) {
 			t.Errorf("chat CSP contains %q: %s", bad, csp)
 		}
 	}
 	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/;", "style-src mac.ts.net/lever/;",
-		"img-src mac.ts.net;", "manifest-src mac.ts.net;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+		"img-src mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 		"require-trusted-types-for 'script'", "trusted-types 'none'"} {
 		if !strings.Contains(csp, need) {
 			t.Errorf("chat CSP lacks %q: %s", need, csp)
@@ -174,77 +175,21 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 		t.Errorf("push off: the CSP names a worker source: %s", csp)
 	}
 	if want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/; connect-src 'self'; " +
-		"img-src mac.ts.net; manifest-src mac.ts.net; base-uri 'none'; form-action 'none'; " +
+		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"; csp != want {
 		t.Errorf("chat CSP\n got %s\nwant %s", csp, want)
 	}
-	if got := chatCSPFor("127.0.0.1:8445", false); !strings.Contains(got, "script-src 127.0.0.1:8445/lever/;") {
+	if got := chatCSPFor("127.0.0.1:8445", "", false); !strings.Contains(got, "script-src 127.0.0.1:8445/lever/;") {
 		t.Errorf("an address with a port must be nameable: %s", got)
 	}
 	// An IPv6 literal cannot be written into CSP, and an unparsable source
 	// would leave the page with no script.
 	for _, odd := range []string{"", "a b", "a;script-src *", "a,b", "a'b", "a/b", "*", "*.ts.net", "[::1]:8445", "[fd7a::1]", "fd7a::1",
 		"https:", "data:", "a:", ":80", "a:b", "a:80:90", strings.Repeat("a", 256)} {
-		got := chatCSPFor(odd, false)
+		got := chatCSPFor(odd, "", false)
 		if !strings.Contains(got, "script-src 'self';") || !strings.Contains(got, "img-src 'self'; manifest-src 'self';") ||
 			(odd != "" && strings.Contains(got, odd)) {
 			t.Errorf("chatCSPFor(%q) = %s, want the 'self' fallback", odd, got)
-		}
-	}
-}
-
-// documentNonce is the nonce of rw's policy, after checking that the policy
-// has one and that every script and no other nonce stands in the body.
-func documentNonce(t *testing.T, rw *httptest.ResponseRecorder) string {
-	t.Helper()
-	m := regexp.MustCompile(`script-src 'nonce-([A-Z2-7]{26,})' `).FindStringSubmatch(rw.Header().Get("Content-Security-Policy"))
-	if m == nil {
-		t.Fatalf("no nonce in the policy: %q", rw.Header().Get("Content-Security-Policy"))
-	}
-	body := rw.Body.String()
-	if strings.Count(body, "<script ") != strings.Count(body, `<script nonce="`+m[1]+`" `) || strings.Contains(body, nonceMark) ||
-		strings.Count(body, "nonce=") != strings.Count(body, `nonce="`+m[1]+`"`) {
-		t.Errorf("a script without the policy's nonce, or another nonce:\n%.1500s", body)
-	}
-	return m[1]
-}
-
-// The documents work under a front's path prefix: their own files are named
-// relative to them, and a nonce, new in every answer, admits them where the
-// policy's paths do not match. A document has no ETag, so a stored body
-// never meets a newer policy.
-func TestDocumentsCarryAFreshNonce(t *testing.T) {
-	h := newTestHandler(chatConfig(t, newPageHub(t)))
-	for _, p := range []string{chatPagePath, terminalPrefix + "w1", "/lever/go/nobody/chat"} {
-		seen := map[string]bool{}
-		for range 3 {
-			rw := chatDo(h, chatOp, "GET", p, "If-None-Match", "*")
-			nonce := documentNonce(t, rw)
-			body := rw.Body.String()
-			if seen[nonce] || rw.Code == http.StatusNotModified || rw.Header().Get("ETag") != "" {
-				t.Errorf("%s: %d, ETag %q, nonce seen before: %v", p, rw.Code, rw.Header().Get("ETag"), seen[nonce])
-			}
-			seen[nonce] = true
-			if strings.Contains(body, `"/lever/`) {
-				t.Errorf("%s names an absolute path", p)
-			}
-			csp := rw.Header().Get("Content-Security-Policy")
-			if p == terminalPrefix+"w1" {
-				if strings.Count(csp, "'nonce-") != 1 {
-					t.Errorf("%s: a nonce in style-src switches 'unsafe-inline' off: %s", p, csp)
-				}
-			} else if csp != withNonce(chatCSPFor(testServeHost, false), nonce) || strings.Count(csp, nonce) != 2 ||
-				strings.Count(body, `rel="stylesheet"`) != strings.Count(body, `rel="stylesheet" nonce="`+nonce+`"`) {
-				t.Errorf("%s: a stylesheet without the nonce, or CSP %s", p, csp)
-			}
-			if !strings.Contains(csp, "connect-src 'self'") {
-				t.Errorf("%s: connect-src changed: %s", p, csp)
-			}
-		}
-	}
-	for _, p := range []string{"/lever/chat.js", "/lever/nope", chatAgentsPath} {
-		if csp := chatDo(h, chatOp, "GET", p).Header().Get("Content-Security-Policy"); strings.Contains(csp, "nonce") {
-			t.Errorf("%s: only a document has a nonce: %s", p, csp)
 		}
 	}
 }
@@ -255,8 +200,8 @@ func TestChatPageRootRedirect(t *testing.T) {
 	for _, target := range []string{"/", "/?returnTo=//evil.test", "/?x=https://evil.test/lever/chat"} {
 		for _, method := range []string{"GET", "HEAD"} {
 			rw := chatDo(h, chatOp, method, target)
-			if rw.Code != http.StatusFound || rw.Header().Get("Location") != "lever/chat" {
-				t.Errorf("%s %s: %d Location %q, want 302 to the relative chat page", method, target, rw.Code, rw.Header().Get("Location"))
+			if rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
+				t.Errorf("%s %s: %d Location %q, want 302 %s", method, target, rw.Code, rw.Header().Get("Location"), chatPagePath)
 			}
 			if got := rw.Header().Get("Cache-Control"); got != "no-store" {
 				t.Errorf("%s %s: Cache-Control %q, want no-store", method, target, got)
@@ -286,7 +231,7 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 		if rw.Code != http.StatusNotFound || rw.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("GET %s: %d (Cache-Control %q), want an uncached 404", p, rw.Code, rw.Header().Get("Cache-Control"))
 		}
-		if rw.Header().Get("Content-Security-Policy") != chatCSPFor(testServeHost, false) || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
+		if rw.Header().Get("Content-Security-Policy") != chatCSPFor(testServeHost, "", false) || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("GET %s: the 404 lacks the page's headers", p)
 		}
 		if head := chatDo(h, chatOp, "HEAD", p); head.Code != http.StatusNotFound || head.Body.Len() != 0 {
@@ -720,8 +665,8 @@ func TestChatManifest(t *testing.T) {
 	if err := json.Unmarshal(rw.Body.Bytes(), &m); err != nil {
 		t.Fatalf("manifest is not JSON: %v\n%s", err, rw.Body)
 	}
-	if m.Name != "boss · lever" || m.ShortName != "boss" || m.StartURL != "chat" ||
-		m.Scope != "./" || m.Display != "standalone" || m.BackgroundColor != "#f6f6f4" || m.ThemeColor != "#ffffff" {
+	if m.Name != "boss · lever" || m.ShortName != "boss" || m.ID != "/lever/chat" || m.StartURL != "/lever/chat" ||
+		m.Scope != "/lever/" || m.Display != "standalone" || m.BackgroundColor != "#f6f6f4" || m.ThemeColor != "#ffffff" {
 		t.Errorf("manifest %+v", m)
 	}
 	css, err := chatUI.ReadFile("chatui/chat.css")
@@ -737,11 +682,11 @@ func TestChatManifest(t *testing.T) {
 	for _, ic := range m.Icons {
 		got = append(got, ic.Src+" "+ic.Sizes+" "+ic.Type+" "+ic.Purpose)
 	}
-	if want := "icon-192.png 192x192 image/png any,icon-512.png 512x512 image/png any," +
-		"icon-maskable-512.png 512x512 image/png maskable"; strings.Join(got, ",") != want {
+	if want := "/lever/icon-192.png 192x192 image/png any,/lever/icon-512.png 512x512 image/png any," +
+		"/lever/icon-maskable-512.png 512x512 image/png maskable"; strings.Join(got, ",") != want {
 		t.Errorf("icons %v, want %s", got, want)
 	}
-	icons := map[string]int{"apple-touch-icon.png": 180}
+	icons := map[string]int{"/lever/apple-touch-icon.png": 180}
 	for _, ic := range m.Icons {
 		var n int
 		if _, err := fmt.Sscanf(ic.Sizes, "%dx", &n); err != nil {
@@ -750,7 +695,7 @@ func TestChatManifest(t *testing.T) {
 		icons[ic.Src] = n
 	}
 	for src, size := range icons {
-		rw := chatDo(h, chatOp, "GET", chatPrefix+src)
+		rw := chatDo(h, chatOp, "GET", src)
 		cfg, err := png.DecodeConfig(rw.Body)
 		if rw.Code != http.StatusOK || err != nil || cfg.Width != size || cfg.Height != size {
 			t.Errorf("%s: %d, %dx%d (%v), want a %dx%d PNG", src, rw.Code, cfg.Width, cfg.Height, err, size, size)
@@ -771,7 +716,7 @@ func TestChatManifest(t *testing.T) {
 
 func TestChatManifestShortName(t *testing.T) {
 	for in, want := range map[string]string{"assistant": "assistant", "a-very-long-instance-name": "a-very-long-", "ééééééééééééé": "éééééééééééé"} {
-		if got := chatManifestFor(in).ShortName; got != want {
+		if got := chatManifestFor(in, "").ShortName; got != want {
 			t.Errorf("short name for %q = %q, want %q", in, got, want)
 		}
 	}
@@ -784,8 +729,8 @@ func TestChatPageForContacts(t *testing.T) {
 	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
 	h := newTestHandler(cfg)
 	for _, m := range []string{"GET", "HEAD"} {
-		if rw := chatDo(h, "c@x", m, "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != "lever/chat" {
-			t.Errorf("%s / as a contact: %d %q, want 302 to the chat page", m, rw.Code, rw.Header().Get("Location"))
+		if rw := chatDo(h, "c@x", m, "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
+			t.Errorf("%s / as a contact: %d %q, want 302 %s", m, rw.Code, rw.Header().Get("Location"), chatPagePath)
 		}
 		for _, p := range []string{"/agents", "/chat/dm/" + url.PathEscape("dm:agent:id-w1:user:u-c"), "/settings", "/agents/" + chatMgrID + "/terminal"} {
 			if rw := chatDo(h, "c@x", m, p); rw.Code != http.StatusNotFound {

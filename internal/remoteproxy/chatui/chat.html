@@ -15,13 +15,14 @@
 <link rel="icon" href="icon-192.png">
 <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="stylesheet" nonce="@nonce@" href="chat.css">
-<script nonce="@nonce@" type="module" src="chat.js"></script>
-<script nonce="@nonce@" type="module" src="agentpanel.js"></script>
-<script nonce="@nonce@" type="module" src="roomadmin.js"></script>
+<link rel="stylesheet" href="chat.css">
+<script type="module" src="chat.js"></script>
+<script type="module" src="agentpanel.js"></script>
+<script type="module" src="roomadmin.js"></script>
 </head>
 <body>
-<div id="app" class="app">
+<p class="unloaded">This page cannot load its files at this address. If a reload does not help, check the address, and the path prefix the front sends.</p>
+<div id="app" class="app" hidden>
 <section id="pane-list" class="pane">
   <header>
     <div class="who">

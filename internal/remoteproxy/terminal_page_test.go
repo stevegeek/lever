@@ -95,20 +95,20 @@ func TestPageAssetsNameNoOutsideURL(t *testing.T) {
 }
 
 func TestTerminalCSP(t *testing.T) {
-	want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net 'unsafe-inline'; connect-src 'self' wss://mac.ts.net; " +
-		"img-src mac.ts.net; manifest-src mac.ts.net; base-uri 'none'; form-action 'none'; " +
+	want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/ 'unsafe-inline'; connect-src 'self' wss://mac.ts.net; " +
+		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
-	if got := terminalCSPFor("mac.ts.net"); got != want {
+	if got := terminalCSPFor("mac.ts.net", ""); got != want {
 		t.Errorf("terminal CSP\n got %s\nwant %s", got, want)
 	}
 	// It differs from the chat page's only in style-src and connect-src:
 	// script-src is never widened.
-	chat := chatCSPFor("mac.ts.net", false)
-	if strings.Replace(strings.Replace(want, "style-src mac.ts.net 'unsafe-inline'", "style-src mac.ts.net/lever/", 1), " wss://mac.ts.net", "", 1) != chat {
+	chat := chatCSPFor("mac.ts.net", "", false)
+	if strings.Replace(strings.Replace(want, " 'unsafe-inline'", "", 1), " wss://mac.ts.net", "", 1) != chat {
 		t.Errorf("the terminal's policy differs from the chat page's beyond style-src and connect-src:\n%s\n%s", want, chat)
 	}
 	for _, odd := range []string{"", "[::1]:8445", "a;script-src *", "*.ts.net"} {
-		got := terminalCSPFor(odd)
+		got := terminalCSPFor(odd, "")
 		if !strings.Contains(got, "script-src 'self';") || !strings.Contains(got, "connect-src 'self';") || (odd != "" && strings.Contains(got, odd)) {
 			t.Errorf("terminalCSPFor(%q) = %s, want the 'self' fallback", odd, got)
 		}
@@ -121,11 +121,10 @@ func TestTerminalDocument(t *testing.T) {
 	doc, _ := chatUI.ReadFile(terminalDocument)
 	for _, agent := range []string{"w1", "boss", "no-such-agent"} {
 		rw := chatDo(h, chatOp, "GET", "/lever/terminal/"+agent)
-		nonce := documentNonce(t, rw)
-		if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != "text/html; charset=utf-8" || rw.Body.String() != strings.ReplaceAll(string(doc), nonceMark, nonce) {
+		if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != "text/html; charset=utf-8" || rw.Body.String() != string(doc) {
 			t.Errorf("%s: %d %q, want the document", agent, rw.Code, rw.Header().Get("Content-Type"))
 		}
-		if got := rw.Header().Get("Content-Security-Policy"); got != strings.Replace(terminalCSPFor(testServeHost), "script-src ", "script-src 'nonce-"+nonce+"' ", 1) {
+		if got := rw.Header().Get("Content-Security-Policy"); got != terminalCSPFor(testServeHost, "") {
 			t.Errorf("%s: CSP %q", agent, got)
 		}
 		for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
@@ -133,6 +132,10 @@ func TestTerminalDocument(t *testing.T) {
 			if got := rw.Header().Get(k); got != want {
 				t.Errorf("%s: %s = %q, want %q", agent, k, got, want)
 			}
+		}
+		if again := chatDo(h, chatOp, "GET", "/lever/terminal/"+agent, "If-None-Match", rw.Header().Get("ETag")); again.Code != http.StatusNotModified ||
+			again.Header().Get("Content-Security-Policy") != terminalCSPFor(testServeHost, "") {
+			t.Errorf("%s: revalidation %d, CSP %q", agent, again.Code, again.Header().Get("Content-Security-Policy"))
 		}
 	}
 	for _, p := range []string{"/lever/terminal/W1", "/lever/terminal/-x", "/lever/terminal/w1/", "/lever/terminal/w1/x", "/lever/terminal", "/lever/terminal/"} {
@@ -211,8 +214,8 @@ func TestTerminalPageHasNoMarkupSink(t *testing.T) {
 		}
 	}
 	// It loads exactly xterm.js and its own script, its own two styles.
-	for lit, want := range map[string]int{`<script `: 2, `<script nonce="@nonce@" src="../vendor/xterm/xterm.js" defer></script>`: 1,
-		`<script nonce="@nonce@" type="module" src="../terminal.js"></script>`: 1, `<link rel="stylesheet" `: 2,
+	for lit, want := range map[string]int{`<script `: 2, `<script src="../vendor/xterm/xterm.js" defer></script>`: 1,
+		`<script type="module" src="../terminal.js"></script>`: 1, `<link rel="stylesheet" `: 2,
 		`<link rel="stylesheet" href="../vendor/xterm/xterm.css">`: 1, `<link rel="stylesheet" href="../terminal.css">`: 1} {
 		if got := strings.Count(string(page), lit); got != want {
 			t.Errorf("terminal.html: %d of %q, want %d", got, lit, want)

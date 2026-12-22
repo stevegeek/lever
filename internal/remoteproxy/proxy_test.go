@@ -442,7 +442,7 @@ func TestNoManagerNoPage(t *testing.T) {
 	cfg := chatConfig(t, nil)
 	cfg.ChatAgent = ""
 	h := newTestHandler(cfg)
-	if rw := chatDo(h, chatOp, "GET", "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != "lever/chat" {
+	if rw := chatDo(h, chatOp, "GET", "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
 		t.Fatalf("GET /: %d %q, want 302 to the chat page", rw.Code, rw.Header().Get("Location"))
 	}
 	for _, p := range []string{chatPagePath, chatAgentsPath, "/lever/api/rooms"} {
@@ -519,7 +519,7 @@ func TestRefusedNavigationIsAPage(t *testing.T) {
 }
 
 func TestRefusalPageEscapes(t *testing.T) {
-	got := refusalPage(`<b>"x"</b>`)
+	got := refusalPage("", `<b>"x"</b>`)
 	if strings.Contains(got, "<b>") || !strings.Contains(got, "&lt;b&gt;&#34;x&#34;&lt;/b&gt;") {
 		t.Errorf("refusalPage did not escape: %q", got)
 	}

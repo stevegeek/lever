@@ -44,7 +44,7 @@
 //     lever:room-request  no detail. Sends lever:room and lever:agents
 //                         again (a script that loaded late asks).
 
-import { under } from './base.js';
+import { pageAt, under } from './base.js';
 import {
   UPLOAD_MS,
   VOICE_MIN_SAMPLES,
@@ -2359,8 +2359,8 @@ function askManager() {
 // Notifications (remote.push). The worker is registered only when the login
 // turns them on (iOS and Chrome ask permission only on a click). It has no
 // fetch handler, so it never stands between the page and its requests.
-// Under a prefix there are none: worker-src names the worker by its path, and
-// CSP has no tight form for a path the server does not know.
+// Under a front's path prefix there are none: the policy there names no
+// worker.
 const PUSH_SCOPE = '/lever/';
 
 // serviceWorker.register is a Trusted Types script-URL sink. The CSP allows
@@ -2508,6 +2508,11 @@ async function togglePush() {
 
 
 async function start() {
+  // under() refuses every request from such an address: nothing to retry.
+  if (!pageAt(location.pathname)) {
+    showListNote('This address is not one Lever can use. Open the chat at its usual address.');
+    return;
+  }
   const l = await readList();
   if (l.error) {
     // A refusal stays one: no retry loop against the gate.

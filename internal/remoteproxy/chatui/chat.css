@@ -39,7 +39,10 @@ body {
   font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   overflow: hidden;
 }
-[hidden] { display: none !important; }
+[hidden]:not(.app) { display: none !important; }
+/* The document shows .unloaded and hides .app until this file loads: at an
+   address the policy does not name, nothing of the page loads. */
+.unloaded { display: none; }
 /* One pane at a time on a phone: the list, or the open chat, with Back.
    From 720px both show side by side and Back is not needed. The one-pane
    rules live only in the narrow query: outside it, body.chatting #pane-list

@@ -1,6 +1,6 @@
 // Where the page is served. A front may publish an instance under a path
-// prefix (/s/<name>/) and strip it before it forwards, so lever never sees
-// the prefix: the page reads it from its own address, here and nowhere else.
+// prefix (/s/<name>/) and strip it before it forwards. The page reads it
+// from its own address, here and nowhere else.
 // Every request, stream and link the scripts build goes through under().
 
 // A prefix is whole segments of letters, digits and "._~-", none of them "."

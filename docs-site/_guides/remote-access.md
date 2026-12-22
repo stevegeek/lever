@@ -333,20 +333,64 @@ WebSocket through Tailscale serve was not tested; check it once by hand.
 
 ### Under a path prefix
 
-A front may serve an instance under a path, such as `https://relay.example.com/s/lab/`, and strip
-that path before it forwards. It needs no key: `base_url` stays the origin with no path, and the
-page finds the prefix in its own address. The front must:
+A front may serve an instance under a path, such as `https://relay.example.com/s/lab/`. It needs no
+key in `lever.yaml`: `base_url` stays the origin with no path. The front must do three things:
 
-- send `/s/lab` (no final `/`) to `/s/lab/`, and forward `/s/lab/<path>` as `/<path>`, WebSockets
-  included;
-- use a prefix of letters, digits and `. _ ~ -` only, in whole segments, none of them `.` or `..`.
-  On any other address (an escape such as `%20`, an empty segment) the page loads but sends no
-  request, and shows no rooms.
+1. **Strip the prefix**: forward `/s/lab/<path>` as `/<path>`, WebSockets included, and send
+   `/s/lab` (no final `/`) to `/s/lab/`.
+2. **Send the prefix** in `X-Forwarded-Prefix: /s/lab`, on every request, in place of any value the
+   client sent. Lever writes it into the page's policy, its redirects and its manifest.
+3. **Use a plain prefix**: letters, digits and `. _ ~ -` only, in whole segments, none of them `.`
+   or `..`, at most 200 bytes. A final `/` is accepted; an empty value or `/` means no prefix.
+
+Lever answers a repeated or malformed header with `400` and a `deny-prefix` audit line, which does
+not hold the value.
+
+nginx:
+
+```nginx
+# in http { }
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+
+# in the server { } that authenticates the user
+location = /s/lab { return 301 /s/lab/; }
+location /s/lab/ {
+    proxy_pass http://127.0.0.1:8445/;               # the final / strips /s/lab/
+    proxy_set_header X-Forwarded-Prefix /s/lab;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Auth-Email $verified_login;   # your identity_header and its verified value
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+}
+```
+
+Caddy, in the site block that authenticates the user:
+
+```
+redir /s/lab /s/lab/
+handle_path /s/lab/* {
+    reverse_proxy 127.0.0.1:8445 {
+        header_up X-Forwarded-Prefix /s/lab
+        header_up X-Auth-Email {http.auth.user.id}
+    }
+}
+```
+
+These show the prefix part only and were not run against Lever; the rules for the identity header
+[above](#non-tailscale-fronts) still apply. Traefik's `StripPrefix` middleware sends the header by itself.
+
+**A front that cannot send the header is not supported under a prefix.** The page's policy then does
+not name its files, the browser blocks them, and the page shows one line: "This page cannot load its
+files at this address." The same happens when the header and the address differ. Without the header
+Lever's redirects also lead out of the prefix, to `/lever/chat`. This includes `tailscale serve
+--set-path`: by its source code it strips the path and sends no `X-Forwarded-Prefix`. That was read,
+not tested. Give each instance its own port there instead.
 
 What does not work under a prefix:
 
-- **Notifications.** The page shows no button for them. Its policy names the service worker by
-  path, and lever never learns the prefix. Open the instance without a prefix to use them.
+- **Notifications.** The page shows no button for them, and its policy allows no service worker.
+  Open the instance without a prefix to use them.
 - **Links to an agent of another instance.** `chat.instances[].url` takes no path.
 
 **A prefix does not separate instances.** Every page on one origin can call every other one's
@@ -422,7 +466,8 @@ and the status. The decisions:
 - the gate: `allow`, `deny-host` (the `Host` header does not match `base_url`), `deny-origin`,
   `deny-user` (not in `allowed_users`), `deny-revoked` ([removed](#removing-a-login)),
   `deny-action` (the login's tier may not take the route), `deny-write` (a write that breaks the
-  write rule), `deny-path` (a path not in one spelling), `not-found`, `chat-unavailable`;
+  write rule), `deny-path` (a path not in one spelling), `deny-prefix` (a bad
+  [`X-Forwarded-Prefix`](#under-a-path-prefix)), `not-found`, `chat-unavailable`;
 - rooms and messages: `chat`, `deny-chat`;
 - the live output and the terminal: `live` (with `open` or `close`), `deny-live`,
   `deny-terminal`;
@@ -800,7 +845,7 @@ How it is built, and its limits:
 
 - **Its own page.** `/lever/terminal/<name>` is a document of its own, with its own script and its
   own Content-Security-Policy (the chat page's, plus inline styles, which xterm.js needs; scripts
-  are still only the page's own, and Trusted Types allow no policy). The chat page's
+  still come only from the page's own path, and Trusted Types allow no policy). The chat page's
   policy does not change, and xterm.js never runs in the chat page. xterm.js runs with no addon,
   links that do nothing, and title changes and the bell ignored.
 - **Two steps to open.** `POST /lever/api/agents/<name>/terminal` (operators only, the write rule)

@@ -445,7 +445,7 @@ func TestTerminalShutdownAndRevoke(t *testing.T) {
 func TestGoTerminalLinkOpensTheTerminal(t *testing.T) {
 	p := newTermProxy(t)
 	rw := goGet(p.g, chatOp, "/lever/go/w1/terminal")
-	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "../../terminal/w1" {
+	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "/lever/terminal/w1" {
 		t.Fatalf("%d %q", rw.Code, rw.Header().Get("Location"))
 	}
 	if rw := goGet(p.g, "c@x", "/lever/go/w1/terminal"); rw.Code != http.StatusNotFound {

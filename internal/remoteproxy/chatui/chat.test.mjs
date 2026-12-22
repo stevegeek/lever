@@ -3852,6 +3852,9 @@ test('under a front\'s path prefix every request, stream and link stays under it
 
 test('a crafted address: the page asks nothing of any host', async () => {
   const env = await load(hubWith(), { path: '//evil.test/lever/chat' });
+  assert.equal(env.els.listnote.textContent, 'This address is not one Lever can use. Open the chat at its usual address.');
+  await env.runTimers();
   assert.deepEqual(env.calls, []);
   assert.equal(env.streams.length, 0);
+  assert.doesNotMatch(env.els.listnote.textContent, /Trying again/);
 });

@@ -1,7 +1,8 @@
 // The chat and terminal pages under a front's path prefix, in Playwright's
 // Chromium (TestPagesUnderAPrefixInChromium runs it; test support only, not
 // embedded). The pages are lever's own, served by the real gate with its
-// real policy behind a front that strips whatever stands before /lever/;
+// real policy behind a front that strips whatever stands before /lever/ and
+// names it in X-Forwarded-Prefix (not for /s/bare, and wrongly for /s/wrong);
 // the API is scripted here, under one prefix only.
 //
 //   NODE_PATH=<dir holding playwright-core> node prefix.browser.mjs <base URL> <chrome binary>
@@ -65,6 +66,9 @@ const allUnder = () => urls.filter((u) => !u.startsWith(`${origin}${AT}/`));
 
 // ---- the chat page ----
 await page.goto(`${base}${AT}/`);
+const doc = await ctx.request.get(`${base}${AT}/lever/chat`);
+const csp = doc.headers()['content-security-policy'];
+check('the policy names this prefix\'s files and nothing wider', ['script-src', 'style-src', 'img-src', 'manifest-src'].every((d) => csp.includes(`${d} ${host}${AT}/lever/;`)) && !csp.includes('nonce'), csp);
 check('/ leads to the chat page under the prefix', page.url() === `${origin}${AT}/lever/chat`, page.url());
 check('the page starts and lists its room', await until(async () => (await page.textContent('#rooms')).includes('w1')));
 check('its stylesheet applies', await page.evaluate(() => [...document.styleSheets].some((s) => s.href.endsWith('/s/one/lever/chat.css') && s.cssRules.length > 10)));
@@ -82,6 +86,13 @@ check('every request stays under the prefix', allUnder().length === 0, allUnder(
 const other = await page.evaluate((u) => import(u).then(() => 'loaded', () => 'refused'), `${origin}/s/two/lever/base.js`);
 check('a script of another prefix is refused by the policy', other === 'refused' && (await violations()).some((v) => v.startsWith('script-src') && v.includes('/s/two/')), await violations());
 
+await page.evaluate((u) => new Promise((done) => {
+  const img = new Image();
+  img.onload = img.onerror = done;
+  img.src = u;
+}), `${origin}/s/two/lever/icon-192.png`);
+check('so is an image of another prefix', (await violations()).some((v) => v.startsWith('img-src') && v.includes('/s/two/')), await violations());
+
 // ---- a stable link and the terminal ----
 urls.length = 0;
 await page.goto(`${base}${AT}/lever/go/nobody/chat`);
@@ -97,13 +108,35 @@ check('the way back', (await page.getAttribute('#back', 'href')) === `${AT}/leve
 check('the terminal page has no policy violation', (await violations()).length === 0, await violations());
 check('every request of these stays under the prefix', allUnder().length === 0, allUnder());
 
-// ---- crafted addresses, which this front serves the page on ----
+// ---- a front that sends no header, or another prefix ----
+const shownText = () => page.evaluate(() => document.body.innerText.trim());
+const FIXED = /^This page cannot load its files at this address\.[^\n]*$/;
+for (const at of ['/s/bare', '/s/wrong']) {
+  for (const doc of ['chat', 'terminal/w1']) {
+    urls.length = 0;
+    await page.goto(`${base}${at}/lever/${doc}`);
+    await page.waitForTimeout(300);
+    const text = await shownText();
+    check(`${at}, ${doc}: one fixed line, no script and no request to the API`, FIXED.test(text) && (await violations()).some((v) => v.startsWith('script-src')) &&
+      urls.every((u) => u.startsWith(`${origin}${at}/lever/`) && !u.includes('/lever/api/')) && sockets.length === 1, { text, urls: [...urls] });
+  }
+}
+
+// ---- an address the front takes for its prefix and the page does not ----
+urls.length = 0;
+await page.goto(`${base}/s/%6Fne/lever/chat`);
+check('an escaped prefix: the page says so', await until(async () => (await page.textContent('#listnote')).startsWith('This address is not one Lever can use')), await shownText());
+const asked = urls.length;
+await page.waitForTimeout(6000); // the list's retry is 5 s
+check('and asks nothing, then or later', urls.length === asked && urls.every((u) => !u.includes('/lever/api/')), [...urls]);
+
+// ---- crafted addresses: the front sends what it stripped, lever refuses ----
 for (const p of ['//evil.test/lever/chat', '/%2F%2Fevil.test/lever/chat', '//evil.test/lever/terminal/w1', '/s/%2e%2e//evil.test/lever/chat']) {
   urls.length = 0;
   const resp = await page.goto(base + p);
   await page.waitForTimeout(300);
-  check(`${p}: the page loads and asks for nothing but its own files`, resp.status() === 200 && urls.length > 1 &&
-    urls.every((u) => u.startsWith(origin + '/') && !u.includes('/lever/api/')) && sockets.length === 1, [...urls]);
+  check(`${p}: refused, and nothing else is asked for`, resp.status() === 400 && (await shownText()) === 'bad X-Forwarded-Prefix' &&
+    urls.every((u) => u.startsWith(origin + '/') && !u.includes('/lever/') || u === resp.url()), [...urls]);
 }
 
 await browser.close();

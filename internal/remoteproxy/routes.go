@@ -421,9 +421,10 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 			g.answerPlain(w, r, line, DecisionDenyWrite, http.StatusMethodNotAllowed, "method")
 			return
 		}
-		// A fixed target: nothing of the request goes into Location. Every
-		// Location is relative, so it holds under a front's path prefix.
-		g.answerPlainWith(w, r, line, DecisionAllow, http.StatusFound, func() { w.Header().Set("Location", "lever/chat") }, "")
+		// A fixed target: nothing of the request goes into Location but the
+		// front's checked prefix.
+		prefix, _ := frontPrefix(r)
+		g.answerPlainWith(w, r, line, DecisionAllow, http.StatusFound, func() { w.Header().Set("Location", prefix+chatPagePath) }, "")
 		return
 	}
 	if !strings.HasPrefix(p, chatPrefix) {

@@ -71,7 +71,7 @@ type chatChild struct {
 	logPath  string
 	status   string // the status file (ChatChildStatus); "" for none
 	sandbox  chatserver.SandboxMode
-	reuse    bool // the listeners outlive a child (the filter is in force)
+	reuse    atomic.Bool // the listeners outlive a child (the filter is in force)
 	client   *swapClient
 	onUp     func() // run once, when a child first proves itself (nil: none)
 	starts   int
@@ -178,7 +178,7 @@ func (c *chatChild) closeListeners() {
 
 // once runs one child until it exits or ctx ends.
 func (c *chatChild) once(ctx context.Context) error {
-	if !c.reuse {
+	if !c.reuse.Load() {
 		// A child that ended may have left a process holding these.
 		defer c.closeListeners()
 	}

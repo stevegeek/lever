@@ -189,9 +189,10 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	}
 	child := &chatChild{
 		bin: self, self: id, socket: st.ChatSock(), store: st.ChatStore(), logPath: st.Log(), status: st.ChatChildStatus(),
-		sandbox: ChatSandboxMode(), reuse: chatserver.SandboxSupport().Sockets, client: &swapClient{},
+		sandbox: ChatSandboxMode(), client: &swapClient{},
 		first: chatBackoffFirst, most: chatBackoffMost, helloWait: chatHelloWait, done: make(chan struct{}),
 	}
+	child.reuse.Store(chatserver.SandboxSupport().Sockets)
 	if app.ServesChat() {
 		key, served, err := hubServerKey(app, st, id)
 		if err != nil {

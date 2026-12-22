@@ -122,7 +122,7 @@ func TestChatChildThreeKills(t *testing.T) {
 		}
 		cancel()
 		old.Close()
-		if c.reuse && socketIno(t, st.ChatSock()) != ino {
+		if c.reuse.Load() && socketIno(t, st.ChatSock()) != ino {
 			t.Fatalf("restart %d: the socket was bound again with the filter in force", i)
 		}
 	}
@@ -149,7 +149,7 @@ func TestChatChildFreshListenersWithoutFilter(t *testing.T) {
 	defer s.stop()
 	c := s.child
 	waitChat(t, "the first start", c.Ready)
-	c.reuse = false // read by the next start only
+	c.reuse.Store(false) // read by the next start only
 	ino, pid := socketIno(t, st.ChatSock()), c.pid.Load()
 	_ = syscall.Kill(int(pid), syscall.SIGKILL)
 	waitChat(t, "the restart", func() bool { return c.Ready() && c.pid.Load() != pid })

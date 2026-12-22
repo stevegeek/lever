@@ -58,7 +58,7 @@ func (b *Broker) agentRoom(p rooms.Party, s string) (string, bool) {
 	found := ""
 	for _, k := range keys {
 		switch roomKind(k) {
-		case "room", "page", "hub":
+		case "room", "page", "hub", "remote":
 			if b.roomName(k) != s {
 				continue
 			}

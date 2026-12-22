@@ -212,6 +212,19 @@ func TestJoinedRoomsOnOneServer(t *testing.T) {
 		t.Fatalf("chat_history = %+v", h)
 	}
 
+	// A's own operator is not one of the hub's: its page lists no room
+	// of the hub that does not list it, and still answers.
+	rec := callOperator(t, ab, http.MethodGet, PathOperatorChatRooms+"?login="+opLogin, "")
+	var ars ChatRoomsResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &ars) != nil ||
+		slices.ContainsFunc(ars.Rooms, func(r ChatRoom) bool { return r.ID == joint }) {
+		t.Fatalf("A's operator's rooms %d %s", rec.Code, rec.Body)
+	}
+	// An @agent@instance the room's record does not list is refused.
+	if res := chatSendAs(t, ab, "worker", joint, "@bot@relay hello"); res.Reason != ReasonChatUnknownMention {
+		t.Fatalf("an unlisted mention: %+v", res)
+	}
+
 	// The worker answers; the hub's page shows the row of A as current.
 	if res := chatSendAs(t, ab, "worker", joint, "on it"); res.Reason != "" {
 		t.Fatalf("chat_send %+v", res)

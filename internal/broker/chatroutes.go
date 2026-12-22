@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"net/http"
 	"strconv"
 	"time"
@@ -310,7 +311,12 @@ func chatActor(login string) string { return "remote:" + boundedLogin(login) }
 // 6), its own rooms for anyone else.
 func (b *Broker) readable(login string) []string {
 	if b.roomq().Tier(login) == rooms.TierOperator {
-		return b.roomq().AllRooms()
+		// A room of another owner is an operator's to read only when its
+		// record lists the login (design 1.3): an operator of this
+		// instance is not one of the owner's.
+		return slices.DeleteFunc(b.roomq().AllRooms(), func(k string) bool {
+			return isJoinedKey(k) && !b.roomq().May(rooms.User(login), rooms.Read, k)
+		})
 	}
 	return b.roomq().Rooms(rooms.User(login))
 }

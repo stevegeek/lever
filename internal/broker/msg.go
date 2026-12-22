@@ -33,7 +33,7 @@ type msgTarget struct {
 	recipientCN string
 	// relayFrom is the sending worker's slug, "" for the manager.
 	relayFrom string
-	// room is the room that permits the message (rooms.Table.Between),
+	// room is the room that permits the message (b.roomq().Between),
 	// "" for a note to oneself. The message is a post in it.
 	room string
 }
@@ -161,7 +161,7 @@ const msgRecipientCap = 16
 
 // msgRecipients is resolveMsgTarget's policy read the other way: the
 // caller itself when it may write a note to itself, and the agents it
-// shares a room with (rooms.Table.Peers) that the broker can route to. It
+// shares a room with (b.roomq().Peers) that the broker can route to. It
 // lists only names the caller can already reach, never request text. nil
 // for a caller that is not an identity.
 func (b *Broker) msgRecipients(caller string) []string {
@@ -174,7 +174,7 @@ func (b *Broker) msgRecipients(caller string) []string {
 	if _, err := b.roomBetween(self.Name, self.Name); err == nil && self.Name != b.managerSlug {
 		agents = append(agents, self.Name)
 	}
-	for _, p := range b.rooms.Peers(self) {
+	for _, p := range b.roomq().Peers(self) {
 		switch {
 		case p.Kind != rooms.KindAgent:
 		case p.Name == b.managerSlug:

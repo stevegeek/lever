@@ -130,7 +130,7 @@ func (b *Broker) sharedKey(room string) string {
 	if b.rooms == nil {
 		return ""
 	}
-	return b.rooms.SharedKey(room)
+	return b.roomq().SharedKey(room)
 }
 
 // dropCounts counts, for each room id, the messages acceptMessage dropped

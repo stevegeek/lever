@@ -247,10 +247,10 @@ func (b *Broker) stillDeliverable(d webDelivery) string {
 			return "its sender is revoked, or no longer the agent that sent it"
 		}
 	}
-	if !b.rooms.May(d.p.sender, rooms.Post, d.p.key) || !b.rooms.May(rooms.Agent(slug), rooms.Post, d.p.key) {
+	if !b.roomq().May(d.p.sender, rooms.Post, d.p.key) || !b.roomq().May(rooms.Agent(slug), rooms.Post, d.p.key) {
 		return "the sender or the recipient is no longer a member of the room"
 	}
-	if d.p.sender.Kind == rooms.KindUser && b.rooms.Tier(d.p.sender.Name) != d.p.tier {
+	if d.p.sender.Kind == rooms.KindUser && b.roomq().Tier(d.p.sender.Name) != d.p.tier {
 		return "the sender's tier changed"
 	}
 	if d.p.tier == rooms.TierContact {

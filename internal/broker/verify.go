@@ -153,7 +153,7 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 		// post time, never from the body, which holds the person's own text.
 		// The person is named by handle, never by login (plan 7.3, row 37).
 		branch = "web"
-		found.msg = wire.VerifiedMessage{Source: wire.VerifyWeb, Handle: b.rooms.Handle(rooms.User(login)), Tier: tier,
+		found.msg = wire.VerifiedMessage{Source: wire.VerifyWeb, Handle: b.roomq().Handle(rooms.User(login)), Tier: tier,
 			Timestamp: stamp, MessageID: s.ID, Text: webText(s.Body)}
 	} else if inst, login, operator, person := sentledger.ParseRemotePersonKind(s.Kind); person {
 		// A person of another instance: its login from the kind the broker

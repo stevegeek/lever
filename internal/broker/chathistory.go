@@ -51,7 +51,7 @@ func (b *Broker) agentRoom(p rooms.Party, s string) (string, bool) {
 	if s == "" || b.rooms == nil || b.chatID == nil {
 		return "", false
 	}
-	keys := b.rooms.Rooms(p)
+	keys := b.roomq().Rooms(p)
 	if k, ok := b.roomKey(s, keys); ok {
 		return k, true
 	}
@@ -140,7 +140,7 @@ func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 	case p.Kind == rooms.KindAgent:
 		v.Kind, v.From = string(rooms.KindAgent), p.Name
 	default:
-		v.Kind, v.From = string(rooms.KindUser), b.rooms.Handle(p)
+		v.Kind, v.From = string(rooms.KindUser), b.roomq().Handle(p)
 	}
 	for _, t := range m.To {
 		if p, ok := parseLocal(t); ok {
@@ -154,12 +154,12 @@ func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 
 // agentMembers is a room's members as an agent reads them.
 func (b *Broker) agentMembers(room string) []wire.ChatMember {
-	members, _ := b.rooms.Members(room)
+	members, _ := b.roomq().Members(room)
 	out := make([]wire.ChatMember, 0, len(members))
 	for _, m := range members {
-		cm := wire.ChatMember{Handle: b.rooms.Handle(m), Kind: string(m.Kind)}
+		cm := wire.ChatMember{Handle: b.roomq().Handle(m), Kind: string(m.Kind)}
 		if m.Kind == rooms.KindUser {
-			cm.Tier = b.rooms.Tier(m.Name)
+			cm.Tier = b.roomq().Tier(m.Name)
 		}
 		out = append(out, cm)
 	}
@@ -192,7 +192,7 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, out)
 		return
 	}
-	keys := b.rooms.Rooms(p)
+	keys := b.roomq().Rooms(p)
 	unread, err := b.agentUnread(r.Context(), p, keys)
 	if err != nil {
 		out.Reason, out.Note = refuseUnavailable, "chat is unavailable"
@@ -202,7 +202,7 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, k := range keys {
 		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: b.agentRoomName(k), Kind: agentRoomKind(k),
-			Members: b.agentMembers(k), Contacts: b.rooms.HoldsContact(k), Unread: unread[k]})
+			Members: b.agentMembers(k), Contacts: b.roomq().HoldsContact(k), Unread: unread[k]})
 	}
 	b.audit("chat", caller, "allow", "chat_rooms", "count", len(out.Rooms))
 	writeJSON(w, out)
@@ -375,7 +375,7 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		before = cursor
 	}
 	// Room facts only once the room was read: a refusal says nothing of it.
-	ans.Room, ans.Name, ans.Contacts = id, b.agentRoomName(room), b.rooms.HoldsContact(room)
+	ans.Room, ans.Name, ans.Contacts = id, b.agentRoomName(room), b.roomq().HoldsContact(room)
 	if more && cursor != 0 {
 		ans.More, ans.Before = true, cursor
 	}

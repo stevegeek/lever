@@ -269,15 +269,15 @@ func chatActor(login string) string { return "remote:" + boundedLogin(login) }
 // readable is the rooms login may read: every room for an operator (rule
 // 6), its own rooms for anyone else.
 func (b *Broker) readable(login string) []string {
-	if b.rooms.Tier(login) == rooms.TierOperator {
-		return b.rooms.AllRooms()
+	if b.roomq().Tier(login) == rooms.TierOperator {
+		return b.roomq().AllRooms()
 	}
-	return b.rooms.Rooms(rooms.User(login))
+	return b.roomq().Rooms(rooms.User(login))
 }
 
 // chatRoomFor resolves a room id for login among the rooms it may read.
 func (b *Broker) chatRoomFor(login, id string) (string, bool) {
-	if login == "" || b.rooms.Tier(login) == "" {
+	if login == "" || b.roomq().Tier(login) == "" {
 		return "", false
 	}
 	return b.roomKey(id, b.readable(login))
@@ -321,7 +321,7 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	case p.Kind == rooms.KindAgent:
 		v.FromKind, v.From = string(rooms.KindAgent), p.Name
 	default:
-		v.FromKind, v.From, v.Mine = string(rooms.KindUser), b.rooms.Handle(p), p == rooms.User(login)
+		v.FromKind, v.From, v.Mine = string(rooms.KindUser), b.roomq().Handle(p), p == rooms.User(login)
 	}
 	for _, t := range m.To {
 		if p, ok := parseLocal(t); ok {
@@ -347,7 +347,7 @@ func (b *Broker) partyName(p rooms.Party) string {
 	if p.Kind == rooms.KindAgent {
 		return p.Name
 	}
-	return b.rooms.Handle(p)
+	return b.roomq().Handle(p)
 }
 
 func writeChatRefusal(w http.ResponseWriter, r *refusal) {
@@ -452,7 +452,7 @@ func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Reques
 	}
 	// Only a member has a mark and a count: an operator reading a room it
 	// is not in has neither.
-	if b.rooms.May(reader, rooms.Post, room) {
+	if b.roomq().May(reader, rooms.Post, room) {
 		id := b.roomID(room)
 		if sums, err := b.chat.Summary(r.Context(), b.fullParty(reader), []string{id}); err == nil {
 			if ids.ValidMessage(sums[id].Read) {
@@ -481,7 +481,7 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 	}
 	room, ok := b.chatRoomFor(req.Login, req.Room)
 	reader := rooms.User(req.Login)
-	if !ok || !b.rooms.May(reader, rooms.Post, room) {
+	if !ok || !b.roomq().May(reader, rooms.Post, room) {
 		b.chatRefuseRoom(w, actor, "read")
 		return
 	}
@@ -517,7 +517,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		b.chatUnavailable(w, actor, "rooms", errChatOff)
 		return
 	}
-	tier := b.rooms.Tier(login)
+	tier := b.roomq().Tier(login)
 	if login == "" || tier == "" {
 		b.chatRefuseRoom(w, actor, "rooms")
 		return
@@ -527,12 +527,12 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 	var memberOf []string
 	keyOf := map[string]string{}
 	for _, key := range b.readable(login) {
-		members, ok := b.rooms.Members(key)
+		members, ok := b.roomq().Members(key)
 		if !ok {
 			continue
 		}
-		cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: roomKind(key), Contacts: b.rooms.HoldsContact(key),
-			CanPost: b.rooms.May(reader, rooms.Post, key), Members: []ChatMember{}}
+		cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: roomKind(key), Contacts: b.roomq().HoldsContact(key),
+			CanPost: b.roomq().May(reader, rooms.Post, key), Members: []ChatMember{}}
 		switch cr.Kind {
 		case "room":
 			cr.Source = "config"
@@ -548,14 +548,14 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			if m.Kind == rooms.KindAgent {
 				cm.Name = m.Name
 			} else {
-				cm.Handle, cm.Tier = b.rooms.Handle(m), b.rooms.Tier(m.Name)
+				cm.Handle, cm.Tier = b.roomq().Handle(m), b.roomq().Tier(m.Name)
 				if tier == rooms.TierOperator {
 					cm.Login = m.Name
 				}
 			}
 			cr.Members = append(cr.Members, cm)
 		}
-		if id, shared := b.rooms.SharedID(key); shared {
+		if id, shared := b.roomq().SharedID(key); shared {
 			cr.Shared = true
 			cr.Members = append(cr.Members, b.foreignMembers(id)...)
 		}
@@ -697,7 +697,7 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 	}
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
-		keys = b.rooms.AllRooms()
+		keys = b.roomq().AllRooms()
 	}
 	for id, n := range b.dropped.all() {
 		name := id

@@ -58,7 +58,7 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := msgstore.MaxText
-	if b.rooms.HoldsContact(room) {
+	if b.roomq().HoldsContact(room) {
 		limit = min(b.agentMsgs.MaxChars, msgstore.MaxText)
 	}
 	res, rf := b.postRoom(r.Context(), p, room, req.Text, "", postOpts{limit: limit})

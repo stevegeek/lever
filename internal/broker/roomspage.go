@@ -320,11 +320,46 @@ func (r *recordRooms) roomName(key string) (string, bool) {
 	if rec, ok := r.pageRecord(key); ok {
 		return rec.Name, true
 	}
+	if rec, ok := r.retiredRecord(key); ok {
+		return retiredName(rec, r.cfg.Self), true
+	}
 	if isRetiredKey(key) {
 		h := strings.TrimPrefix(key, keyRetired)
 		return "retired room " + h[:min(8, len(h))], true
 	}
 	return "", false
+}
+
+// retiredName names a retired standing room by the agents of this
+// instance's entry (slugs, which the record's rules validate), in the
+// characters a room name on the page takes and at most 63 bytes; with no
+// agent, by the first digits of its id.
+func retiredName(rec *identity.Record, self string) string {
+	var names []string
+	if m, ok := rec.Entry(self); ok {
+		for _, a := range m.Agents {
+			if !slices.Contains(names, a.Name) {
+				names = append(names, a.Name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		h := strings.TrimPrefix(rec.ID, self+".r")
+		return "retired room " + h[:min(8, len(h))]
+	}
+	slices.Sort(names)
+	out := "retired room of"
+	for i, n := range names {
+		rest := ""
+		if left := len(names) - i - 1; left > 0 {
+			rest = fmt.Sprintf(" and %d more", left)
+		}
+		if len(out)+1+len(n)+len(rest) > 60 {
+			return out + fmt.Sprintf(" and %d more", len(names)-i)
+		}
+		out += " " + n
+	}
+	return out
 }
 
 // otherMembers is the agents of the other member instances of the room

@@ -377,8 +377,14 @@ func TestPageRoomList(t *testing.T) {
 	if !ok || r.Source != "retired" || r.CanPost || r.CanChange || r.Shape != ShapeGroup {
 		t.Fatalf("retired room %+v", r)
 	}
-	if r.Last == nil || r.Last.Text != "in the team" {
-		t.Fatalf("the operator does not read the retired room: %+v", r.Last)
+	// Named by its agents; listed with no newest row (no server call per
+	// retired room on each list); its history reads it.
+	if r.Name != "retired room of assistant worker" || r.Last != nil {
+		t.Fatalf("retired room %+v", r)
+	}
+	if h, code := g.history(t, opLogin, keyRetired+strings.TrimPrefix(teamID, testID.ID()+".r")); code != http.StatusOK ||
+		!slices.ContainsFunc(h.Messages, func(m ChatMessage) bool { return m.Text == "in the team" }) {
+		t.Fatalf("the operator does not read the retired room: %d %+v", code, h)
 	}
 	if _, ok := findRoom(g.roomList(t, contactLogin), teamID); ok {
 		t.Fatal("a contact lists a retired room")

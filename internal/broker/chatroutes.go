@@ -620,7 +620,10 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 				cr.CanPost = false // every post there is refused until it is in line
 			}
 		}
-		if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
+		if cr.Source == "retired" {
+			// No newest row for a retired room: one server call each, on
+			// every list, for up to 256 of them. Its history reads it.
+		} else if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
 			last := b.viewMessage(msgs[0], login)
 			cr.Last = &last
 		} else if err != nil {

@@ -49,7 +49,9 @@ type RoomAdmin interface {
 	Create(ctx context.Context, login string, req RoomCreate) (AdminRoom, error)
 	// Member adds (add) or removes one member of the page room id.
 	Member(ctx context.Context, login, room string, add bool, req RoomMember) (AdminRoom, error)
-	Delete(ctx context.Context, login, room string) error
+	// Delete removes a room made on the page; force deletes one whose chat
+	// server is ahead of this instance (the operator was asked first).
+	Delete(ctx context.Context, login, room string, force bool) error
 	// Rename gives the page room id a new name; the id stays.
 	Rename(ctx context.Context, login, room, name string) (AdminRoom, error)
 	// Instances is the central server's other instances, for a room shared
@@ -355,14 +357,16 @@ func serveRoomDelete(g *gate, c *call) {
 	if !a.ready() {
 		return
 	}
-	var req struct{}
+	var req struct {
+		Force bool `json:"force"`
+	}
 	if decodePage(c.r, &req, true) != nil {
 		a.refuse(http.StatusBadRequest, "bad-request")
 		return
 	}
 	ctx, cancel := backendCtx(c)
 	defer cancel()
-	err := g.cfg.RoomAdmin.Delete(ctx, c.login, c.params["room"])
+	err := g.cfg.RoomAdmin.Delete(ctx, c.login, c.params["room"], req.Force)
 	a.answer(http.StatusOK, map[string]bool{"deleted": true}, err)
 }
 

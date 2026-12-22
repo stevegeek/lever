@@ -54,7 +54,10 @@ func (f *fakeAdmin) Instances(_ context.Context, login string) (RoomInstances, e
 	return RoomInstances{Instances: []RoomInstanceInfo{{ID: "i1", Name: "other", Fingerprint: "ab", Agents: []string{"w9"}}}}, f.note("instances " + login)
 }
 
-func (f *fakeAdmin) Delete(_ context.Context, login, room string) error {
+func (f *fakeAdmin) Delete(_ context.Context, login, room string, force bool) error {
+	if force {
+		return f.note("delete-force " + login + " " + room)
+	}
 	return f.note("delete " + login + " " + room)
 }
 
@@ -135,6 +138,8 @@ func TestRoomAdminRoutes(t *testing.T) {
 		{"POST", "/lever/api/rooms/r1/members/remove", `{"person":"op@x"}`, http.StatusOK, "remove " + chatOp + " r1 op@x"},
 		{"POST", "/lever/api/rooms/r1/name", `{"name":"duo"}`, http.StatusOK, "rename " + chatOp + " r1 duo"},
 		{"DELETE", "/lever/api/rooms/r1", "", http.StatusOK, "delete " + chatOp + " r1"},
+		{"DELETE", "/lever/api/rooms/r1", `{"force":true}`, http.StatusOK, "delete-force " + chatOp + " r1"},
+		{"DELETE", "/lever/api/rooms/r1", `{"force":false}`, http.StatusOK, "delete " + chatOp + " r1"},
 		{"GET", "/lever/api/templates", "", http.StatusOK, "templates " + chatOp},
 		{"POST", "/lever/api/agents", `{"template":"bench","task":"run it","label":"b","memory":"4GiB"}`, http.StatusCreated, "spawn " + chatOp + " bench run it"},
 	}

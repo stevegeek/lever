@@ -228,8 +228,8 @@ func (c *roomAdminClient) Instances(ctx context.Context, login string) (remotepr
 // hexFingerprint is a key's fingerprint as the broker answers it.
 var hexFingerprint = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func (c *roomAdminClient) Delete(ctx context.Context, login, room string) error {
-	return c.do(ctx, http.MethodPost, broker.PathOperatorRoomsDelete, broker.RoomDeleteRequest{Login: login, Room: room}, nil, http.StatusNoContent)
+func (c *roomAdminClient) Delete(ctx context.Context, login, room string, force bool) error {
+	return c.do(ctx, http.MethodPost, broker.PathOperatorRoomsDelete, broker.RoomDeleteRequest{Login: login, Room: room, Force: force}, nil, http.StatusNoContent)
 }
 
 func (c *roomAdminClient) Rename(ctx context.Context, login, room, name string) (remoteproxy.AdminRoom, error) {

@@ -177,6 +177,13 @@ func TestRecordRoomsIDs(t *testing.T) {
 			t.Errorf("roomKey of %s = %q %v", slot, k, ok)
 		}
 	}
+	// The page's room list (what a push names and opens) carries the new
+	// direct id.
+	list, code := f.roomsOf(t, opLogin)
+	direct := ids.Room(self, ids.DirectSlot("scratch", opLogin))
+	if code != http.StatusOK || !slices.ContainsFunc(list.Rooms, func(r ChatRoom) bool { return r.ID == direct && r.Shape == ShapeDirect }) {
+		t.Fatalf("rooms = %d %+v", code, list)
+	}
 }
 
 // recordQuestions asks every room question of q for every party and room

@@ -81,6 +81,7 @@ func (r *recordRooms) reconcile(ctx context.Context) []roomFailure {
 		},
 		Audit: func(what, id string, dropped []string) {
 			r.mu.Lock()
+			r.epoch++
 			delete(r.cache, id)
 			r.unsent[id] = true
 			r.mu.Unlock()

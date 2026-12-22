@@ -59,6 +59,7 @@ type recordRooms struct {
 	// write; unsent the ids whose last write did not reach the server.
 	cache  map[string]*identity.Record
 	unsent map[string]bool
+	epoch  uint64 // counts writes and forgets: a read that raced one is not cached
 	// failed is the rooms the last reconcile or repair could not bring in
 	// line, with why (audited; a post there syncs the room again first).
 	failed map[string]error
@@ -459,13 +460,17 @@ func (r *recordRooms) record(id string) (*identity.Record, error) {
 		r.mu.Unlock()
 		return rec, nil
 	}
+	epoch := r.epoch
 	r.mu.Unlock()
 	rec, err := r.rs.records.ownRecord(r.trust, id)
 	if err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
-	r.cache[id] = rec
+	if r.epoch == epoch {
+		// No write or forget ran meanwhile: what was read is current.
+		r.cache[id] = rec
+	}
 	r.mu.Unlock()
 	return rec, nil
 }
@@ -475,6 +480,7 @@ func (r *recordRooms) record(id string) (*identity.Record, error) {
 func (r *recordRooms) wrote(rec *identity.Record, sent bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.epoch++
 	r.cache[rec.ID] = rec
 	if sent {
 		delete(r.unsent, rec.ID)
@@ -488,6 +494,7 @@ func (r *recordRooms) wrote(rec *identity.Record, sent bool) {
 func (r *recordRooms) forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.epoch++
 	delete(r.cache, id)
 }
 

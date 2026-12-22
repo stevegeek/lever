@@ -3,9 +3,11 @@ package broker
 // The broker's seam for room questions (design 4.1, package W5). Every
 // question the broker asks of its rooms goes through roomQuestions, so the
 // room set (roomset.go, over rooms.Standing) can take the place of the
-// rooms table behind it without touching a caller. Today *rooms.Table
-// answers every method; this file only names the methods and the exact
-// semantics a replacement must keep. Tier and Handle are not room
+// rooms table behind it without touching a caller. Two implementations
+// answer every method: *rooms.Table, and recordRooms (roomsnew.go), which
+// keeps the standing rooms on room records where ChatConfig.Records is set
+// and asks the table for page rooms and policy. This file names the
+// methods and the exact semantics both keep. Tier and Handle are not room
 // questions: they are config policy (who is an operator or a contact, a
 // login's handle), kept on the field beside the seam (brokerRooms) and
 // answered from config by any implementation.

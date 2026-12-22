@@ -105,6 +105,14 @@ out=$("$SHAREDPOST" -state "$MEM" -init -card-out "$WORK/pins/member.card.json" 
 ID_M=$(printf '%s\n' "$out" | sed -n 's/^id //p')
 FP_M=$(printf '%s\n' "$out" | sed -n 's/^fingerprint //p')
 checkx "the member has an id, a fingerprint and a card" '[ -n "$ID_M" ] && [ -n "$FP_M" ] && [ -s "$WORK/pins/member.card.json" ]'
+# A second stand-in the hub serves instead when the member is removed: a hub
+# must serve at least one instance.
+OTH="$WORK/other"
+mkdir -p "$OTH" && chmod 700 "$OTH"
+out=$("$SHAREDPOST" -state "$OTH" -init -card-out "$WORK/pins/other.card.json" 2>&1); show "$out"
+ID_O=$(printf '%s\n' "$out" | sed -n 's/^id //p')
+FP_O=$(printf '%s\n' "$out" | sed -n 's/^fingerprint //p')
+checkx "a second stand-in has an id, a fingerprint and a card" '[ -n "$ID_O" ] && [ -n "$FP_O" ] && [ -s "$WORK/pins/other.card.json" ]'
 # sp <args...>: the member on the hub's chat server, pinned to its server card.
 sp() { "$SHAREDPOST" -state "$MEM" -url "https://127.0.0.1:$CP" -server-card "$WORK/pins/relay.card.json" "$@" 2>&1; }
 
@@ -114,10 +122,10 @@ HST="$HUB/.lever-state"
 SERVE_HOST=hub.example.com
 mkdir -p "$HUB"
 # hubconf <dir> [extra top-level yaml] [served]: a hub's lever.yaml that runs
-# the chat server for the member (served=none: for no instance).
+# the chat server for the member (served=none: for the second stand-in only).
 hubconf() {
 	local served="    - { instance: \"$ID_M\", fingerprint: \"$FP_M\", card: $WORK/pins/member.card.json, name: lab }"
-	[ "${3:-}" = none ] && served=""
+	[ "${3:-}" = none ] && served="    - { instance: \"$ID_O\", fingerprint: \"$FP_O\", card: $WORK/pins/other.card.json, name: other }"
 	cat > "$1/lever.yaml" <<EOF
 name: hube2e
 hub: {}
@@ -135,7 +143,6 @@ remote:
     - { login: bob@example.com, handle: bob }
 ${2:-}
 EOF
-	[ "${3:-}" = none ] && sed -i 's/^    instances:$/    instances: []/' "$1/lever.yaml"
 	chmod 644 "$1/lever.yaml"
 }
 hubconf "$HUB"

@@ -623,7 +623,7 @@ func (r *recordRooms) write(srv serverRec) ownWrite {
 const recordCallTimeout = 10 * time.Second
 
 // serverRecOf asks the server for its record of id: unknown on any error
-// but its 404 (no record).
+// but its 404 (no record), and Signed when this instance signed it.
 func (r *recordRooms) serverRecOf(ctx context.Context, id string) serverRec {
 	ctx, cancel := context.WithTimeout(ctx, recordCallTimeout)
 	defer cancel()
@@ -635,11 +635,7 @@ func (r *recordRooms) serverRecOf(ctx context.Context, id string) serverRec {
 	case err != nil:
 		return serverRec{}
 	}
-	rec, err := identity.ParseRecord(raw)
-	if err != nil {
-		return serverRec{}
-	}
-	return serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}
+	return ownSigned(r.trustNow(), id, raw)
 }
 
 // record is the verified local record of the own room id, or the record

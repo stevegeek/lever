@@ -3,6 +3,7 @@ package broker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,13 +143,17 @@ func TestRecordsDiffServerOnlyAndAccept(t *testing.T) {
 	if len(d) != 1 || d[0].ID != id || d[0].Why != DiffServerOnly || d[0].HasLocal || d[0].Server != 1 || len(d[0].Adds) != 3 {
 		t.Fatalf("diff %+v", d)
 	}
-	// keep-local has nothing to keep.
-	res, err := KeepLocal(in, d)
-	if err != nil || len(res) != 1 || res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "no local record") {
-		t.Fatalf("keep-local of a server-only id: %+v %v", res, err)
+	// A live room with no local file: accept wants --force (S7).
+	res, err := AcceptServer(in, d)
+	if err != nil || len(res) != 1 || !errors.Is(res[0].Err, errServerOnlyLive) {
+		t.Fatalf("accept without force: %+v %v", res, err)
 	}
+	if _, err := os.Stat(filepath.Join(f.dir, "own", id+".json")); err == nil {
+		t.Fatal("a refused accept wrote the local file")
+	}
+	in.Force = true
 	res, err = AcceptServer(in, d)
-	if err != nil || len(res) != 1 || res[0].Err != nil || res[0].Rev != 1 {
+	if err != nil || len(res) != 1 || res[0].Err != nil || res[0].Rev != 1 || res[0].Note == "" {
 		t.Fatalf("accept: %+v %v", res, err)
 	}
 	got, _ := os.ReadFile(filepath.Join(f.dir, "own", id+".json"))
@@ -284,5 +289,147 @@ func TestRecordsAcceptRefusesForeignSignature(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(f.dir, "own", id+".json"))
 	if !bytes.Equal(before, after) {
 		t.Fatal("a refused accept changed the local file")
+	}
+}
+
+// keep-local of an id the server holds with no local file deletes it: a
+// tombstone above the server's verified rev, cut now, so the server's old
+// rows never come back (S7).
+func TestRecordsKeepLocalServerOnlyDeletes(t *testing.T) {
+	f := newRvFx(t)
+	id := f.direct().ID
+	signIn(t, f.srv, f.me, f.me.ID(), f.direct(), rcT0)
+	f.src[id] = signIn(t, f.srv, f.me, f.me.ID(), f.wider(), rcAt(time.Hour))
+	now := rcAt(2 * time.Hour)
+	in := f.input(now)
+	res, err := KeepLocal(in, diffsOf(t, in))
+	if err != nil || len(res) != 1 || res[0].Err != nil || res[0].Rev != 3 {
+		t.Fatalf("keep-local: %+v %v", res, err)
+	}
+	r, err := f.recs.ownRecord(f.trust(), id)
+	if err != nil || r == nil || !r.Deleted || r.Rev != 3 || !r.Cut.Equal(signedNow(now)) {
+		t.Fatalf("local after keep-local: %+v %v", r, err)
+	}
+	floor, _ := identity.ParseRecord(f.src[id])
+	b, _ := os.ReadFile(filepath.Join(f.dir, "own", id+".json"))
+	if _, err := identity.VerifyRoom(b, f.trust(), identity.VerifyCheck{Now: now, Floor: floor}); err != nil {
+		t.Fatalf("a reader with the server's record as floor: %v", err)
+	}
+}
+
+// listedRecordSource is fakeRecordSource with the list's revs replaced: a
+// server whose list and records disagree.
+type listedRecordSource struct {
+	fakeRecordSource
+	rev map[string]uint64
+}
+
+func (l listedRecordSource) List(ctx context.Context, self string) (map[string]ServerTriple, error) {
+	out, _ := l.fakeRecordSource.List(ctx, self)
+	for id, r := range l.rev {
+		out[id] = ServerTriple{Rev: r, Digest: "00"}
+	}
+	return out, nil
+}
+
+// B1, first attack: a hostile server serves an own id at the rev bound with
+// a signature this instance never made. keep-local must not sign above
+// that number (it would close the id for good): it signs at the local rev
+// plus one and says why.
+func TestRecordsKeepLocalIgnoresUnsignedRev(t *testing.T) {
+	f := newRvFx(t)
+	id := f.direct().ID
+	signIn(t, f.recs, f.me, f.me.ID(), f.direct(), rcT0)
+	signIn(t, f.srv, f.me, f.me.ID(), f.direct(), rcT0)
+	forged, err := identity.ParseRecord(signIn(t, f.srv, f.me, f.me.ID(), f.wider(), rcAt(time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged.Rev = identity.MaxRev - 1
+	forged.Sig = bytes.Repeat([]byte{7}, 64)
+	f.src[id] = forged.Marshal()
+	now := rcAt(2 * time.Hour)
+	in := f.input(now)
+	d := diffsOf(t, in)
+	if len(d) != 1 || d[0].Server != identity.MaxRev-1 || !strings.Contains(d[0].Refused, "does not verify") {
+		t.Fatalf("diff %+v", d)
+	}
+	res, err := AcceptServer(in, d)
+	if err != nil || res[0].Err == nil {
+		t.Fatalf("accept of a forged record: %+v %v", res, err)
+	}
+	res, err = KeepLocal(in, d)
+	if err != nil || len(res) != 1 || res[0].Err != nil || res[0].Rev != 2 || !strings.Contains(res[0].Note, "is not used") {
+		t.Fatalf("keep-local: %+v %v", res, err)
+	}
+	// The id still has room to change.
+	r, err := f.recs.ownRecord(f.trust(), id)
+	if err != nil || r == nil || r.Rev != 2 || r.PartyOpen(userP(f.me.ID(), "op2@x")) {
+		t.Fatalf("local after keep-local: %+v %v", r, err)
+	}
+	signIn(t, f.recs, f.me, f.me.ID(), f.wider(), rcAt(3*time.Hour))
+}
+
+// B1, second attack: the list says rev 10 and the server serves a genuine
+// older record of this instance (rev 1, the same cut) while the local file
+// is at rev 3. Accept must not roll the local truth back, and keep-local
+// signs above the local rev, not the older one.
+func TestRecordsAcceptRefusesOlderGenuine(t *testing.T) {
+	f := newRvFx(t)
+	id := f.direct().ID
+	old := signIn(t, f.recs, f.me, f.me.ID(), f.direct(), rcT0)
+	signIn(t, f.recs, f.me, f.me.ID(), f.wider(), rcAt(time.Minute))
+	signIn(t, f.recs, f.me, f.me.ID(), f.direct(), rcAt(2*time.Minute))
+	src := listedRecordSource{fakeRecordSource{id: old}, map[string]uint64{id: 10}}
+	in := f.input(rcAt(time.Hour))
+	in.Source = src
+	d := diffsOf(t, in)
+	if len(d) != 1 || d[0].Why != DiffServerAhead || d[0].Server != 1 || d[0].Local != 3 || !strings.Contains(d[0].Refused, "below the floor") {
+		t.Fatalf("diff %+v", d)
+	}
+	before, _ := os.ReadFile(filepath.Join(f.dir, "own", id+".json"))
+	res, err := AcceptServer(in, d)
+	if err != nil || len(res) != 1 || res[0].Err == nil {
+		t.Fatalf("accept of an older record: %+v %v", res, err)
+	}
+	after, _ := os.ReadFile(filepath.Join(f.dir, "own", id+".json"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("a refused accept changed the local file")
+	}
+	res, err = KeepLocal(in, d)
+	if err != nil || res[0].Err != nil || res[0].Rev != 4 {
+		t.Fatalf("keep-local: %+v %v", res, err)
+	}
+}
+
+// B1 at the broker: a first record of an id the server holds is signed
+// above the server's rev only when this instance signed that rev; a forged
+// record at the rev bound, or a bare list number, refuses the write.
+func TestFirstRecordNeedsSignedServerRev(t *testing.T) {
+	f := newRvFx(t)
+	id := f.direct().ID
+	genuine := signIn(t, f.srv, f.me, f.me.ID(), f.direct(), rcT0)
+	forged, _ := identity.ParseRecord(genuine)
+	forged.Rev = identity.MaxRev - 1
+	forged.Sig = bytes.Repeat([]byte{7}, 64)
+	tr := f.trust()
+	if s := ownSigned(tr, id, forged.Marshal()); !s.Known || s.Signed || s.Rev != identity.MaxRev-1 {
+		t.Fatalf("forged: %+v", s)
+	}
+	if s := ownSigned(tr, ids.Room(f.me.ID(), "other"), genuine); s.Signed {
+		t.Fatalf("another id's record: %+v", s)
+	}
+	next, _, _, _ := standingRecord(nil, f.direct(), tr, rcAt(time.Hour))
+	w := f.write(rcAt(time.Hour))
+	for _, srv := range []serverRec{ownSigned(tr, id, forged.Marshal()), {Known: true, Rev: 5}} {
+		w.Server = srv
+		if _, _, err := f.recs.signOwn(w, next); !errors.Is(err, errServerUnsigned) {
+			t.Fatalf("server %+v: %v", srv, err)
+		}
+	}
+	w.Server = ownSigned(tr, id, genuine)
+	r, _, err := f.recs.signOwn(w, next)
+	if err != nil || r.Rev != 2 {
+		t.Fatalf("over a signed rev: %+v %v", r, err)
 	}
 }

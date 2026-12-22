@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -82,6 +83,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 		list, listed = r.serverList(ctx)
 	}
 	if listed {
+		r.signedFirsts(ctx, list)
 		for id, s := range list {
 			r.serverHas(id, s, true)
 		}
@@ -133,6 +135,38 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 		failed = append(failed, r.repair(ctx, list)...)
 	}
 	return failed
+}
+
+// signedFirsts replaces, in list, the triple of each standing id config
+// wants that has no local file and a rev on the server with the server's
+// record as serverRecOf reads it, so a first record there is signed above
+// a rev this instance signed and never above a number from the list alone
+// (errServerUnsigned). At most maxOrphanChecks are fetched a pass.
+func (r *recordRooms) signedFirsts(ctx context.Context, list map[string]serverRec) {
+	set := r.set()
+	if set == nil {
+		return
+	}
+	local, err := r.rs.records.ownIDs(r.cfg.Self)
+	if err != nil {
+		return
+	}
+	checks := 0
+	for _, id := range slices.Sorted(maps.Keys(list)) {
+		if list[id].Rev == 0 || checks >= maxOrphanChecks {
+			continue
+		}
+		if _, wanted := set.Room(id); !wanted {
+			continue
+		}
+		if _, found := slices.BinarySearch(local, id); found {
+			continue
+		}
+		checks++
+		if s := r.serverRecOf(ctx, id); s.Known {
+			list[id] = s
+		}
+	}
 }
 
 // retiringRows asks the server, before the reconcile takes the set's lock,

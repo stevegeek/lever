@@ -153,6 +153,9 @@ type RecordsInput struct {
 	// Source is the chat server's records.
 	Source RecordSource
 	Now    time.Time
+	// Force lets AcceptServer take a live room the server holds with no
+	// local file (errServerOnlyLive).
+	Force bool
 }
 
 func (in RecordsInput) trust() identity.Trust {
@@ -190,14 +193,27 @@ type RecordDiff struct {
 	// from, the local file; keeping the local file does the reverse.
 	Adds, Removes []string
 	// Refused is why the server's record cannot be taken: it does not
-	// verify as this instance's own record, or its cut is before the local
-	// file's. "" when it can.
+	// verify as this instance's own record (rules 1 to 8, the local file as
+	// the floor: a rev below it, or the same rev with other content, is
+	// refused), or its cut is before the local file's. "" when it can.
 	Refused string
 
 	local       *identity.Record
-	server      *identity.Record
+	server      *identity.Record // set only when Refused is ""
 	serverBytes []byte
 	serverHash  string
+}
+
+// signedRev is the server's rev that --keep-local may sign above: only the
+// rev of a record that verified as this instance's own. A record that does
+// not verify carries a number this instance never signed: a hostile server
+// could serve one at the rev bound and close the id for good (B1), so it
+// counts as nothing.
+func (d *RecordDiff) signedRev() (uint64, string) {
+	if d.Refused != "" || d.server == nil {
+		return 0, ""
+	}
+	return d.server.Rev, d.serverHash
 }
 
 // RecordsDiff lists the own rooms whose server record is ahead of the
@@ -263,14 +279,15 @@ func RecordsDiff(ctx context.Context, in RecordsInput) ([]RecordDiff, error) {
 }
 
 // examine parses and verifies the server's record of d and fills in what
-// taking it would change.
+// taking it would change. d.Server becomes the rev the record itself
+// claims (the list's number is only a hint); nothing of it is used unless
+// it verifies with the local file as its floor.
 func (d *RecordDiff) examine(t identity.Trust, now time.Time) {
 	r, err := identity.ParseRecord(d.serverBytes)
 	if err != nil {
 		d.Refused = "it does not parse: " + err.Error()
 		return
 	}
-	d.server, d.serverHash = r, r.DigestHex()
 	d.Server, d.ServerDeleted, d.ServerName = r.Rev, r.Deleted, r.Name
 	var lm map[string]bool
 	if d.local != nil {
@@ -287,16 +304,15 @@ func (d *RecordDiff) examine(t identity.Trust, now time.Time) {
 			d.Removes = append(d.Removes, k)
 		}
 	}
-	if _, err := identity.VerifyRoom(d.serverBytes, t, identity.VerifyCheck{Now: now}); err != nil {
-		d.Refused = "it does not verify as this instance's record: " + err.Error()
+	if r.ID != d.ID {
+		d.Refused = "it is the record of another id"
 		return
 	}
-	switch {
-	case r.ID != d.ID:
-		d.Refused = "it is the record of another id"
-	case d.local != nil && r.Cut.Before(d.local.Cut):
-		d.Refused = "its cut is before the local record's"
+	if _, err := identity.VerifyRoom(d.serverBytes, t, identity.VerifyCheck{Now: now, Floor: d.local}); err != nil {
+		d.Refused = "it does not verify as this instance's record over the local one: " + err.Error()
+		return
 	}
+	d.server, d.serverHash = r, r.DigestHex()
 }
 
 // openMembers is the members of r with an open span, in words: "instance
@@ -328,15 +344,23 @@ type RecordResult struct {
 	ID  string
 	Rev uint64
 	Err error
+	// Note is a warning to print with a result that is not an error.
+	Note string
 }
 
 // errLocalChanged is a local file that changed between the diff and the
 // choice.
 var errLocalChanged = errors.New("chat records: the local record changed since the difference was read; run the verb again")
 
+// errServerOnlyLive is --accept-server of a live room the server holds
+// with no local file, without --force.
+var errServerOnlyLive = errors.New("the server holds this live room and no local record exists: it may be a room deleted here more than 30 days ago (its local tombstone is gone), and taking it brings the room and its old messages back; --keep-local deletes it instead, --force takes it")
+
 // AcceptServer takes the server's record as the local file for each room
 // of diffs (as RecordsDiff gave them): only a record that verified as this
-// instance's own, whose cut is not before the local file's.
+// instance's own over the local file. A live room with no local file is
+// taken only with in.Force (design 4.1: a forgotten tombstone must not
+// bring rows back by itself).
 func AcceptServer(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 	recs, err := openRoomRecords(in.RecordsDir)
 	if err != nil {
@@ -346,9 +370,15 @@ func AcceptServer(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 	out := make([]RecordResult, 0, len(diffs))
 	for _, d := range diffs {
 		res := RecordResult{ID: d.ID, Rev: d.Server}
-		if d.Refused != "" || d.server == nil {
+		switch {
+		case d.Refused != "" || d.server == nil:
 			res.Err = fmt.Errorf("chat records: %s: the server's record is refused: %s", d.ID, d.Refused)
-		} else {
+		case d.local == nil && !d.server.Deleted && !in.Force:
+			res.Err = fmt.Errorf("chat records: %s: %w", d.ID, errServerOnlyLive)
+		default:
+			if d.local == nil && !d.server.Deleted {
+				res.Note = "a room the server held with no local record is back, with every message since its cut"
+			}
 			res.Err = recs.replaceOwn(t, d)
 		}
 		out = append(out, res)
@@ -378,13 +408,17 @@ func (s *roomRecords) replaceOwn(t identity.Trust, d RecordDiff) error {
 	return writePrivateFile(s.own, s.path(d.ID), d.serverBytes)
 }
 
-// KeepLocal signs the local content of each room of diffs at the server's
-// rev plus one and writes it to the local file, for the broker's repair to
-// put at its next start. When the server's record verified and its cut is
-// later, the cut rises to it, so a reader whose floor is the server's
-// record accepts the new one; spans that ended by then are dropped and the
-// others start no earlier. An id with no local file is left as it is: there
-// is no local content to keep (--accept-server takes the server's).
+// KeepLocal signs the local content of each room of diffs above the
+// server's rev and writes it to the local file, for the broker's repair to
+// put at its next start. The server's rev counts only when its record
+// verified as this instance's own (signedRev); otherwise the record is
+// signed at the local rev plus one and the result says the server holds a
+// record this instance did not sign. When the server's record verified and
+// its cut is later, the cut rises to it, so a reader whose floor is the
+// server's record accepts the new one; spans that ended by then are
+// dropped and the others start no earlier. An id with no local file has no
+// local content: it is deleted (a tombstone, cut now), so the server's old
+// rows never come back.
 func KeepLocal(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 	recs, err := openRoomRecords(in.RecordsDir)
 	if err != nil {
@@ -394,23 +428,28 @@ func KeepLocal(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 	out := make([]RecordResult, 0, len(diffs))
 	for _, d := range diffs {
 		res := RecordResult{ID: d.ID}
-		if d.local == nil {
-			res.Err = fmt.Errorf("chat records: %s: no local record to keep; left as it is", d.ID)
-			out = append(out, res)
-			continue
+		rev, digest := d.signedRev()
+		if d.server == nil {
+			res.Note = "the server's rev is not used, its record is refused (" + d.Refused + "); the rev rises from the local record's"
 		}
 		var r identity.Record
-		if d.local.Deleted {
+		switch {
+		case d.local == nil:
 			r = identity.NewTombstone(d.ID, 1, signedNow(in.Now), in.Identity.PublicKey())
-		} else {
+			if res.Note == "" {
+				res.Note = "no local record: the room is deleted"
+			}
+		case d.local.Deleted:
+			r = identity.NewTombstone(d.ID, 1, signedNow(in.Now), in.Identity.PublicKey())
+		default:
 			r = cloneRecord(d.local)
-			if d.server != nil && d.Refused == "" && d.server.Cut.After(r.Cut) {
+			if d.server != nil && d.server.Cut.After(r.Cut) {
 				raiseCut(&r, d.server.Cut)
 			}
 		}
 		w := ownWrite{
 			Me: in.Identity, Trust: t, KeepLocal: true, Now: in.Now,
-			Server: serverRec{Known: true, Rev: d.Server, Digest: d.serverHash},
+			Server: serverRec{Known: true, Rev: rev, Digest: digest, Signed: rev > 0},
 			Page:   r.Name != "",
 		}
 		rec, _, err := recs.signOwnOver(w, r, d.local)
@@ -423,13 +462,14 @@ func KeepLocal(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 	return out, nil
 }
 
-// signOwnOver is signOwn when the local file is still prev.
+// signOwnOver is signOwn when the local file is still prev (nil: still
+// none).
 func (s *roomRecords) signOwnOver(w ownWrite, r identity.Record, prev *identity.Record) (*identity.Record, []byte, error) {
 	cur, err := s.ownRecord(w.Trust, r.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if cur == nil || cur.DigestHex() != prev.DigestHex() {
+	if (cur == nil) != (prev == nil) || cur != nil && cur.DigestHex() != prev.DigestHex() {
 		return nil, nil, errLocalChanged
 	}
 	return s.signOwn(w, r)

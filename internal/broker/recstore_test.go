@@ -165,7 +165,7 @@ func TestRecordStoreRevAndCut(t *testing.T) {
 	// No local file, but the server holds the id: cut must be now.
 	g := newSfx(t)
 	w = g.write(rcAt(time.Hour))
-	w.Server.Rev = 4
+	w.Server.Rev, w.Server.Signed = 4, true // a rev this instance signed before it lost its state
 	old := identity.Record{ID: g.direct().ID, Cut: rcT0, Members: []identity.Member{{
 		Instance: g.me.ID(), Span: identity.Span{Since: rcT0},
 		Keys: []identity.KeySpan{keySpan(g.me.PublicKey(), rcT0, time.Time{})},
@@ -255,7 +255,7 @@ func TestRecordStoreResignAndExpiry(t *testing.T) {
 	}
 	// A new record for that id: no local file, the server's rev: cut now.
 	w := f.write(rcAt(32 * 24 * time.Hour))
-	w.Server.Rev = 1
+	w.Server.Rev, w.Server.Signed = 1, true
 	want := rooms.StandingRoom{ID: gone, Slot: ids.NamedSlot("gone"), Members: []ids.Party{agentP(f.me.ID(), "dev")}}
 	if r := f.sign(t, w, want); r.Rev != 2 || !r.Cut.Equal(w.Now) {
 		t.Errorf("after the tombstone went: rev %d cut %v", r.Rev, r.Cut)

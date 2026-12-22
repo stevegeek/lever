@@ -21,7 +21,7 @@ import (
 const recordsCallWait = 2 * time.Minute
 
 func newIdentityRecordsCmd() *cobra.Command {
-	var diff, accept, keep bool
+	var diff, accept, keep, force bool
 	c := &cobra.Command{
 		Use:   "records [config]",
 		Args:  cobra.MaximumNArgs(1),
@@ -31,21 +31,28 @@ func newIdentityRecordsCmd() *cobra.Command {
 			"or a room the server holds with no local record. For each it prints both revs and the members\n" +
 			"(instances, agents, logins) taking the server's record would add or remove.\n\n" +
 			"With --accept-server the server's record becomes the local record (only one that verifies as this\n" +
-			"instance's own). With --keep-local the local record is signed again above the server's rev; the broker\n" +
-			"puts it on the server at its next start. Either prints the difference first.\n\n" +
+			"instance's own, at or above the local rev). A live room the server holds with no local record also needs\n" +
+			"--force: it may be a room deleted here long ago, and taking it brings the room and its messages back.\n" +
+			"With --keep-local the local record is signed again above the server's rev (only a rev this instance\n" +
+			"signed counts); a room with no local record is deleted. The broker puts it on the server at its next\n" +
+			"start. Either prints the difference first.\n\n" +
 			"Run it with the broker stopped (lever stop; on a hub, stop its service).",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runIdentityRecords(cmd, args, accept, keep)
+			if force && !accept {
+				return cli.WithExitCode(errors.New("identity records: --force goes with --accept-server"), 2)
+			}
+			return runIdentityRecords(cmd, args, accept, keep, force)
 		},
 	}
 	c.Flags().BoolVar(&diff, "diff", false, "print the difference only (the default)")
 	c.Flags().BoolVar(&accept, "accept-server", false, "take the server's record as the local record")
 	c.Flags().BoolVar(&keep, "keep-local", false, "sign the local record above the server's rev")
+	c.Flags().BoolVar(&force, "force", false, "with --accept-server: also take live rooms that have no local record")
 	c.MarkFlagsMutuallyExclusive("accept-server", "keep-local")
 	return c
 }
 
-func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep bool) error {
+func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep, force bool) error {
 	const verb = "records"
 	app, st, dir, err := identityEnv(verb, args)
 	if err != nil {
@@ -82,7 +89,7 @@ func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep bool) er
 	default:
 		src = broker.StoreRecordSource{Dir: st.ChatStore()}
 	}
-	in := broker.RecordsInput{RecordsDir: st.ChatRecords(), Identity: id, Retired: retired, Source: src, Now: time.Now()}
+	in := broker.RecordsInput{RecordsDir: st.ChatRecords(), Identity: id, Retired: retired, Source: src, Now: time.Now(), Force: force}
 	ctx, cancel := context.WithTimeout(cmd.Context(), recordsCallWait)
 	defer cancel()
 	diffs, err := broker.RecordsDiff(ctx, in)
@@ -112,6 +119,9 @@ func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep bool) er
 	}
 	failed := 0
 	for _, r := range res {
+		if r.Err == nil && r.Note != "" {
+			fmt.Fprintf(w, "%s: warning: %s\n", r.ID, r.Note)
+		}
 		switch {
 		case r.Err != nil:
 			failed++

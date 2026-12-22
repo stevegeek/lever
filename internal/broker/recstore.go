@@ -82,6 +82,47 @@ type serverRec struct {
 	Known  bool   // the server answered for this id
 	Rev    uint64 // 0: it holds no record
 	Digest string // the hex digest of its record (Record.DigestHex); "": not fetched
+	// Signed says Rev is of a record of this id whose signature this
+	// instance's key, or a retired key not forgotten, verified (ownSigned).
+	// A first record is signed above the server's rev only then: a number
+	// from the list alone, or from a record this instance never signed,
+	// could sit at the rev bound and close the id for good (B1 of the W9
+	// review).
+	Signed bool
+}
+
+// errServerUnsigned is a first record of an id the server holds at a rev
+// that no record this instance signed carries.
+var errServerUnsigned = errors.New("chat records: the server holds this id with no local record, and its rev is not on a record this instance signed; run lever identity records")
+
+// ownSigned is the serverRec of raw, the server's record of id, with
+// Signed set when it is a record of id whose signature this instance's
+// key or a retired key that is not forgotten verifies. The pins and the
+// rest of rule 2.3 are not checked: the question is only whether this
+// instance signed that rev.
+func ownSigned(t identity.Trust, id string, raw []byte) serverRec {
+	rec, err := identity.ParseRecord(raw)
+	if err != nil {
+		return serverRec{}
+	}
+	out := serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}
+	if rec.ID != id {
+		return out
+	}
+	keys := []ed25519.PublicKey{t.SelfKey}
+	for _, k := range t.Retired.Keys {
+		if !k.Forgotten {
+			keys = append(keys, k.Key)
+		}
+	}
+	sb := rec.SigningBytes()
+	for _, k := range keys {
+		if len(k) == ed25519.PublicKeySize && ed25519.Verify(k, sb, rec.Sig) {
+			out.Signed = true
+			break
+		}
+	}
+	return out
 }
 
 // roomFailure is one room a pass could not handle. The pass goes on with
@@ -284,6 +325,9 @@ func (s *roomRecords) signOwn(w ownWrite, r identity.Record) (*identity.Record, 
 	} else {
 		if !srv.Known {
 			return nil, nil, fmt.Errorf("%w: %s", errServerUnknown, r.ID)
+		}
+		if srv.Rev > 0 && !srv.Signed {
+			return nil, nil, fmt.Errorf("%w: %s at rev %d", errServerUnsigned, r.ID, srv.Rev)
 		}
 		base = srv.Rev
 		r.Cut = now

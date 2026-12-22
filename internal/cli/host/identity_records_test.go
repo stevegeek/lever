@@ -113,6 +113,32 @@ func TestIdentityRecordsAcceptServer(t *testing.T) {
 	}
 }
 
+// A state directory restored from before the room was made: the server
+// holds a live room with no local record. accept wants --force and says
+// what comes back; --force without accept is a usage error.
+func TestIdentityRecordsServerOnlyNeedsForce(t *testing.T) {
+	cfg, _, _, room, local, server := recordsFixture(t)
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runIdentity(t, "records", "--force", cfg)
+	testutil.WantErrContaining(t, err, "--force goes with --accept-server")
+	out, err := runIdentity(t, "records", "--accept-server", cfg)
+	if err == nil || !strings.Contains(out, room+": not done:") || !strings.Contains(out, "--force takes it") {
+		t.Fatalf("accept without force: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(local); err == nil {
+		t.Fatal("a refused accept wrote the local record")
+	}
+	out, err = runIdentity(t, "records", "--accept-server", "--force", cfg)
+	if err != nil || !strings.Contains(out, room+": warning: a room the server held with no local record is back") {
+		t.Fatalf("accept with force: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(local); !bytes.Equal(got, server) {
+		t.Fatal("the local record is not the server's")
+	}
+}
+
 func TestIdentityRecordsNoDifference(t *testing.T) {
 	cfg, _, _ := identityInstance(t, true)
 	out, err := runIdentity(t, "records", cfg)

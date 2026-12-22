@@ -80,6 +80,13 @@ func do(t *testing.T, s *Server, who *Caller, method, path string, body any) ans
 		}
 		rd = bytes.NewReader(b)
 	}
+	if pp, ok := prodPaths.Load(s); ok {
+		var raw []byte
+		if rd != nil {
+			raw, _ = io.ReadAll(rd)
+		}
+		return pp.(*prodPath).do(t, who, method, path, raw)
+	}
 	req := httptest.NewRequest(method, path, rd)
 	req.Header.Set(ProtocolHeader, "2")
 	if body != nil {

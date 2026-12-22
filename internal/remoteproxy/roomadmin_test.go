@@ -299,3 +299,17 @@ func TestSpawnBodyFitsTheTaskCap(t *testing.T) {
 		t.Fatalf("a body past the limit: %d", rw.Code)
 	}
 }
+
+// The words of a change the chat server did not take reach the page with
+// their status.
+func TestRoomServerWordsReachThePage(t *testing.T) {
+	for _, ae := range []*AdminError{
+		{Status: http.StatusBadGateway, Word: "server-refused"},
+		{Status: http.StatusConflict, Word: "server-ahead"},
+		{Status: http.StatusConflict, Word: "too-many-deleted"},
+	} {
+		if code, body := adminRefusal(ae, roomWords); code != ae.Status || body["error"] != ae.Word {
+			t.Errorf("%+v: %d %v", ae, code, body)
+		}
+	}
+}

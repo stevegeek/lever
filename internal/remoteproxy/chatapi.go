@@ -133,6 +133,11 @@ type ChatRoom struct {
 	Members   []ChatMember `json:"members"`
 	Unread    int          `json:"unread,omitempty"`
 	Last      *ChatMessage `json:"last,omitempty"`
+	// Pending: a change of the room is not on the chat server yet; it
+	// heals. Failed: the server refused the room's record
+	// ("server-refused"), or holds a newer one ("server-ahead").
+	Pending bool   `json:"pending,omitempty"`
+	Failed  string `json:"failed,omitempty"`
 }
 
 // ChatPage is one page of a room, oldest first. Read and Unread are the

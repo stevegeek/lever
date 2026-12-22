@@ -235,6 +235,11 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 	case "config", "page", "hub", "retired":
 		out.Source = r.Source
 	}
+	out.Pending = r.Pending
+	switch r.Failed {
+	case broker.FailureRefused, broker.FailureAhead:
+		out.Failed = r.Failed
+	}
 	for _, m := range r.Members {
 		if len(out.Members) >= maxPageNames {
 			break

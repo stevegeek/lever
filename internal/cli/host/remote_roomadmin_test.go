@@ -175,3 +175,38 @@ func TestRoomAdminClientAnswersInThePagesNames(t *testing.T) {
 		t.Errorf("templates: %v %s", err, page(ts))
 	}
 }
+
+// A change the chat server has yet to take is 202 with pending: it stands,
+// and the page's room says pending; a server's refusal keeps its word.
+func TestRoomAdminClientPending(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case broker.PathOperatorRoomsRename:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Name: "duo", Kind: "page", Source: "page", CanPost: true, Pending: true})
+		case broker.PathOperatorRoomsDelete:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Pending: true})
+		case broker.PathOperatorRoomsAdd:
+			w.Header().Set(broker.ReasonHeader, broker.ReasonRoomServerRefused)
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(broker.ChatRefusal{Reason: broker.ReasonRoomServerRefused, Note: "changed here"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := &roomAdminClient{client: srv.Client(), base: srv.URL}
+	room, err := c.Rename(t.Context(), "op@x", "r1", "duo")
+	if err != nil || !room.Pending || room.Name != "duo" {
+		t.Fatalf("rename: %+v %v", room, err)
+	}
+	if err := c.Delete(t.Context(), "op@x", "r1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	_, err = c.Member(t.Context(), "op@x", "r1", true, remoteproxy.RoomMember{Agent: "w2"})
+	var ae *remoteproxy.AdminError
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadGateway || ae.Word != "server-refused" {
+		t.Fatalf("add: %v", err)
+	}
+}

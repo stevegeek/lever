@@ -83,7 +83,9 @@ func (c *roomAdminClient) do(ctx context.Context, method, path string, in, out a
 	if len(raw) > chatSmallMax {
 		return errors.New("broker: the answer is too large")
 	}
-	if resp.StatusCode != ok {
+	// 202: a change written on the instance that the chat server has yet
+	// to take (the room says pending); it stands, as ok does.
+	if resp.StatusCode != ok && !(resp.StatusCode == http.StatusAccepted && ok >= 200 && ok < 300) {
 		ae := &remoteproxy.AdminError{Status: resp.StatusCode, Word: resp.Header.Get(broker.ReasonHeader)}
 		if ae.Word == broker.ReasonRoomConfirm {
 			var rf broker.ChatRefusal
@@ -93,7 +95,7 @@ func (c *roomAdminClient) do(ctx context.Context, method, path string, in, out a
 		}
 		return ae
 	}
-	if out == nil {
+	if out == nil || len(raw) == 0 {
 		return nil
 	}
 	return json.Unmarshal(raw, out)
@@ -112,7 +114,11 @@ func pageCandidates(in []broker.RoomCandidate) []remoteproxy.RoomCandidate {
 // (foreignMember).
 func adminRoom(r broker.ChatRoom) remoteproxy.AdminRoom {
 	out := remoteproxy.AdminRoom{ID: r.ID, Name: r.Name, Kind: r.Kind, Source: r.Source, Shared: r.Shared, CanPost: r.CanPost, CanChange: r.CanChange,
-		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members))}
+		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members)), Pending: r.Pending}
+	switch r.Failed {
+	case broker.FailureRefused, broker.FailureAhead:
+		out.Failed = r.Failed
+	}
 	for _, m := range r.Members {
 		if m.Instance != "" {
 			if inst, name, ok := foreignMember(m); ok {

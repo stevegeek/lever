@@ -125,6 +125,10 @@ type AdminRoom struct {
 	CanChange bool          `json:"canChange,omitempty"`
 	Contacts  bool          `json:"contacts,omitempty"`
 	Members   []AdminMember `json:"members"`
+	// Pending: the change is written on the instance and not yet on the
+	// chat server; it heals. Failed: as ChatRoom's.
+	Pending bool   `json:"pending,omitempty"`
+	Failed  string `json:"failed,omitempty"`
 }
 
 // AdminMember is one member of an AdminRoom. Instance and InstanceName
@@ -175,11 +179,13 @@ type RoomCandidate struct {
 
 // roomWords are the refusal words that reach the page, by status.
 var roomWords = map[int][]string{
-	http.StatusBadRequest:      {"bad-request", "bad-name", "bad-member"},
-	http.StatusForbidden:       {"not-allowed", "contact-not-allowed"},
-	http.StatusNotFound:        {"no-room"},
-	http.StatusConflict:        {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm", "no-rooms-admin"},
+	http.StatusBadRequest: {"bad-request", "bad-name", "bad-member"},
+	http.StatusForbidden:  {"not-allowed", "contact-not-allowed"},
+	http.StatusNotFound:   {"no-room"},
+	http.StatusConflict: {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm", "no-rooms-admin",
+		"server-ahead", "too-many-deleted"},
 	http.StatusTooManyRequests: {"rate"},
+	http.StatusBadGateway:      {"server-refused"},
 }
 
 // spawnWords are the start route's refusal words that reach the page.

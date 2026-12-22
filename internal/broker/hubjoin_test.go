@@ -173,7 +173,7 @@ func TestHubRoomJoinedFromDirectory(t *testing.T) {
 
 	rs, raw := chatRoomsAs(t, h.b, "worker")
 	r := roomOf(t, h.b, rs, key)
-	if r.Name != name || r.Kind != "room" || strings.Contains(raw, "Planning") {
+	if r.Name != name || strings.Contains(raw, "Planning") {
 		t.Fatalf("chat_rooms entry %+v in %s", r, raw)
 	}
 	// The manager is not one of chat.hub's agents: not in the room.

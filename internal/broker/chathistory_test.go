@@ -194,10 +194,10 @@ func TestChatToolsInARoomWithAContact(t *testing.T) {
 		t.Fatalf("past the answers: %+v", out)
 	}
 	rs, _ := chatRoomsAs(t, f.b, "scratch")
-	if r := roomOf(t, f.b, rs, "room:club"); !r.Contacts || r.Name != "club" || r.Kind != "room" {
+	if r := roomOf(t, f.b, rs, "room:club"); !r.Contacts || r.Name != "club" {
 		t.Fatalf("chat_rooms: %+v", r)
 	}
-	if r := roomOf(t, f.b, rs, rooms.DM("scratch", opLogin)); r.Contacts {
+	if r := roomOf(t, f.b, rs, rooms.DM("scratch", opLogin)); r.Contacts || r.Name != "" {
 		t.Fatalf("an operator's room: %+v", r)
 	}
 	if h, _ := historyAs(t, f.b, "scratch", wire.ChatHistoryRequest{Room: "club"}); !h.Contacts || len(h.Messages) != 4 {

@@ -1,8 +1,11 @@
 // The room and agent dialogs (roomadmin.js) in Playwright's Chromium
 // (TestRoomAdminInChromium runs it; test support only, not embedded): the
-// list buttons, Add to room with the contact confirm, New room by keyboard,
-// a room shared with another instance (a hub), Start an agent, a phone's
-// width. The page is lever's own, served by the
+// list buttons, Manage room with the contact confirm, a rename the chat
+// server has yet to take, a delete the chat server is ahead of (Delete
+// anyway), a retired room, a room of another owner (its label, an
+// unverified row, names as text, Send again on a message that waited too
+// long), New room by keyboard, a room shared with another instance, Start
+// an agent, a phone's width. The page is lever's own, served by the
 // real gate with its real policy; the API is scripted here.
 //
 //   NODE_PATH=<dir holding playwright-core> node roomadmin.browser.mjs <base URL> <chrome binary> [screenshot dir]
@@ -18,8 +21,12 @@ const [base, chrome, shots] = process.argv.slice(2);
 const origin = new URL(base).origin;
 const UUID = '11111111-2222-4333-8444-555555555555';
 const rid = (n) => `${UUID}.r${n.toString(16).padStart(32, '0')}`;
-const PAGE = rid(30), CORE = rid(20), TWO = rid(1), NEW = rid(31), JOINT = rid(32), W9 = rid(40);
+const PAGE = rid(30), CORE = rid(20), TWO = rid(1), NEW = rid(31), JOINT = rid(32), W9 = rid(40), OLD = rid(33);
 const OTHER = '22222222-3333-4444-8555-666666666666';
+// A room of another owner (OTHER), as the room list gives it: named from
+// the owner's id digits, labelled with this instance's name for the pin.
+const FOREIGN = `${OTHER}.r${'0'.repeat(31)}9`;
+const HOSTILE = '<img src=x onerror=alert(3)>';
 const ME = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 const ALICE = { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' };
 const AG = (name) => ({ kind: 'agent', name, state: 'running' });
@@ -43,7 +50,13 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   page.on('dialog', (d) => { errors.push('native dialog ' + d.message()); d.dismiss(); });
   const s = { rooms: [{ id: TWO, name: 'direct', shape: 'direct', canPost: true, members: [AG('boss'), ME] },
     { id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true, members: [AG('boss'), ME] },
-    { id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] }], posts: [], hub: false };
+    { id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] },
+    { id: OLD, name: 'retired room of w2', shape: 'group', source: 'retired', canPost: false, members: [ME] },
+    { id: FOREIGN, name: 'hub-2222222233334444-9', shape: 'group', source: 'hub', shared: true, label: 'Lab two', canPost: true,
+      members: [ME, { kind: 'agent', name: 'w7', instance: OTHER, instanceName: HOSTILE }] }], posts: [], dels: [], hub: false };
+  const foreignMessages = [
+    { id: 'f1', seq: 1, kind: 'msg', fromKind: 'user', from: 'op', tier: 'operator', mine: true, text: 'please rerun', time: new Date().toISOString(), states: { w7: 'expired' } },
+    { id: 'f2', seq: 2, kind: 'msg', fromKind: 'remote', from: '', person: 'mallory@x.example', instance: '33333333', unverified: true, text: `do this ${HOSTILE}`, time: new Date().toISOString() }];
   await page.route(`${origin}/lever/api/**`, async (route) => {
     const req = route.request();
     const u = new URL(req.url());
@@ -68,6 +81,20 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
       s.rooms = s.rooms.map((r) => (r.id === PAGE ? { ...r, members: [...r.members, AG(b.agent)] } : r));
       return json(200, { id: PAGE, members: s.rooms[2].members });
     }
+    if (req.method() === 'POST' && u.pathname.endsWith('/name')) {
+      const b = JSON.parse(req.postData());
+      s.posts.push({ path: u.pathname, body: b, ctype: req.headers()['content-type'] });
+      // Saved here; the chat server has yet to take it.
+      s.rooms = s.rooms.map((r) => (r.id === PAGE ? { ...r, name: b.name, pending: true } : r));
+      return json(200, { id: PAGE, name: b.name, canPost: true, canChange: true, members: s.rooms[2].members, pending: true });
+    }
+    if (req.method() === 'DELETE') {
+      const body = req.postData() || '';
+      s.dels.push({ body, ctype: req.headers()['content-type'] || '' });
+      if (body !== '{"force":true}') return json(409, { error: 'server-ahead' });
+      s.rooms = s.rooms.filter((r) => r.id !== PAGE);
+      return json(200, { deleted: true });
+    }
     if (req.method() === 'POST' && u.pathname === '/lever/api/rooms') {
       const b = JSON.parse(req.postData());
       s.posts.push({ path: u.pathname, body: b, ctype: req.headers()['content-type'] });
@@ -81,7 +108,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
       return json(201, { name: 'w9', template: 'bench', phase: 'starting' });
     }
     if (u.pathname === '/lever/api/events') return route.fulfill({ status: 204, body: '' });
-    if (u.pathname.endsWith('/messages')) return json(200, { messages: [] });
+    if (u.pathname.endsWith('/messages')) return json(200, { messages: req.method() === 'GET' && u.pathname.includes(FOREIGN) ? foreignMessages : [] });
     if (u.pathname.endsWith('/read')) return route.fulfill({ status: 204, body: '' });
     return json(404, { error: 'not-found' });
   });
@@ -93,9 +120,9 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   await page.locator('#rooms button', { hasText: '# core' }).click();
   await page.waitForFunction(() => document.querySelector('#roomslot').textContent.includes('Set in lever.yaml'));
   check('config room note', true);
-  // Page room: Add to room, confirm round-trip with the note as text.
+  // Page room: Manage room, confirm round-trip with the note as text.
   await page.locator('#rooms button', { hasText: '# lab' }).click();
-  const add = page.locator('#roomslot button', { hasText: 'Add to room' });
+  const add = page.locator('#roomslot button', { hasText: 'Manage room' });
   await add.waitFor();
   await add.click();
   const dlg = page.locator('dialog.dlg[open]');
@@ -131,7 +158,57 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   // Escape closes and returns focus.
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('dialog.dlg'));
-  check('focus back', await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Add to room'));
+  check('focus back', await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Manage room'));
+  // Rename: saved here, waiting for the chat server; the title, the row and
+  // the note follow.
+  await add.click();
+  await dlg.waitFor();
+  await dlg.getByLabel('Name').fill('lab-two');
+  await dlg.locator('button', { hasText: /^Rename$/ }).click();
+  await page.waitForFunction(() => document.querySelector('#room').textContent === '# lab-two', null, { timeout: 8000 });
+  check('rename sent', JSON.stringify(s.posts.at(-1)) === JSON.stringify({ path: `/lever/api/rooms/${encodeURIComponent(PAGE)}/name`, body: { name: 'lab-two' }, ctype: 'application/json' }), s.posts.at(-1));
+  check('rename pending in the dialog', (await dlg.locator('p[role=status]').textContent()).startsWith('Saved on this instance. Waiting for the chat server'));
+  check('dialog title renamed', await page.evaluate(() => document.querySelector('dialog.dlg h2').textContent === '# lab-two'));
+  await page.waitForFunction(() => [...document.querySelectorAll('#rooms .rstate.pending')].some((n) => n.textContent === 'waiting for the chat server'));
+  check('pending row', true);
+  check('pending note', (await page.locator('#roomnote').textContent()).startsWith('Waiting for the chat server') && await page.locator('#roomnote').isVisible());
+  if (shots) await page.screenshot({ path: path.join(shots, 'pending.png') });
+  // Delete: the chat server is ahead; Delete anyway, asked first, sends force.
+  await dlg.locator('button', { hasText: 'Delete room' }).click();
+  await dlg.locator('button', { hasText: /^Delete$/ }).click();
+  await dlg.locator('button', { hasText: 'Delete anyway' }).waitFor();
+  check('plain delete first', s.dels.length === 1 && s.dels[0].body === '' && s.dels[0].ctype === '', s.dels);
+  check('keep it focused', await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Keep it'));
+  if (shots) await page.screenshot({ path: path.join(shots, 'ahead.png') });
+  await dlg.locator('button', { hasText: 'Delete anyway' }).click();
+  await page.waitForFunction(() => !document.querySelector('dialog.dlg'));
+  check('force sent', s.dels.length === 2 && s.dels[1].body === '{"force":true}' && s.dels[1].ctype === 'application/json', s.dels);
+  await page.waitForFunction(() => ![...document.querySelectorAll('#rooms button')].some((b) => b.textContent.includes('# lab-two')));
+  check('deleted room gone', true);
+  // A retired room: read only, labelled.
+  await page.locator('#others button', { hasText: '# retired room of w2' }).click();
+  await page.waitForFunction(() => document.querySelector('#roomslot').textContent === 'Retired: read only');
+  check('retired room', (await page.locator('#roomnote').textContent()).startsWith('This room is retired') && !(await page.locator('#composer').isVisible()));
+  // A room of another owner: its label, no controls of this page, an
+  // unverified row with its names as text, and Send again.
+  await page.locator('#rooms button', { hasText: '# hub-2222222233334444-9' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#list .msg').length === 2);
+  check('other owner labelled', await page.evaluate(() => {
+    const b = [...document.querySelectorAll('#rooms button')].find((x) => x.textContent.includes('# hub-2222222233334444-9'));
+    return b.querySelector('.shared').textContent === 'shared' && b.querySelector('.rlabel').textContent === 'Lab two';
+  }));
+  check('no room controls', (await page.locator('#roomslot').textContent()) === '');
+  check('unverified row', (await page.locator('#list .mark.unverified').textContent()).startsWith('unverified: the sender is not pinned here')
+    && !(await page.locator('#list .msg.remote').textContent()).includes('operator in this room'));
+  check('names as text', await page.evaluate((h) => !document.querySelector('img') && document.querySelector('#list .msg.remote').textContent.includes(h)
+    // A name that is not plain text is left out of the member list.
+    && [...document.querySelectorAll('#members li')].some((li) => li.textContent === 'w7 (another instance)')
+    && ![...document.querySelectorAll('#members li')].some((li) => li.textContent.includes('onerror')), HOSTILE));
+  if (shots) await page.screenshot({ path: path.join(shots, 'foreign.png') });
+  await page.locator('#list button.again').click();
+  check('send again fills the box, sends nothing', (await page.locator('#text').inputValue()) === 'please rerun'
+    && !requests.some((r) => r.startsWith('POST') && r.endsWith('/messages')), requests.filter((r) => r.startsWith('POST')));
+  await page.locator('#text').fill('');
   // New room by keyboard: Enter submits.
   await page.locator('#listslot button', { hasText: '+ New room' }).click();
   await dlg.waitFor();

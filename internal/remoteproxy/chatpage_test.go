@@ -380,12 +380,13 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        21,
+		`createElement\(`:        22,
 		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
 		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
 		`createElement\('a'\)`:   2, // the file download, and a message's web address (extlink: its href is only "#"; the address is data-ext, opened through the "leaves Lever" dialog)
-		// A room row's button, a speaker.
-		`createElement\('button'\)`: 2,
+		// A room row's button, a speaker, a message's Send again (its
+		// text back in the message box; nothing is sent).
+		`createElement\('button'\)`: 3,
 		`createElement\('option'\)`: 1,
 		`createElement\('ul'\)`:     0,
 		`createElement\('span'\)`:   3, // the dots and their fixed spoken words; span() for list text
@@ -485,7 +486,9 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	// roomadmin.js, the room and agent dialogs: plain elements with text
 	// only, fixed lever routes only, two attributes that carry no network
 	// text but the broker's checked names (aria-label on a member's button),
-	// one event back to chat.js (lever:open-room, or lever:reload).
+	// one event back to chat.js (lever:open-room, or lever:reload). A room's
+	// own routes are built from its checked id (roomPath); the one body a
+	// DELETE carries is the fixed force of "Delete anyway".
 	adm, err := chatUI.ReadFile("chatui/roomadmin.js")
 	if err != nil {
 		t.Fatal(err)
@@ -495,9 +498,10 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`createElement\(tag\)`:                         1,
 		`createTextNode\(`:                             1,
 		`\bfetch\(`:                                    0, // chatcore.js's api helper
-		`setAttribute\(`:                               6,
+		`setAttribute\(`:                               7,
 		`setAttribute\('aria-labelledby', id\)`:        1,
 		`setAttribute\('role', 'alert'\)`:              2,
+		`setAttribute\('role', 'status'\)`:             1, // a change the chat server has yet to take
 		`setAttribute\('aria-label', 'Members'\)`:      1,
 		`setAttribute\('aria-describedby', hint\.id\)`: 1,
 		`setAttribute\('aria-label', isMe\(m\)`:        1,
@@ -511,10 +515,12 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`'/lever/api/rooms/instances'`:                                          1, // the new-room form's other instances, on a hub
 		`'/lever/api/templates'`:                                                1,
 		`'/lever/api/agents'`:                                                   1,
-		"`\\$\\{roomPath\\(":                                                    3, // members, members/remove, and the members add after a start
-		`roomPath\(r\.id\), \{ method: 'DELETE' \}`:                             1,
-		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`:     0,
-		`localStorage|sessionStorage|document\.cookie`:                          0,
+		"`\\$\\{roomPath\\(":                                                    4, // members, members/remove, name (rename), and the members add after a start
+		`roomPath\(r\.id\), forced \? \{ method: 'DELETE', headers: \{ Accept: 'application/json', 'Content-Type': 'application/json' \}, body: JSON\.stringify\(\{ force: true \}\) \} : \{ method: 'DELETE' \}\)`: 1,
+		`method: 'DELETE'`:        2, // the two halves of that one call
+		`body: JSON\.stringify\(`: 1, // force only; every other body goes through postJSON
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`: 0,
+		`localStorage|sessionStorage|document\.cookie`:                      0,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(adm, -1)); got != want {
 			t.Errorf("roomadmin.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)

@@ -106,6 +106,17 @@ body {
 .rooms .rhead .shared, .rooms .rhead .rlabel { font-size: 11px; color: var(--muted); }
 .rooms .rhead .shared { padding: 0 5px; border: 1px solid var(--muted); border-radius: 6px; }
 .rooms .rhead .rlabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A room's state in the list: a change the chat server has not taken (a
+   turning ring), or refused; a retired room. */
+.rooms .rhead .rstate { flex: none; font-size: 11px; color: var(--warn); white-space: nowrap; }
+.rooms .rhead .rstate.pending { color: var(--muted); }
+.rooms .rhead .rstate.pending::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%; vertical-align: -1px; animation: turning 1s linear infinite; }
+@keyframes turning {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rooms .rhead .rstate.pending::before { animation: none; }
+}
 .rooms .preview { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rooms .preview:empty { display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -149,6 +160,8 @@ h1 { margin: 0; font-size: 17px; font-weight: 600; overflow: hidden; text-overfl
 .state.ok::before, .state.bad::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--ok); }
 .state.bad::before { background: var(--bad); }
 .state.bad { color: var(--bad); }
+/* The open room's state, under its title: it wraps, it is read whole. */
+.roomnote { margin: 2px 0 0; font-size: 13px; color: var(--warn); overflow-wrap: anywhere; }
 nav { display: flex; gap: 8px; }
 /* The chat header is a top bar: Back, the agent's name, then its actions.
    From 720px the actions are a row of named icons (aria-label and title)
@@ -274,6 +287,7 @@ main {
 .msg.system .body { padding: 4px 12px; border-radius: 10px; background: var(--chip); font-size: 13px; color: var(--muted); text-align: center; }
 .msg .fail { font-size: 12px; color: var(--bad); margin: 2px 6px 0; }
 .msg .fail.late { color: var(--muted); }
+.msg .again { align-self: flex-end; margin: 2px 6px 0; padding: 2px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 .msg.imported .body { opacity: 0.85; }
 .msg.thinking .body { display: flex; align-items: center; gap: 5px; padding: 12px 14px; }
 .msg.thinking .dot {

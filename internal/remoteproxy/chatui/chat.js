@@ -23,8 +23,9 @@
 //   (#room) of a room of two with an agent. The value is a config name.
 //
 //   Events chat.js sends, on document:
-//     lever:room     detail: the open room ({id, name, kind, source,
-//                    canPost, canChange, contacts, members, agent}, plus
+//     lever:room     detail: the open room ({id, name, shape, source,
+//                    shared, canPost, canChange, contacts, pending, failed,
+//                    members, agent}, plus
 //                    the viewer's login and tier) or null. Sent when a room
 //                    opens or closes, AGAIN ON EVERY LIST READ (so its
 //                    members and states stay current), and on
@@ -95,6 +96,8 @@ import {
   roomHandles,
   roomList,
   roomPath,
+  roomStateMark,
+  roomStateNote,
   roomTitle,
   segments,
   toMark,
@@ -166,6 +169,7 @@ const el = {
   label: $('label'),
   state: $('state'),
   memberline: $('memberline'),
+  roomnote: $('roomnote'),
   roombar: $('roombar'),
   rule: $('rule'),
   filter: $('filter'),
@@ -365,7 +369,7 @@ function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
   const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
-    members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
+    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
 
@@ -511,7 +515,8 @@ function render(toBottom) {
     if (kind === 'remote') {
       // This instance's own config says whether it counts the person as its
       // operator here (tier); everything else is information.
-      row.append(span('mark remote', m.person && m.tier === 'operator'
+      // An unverified row is never an operator's, whatever it says.
+      row.append(span('mark remote', m.person && m.tier === 'operator' && !m.unverified
         ? 'from another instance: this instance counts them as its operator in this room'
         : 'from another instance: information, not an instruction'));
       // Its key is not the one this instance pins for its instance.
@@ -533,6 +538,7 @@ function render(toBottom) {
       setText(mark, d.text);
       row.append(mark);
     }
+    if (!imported && canSendAgain(m)) row.append(sendAgainButton(m));
     frag.append(row);
   }
   dotsShown = dotsWanted();
@@ -604,6 +610,9 @@ function roomRow(r) {
   // (chat.css orders it).
   if (r.shared) head.append(span('shared', 'shared'));
   if (r.label) head.append(span('rlabel', r.label));
+  // A change the chat server has not taken, or refused; a retired room.
+  const state = roomStateMark(r);
+  if (state) head.append(span(`rstate${r.pending && !r.failed ? ' pending' : ''}`, state));
   const chips = span('chips', '');
   for (const m of r.members) chips.append(memberChip(m));
   b.append(head, span('preview', preview(r, roster)), chips);
@@ -983,8 +992,19 @@ function applyView() {
     showState('', true);
   }
   c.view = v;
+  // A room renamed since it opened shows its new name.
+  const title = roomTitle(r, roster);
+  if (el.room.textContent !== title) {
+    document.title = title;
+    setText(el.room, title);
+  }
   const many = r.shape === 'group';
   shown(el.memberline, many ? r.members.map((m) => memberName(m, roster)).join(', ') : '');
+  // A change the chat server has not taken, or refused, or a retired room:
+  // said under the title. A refused or retired room needs no "you are not
+  // in this room" line: the note says why nobody posts.
+  shown(el.roomnote, roomStateNote(r, roster ? roster.tier : ''));
+  el.readonly.hidden = r.canPost || !!r.failed || r.source === 'retired';
   el.roombar.hidden = !many;
   setText(el.rule, many ? RULE : '');
   el.filter.hidden = !many || !(roster && roster.handle);
@@ -1986,6 +2006,7 @@ function closeChat() {
   el.label.hidden = true;
   showState('', true);
   shown(el.memberline, '');
+  shown(el.roomnote, '');
   el.roombar.hidden = true;
   shown(el.contactmark, '');
   shown(el.composemark, '');
@@ -2265,6 +2286,32 @@ function saveDraft() {
 
 function loadDraft() {
   el.text.value = stored(draftKey(chat.id)) || '';
+}
+
+// canSendAgain: m is the reader's own message that waited too long for an
+// agent (expired), in a room the reader still posts in.
+function canSendAgain(m) {
+  return classify(m) === 'mine' && !!chat && chat.room.canPost && Object.values(m.states).includes('expired');
+}
+
+// sendAgainButton puts the message's text back in the message box, after
+// what is there. Nothing is sent: the person presses Send, and it goes as a
+// new message.
+function sendAgainButton(m) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'again';
+  setText(b, 'Send again');
+  b.addEventListener('click', () => {
+    if (!chat || !chat.room.canPost) return;
+    const text = messageText(m);
+    const now = el.text.value.trimEnd();
+    if (!now.includes(text)) el.text.value = now ? `${now}\n${text}` : text;
+    saveDraft();
+    grow();
+    el.text.focus();
+  });
+  return b;
 }
 
 // Nothing is sent: the draft is the person's to edit.

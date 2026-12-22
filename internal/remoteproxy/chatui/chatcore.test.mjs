@@ -85,6 +85,8 @@ import {
   thinkingShown,
   UNVERIFIED,
   unverifiedMark,
+  roomStateMark,
+  roomStateNote,
 } from './chatcore.js';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
@@ -239,7 +241,7 @@ test('deliveryMarks: the person\'s own message, each recipient not reached now',
   assert.deepEqual(deliveryMarks(own({ w1: 'delivered' }), t0 + 1e9, true), []);
   assert.deepEqual(deliveryMarks(own({ w2: 'queued', w1: 'skipped' }), t0, false).map((d) => d.text),
     ['w1: not delivered: not running with a fresh session', 'w2: waits until it runs'], 'named, in name order, in a room of more');
-  assert.deepEqual(deliveryMarks(own({ w1: 'expired' }), t0, true).map((d) => d.text), ['not delivered: it did not run in time']);
+  assert.deepEqual(deliveryMarks(own({ w1: 'expired' }), t0, true).map((d) => d.text), ['not delivered: it waited too long']);
   assert.deepEqual(deliveryMarks(m({ states: { w1: 'failed' } }), t0, true), [], 'an agent\'s message carries none');
   assert.deepEqual(deliveryMarks(m({ fromKind: 'user', mine: true, time: 'nope', states: { w1: 'pending' } }), t0 + 1e9, true), [], 'no time, no age');
   assert.ok(IMPORTED);
@@ -899,7 +901,7 @@ test('the unverified mark: only on another instance\'s message, only for exactly
   const remote = (over) => m({ fromKind: 'remote', from: 'w1', instance: 'Lab two', ...over });
   assert.equal(remote({ unverified: true }).unverified, true);
   assert.equal(unverifiedMark(remote({ unverified: true })), UNVERIFIED);
-  assert.equal(UNVERIFIED, 'unverified: the sender\'s instance key does not match the key pinned here');
+  assert.equal(UNVERIFIED, 'unverified: the sender is not pinned here, so this message may not be from who it names');
   assert.equal(unverifiedMark(remote({ unverified: 'true' })), '');
   assert.equal(unverifiedMark(remote({})), '');
   assert.equal(m({ unverified: true }).unverified, undefined, 'a local message carries none');
@@ -910,3 +912,27 @@ test('the unverified mark: only on another instance\'s message, only for exactly
   assert.equal(mergeMessages(held, [remote({ unverified: true })]), true);
 });
 
+
+test('a room\'s state: pending and failed read as data; retired is a source; each in words', () => {
+  assert.deepEqual([room().pending, room().failed, room().source], [false, '', '']);
+  assert.equal(room({ pending: true }).pending, true);
+  assert.equal(room({ pending: 'true' }).pending, false);
+  assert.equal(room({ failed: 'server-refused' }).failed, 'server-refused');
+  assert.equal(room({ failed: 'server-ahead' }).failed, 'server-ahead');
+  assert.equal(room({ failed: 'orphan' }).failed, '');
+  assert.equal(room({ failed: 7 }).failed, '');
+  assert.equal(room({ source: 'retired' }).source, 'retired');
+  assert.equal(room({ source: 'book' }).source, '');
+  assert.equal(roomStateMark(room()), '');
+  assert.equal(roomStateNote(room(), 'operator'), '');
+  assert.equal(roomStateMark(room({ pending: true })), 'waiting for the chat server');
+  assert.equal(roomStateMark(room({ source: 'retired' })), 'retired');
+  // A refusal wins over a pending change.
+  assert.equal(roomStateMark(room({ pending: true, failed: 'server-refused' })), 'refused by the chat server');
+  assert.equal(roomStateMark(room({ failed: 'server-ahead' })), 'out of step with the chat server');
+  // What to do is for an operator.
+  assert.match(roomStateNote(room({ failed: 'server-refused' }), 'operator'), /lever doctor/);
+  assert.doesNotMatch(roomStateNote(room({ failed: 'server-refused' }), 'contact'), /lever/);
+  assert.match(roomStateNote(room({ failed: 'server-ahead' }), 'operator'), /lever identity records/);
+  assert.doesNotMatch(roomStateNote(room({ failed: 'server-ahead' }), ''), /lever/);
+});

@@ -296,8 +296,15 @@ func (s *roomRecords) signOwn(w ownWrite, r identity.Record) (*identity.Record, 
 		if n, err := s.countFiles(); err != nil {
 			return nil, nil, err
 		} else if n >= maxOwnRecords {
-			return nil, nil, fmt.Errorf("chat records: %d local records; at most %d", n, maxOwnRecords)
+			return nil, nil, fmt.Errorf("chat records: %d local records, the most kept (%d); a deleted room's record is removed %v after its delete, then a new room can be written",
+				n, maxOwnRecords, ownTombstoneKeep)
 		}
+	}
+	if r.Deleted {
+		// The tombstone at the time it is signed at (never before the local
+		// file's: a clock that went back), so its cut, its time and its
+		// spans agree (2.1).
+		r = identity.NewTombstone(r.ID, 1, now, w.Trust.SelfKey)
 	}
 	if base >= identity.MaxRev {
 		return nil, nil, fmt.Errorf("chat records: %s: rev at its bound; the room must be made again", r.ID)
@@ -401,6 +408,24 @@ func (s *roomRecords) removeOwn(t identity.Trust, id string, now time.Time) erro
 	}
 	syncDir(s.own)
 	return nil
+}
+
+// discardOwn removes the local file of a live record at rev 1: a room
+// made on the page whose first record the chat server refused, so it
+// never held the id. It reports whether it removed one; any other record
+// is left.
+func (s *roomRecords) discardOwn(t identity.Trust, id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.read(t, id)
+	if err != nil || r == nil || r.Deleted || r.Rev != 1 {
+		return false, err
+	}
+	if err := os.Remove(s.path(id)); err != nil {
+		return false, fmt.Errorf("chat records: %w", err)
+	}
+	syncDir(s.own)
+	return true, nil
 }
 
 // signedNow is t in the signed form's precision, in UTC, with no monotonic

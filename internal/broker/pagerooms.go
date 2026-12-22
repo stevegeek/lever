@@ -8,8 +8,12 @@ package broker
 // named, is a room made on the page; a new name is well formed and free;
 // each party may be a member; the caps and the rate; a contact's new
 // reach is confirmed. Then the record is signed and written here, and put
-// on the chat server; only then does the change count and its system line
-// go into the room (a room with another instance takes none: design 2.4).
+// on the chat server. The change counts (the rate, the audit line, the
+// system line; a room with another instance takes none: design 2.4) when
+// it stands here: put, or pending a put that failed in a way that passes
+// with time (answered 202 with pending). A create the server refused is
+// undone and counts nothing; any other change it refused stands here and
+// is answered with the server's refusal.
 
 import (
 	"context"
@@ -19,6 +23,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -60,7 +65,7 @@ func (b *Broker) pageNameFree(name, self string) *refusal {
 	return nil
 }
 
-// pageOwnMembers checks each own party of w (memberOK) and the member cap.
+// pageMembersOK checks each own party of w (memberOK) and the member cap.
 func (b *Broker) pageMembersOK(w pageWant) *refusal {
 	n := len(w.agents) + len(w.people)
 	for _, p := range w.parties() {
@@ -119,10 +124,39 @@ func (b *Broker) pageRoomKey(id string) (string, *refusal) {
 	return "", refusedNoPageRoom
 }
 
+// maxTombstonesForNew is the own tombstones kept (30 days each) at which
+// no room is made on the page: the chat server keeps at most 1024 for an
+// instance, and the rest is the standing rooms' headroom (their retire
+// tombstones), so deleting page rooms never fills it.
+const maxTombstonesForNew = 768
+
+// tombstoneRoom refuses a new room made on the page while
+// maxTombstonesForNew own tombstones are kept, naming when one goes.
+func (r *recordRooms) tombstoneRoom() *refusal {
+	r.mu.Lock()
+	n := len(r.tombs)
+	var oldest time.Time
+	for _, t := range r.tombs {
+		if oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	r.mu.Unlock()
+	if n < maxTombstonesForNew {
+		return nil
+	}
+	return roomRefusal(http.StatusConflict, ReasonRoomDeletedFull, fmt.Sprintf(
+		"%d deleted rooms are kept, each for %v after its delete; no room is made while %d are: the next is freed after %s",
+		n, ownTombstoneKeep, maxTombstonesForNew, oldest.Add(ownTombstoneKeep).UTC().Format(time.RFC3339)))
+}
+
 // pageView is a room made on the page as its maker's answer shows it.
 func (b *Broker) pageView(key string) ChatRoom {
 	cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: "page", Shape: ShapeGroup, Source: "page", CanPost: true, CanChange: true,
 		Contacts: b.roomq().HoldsContact(key), Members: []ChatMember{}}
+	if cr.Pending, cr.Failed = b.recRooms.roomMark(cr.ID); cr.Failed != "" {
+		cr.CanPost = false
+	}
 	members, _ := b.roomq().Members(key)
 	for _, m := range members {
 		cm := ChatMember{Kind: string(m.Kind)}
@@ -170,7 +204,7 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 		return
 	}
 	var commit func()
-	rec, rf := b.recRooms.writePage(r.Context(), id, true, func(*identity.Record) (pageWant, *refusal) {
+	rec, pending, rf := b.recRooms.writePage(r.Context(), id, pageWrite{fresh: true}, func(*identity.Record) (pageWant, *refusal) {
 		if rf := b.pageNameFree(want.name, id); rf != nil {
 			return pageWant{}, rf
 		}
@@ -179,6 +213,9 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 		}
 		if live, _ := b.recRooms.pageIDs(); len(live) >= maxPageRooms {
 			return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomTooMany, fmt.Sprintf("there are %d page rooms, the most allowed; delete one first", maxPageRooms))
+		}
+		if rf := b.recRooms.tombstoneRoom(); rf != nil {
+			return pageWant{}, rf
 		}
 		var rf *refusal
 		if rf, commit = b.pageRate(req.Login); rf != nil {
@@ -195,9 +232,19 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 		return
 	}
 	key := keyPage + b.recRooms.hexOf(rec.ID)
-	b.audit("rooms", chatActor(req.Login), "allow", "made page room "+rec.Name, "room", rec.ID, "members", len(want.parties()), "instances", len(want.others))
+	b.audit("rooms", chatActor(req.Login), "allow", "made page room "+rec.Name, "room", rec.ID, "members", len(want.parties()), "instances", len(want.others),
+		"pending", pending)
 	b.roomSystem(r.Context(), key, b.partyWords(rooms.User(req.Login), false)+" made this room")
-	writeJSONStatus(w, http.StatusCreated, b.pageView(key))
+	writeJSONStatus(w, pageStatus(http.StatusCreated, pending), b.pageView(key))
+}
+
+// pageStatus is the status of a change that stands here: ok, or 202 while
+// the chat server has yet to take it (the view says pending).
+func pageStatus(ok int, pending bool) int {
+	if pending {
+		return http.StatusAccepted
+	}
+	return ok
 }
 
 // pageMember is roomMember on records: one agent or person, or (Instance)
@@ -230,7 +277,7 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 		}
 	}
 	var commit func()
-	_, rf = b.recRooms.writePage(r.Context(), id, false, func(prev *identity.Record) (pageWant, *refusal) {
+	_, pending, rf := b.recRooms.writePage(r.Context(), id, pageWrite{}, func(prev *identity.Record) (pageWant, *refusal) {
 		cur := b.recRooms.wantOf(prev)
 		next := cur
 		next.agents, next.people = slices.Clone(cur.agents), slices.Clone(cur.people)
@@ -294,7 +341,7 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 	if req.Instance != "" {
 		who = "instance " + boundedLogin(req.Instance)
 	}
-	b.audit("rooms", chatActor(req.Login), "allow", what+" "+who+" in page room "+b.roomName(key), "room", id)
+	b.audit("rooms", chatActor(req.Login), "allow", what+" "+who+" in page room "+b.roomName(key), "room", id, "pending", pending)
 	by := b.partyWords(rooms.User(req.Login), false)
 	switch {
 	case req.Instance != "":
@@ -305,7 +352,7 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 	default:
 		b.roomSystem(r.Context(), key, by+" removed "+b.partyWords(p, false))
 	}
-	writeJSON(w, b.pageView(key))
+	writeJSONStatus(w, pageStatus(http.StatusOK, pending), b.pageView(key))
 }
 
 // handleOperatorRoomsRename renames a room made on the page: one rev of
@@ -330,9 +377,10 @@ func (b *Broker) handleOperatorRoomsRename(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id, _ := b.recRooms.keyID(key)
-	old := b.roomName(key)
+	var old string
 	var commit func()
-	_, rf = b.recRooms.writePage(r.Context(), id, false, func(prev *identity.Record) (pageWant, *refusal) {
+	_, pending, rf := b.recRooms.writePage(r.Context(), id, pageWrite{}, func(prev *identity.Record) (pageWant, *refusal) {
+		old = prev.Name // under pageMu: the name this change replaces
 		if rf := b.pageNameFree(req.Name, id); rf != nil {
 			return pageWant{}, rf
 		}
@@ -351,23 +399,32 @@ func (b *Broker) handleOperatorRoomsRename(w http.ResponseWriter, r *http.Reques
 		b.writeRoomRefusal(w, req.Login, "rename", rf)
 		return
 	}
-	b.audit("rooms", chatActor(req.Login), "allow", "renamed page room "+old+" to "+req.Name, "room", id)
+	b.audit("rooms", chatActor(req.Login), "allow", "renamed page room "+old+" to "+req.Name, "room", id, "pending", pending)
 	b.roomSystem(r.Context(), key, b.partyWords(rooms.User(req.Login), false)+" renamed this room to "+req.Name)
-	writeJSON(w, b.pageView(key))
+	writeJSONStatus(w, pageStatus(http.StatusOK, pending), b.pageView(key))
 }
 
 // pageDelete is handleOperatorRoomsDelete on records: a signed tombstone,
-// kept here; the server drops the room's rows.
+// kept here; the server drops the room's rows. A room whose server is
+// ahead of this instance is refused (server-ahead) unless req.Force, the
+// operator's choice, which signs the tombstone above the server's rev; so
+// is a room the server holds with no local record (an orphan, found by
+// the repair).
 func (b *Broker) pageDelete(ctx context.Context, w http.ResponseWriter, req RoomDeleteRequest) {
+	if rev, orphan := b.recRooms.orphanRev(req.Room); orphan {
+		b.orphanDelete(ctx, w, req, rev)
+		return
+	}
 	key, rf := b.pageRoomKey(req.Room)
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
 		return
 	}
 	id, _ := b.recRooms.keyID(key)
-	name := b.roomName(key)
+	var name string
 	var commit func()
-	_, rf = b.recRooms.writePage(ctx, id, false, func(*identity.Record) (pageWant, *refusal) {
+	_, pending, rf := b.recRooms.writePage(ctx, id, pageWrite{keepLocal: req.Force}, func(prev *identity.Record) (pageWant, *refusal) {
+		name = prev.Name
 		var rf *refusal
 		if rf, commit = b.pageRate(req.Login); rf != nil {
 			return pageWant{}, rf
@@ -378,7 +435,66 @@ func (b *Broker) pageDelete(ctx context.Context, w http.ResponseWriter, req Room
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
 		return
 	}
-	b.audit("rooms", chatActor(req.Login), "allow", "deleted page room "+name, "room", id)
+	b.audit("rooms", chatActor(req.Login), "allow", "deleted page room "+name, "room", id, "pending", pending, "force", req.Force)
+	if pending {
+		writeJSONStatus(w, http.StatusAccepted, ChatRoom{ID: id, Name: name, Kind: "page", Shape: ShapeGroup, Source: "page", Members: []ChatMember{}, Pending: true})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// orphanDelete deletes a room the chat server holds for this instance with
+// no local record (S1 of t2098-w8-review.md): a tombstone above the
+// server's rev, cut at now, written here and put. Only with req.Force: the
+// operator names a room no page lists.
+func (b *Broker) orphanDelete(ctx context.Context, w http.ResponseWriter, req RoomDeleteRequest, rev uint64) {
+	r := b.recRooms
+	if !req.Force {
+		b.writeRoomRefusal(w, req.Login, "delete", roomRefusal(http.StatusConflict, ReasonRoomServerAhead,
+			"the chat server holds this room and this instance has no record of it: delete it with force, or run lever identity records"))
+		return
+	}
+	if s := r.set(); s != nil {
+		if _, wanted := s.Room(req.Room); wanted {
+			b.writeRoomRefusal(w, req.Login, "delete", roomRefusal(http.StatusConflict, ReasonRoomConfig, "This room is set in lever.yaml."))
+			return
+		}
+	}
+	rf, commit := b.pageRate(req.Login)
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, "delete", rf)
+		return
+	}
+	srv := r.serverRecOf(ctx, req.Room)
+	if !srv.Known || srv.Rev < rev {
+		b.writeRoomRefusal(w, req.Login, "delete", roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable,
+			"the chat server's record of the room cannot be read now; nothing changed"))
+		return
+	}
+	r.pageMu.Lock()
+	wr := r.write(srv)
+	wr.Page = true
+	tomb, _, err := r.rs.records.signOwn(wr, identity.NewTombstone(req.Room, 1, signedNow(b.now()), r.trust.SelfKey))
+	if err == nil {
+		r.wrote(tomb)
+	} else {
+		r.forget(req.Room)
+	}
+	r.pageMu.Unlock()
+	if err != nil {
+		b.audit("rooms", "broker", "error", "delete an orphan room "+req.Room+": "+err.Error())
+		b.writeRoomRefusal(w, req.Login, "delete", roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable,
+			"the room's record cannot be written now; nothing changed"))
+		return
+	}
+	commit()
+	r.serverHas(req.Room, srv, true)
+	_, err = r.syncOwn(ctx, req.Room, srv)
+	b.audit("rooms", chatActor(req.Login), "allow", "deleted a room the chat server held with no record here", "room", req.Room, "pending", err != nil)
+	if err != nil {
+		writeJSONStatus(w, http.StatusAccepted, ChatRoom{ID: req.Room, Kind: "page", Shape: ShapeGroup, Source: "page", Members: []ChatMember{}, Pending: true})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

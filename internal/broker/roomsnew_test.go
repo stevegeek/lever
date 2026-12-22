@@ -32,6 +32,15 @@ type fakeRecs struct {
 	recs map[string][]byte
 	puts int
 	fail error
+	// putFail, when set, answers every put (the reads still answer): a
+	// refusal of the server's, or a failure that passes with time.
+	putFail error
+	// now, when set, gives the puts the server's clock rules (chatserver
+	// putRecord, backdated): a tombstone dated outside identity.RecordSkew
+	// of it, or a span of another instance the stored record does not hold
+	// that starts outside it, is refused with 400; so is a cut below the
+	// stored one.
+	now func() time.Time
 	// onPut, when set, runs before each put, outside the lock.
 	onPut func(raw []byte)
 }
@@ -63,19 +72,95 @@ func (f *fakeRecs) PutRecord(_ context.Context, raw []byte) (uint64, error) {
 	if f.fail != nil {
 		return 0, f.fail
 	}
+	if f.putFail != nil {
+		return 0, f.putFail
+	}
 	r, err := identity.ParseRecord(raw)
 	if err != nil {
 		return 0, err
 	}
+	var o *identity.Record
 	if old, ok := f.recs[r.ID]; ok {
-		o, _ := identity.ParseRecord(old)
+		o, _ = identity.ParseRecord(old)
 		if o.Rev > r.Rev || o.Rev == r.Rev && string(old) != string(raw) {
 			return 0, &chatclient.Error{Status: http.StatusConflict, Word: "conflict"}
+		}
+	}
+	if f.now != nil && (o == nil || o.Rev != r.Rev) {
+		if why := fakeClockRules(o, r, f.now()); why != "" {
+			return 0, &chatclient.Error{Status: http.StatusBadRequest, Word: "bad-request", Detail: why}
 		}
 	}
 	f.recs[r.ID] = slices.Clone(raw)
 	f.puts++
 	return r.Rev, nil
+}
+
+// fakeClockRules is why the server's clock rules refuse rec over old (nil:
+// none stored) at now; "" when they do not.
+func fakeClockRules(old, rec *identity.Record, now time.Time) string {
+	skew := identity.RecordSkew
+	outside := func(t time.Time) bool { return now.Sub(t) > skew || t.Sub(now) > skew }
+	if rec.Deleted && now.Sub(rec.Time) > skew {
+		return "a tombstone is dated outside the server's clock skew"
+	}
+	if old != nil && rec.Cut.Before(old.Cut) {
+		return "cut moves back"
+	}
+	owner := rec.Owner()
+	type key struct {
+		kind, name string
+		since      time.Time
+	}
+	for _, m := range rec.Members {
+		if m.Instance == owner {
+			continue
+		}
+		known := map[key]time.Time{}
+		if old != nil {
+			if om, ok := old.Entry(m.Instance); ok {
+				known[key{"i", "", om.Since}] = om.Until
+				for _, k := range om.Keys {
+					known[key{"k", string(k.Key), k.Since}] = k.Until
+				}
+				for _, a := range om.Agents {
+					known[key{"a", a.Name, a.Since}] = a.Until
+				}
+				for _, p := range om.People {
+					known[key{"p", p.Name, p.Since}] = p.Until
+				}
+			}
+		}
+		check := func(k key, s identity.Span) string {
+			until, ok := known[k]
+			switch {
+			case ok && !until.IsZero() && !until.Equal(s.Until):
+				return "a closed span of " + m.Instance + " moved"
+			case !ok && outside(s.Since):
+				return "a span of " + m.Instance + " starts outside the server's clock skew"
+			}
+			return ""
+		}
+		if why := check(key{"i", "", m.Since}, m.Span); why != "" {
+			return why
+		}
+		for _, k := range m.Keys {
+			if why := check(key{"k", string(k.Key), k.Since}, k.Span); why != "" {
+				return why
+			}
+		}
+		for _, a := range m.Agents {
+			if why := check(key{"a", a.Name, a.Since}, a.Span); why != "" {
+				return why
+			}
+		}
+		for _, p := range m.People {
+			if why := check(key{"p", p.Name, p.Since}, p.Span); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
 }
 
 func (f *fakeRecs) Rooms(_ context.Context, owner, after string) ([]chatclient.RoomTriple, bool, error) {

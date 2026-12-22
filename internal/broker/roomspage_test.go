@@ -206,8 +206,9 @@ func TestPageRoomReopenKeepsCut(t *testing.T) {
 }
 
 // A crash or failure between the local file and the PUT: the change stands
-// here, the room is failed, and the next post (or the repair of a broker
-// started again) puts the record first.
+// here, is answered 202 with pending (the list marks the room pending), the
+// room is failed, and the next post (or the repair of a broker started
+// again) puts the record first.
 func TestPageRoomFileBeforePut(t *testing.T) {
 	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
 	f := recBroker(t, dir, recs, chat, pageRoomOpts()...)
@@ -215,12 +216,20 @@ func TestPageRoomFileBeforePut(t *testing.T) {
 	recs.mu.Lock()
 	recs.fail = errors.New("the chat server is down")
 	recs.mu.Unlock()
-	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
+	rec0 := roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "pair", Agents: []string{"scratch"}})
+	var cr ChatRoom
+	if rec0.Code != http.StatusAccepted || json.Unmarshal(rec0.Body.Bytes(), &cr) != nil || !cr.Pending {
+		t.Fatalf("create with the server down: %d %s", rec0.Code, rec0.Body)
+	}
 	if recs.get(t, cr.ID) != nil || f.pageRec(t, cr.ID) == nil {
 		t.Fatal("the record is not local only")
 	}
-	if fr := f.b.FailedRooms(); len(fr) != 1 || fr[0].ID != cr.ID || fr[0].Room != id2key(f, cr.ID) || !strings.Contains(fr[0].Error, "not put") {
+	if fr := f.b.FailedRooms(); len(fr) != 1 || fr[0].ID != cr.ID || fr[0].Room != id2key(f, cr.ID) || !strings.Contains(fr[0].Error, "not put") ||
+		fr[0].Kind != FailurePending {
 		t.Fatalf("failed rooms %+v", fr)
+	}
+	if r, ok := findRoom(f.roomList(t, opLogin), cr.ID); !ok || !r.Pending || r.Failed != "" {
+		t.Fatalf("the list does not mark the room pending: %+v", r)
 	}
 	recs.mu.Lock()
 	recs.fail = nil
@@ -236,7 +245,7 @@ func TestPageRoomFileBeforePut(t *testing.T) {
 	recs.mu.Lock()
 	recs.fail = errors.New("down again")
 	recs.mu.Unlock()
-	if rec := addConfirmed(t, f.b, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker"}); rec.Code != http.StatusOK {
+	if rec := addConfirmed(t, f.b, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker"}); rec.Code != http.StatusAccepted {
 		t.Fatalf("add %d %s", rec.Code, rec.Body)
 	}
 	recs.mu.Lock()

@@ -116,6 +116,11 @@ var ErrRoomsAdminNotFound = errors.New("rooms admin: no such room")
 type RoomDeleteRequest struct {
 	Login string `json:"login"`
 	Room  string `json:"room"`
+	// Force deletes a room made on the page whose chat server holds a
+	// newer record than this instance, or a room the server holds with no
+	// local record (an orphan): the tombstone is signed above the
+	// server's rev. The operator's choice.
+	Force bool `json:"force,omitempty"`
 }
 
 // RoomCandidate is one party an operator may add to a page room.

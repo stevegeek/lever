@@ -82,7 +82,8 @@ type recordRooms struct {
 	pinNames map[string]string
 	cur      atomic.Pointer[standingSnap] // set's cache
 	// pageMu orders the changes of rooms made on the page (roomspage.go):
-	// each from its checks to its put.
+	// each from its checks to its local write. No network call is made
+	// under it: the puts are ordered per room by putLocks (syncOwn).
 	pageMu sync.Mutex
 
 	mu sync.Mutex
@@ -107,6 +108,14 @@ type recordRooms struct {
 	// is ahead (*serverAheadError) refuses every post until a repair finds
 	// it in line again.
 	failed map[string]error
+	// putLocks orders the puts of each own id (syncOwn).
+	putLocks map[string]*sync.Mutex
+	// tombs is the own tombstones by id, with their times: kept by wrote
+	// and rescan, counted against maxTombstonesForNew.
+	tombs map[string]time.Time
+	// notOrphan is the ids the server lists with no local file that were
+	// found tombstones there, at the rev listed (orphans).
+	notOrphan map[string]uint64
 }
 
 var _ brokerRooms = (*recordRooms)(nil)
@@ -202,7 +211,8 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	}
 	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, trust: trust,
 		pinNames: maps.Clone(cr.PinNames), own: map[string]ownInfo{},
-		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{}}
+		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{},
+		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}}
 	r.rs.fresh = r.set
 	if r.set() == nil {
 		return nil, errors.New("rooms on records: the standing rooms cannot be built")
@@ -602,8 +612,10 @@ func (r *recordRooms) wrote(rec *identity.Record) {
 	r.cache[rec.ID] = rec
 	if rec.Deleted {
 		delete(r.own, rec.ID)
+		r.tombs[rec.ID] = rec.Time
 	} else {
 		r.own[rec.ID] = ownInfo{name: rec.Name, cut: rec.Cut}
+		delete(r.tombs, rec.ID)
 	}
 }
 
@@ -707,7 +719,7 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 		}
 		r.serverHas(id, srv, true)
 	}
-	rec, raw, what, dropped, err := r.rs.syncRecord(r.write(srv), id)
+	rec, _, what, dropped, err := r.rs.syncRecord(r.write(srv), id)
 	if err != nil {
 		r.forget(id)
 		r.fail(id, err)
@@ -727,14 +739,8 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 		r.ok(id)
 		return nil
 	}
-	if err := r.put(ctx, raw); err != nil {
-		r.serverUnknown(id)
-		r.fail(id, fmt.Errorf("%w: %w", errNotPut, err))
-		return err
-	}
-	r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
-	r.ok(id)
-	return nil
+	_, err = r.syncOwn(ctx, id, srv)
+	return err
 }
 
 func (r *recordRooms) fail(id string, err error) {

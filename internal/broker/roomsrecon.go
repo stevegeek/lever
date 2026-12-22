@@ -180,9 +180,12 @@ func (r *recordRooms) hasRows(ctx context.Context, id string) (bool, bool) {
 	return len(msgs) > 0, true
 }
 
-// repair puts each local record the server lacks or holds at a lower rev,
-// removes own tombstones past their keep, and reports a server record
-// ahead of the local file (errServerAhead) without writing.
+// repair puts each local record the server lacks or holds at a lower rev
+// (syncOwn: signed again first when the server would refuse it for its
+// age), removes own tombstones past their keep once the server lists no
+// record of the id, reports a server record ahead of the local file
+// (errServerAhead) without writing, and reports each room the server
+// holds with no local file (orphans).
 func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []roomFailure {
 	all, err := r.rs.records.ownIDs(r.cfg.Self)
 	if err != nil {
@@ -195,25 +198,38 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 		r.fail(id, err)
 		failed = append(failed, roomFailure{ID: id, Err: err})
 	}
+	var local []string
 	for _, id := range all {
 		r.forget(id)
 		rec, err := r.record(id)
 		if err != nil {
 			fail(id, err)
+			local = append(local, id)
 			continue
 		}
 		if rec == nil {
 			continue
 		}
-		if rec.Deleted && now.Sub(rec.Time) > ownTombstoneKeep {
+		s, listed := list[id]
+		if !listed {
+			s = serverRec{Known: true} // the list is whole: the server holds none
+		}
+		if rec.Deleted && now.Sub(rec.Time) > ownTombstoneKeep && !listed {
+			// The server holds no record of it (its own tombstone expired
+			// too): nothing is left to bring in line.
 			if err := r.rs.records.removeOwn(r.trust, id, now); err != nil {
 				fail(id, err)
+				local = append(local, id)
+			} else {
+				r.mu.Lock()
+				delete(r.tombs, id)
+				r.mu.Unlock()
 			}
 			r.forget(id)
 			r.serverUnknown(id)
 			continue
 		}
-		s := list[id]
+		local = append(local, id)
 		if err := aheadOf(s, rec); err != nil {
 			fail(id, err)
 			continue
@@ -222,29 +238,22 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 			r.ok(id)
 			continue
 		}
-		if err := r.put(ctx, rec.Marshal()); err != nil {
-			// Refused: maybe by a newer record a post or a reconcile put
-			// meanwhile. Keep nothing of what was read here; the next
-			// read takes the file as it is then.
-			r.forget(id)
-			r.serverUnknown(id)
-			fail(id, fmt.Errorf("%w: %w", errNotPut, err))
-			continue
+		if _, err := r.syncOwn(ctx, id, s); err != nil {
+			failed = append(failed, roomFailure{ID: id, Err: err})
 		}
-		r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
-		r.ok(id)
 	}
 	// A failure of an id with no local file (a post whose first record
 	// could not be written) is not kept past a repair: the next post there
-	// tries again, and the record loop has nothing to retry.
+	// tries again, and the record loop has nothing to retry. Orphans are
+	// found again below.
 	r.mu.Lock()
 	for id := range r.failed {
-		if _, found := slices.BinarySearch(all, id); id != "" && !found {
+		if _, found := slices.BinarySearch(local, id); id != "" && !found {
 			delete(r.failed, id)
 		}
 	}
 	r.mu.Unlock()
-	return failed
+	return append(failed, r.orphans(ctx, list, local)...)
 }
 
 // failuresFor is the failures that name a standing room p is a member of
@@ -375,10 +384,16 @@ func (b *Broker) runRecords() {
 // RecordFailure is one own room whose record could not be brought in line
 // (FailedRooms): its id, its local key when it is a standing room now or a
 // live room made on the page ("" for the whole pass, or a room config no
-// longer wants), and why.
+// longer wants), why, and its kind: FailurePending (a change the server
+// has not taken yet; it heals), FailureRefused (the server refused the
+// record; it does not heal), FailureAhead (the server holds a newer or
+// other record: lever identity records), FailureOrphan (the server holds a
+// room with no local file: an operator deletes it, or lever identity
+// records takes it), or "".
 type RecordFailure struct {
 	ID    string `json:"id"`
 	Room  string `json:"room,omitempty"`
+	Kind  string `json:"kind,omitempty"`
 	Error string `json:"error"`
 }
 
@@ -395,7 +410,7 @@ func (b *Broker) FailedRooms() []RecordFailure {
 	r.mu.Lock()
 	out := make([]RecordFailure, 0, len(r.failed))
 	for id, err := range r.failed {
-		out = append(out, RecordFailure{ID: id, Error: err.Error()})
+		out = append(out, RecordFailure{ID: id, Kind: failureKind(err), Error: err.Error()})
 	}
 	r.mu.Unlock()
 	for i := range out {

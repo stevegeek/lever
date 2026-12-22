@@ -256,6 +256,12 @@ type ChatRoom struct {
 	Members   []ChatMember `json:"members"`
 	Unread    int          `json:"unread,omitempty"`
 	Last      *ChatMessage `json:"last,omitempty"`
+	// Pending says a change of this own room is written here and the chat
+	// server has not taken it yet; it heals. Failed is the kind of a
+	// failure that does not pass with time: FailureRefused (the server
+	// refused the record) or FailureAhead (it holds a newer one).
+	Pending bool   `json:"pending,omitempty"`
+	Failed  string `json:"failed,omitempty"`
 }
 
 // The shapes of a room on the page: a display hint, read by no access rule.
@@ -607,6 +613,11 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			if others := b.recRooms.otherMembers(key); len(others) > 0 {
 				cr.Shared = true
 				cr.Members = append(cr.Members, others...)
+			}
+		}
+		if b.recRooms != nil && b.recRooms.onRecords(cr.ID) {
+			if cr.Pending, cr.Failed = b.recRooms.roomMark(cr.ID); cr.Failed != "" {
+				cr.CanPost = false // every post there is refused until it is in line
 			}
 		}
 		if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {

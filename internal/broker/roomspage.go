@@ -91,15 +91,20 @@ func (r *recordRooms) rescan() {
 			r.b.log.Error("chat records: the own records do not list", "err", err)
 			return
 		}
-		own := map[string]ownInfo{}
+		own, tombs := map[string]ownInfo{}, map[string]time.Time{}
 		for _, id := range all {
-			if rec, err := r.record(id); err == nil && rec != nil && !rec.Deleted {
+			rec, err := r.record(id)
+			switch {
+			case err != nil || rec == nil:
+			case rec.Deleted:
+				tombs[id] = rec.Time
+			default:
 				own[id] = ownInfo{name: rec.Name, cut: rec.Cut}
 			}
 		}
 		r.mu.Lock()
 		if r.epoch == epoch {
-			r.own = own
+			r.own, r.tombs = own, tombs
 			r.mu.Unlock()
 			return
 		}
@@ -361,9 +366,9 @@ func (r *recordRooms) otherInstances(rec *identity.Record) map[string][]string {
 
 // ensurePage is ensure for a room made on the page: its record is not
 // written here (only an operator's change writes it), but a record the
-// server lacks or holds at a lower rev is put first, so a crash between
-// the file and the PUT heals at the next post. A server ahead of the local
-// file refuses, as for a standing room.
+// server lacks or holds at a lower rev is put first (syncOwn), so a crash
+// between the file and the PUT heals at the next post. A server ahead of
+// the local file refuses, as for a standing room.
 func (r *recordRooms) ensurePage(ctx context.Context, key string) error {
 	id, ok := r.keyID(key)
 	if !ok {
@@ -372,44 +377,11 @@ func (r *recordRooms) ensurePage(ctx context.Context, key string) error {
 	if _, ok := r.pageRecord(key); !ok {
 		return fmt.Errorf("chat records: %s has no live record", id)
 	}
-	return r.putIfBehind(ctx, id)
-}
-
-// putIfBehind puts the local record of id when the server lacks it or
-// holds a lower rev, asking the server first when what it holds is not
-// known since the start.
-func (r *recordRooms) putIfBehind(ctx context.Context, id string) error {
 	if err := r.aheadFailure(id); err != nil {
 		return err
 	}
-	rec, err := r.record(id)
-	if err != nil {
-		return err
-	}
-	if rec == nil {
-		return fmt.Errorf("chat records: %s has no record", id)
-	}
-	srv := r.serverOf(id)
-	if !srv.Known {
-		if srv = r.serverRecOf(ctx, id); !srv.Known {
-			return fmt.Errorf("%w: %s", errServerUnknown, id)
-		}
-		r.serverHas(id, srv, true)
-	}
-	if err := aheadOf(srv, rec); err != nil {
-		r.fail(id, err)
-		return err
-	}
-	if srv.Rev < rec.Rev {
-		if err := r.put(ctx, rec.Marshal()); err != nil {
-			r.serverUnknown(id)
-			r.fail(id, fmt.Errorf("%w: %w", errNotPut, err))
-			return err
-		}
-		r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
-	}
-	r.ok(id)
-	return nil
+	_, err := r.syncOwn(ctx, id, serverRec{})
+	return err
 }
 
 // closedFor reports whether a delivery state for agent to in the own room
@@ -468,46 +440,114 @@ func (r *recordRooms) wantOf(rec *identity.Record) pageWant {
 // record.
 var errPageGone = errors.New("chat records: no such room made on the page")
 
-// writePage makes one change of the room made on the page id, under pageMu:
+// The refusal words of a change the chat server did not take.
+const (
+	ReasonRoomServerRefused = "server-refused"   // 502: the chat server refused the record; the note says what stands here
+	ReasonRoomServerAhead   = "server-ahead"     // 409: the chat server holds a newer record of the room than this instance
+	ReasonRoomDeletedFull   = "too-many-deleted" // 409: too many deleted rooms are kept to make another
+)
+
+// pageWrite is how writePage writes.
+type pageWrite struct {
+	// fresh is a new id: its server state is taken as empty (128 random
+	// bits); any other change needs the server's state, so nothing is
+	// signed above a server that is ahead.
+	fresh bool
+	// keepLocal signs above a server that is ahead: the operator's choice,
+	// for a delete only (RoomDeleteRequest.Force).
+	keepLocal bool
+}
+
+// writePage makes one change of the room made on the page id: under pageMu,
 // change gets the room as it is (nil for a new id) and answers it as the
-// change leaves it, or a refusal; then the record is signed and written to
-// the local file, done runs (the change counts), and the record is put on
-// the server. A put that fails leaves the change standing here, failed for
-// the room until the repair or the next post there puts it. fresh is a new
-// id: its server state is taken as empty (128 random bits); any other
-// change needs the server's state, so nothing is signed above a server that
-// is ahead.
-func (r *recordRooms) writePage(ctx context.Context, id string, fresh bool, change func(prev *identity.Record) (pageWant, *refusal), done func()) (*identity.Record, *refusal) {
+// change leaves it, or a refusal; the record is signed and written to the
+// local file. Then, with pageMu released, the record is put on the server
+// (syncOwn, ordered per room). done runs when the change stands here (the
+// change counts). It answers the record and whether the server has yet to
+// take it (pending: the put failed in a way that passes with time; the
+// repair puts it again), or a refusal: the change's own, or the server's
+// (a create the server refused is undone; any other change the server
+// refused stands here and the room is marked failed).
+func (r *recordRooms) writePage(ctx context.Context, id string, pw pageWrite, change func(prev *identity.Record) (pageWant, *refusal), done func()) (*identity.Record, bool, *refusal) {
+	if done == nil {
+		done = func() {}
+	}
+	if !pw.fresh && !r.serverOf(id).Known {
+		// Asked before pageMu: no network call is made under it.
+		if srv := r.serverRecOf(ctx, id); srv.Known {
+			r.serverHas(id, srv, true)
+		}
+	}
+	rec, prev, rf := r.signPage(id, pw, change)
+	if rf != nil {
+		return nil, false, rf
+	}
+	what := "update"
+	switch {
+	case prev == nil:
+		what = "new"
+	case rec.Deleted:
+		what = "tombstone"
+	}
+	r.audit(what, id, nil)
+	_, err := r.syncOwn(ctx, id, serverRec{})
+	var refused *putRefusedError
+	switch {
+	case err == nil:
+	case errors.Is(err, errServerAhead):
+		done()
+		return nil, false, roomRefusal(http.StatusConflict, ReasonRoomServerAhead,
+			"changed here; the chat server holds a newer record of this room and keeps it: run lever identity records")
+	case errors.As(err, &refused) && prev == nil && r.discardPage(id):
+		return nil, false, roomRefusal(http.StatusBadGateway, ReasonRoomServerRefused,
+			fmt.Sprintf("the chat server refused the room (%d %s); nothing was made", refused.Status, boundedLogin(refused.Word)))
+	case errors.As(err, &refused):
+		done()
+		return nil, false, roomRefusal(http.StatusBadGateway, ReasonRoomServerRefused,
+			fmt.Sprintf("changed here; not on the chat server, which refused the record (%d %s)", refused.Status, boundedLogin(refused.Word)))
+	default:
+		done()
+		return rec, true, nil
+	}
+	done()
+	return rec, false, nil
+}
+
+// signPage is the local half of writePage, under pageMu: the checks,
+// change, and the signed record written to the local file. It makes no
+// network call.
+func (r *recordRooms) signPage(id string, pw pageWrite, change func(prev *identity.Record) (pageWant, *refusal)) (*identity.Record, *identity.Record, *refusal) {
 	r.pageMu.Lock()
 	defer r.pageMu.Unlock()
 	unavailable := func(err error) *refusal {
 		r.b.audit("rooms", "broker", "error", "room made on the page "+id+": "+err.Error())
 		return roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "the room's record cannot be written now; nothing changed")
 	}
+	ahead := func() *refusal {
+		return roomRefusal(http.StatusConflict, ReasonRoomServerAhead,
+			"the chat server holds a newer record of this room than this instance; nothing changed: delete the room with force, or run lever identity records")
+	}
 	prev, err := r.record(id)
 	if err != nil {
-		return nil, unavailable(err)
+		return nil, nil, unavailable(err)
 	}
 	srv := serverRec{Known: true}
 	switch {
-	case fresh && prev != nil:
-		return nil, unavailable(errors.New("a new room's id is taken"))
-	case !fresh && (prev == nil || prev.Deleted || prev.Name == ""):
-		return nil, refusedNoPageRoom
-	case !fresh:
-		if err := r.aheadFailure(id); err != nil {
-			return nil, unavailable(err)
+	case pw.fresh && prev != nil:
+		return nil, nil, unavailable(errors.New("a new room's id is taken"))
+	case !pw.fresh && (prev == nil || prev.Deleted || prev.Name == ""):
+		return nil, nil, refusedNoPageRoom
+	case !pw.fresh:
+		if err := r.aheadFailure(id); err != nil && !pw.keepLocal {
+			return nil, nil, ahead()
 		}
 		if srv = r.serverOf(id); !srv.Known {
-			if srv = r.serverRecOf(ctx, id); !srv.Known {
-				return nil, unavailable(fmt.Errorf("%w: %s", errServerUnknown, id))
-			}
-			r.serverHas(id, srv, true)
+			return nil, nil, unavailable(fmt.Errorf("%w: %s", errServerUnknown, id))
 		}
 	}
 	want, rf := change(prev)
 	if rf != nil {
-		return nil, rf
+		return nil, nil, rf
 	}
 	now := r.b.now()
 	var next identity.Record
@@ -517,40 +557,27 @@ func (r *recordRooms) writePage(ctx context.Context, id string, fresh bool, chan
 		var unpinned []string
 		next, _, unpinned = nextRecord(prev, id, r.wantMap(want), r.trust, now)
 		if len(unpinned) > 0 {
-			return nil, roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "an instance this one does not pin: "+strings.Join(unpinned, ", "))
+			return nil, nil, roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "an instance this one does not pin: "+strings.Join(unpinned, ", "))
 		}
 		next.Name = want.name
 	}
 	w := r.write(srv)
 	w.Page, w.Now = true, now // the time the spans start at: never before cut
+	w.KeepLocal = pw.keepLocal && want.delete
 	rec, _, err := r.rs.records.signOwn(w, next)
 	if err != nil {
 		r.forget(id)
 		if errors.Is(err, errServerAhead) {
 			r.fail(id, err)
+			return nil, nil, ahead()
 		}
-		return nil, unavailable(err)
+		return nil, nil, unavailable(err)
+	}
+	if pw.fresh {
+		r.serverHas(id, serverRec{Known: true}, true)
 	}
 	r.wrote(rec)
-	what := "update"
-	switch {
-	case prev == nil:
-		what = "new"
-	case rec.Deleted:
-		what = "tombstone"
-	}
-	r.audit(what, id, nil)
-	if done != nil {
-		done()
-	}
-	if err := r.put(ctx, rec.Marshal()); err != nil {
-		r.serverUnknown(id)
-		r.fail(id, fmt.Errorf("%w: %w", errNotPut, err))
-		return rec, nil
-	}
-	r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
-	r.ok(id)
-	return rec, nil
+	return rec, prev, nil
 }
 
 // prunePages closes, in every live room made on the page, the spans of

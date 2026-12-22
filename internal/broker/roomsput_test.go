@@ -1,0 +1,351 @@
+package broker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+)
+
+// testClock is a clock a test moves, shared by a broker and its fake
+// record routes.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// clockedPageFixture is newPageFixture with its records loop halted, and
+// one clock for the broker and the record routes, which keep the server's
+// clock rules (fakeRecs.now).
+func clockedPageFixture(t *testing.T, extra ...configOpt) (*recFixture, *testClock) {
+	t.Helper()
+	f := newPageFixture(t, extra...)
+	f.halt()
+	f.b.sweepJob.Wait() // the start's sweep reads the clock
+	settle(f.b)
+	c := &testClock{t: time.Now()}
+	f.b.clock = c.now
+	f.recs.mu.Lock()
+	f.recs.now = c.now
+	f.recs.mu.Unlock()
+	return f, c
+}
+
+// withPins pins other instances for rooms made on the page.
+func withPins(pins ...identity.Pin) configOpt {
+	return func(c *Config) {
+		c.Chat.Records.Pins = append(c.Chat.Records.Pins, pins...)
+	}
+}
+
+func (f *fakeRecs) setPutFail(err error) {
+	f.mu.Lock()
+	f.putFail = err
+	f.mu.Unlock()
+}
+
+// unavailable is a put failure that passes with time.
+var unavailable = &chatclient.Error{Status: http.StatusServiceUnavailable, Word: "unavailable"}
+
+// B1: a delete whose put fails and lands more than the server's skew later
+// is signed again (a new tombstone at now) and taken; the same bytes are
+// refused for ever. An expired tombstone stays here while the server
+// lists the id, and goes once it lists none.
+func TestPageRoomLateDeleteSignedAgain(t *testing.T) {
+	f, clk := clockedPageFixture(t)
+	ctx := context.Background()
+	r := f.b.recRooms
+	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
+	f.recs.setPutFail(unavailable)
+	rec := roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("delete with the server down: %d %s", rec.Code, rec.Body)
+	}
+	tomb := f.pageRec(t, cr.ID)
+	if !tomb.Deleted || tomb.Rev != 2 || f.recs.get(t, cr.ID).Deleted {
+		t.Fatalf("tombstone %+v", tomb)
+	}
+	clk.add(11 * time.Minute)
+	f.recs.setPutFail(nil)
+	if _, err := f.recs.PutRecord(ctx, tomb.Marshal()); err == nil {
+		t.Fatal("the fake server took a tombstone outside its skew")
+	}
+	if failed := r.reconcile(ctx); len(failed) != 0 {
+		t.Fatalf("failed %v", failed)
+	}
+	srv, local := f.recs.get(t, cr.ID), f.pageRec(t, cr.ID)
+	if !srv.Deleted || srv.Rev != 3 || local.DigestHex() != srv.DigestHex() || !srv.Time.Equal(signedNow(clk.now())) || !srv.Cut.Equal(srv.Time) {
+		t.Fatalf("server %+v local %+v", srv, local)
+	}
+	// Past the keep, while the server still lists it: kept here.
+	clk.add(ownTombstoneKeep + time.Hour)
+	if failed := r.reconcile(ctx); len(failed) != 0 || f.pageRec(t, cr.ID) == nil {
+		t.Fatalf("an expired tombstone the server lists was removed: %v", failed)
+	}
+	// The server lists none (its own expired): removed here, no orphan.
+	f.recs.mu.Lock()
+	delete(f.recs.recs, cr.ID)
+	f.recs.mu.Unlock()
+	if failed := r.reconcile(ctx); len(failed) != 0 || f.pageRec(t, cr.ID) != nil {
+		t.Fatalf("the expired tombstone stays: %v", failed)
+	}
+}
+
+// B1: an instance added while the put fails is put late with its spans
+// restarted at now; one added and removed before any put is dropped, since
+// the server never held it. The records put verify the clock rules.
+func TestPageRoomLateInstanceSignedAgain(t *testing.T) {
+	member := newInstanceKey(t)
+	f, clk := clockedPageFixture(t, withPins(member.Pin()))
+	ctx := context.Background()
+	r := f.b.recRooms
+	inst := func(add bool, room string) {
+		t.Helper()
+		path := PathOperatorRoomsRemove
+		req := RoomMemberRequest{Login: opLogin, Room: room, Instance: member.ID()}
+		if add {
+			path, req.Agents = PathOperatorRoomsAdd, []string{"worker"}
+		}
+		if rec := roomsPost(t, f.b, path, req); rec.Code != http.StatusAccepted {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	added := f.create(t, opLogin, "added", []string{"scratch"}, nil, false)
+	gone := f.create(t, opLogin, "gone", []string{"scratch"}, nil, false)
+	f.recs.setPutFail(unavailable)
+	inst(true, added.ID)
+	inst(true, gone.ID)
+	clk.add(time.Minute) // a span that holds time: closed, not removed
+	inst(false, gone.ID)
+	if m, ok := f.pageRec(t, gone.ID).Entry(member.ID()); !ok || m.Open() {
+		t.Fatal("the removed instance is not a closed entry here")
+	}
+	clk.add(10 * time.Minute)
+	f.recs.setPutFail(nil)
+	if _, err := f.recs.PutRecord(ctx, f.pageRec(t, added.ID).Marshal()); err == nil {
+		t.Fatal("the fake server took a span of another instance outside its skew")
+	}
+	if failed := r.reconcile(ctx); len(failed) != 0 {
+		t.Fatalf("failed %v", failed)
+	}
+	now := signedNow(clk.now())
+	a := f.recs.get(t, added.ID)
+	m, ok := a.Entry(member.ID())
+	worker := ids.Party{Kind: ids.KindAgent, Instance: member.ID(), Name: "worker"}
+	if !ok || !m.Open() || !m.Since.Equal(now) || !a.PartyOpen(worker) || a.Rev != 3 || a.DigestHex() != f.pageRec(t, added.ID).DigestHex() {
+		t.Fatalf("added %+v", a)
+	}
+	g := f.recs.get(t, gone.ID)
+	if _, ok := g.Entry(member.ID()); ok || g.Rev != 4 || len(g.Members) != 1 {
+		t.Fatalf("gone %+v", g)
+	}
+}
+
+// B2: a refusal that does not pass with time is told from a failure that
+// does. A create the server refuses is undone (no file, the name free,
+// nothing counted); another change it refuses stands here and the room is
+// marked failed; a failure that passes is 202 and pending; a server ahead
+// is its own word; a delete of such a room is the operator's choice.
+func TestPageRoomRefusedOrFailed(t *testing.T) {
+	f := newPageFixture(t)
+	f.halt()
+	ctx := context.Background()
+	forbidden := &chatclient.Error{Status: http.StatusForbidden, Word: "forbidden"}
+	f.recs.setPutFail(forbidden)
+	wantRefusal(t, "create refused", roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "pair"}),
+		http.StatusBadGateway, ReasonRoomServerRefused)
+	if live, _ := f.b.recRooms.pageIDs(); len(live) != 0 || len(f.b.FailedRooms()) != 0 {
+		t.Fatalf("the refused create stays: %v %+v", live, f.b.FailedRooms())
+	}
+	if !f.b.roomChanges.fits(opLogin, f.b.now(), 0, 1, 0) {
+		t.Fatal("the refused create was counted")
+	}
+	f.recs.setPutFail(nil)
+	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
+	f.recs.setPutFail(forbidden)
+	wantRefusal(t, "add refused", addConfirmed(t, f.b, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker"}),
+		http.StatusBadGateway, ReasonRoomServerRefused)
+	if l := f.pageRec(t, cr.ID); l.Rev != 2 || !l.PartyOpen(agentParty("worker")) {
+		t.Fatalf("the refused change does not stand here: %+v", l)
+	}
+	if r, ok := findRoom(f.roomList(t, opLogin), cr.ID); !ok || r.Failed != FailureRefused || r.CanPost || r.Pending {
+		t.Fatalf("list %+v", r)
+	}
+	if fr := f.b.FailedRooms(); len(fr) != 1 || fr[0].Kind != FailureRefused {
+		t.Fatalf("failed rooms %+v", fr)
+	}
+	// A failure that passes: 202, pending; the repair puts it.
+	f.recs.setPutFail(unavailable)
+	rec := roomsPost(t, f.b, PathOperatorRoomsRename, RoomRenameRequest{Login: opLogin, Room: cr.ID, Name: "duo"})
+	var view ChatRoom
+	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &view) != nil || !view.Pending || view.Name != "duo" {
+		t.Fatalf("rename while down %d %s", rec.Code, rec.Body)
+	}
+	f.recs.setPutFail(nil)
+	if failed := f.b.recRooms.reconcile(ctx); len(failed) != 0 || f.recs.get(t, cr.ID).Rev != 3 || len(f.b.FailedRooms()) != 0 {
+		t.Fatalf("the repair did not put it: %v %+v", failed, f.b.FailedRooms())
+	}
+	// The server ahead (a restored state directory): its own word.
+	ahead := aheadServer(t, f, f.pageRec(t, cr.ID))
+	wantRefusal(t, "rename over a server ahead", roomsPost(t, f.b, PathOperatorRoomsRename, RoomRenameRequest{Login: opLogin, Room: cr.ID, Name: "trio"}),
+		http.StatusConflict, ReasonRoomServerAhead)
+	if fr := f.b.FailedRooms(); len(fr) != 1 || fr[0].Kind != FailureAhead {
+		t.Fatalf("failed rooms %+v", fr)
+	}
+	wantRefusal(t, "delete over a server ahead", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}),
+		http.StatusConflict, ReasonRoomServerAhead)
+	if rec := roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID, Force: true}); rec.Code != http.StatusNoContent {
+		t.Fatalf("forced delete %d %s", rec.Code, rec.Body)
+	}
+	if srv := f.recs.get(t, cr.ID); !srv.Deleted || srv.Rev <= ahead || len(f.b.FailedRooms()) != 0 {
+		t.Fatalf("after the forced delete %+v %+v", srv, f.b.FailedRooms())
+	}
+}
+
+// S1: a live room the server holds with no local file is reported (an
+// orphan), and the operator deletes it with force; a tombstone the server
+// holds with no local file is no orphan.
+func TestPageRoomOrphan(t *testing.T) {
+	f := newPageFixture(t)
+	f.halt()
+	ctx := context.Background()
+	r := f.b.recRooms
+	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
+	if err := os.Remove(r.rs.records.path(cr.ID)); err != nil {
+		t.Fatal(err)
+	}
+	r.forget(cr.ID)
+	r.rescan()
+	gone, _ := r.newPageID()
+	tomb := identity.NewTombstone(gone, 1, signedNow(f.b.now()), testID.PublicKey())
+	raw, err := testID.SignRoom(tomb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.recs.mu.Lock()
+	f.recs.recs[gone] = raw
+	f.recs.mu.Unlock()
+	failed := r.reconcile(ctx)
+	if len(failed) != 1 || failed[0].ID != cr.ID || !errors.Is(failed[0].Err, errOrphan) {
+		t.Fatalf("failed %v", failed)
+	}
+	if fr := f.b.FailedRooms(); len(fr) != 1 || fr[0].Kind != FailureOrphan {
+		t.Fatalf("failed rooms %+v", fr)
+	}
+	wantRefusal(t, "delete without force", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}),
+		http.StatusConflict, ReasonRoomServerAhead)
+	if rec := roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID, Force: true}); rec.Code != http.StatusNoContent {
+		t.Fatalf("forced delete %d %s", rec.Code, rec.Body)
+	}
+	if srv := f.recs.get(t, cr.ID); !srv.Deleted || srv.Rev != 2 || f.pageRec(t, cr.ID) == nil {
+		t.Fatalf("server %+v", srv)
+	}
+	if failed := r.reconcile(ctx); len(failed) != 0 {
+		t.Fatalf("after the delete: %v", failed)
+	}
+}
+
+// S8: no room is made on the page while maxTombstonesForNew own
+// tombstones are kept, with a word that says so; the count is of the
+// tombstones here.
+func TestPageRoomTombstoneCap(t *testing.T) {
+	f := newPageFixture(t)
+	f.halt()
+	r := f.b.recRooms
+	r.mu.Lock()
+	for i := range maxTombstonesForNew {
+		r.tombs[fmt.Sprint(i)] = f.b.now()
+	}
+	r.mu.Unlock()
+	rec := roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "pair"})
+	wantRefusal(t, "create at the cap", rec, http.StatusConflict, ReasonRoomDeletedFull)
+	if !strings.Contains(rec.Body.String(), "deleted rooms are kept") {
+		t.Fatalf("the refusal does not say why: %s", rec.Body)
+	}
+	r.rescan()
+	cr := f.create(t, opLogin, "pair", nil, nil, false)
+	if rec := roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete %d", rec.Code)
+	}
+	r.rescan()
+	r.mu.Lock()
+	n := len(r.tombs)
+	r.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("tombstones %d", n)
+	}
+}
+
+// S4, S7: changes by two operators, posts (ensurePage) and reconciles at
+// once: every rev is put in order, the server ends at the local rev, and
+// no room is failed (never "server ahead"). Run with -race.
+func TestPageRoomConcurrentChanges(t *testing.T) {
+	f := newPageFixture(t)
+	f.halt()
+	ctx := context.Background()
+	r := f.b.recRooms
+	cr := f.create(t, opLogin, "pair", []string{"scratch"}, []string{op2Login}, false)
+	key := id2key(f, cr.ID)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 5 {
+			for _, path := range []string{PathOperatorRoomsAdd, PathOperatorRoomsRemove} {
+				if rec := roomsPost(t, f.b, path, RoomMemberRequest{Login: op2Login, Room: cr.ID, Agent: "worker"}); rec.Code != http.StatusOK {
+					t.Errorf("%s %d %s", path, rec.Code, rec.Body)
+				}
+			}
+		}
+	}()
+	for i := range 5 {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			rec := roomsPost(t, f.b, PathOperatorRoomsRename, RoomRenameRequest{Login: opLogin, Room: cr.ID, Name: fmt.Sprintf("pair-%d", i)})
+			if rec.Code != http.StatusOK {
+				t.Errorf("rename %d %s", rec.Code, rec.Body)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := r.ensurePage(ctx, key); err != nil {
+				t.Errorf("ensure %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			r.reconcile(ctx)
+		}()
+	}
+	wg.Wait()
+	if failed := r.reconcile(ctx); len(failed) != 0 {
+		t.Fatalf("failed %v", failed)
+	}
+	local, srv := f.pageRec(t, cr.ID), f.recs.get(t, cr.ID)
+	if local.Rev != 16 || srv.Rev != local.Rev || srv.DigestHex() != local.DigestHex() || len(f.b.FailedRooms()) != 0 {
+		t.Fatalf("local rev %d, server rev %d, failed %+v", local.Rev, srv.Rev, f.b.FailedRooms())
+	}
+}

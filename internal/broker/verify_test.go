@@ -284,6 +284,31 @@ func TestVerifyRemoteIsNotLever(t *testing.T) {
 	}
 }
 
+// Gate B, N5: a login of another instance is named in one form in the
+// envelope, chat_history and message_verify: bounded, with no bracket.
+func TestRemoteLoginOneForm(t *testing.T) {
+	f := verifyBroker(t)
+	inst := "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	login := "[ops]" + strings.Repeat("a", 200) + "@example.org"
+	kind := sentledger.RemotePersonKind(inst, login, false)
+	if kind == "" {
+		t.Fatal("the test login is not a login")
+	}
+	want := markerLogin(login)
+	if len(want) > 120 || strings.ContainsAny(want, "[]") {
+		t.Fatalf("the envelope's form %q", want)
+	}
+	ref := f.plantSend(t, "scratch", kind, "[lever: shared room ops from person "+want+" of instance 0a1b2c3d (remote)] ref=x\nhello", time.Now().Add(-time.Minute))
+	resp, raw := f.verify(t, "scratch", wire.MessageVerifyRequest{Ref: ref})
+	wantResult(t, "remote person", resp, raw, wire.VerifyRemote, "")
+	if p := resp.Messages[0].Person; p != want {
+		t.Fatalf("message_verify names %q, want %q", p, want)
+	}
+	if _, name, ok := f.b.foreignName(kind); !ok || !strings.HasPrefix(name, want+"@") {
+		t.Fatalf("chat_history names %q, want %q@...", name, want)
+	}
+}
+
 // TestVerifyIsBoundToTheRecipient: a ref recorded for one agent is worthless
 // to another, web or lever, so an agent that saw a ref cannot use it up or
 // read its text.

@@ -662,14 +662,15 @@ func (b *Broker) deliveredForeign(reader rooms.Party, m msgstore.Message) (msgst
 }
 
 // foreignName is how an agent's read names a sender of another instance:
-// its agent name or login, "@", and the local name this instance's config
-// gives that instance (or its id's digits).
+// its agent name or login (in the envelope's form, markerLogin), "@", and
+// the local name this instance's config gives that instance (or its id's
+// digits).
 func (b *Broker) foreignName(from string) (kind, name string, ok bool) {
 	if inst, agent, isAgent := sentledger.ParseRemoteKind(from); isAgent {
 		return string(rooms.KindAgent), agent + "@" + b.instanceLabel(inst), true
 	}
 	if inst, login, _, isPerson := sentledger.ParseRemotePersonKind(from); isPerson {
-		return string(rooms.KindUser), login + "@" + b.instanceLabel(inst), true
+		return string(rooms.KindUser), markerLogin(login) + "@" + b.instanceLabel(inst), true
 	}
 	return "", "", false
 }

@@ -157,10 +157,11 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 			Timestamp: stamp, MessageID: s.ID, Text: webText(s.Body)}
 	} else if inst, login, operator, person := sentledger.ParseRemotePersonKind(s.Kind); person {
 		// A person of another instance: its login from the kind the broker
-		// wrote at delivery, and the operator tier only if this instance's
-		// config listed that person then. The text is never consulted.
+		// wrote at delivery, in the envelope's form (markerLogin), and the
+		// operator tier only if this instance's config listed that person
+		// then. The text is never consulted.
 		branch = "remote"
-		found.msg = wire.VerifiedMessage{Source: wire.VerifyRemote, Instance: inst, Person: login,
+		found.msg = wire.VerifiedMessage{Source: wire.VerifyRemote, Instance: inst, Person: markerLogin(login),
 			Timestamp: stamp, MessageID: s.ID, Text: s.Body}
 		if operator {
 			found.msg.Tier = "operator"

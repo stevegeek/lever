@@ -410,9 +410,9 @@ type Broker struct {
 	managerSlug     string // the manager's agent name (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
 	managerModel    string // the manager's resolved model, for the page's info
-	// rooms decides who may message whom (roomsreg.go); nil refuses every
-	// message between agents.
-	rooms *rooms.Table
+	// rooms decides who may message whom (roomsreg.go), through the seam
+	// of roomsiface.go; nil refuses every message between agents.
+	rooms brokerRooms
 
 	// workerLocks serialises the read-phase-then-act paths of one worker:
 	// two at once would both read "suspended" and both resume, or a bounce

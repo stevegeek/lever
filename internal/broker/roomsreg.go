@@ -47,7 +47,8 @@ func (r spawnedRegistry) Names() []string {
 // the table refuses, or one built for another manager, leaves the broker
 // with no table, which refuses every message between agents: brokerctl
 // checks the same config at start (checkRooms), so this is a last guard.
-func (b *Broker) newRooms(c rooms.Config) *rooms.Table {
+// A refused table is a nil brokerRooms, never one holding a nil table.
+func (b *Broker) newRooms(c rooms.Config) brokerRooms {
 	if c.Manager != b.managerSlug {
 		b.log.Error("rooms: the table's manager is not this broker's; every message between agents is refused", "rooms_manager", c.Manager, "manager", b.managerSlug)
 		return nil
@@ -98,14 +99,14 @@ func (b *Broker) sealedAgent(name string) bool {
 // Any other agent may while it is a member of any room (plan 1.7): so a
 // sealed agent cannot, and neither can an agent whose every room is gone.
 //
-// The error is rooms.Table.Between's: rooms.ErrNoRoom, or
+// The error is b.roomq().Between's: rooms.ErrNoRoom, or
 // rooms.ErrContactOnly when the only rooms two agents share hold a contact.
 func (b *Broker) roomBetween(from, to string) (room string, err error) {
 	if from == to {
-		if from == b.managerSlug || len(b.rooms.Rooms(rooms.Agent(from))) > 0 {
+		if from == b.managerSlug || len(b.roomq().Rooms(rooms.Agent(from))) > 0 {
 			return "", nil
 		}
 		return "", rooms.ErrNoRoom
 	}
-	return b.rooms.Between(rooms.Agent(from), rooms.Agent(to))
+	return b.roomq().Between(rooms.Agent(from), rooms.Agent(to))
 }

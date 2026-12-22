@@ -1,7 +1,9 @@
 package brokerctl
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/config"
@@ -89,5 +91,29 @@ func TestConfigHashFollowsRoomPeople(t *testing.T) {
 		if ConfigHash(app) == base {
 			t.Errorf("changing %s keeps the config hash", name)
 		}
+	}
+}
+
+// A configured room the table takes and the standing set refuses (past
+// rooms.MaxRoomParties members) stops the start, rather than leaving the
+// broker with no rooms (t2098-w7a-review.md, S4).
+func TestCheckRoomsStandingBounds(t *testing.T) {
+	c := rooms.Config{Manager: "manager"}
+	var members []string
+	for i := range rooms.MaxRoomParties + 1 {
+		w := fmt.Sprintf("w%d", i)
+		c.Workers = append(c.Workers, w)
+		members = append(members, w)
+	}
+	c.Named = []rooms.Named{{Name: "big", Members: members}}
+	if _, err := rooms.New(c, nil, nil, nil); err != nil {
+		t.Skipf("the table refuses it too: %v", err)
+	}
+	if err := checkRooms(c); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("checkRooms: %v", err)
+	}
+	c.Named[0].Members = members[:3]
+	if err := checkRooms(c); err != nil {
+		t.Fatal(err)
 	}
 }

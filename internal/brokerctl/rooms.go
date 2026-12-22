@@ -86,8 +86,30 @@ func chatPins(app *config.App, c *rooms.Config) {
 
 // checkRooms builds the table once with no spawned agents, so a config
 // the table refuses stops the broker at start instead of leaving it with
-// no table, which would refuse every message.
+// no table, which would refuse every message. Where the standing rooms
+// are kept on records (an instance on its local chat server: a manager,
+// no hub, no central server), it builds the standing set as well, which
+// refuses more (a configured room past rooms.MaxRoomParties members), for
+// the same reason (t2098-w7a-review.md, S4).
 func checkRooms(c rooms.Config) error {
-	_, err := rooms.New(c, nil, nil, nil)
+	if _, err := rooms.New(c, nil, nil, nil); err != nil {
+		return err
+	}
+	if c.NoManager || c.Hub != nil || c.SharedServer != "" {
+		return nil
+	}
+	sc := rooms.StandingConfig{Self: checkRoomsSelf, Manager: c.Manager, Workers: c.Workers, Operators: c.Operators,
+		Contacts: c.Contacts, RoomContacts: c.RoomContacts}
+	for _, n := range c.Named {
+		if n.Shared != nil {
+			return nil // a shared room needs a central server: the table's
+		}
+		sc.Named = append(sc.Named, rooms.StandingNamed{Name: n.Name, Members: n.Members, People: n.People})
+	}
+	_, err := rooms.Standing(sc, nil)
 	return err
 }
+
+// checkRoomsSelf stands in for this instance's id in checkRooms: the
+// standing set's checks of config do not depend on it.
+const checkRoomsSelf = "00000000-0000-4000-8000-000000000000"

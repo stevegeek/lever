@@ -343,15 +343,18 @@ loopback_unreachable open
 # Rooms, on the broker the acceptance run left up: the acceptance identities
 # call the jail port over mTLS from the guest. This bring-up has no
 # running agent and no remote proxy, so a send the rooms allow cannot be
-# delivered here, and there is no web post or chat_send to make (the stack e2e
-# covers those). What this proves is the rooms decision on a real jail.
+# delivered here, and there is no web post to make (the stack e2e covers
+# those). What this proves is the rooms decision on a real jail, and the
+# chat tools' answers below.
 say "rooms: the worker may reach the manager and no name outside its rooms"
-# jail_call <role> <path> <json>: "<status> <body>" for one jail call made
-# with the acceptance identity of <role> (manager or worker).
+# jail_call <role> <path> <json> [max]: "<status> <body>" for one jail call
+# made with the acceptance identity of <role> (manager or worker), the body
+# cut to max characters (default 400).
 jail_call() {
-  limactl shell "$MACHINE" -- sudo python3 - "$1" "$2" "$3" "$JAIL_PORT" <<'PY'
+  limactl shell "$MACHINE" -- sudo python3 - "$1" "$2" "$3" "$JAIL_PORT" "${4:-400}" <<'PY'
 import json, os, ssl, sys, urllib.error, urllib.request
-role, path, body, port = sys.argv[1:5]
+role, path, body, port, cut = sys.argv[1:6]
+cut = int(cut)
 d = "/tmp/lever-acceptance/%s/.lever-id" % role
 try:
     url = json.load(open("/lever/.lever/bootstrap.json")).get("broker_url", "")
@@ -364,9 +367,9 @@ try:
     req = urllib.request.Request(url.rstrip("/") + path, data=body.encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
     r = urllib.request.urlopen(req, timeout=20, context=ctx)
-    print(r.status, r.read().decode()[:400].replace("\n", " "))
+    print(r.status, r.read().decode()[:cut].replace("\n", " "))
 except urllib.error.HTTPError as e:
-    print(e.code, e.read().decode()[:400].replace("\n", " "))
+    print(e.code, e.read().decode()[:cut].replace("\n", " "))
 except Exception as e:
     print("000", type(e).__name__)
 PY
@@ -381,6 +384,77 @@ if [[ "$out" != "000 "* && "$out" != "403 "* && "$out" != *"share a room"* ]]; t
 out=$(jail_call worker /msg/send '{"to":"nosuchagent","body":"lima-e2e room probe"}' 2>&1)
 echo "      | worker to a name outside its rooms: $out" | cut -c1-300
 if [[ "$out" == "403 "* && "$out" == *"none you share a room with"* ]]; then ok "the worker's message to a name outside its rooms is refused"; else bad "the worker's message to a name outside its rooms was not refused as unknown"; fi
+
+# The agent tools on the unified chat model (design 4.6, jail ABI 38), with
+# the acceptance identities. chat_rooms lists every room in one form, with
+# no kind. A chat_send in a standing room is stored on the local chat
+# server only with the room's record, which the broker writes first, 0600,
+# under .lever-state/chat-records/own (proved by mode and size only). Then
+# a worker name purged and enrolled again reads nothing of the room from
+# before (checked after the closed bring-up), and message_verify answers an
+# unknown ref as before. Host python3 reads the JSON answers.
+say "chat: rooms with no kind, a post is a record on the local server, message_verify"
+# json_eval <json> <python expression over d>: the expression's value.
+json_eval() { python3 -c 'import json, sys; d = json.loads(sys.argv[1]); print(eval(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
+# body_of <"status body">: the body.
+body_of() { printf '%s' "${1#* }"; }
+# file_mode_size <file>: "<octal mode> <bytes>" (GNU or BSD stat).
+file_mode_size() { stat -c '%a %s' "$1" 2>/dev/null || stat -f '%Lp %z' "$1" 2>/dev/null; }
+chat_room_id=""
+chat_before_purge=""
+if ! command -v python3 >/dev/null 2>&1; then
+  bad "python3 not found on the host: the chat checks cannot read the answers"
+else
+  out=$(jail_call worker /chat/rooms '{}' 200000 2>&1)
+  echo "      | worker's chat_rooms: $out" | cut -c1-300
+  body=$(body_of "$out")
+  if [[ "$out" == "200 "* ]] && [ "$(json_eval "$body" 'len(d["rooms"]) > 0 and all("kind" not in r and "room_id" in r and "members" in r for r in d["rooms"])')" = "True" ]; then
+    ok "chat_rooms lists the worker's rooms in one form, none with a kind"
+  else
+    bad "chat_rooms: no rooms, or a room with a kind or without room_id and members"
+  fi
+  chat_room_id=$(json_eval "$body" '[r["room_id"] for r in d["rooms"] if {"handle": "manager", "kind": "agent"} in r["members"]][0]')
+  if [ -n "$chat_room_id" ] && [ "$(json_eval "$body" '[r.get("name", "") for r in d["rooms"] if r["room_id"] == "'"$chat_room_id"'"][0] == ""')" = "True" ]; then
+    ok "the worker's room with the manager is listed by id, with no name"
+  else
+    bad "chat_rooms lists no room of the worker with the manager, or gives it a name"
+  fi
+fi
+if [ -n "$chat_room_id" ]; then
+  out=$(jail_call worker /chat/send '{"room":"'"$chat_room_id"'","text":"@manager lima-e2e record probe"}' 2>&1)
+  echo "      | worker's chat_send: $out" | cut -c1-300
+  sent_id=$(json_eval "$(body_of "$out")" 'd["id"] if d.get("ok") else ""')
+  if [[ "$out" == "200 "* && -n "$sent_id" ]]; then ok "chat_send in the standing room is stored"; else bad "chat_send in the standing room was not stored"; fi
+  rec="$INST/.lever-state/chat-records/own/$chat_room_id.json"
+  ms=$(file_mode_size "$rec")
+  if [[ "$ms" =~ ^600\ [1-9][0-9]*$ ]]; then ok "the room's record is on disk before the server took the post ($ms)"; else bad "no 0600 record for the room (${ms:-missing})"; fi
+  out=$(jail_call manager /chat/history '{"room":"'"$chat_room_id"'"}' 200000 2>&1)
+  if [[ "$out" == "200 "* && -n "$sent_id" ]] && [ "$(json_eval "$(body_of "$out")" '"'"$sent_id"'" in [m["id"] for m in d["messages"]]')" = "True" ]; then
+    ok "the manager reads the post from the local server"
+  else
+    bad "the manager's chat_history does not hold the post: $(printf '%s' "$out" | cut -c1-200)"
+  fi
+  # A name reused after a purge reads nothing from before: the manager posts,
+  # the worker reads it, the purge supersedes the worker's certificate, and
+  # the worker enrolled by the next bring-up must not read it (below).
+  out=$(jail_call manager /chat/send '{"room":"'"$chat_room_id"'","text":"@worker lima-e2e before the purge"}' 2>&1)
+  chat_before_purge=$(json_eval "$(body_of "$out")" 'd["id"] if d.get("ok") else ""')
+  out=$(jail_call worker /chat/history '{"room":"'"$chat_room_id"'"}' 200000 2>&1)
+  if [ -n "$chat_before_purge" ] && [[ "$out" == "200 "* ]] && [ "$(json_eval "$(body_of "$out")" '"'"$chat_before_purge"'" in [m["id"] for m in d["messages"]]')" = "True" ]; then
+    ok "the worker reads the manager's post before the purge"
+  else
+    bad "the worker does not read the manager's post before the purge: $(printf '%s' "$out" | cut -c1-200)"
+    chat_before_purge=""
+  fi
+  purgeout=$( cd "$INST" && "$LEVER" worker purge worker --force 2>&1 ); prc=$?
+  printf '%s\n' "$purgeout" | sed 's/^/      | /'
+  if [ "$prc" = "0" ]; then ok "lever worker purge worker"; else bad "lever worker purge worker (exit $prc)"; chat_before_purge=""; fi
+  out=$(jail_call worker /chat/history '{"room":"'"$chat_room_id"'"}' 2>&1)
+  if [[ "$out" == "403 "* ]]; then ok "the purged worker's certificate reads nothing"; else bad "the purged worker's certificate was not refused: $(printf '%s' "$out" | cut -c1-200)"; fi
+fi
+out=$(jail_call manager /message/verify '{"ref":"0123456789abcdef0123456789abcdef"}' 2>&1)
+echo "      | message_verify of an unknown ref: $out" | cut -c1-300
+if [[ "$out" == "200 "* ]] && [ "$(json_eval "$(body_of "$out")" 'd["result"]')" = "none" ]; then ok "message_verify answers an unknown ref with none"; else bad "message_verify did not answer an unknown ref with none"; fi
 # The guest keeps the core of a crashed process named "tmux: server" (and
 # drops other dumps), root only, even with the process's core size limit at
 # 0. Two python processes stand in: one renames itself and segfaults, a decoy
@@ -541,6 +615,21 @@ say "switch posture: lever down (open) then bring up CLOSED"
 write_config closed
 if run_acceptance; then ok "acceptance PASSED (closed egress)"; else bad "acceptance FAILED (closed egress)"; fi
 if egress_closed_in_guest; then ok "LEVER_EGRESS chain is closed (catch-all DROP present)"; else bad "closed posture did not install the catch-all DROP"; fi
+# The worker enrolled again under the purged name is in the same standing
+# room and reads nothing said there before the purge.
+if [ -n "$chat_room_id" ] && [ -n "$chat_before_purge" ]; then
+  out=$(jail_call worker /chat/rooms '{}' 200000 2>&1)
+  if [[ "$out" == "200 "* ]] && [ "$(json_eval "$(body_of "$out")" '"'"$chat_room_id"'" in [r["room_id"] for r in d["rooms"]]')" = "True" ]; then
+    out=$(jail_call worker /chat/history '{"room":"'"$chat_room_id"'"}' 200000 2>&1)
+    if [[ "$out" == "200 "* ]] && [ "$(json_eval "$(body_of "$out")" '"'"$chat_before_purge"'" not in [m["id"] for m in d["messages"]]')" = "True" ]; then
+      ok "the worker enrolled again under the purged name reads nothing from before the purge"
+    else
+      bad "the worker enrolled again reads the room from before the purge: $(printf '%s' "$out" | cut -c1-200)"
+    fi
+  else
+    bad "the worker enrolled again is not in its room with the manager: $(printf '%s' "$out" | cut -c1-200)"
+  fi
+fi
 if egress_one_reject_in_guest; then ok "LEVER_EGRESS rejects only the metadata /32 (closed egress)"; else bad "LEVER_EGRESS REJECT rules are not exactly the metadata /32 (closed egress)"; fi
 say "no route from a container to the guest's loopback (closed egress)"
 loopback_unreachable closed

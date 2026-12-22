@@ -326,8 +326,10 @@ keeps the instance local.
   Nothing enforces it.
 - **A contact's words carried out of the room by an agent** lose their mark. The skills are the
   only control.
-- **A room's history can be pushed out by volume.** A room keeps its newest 4 to 8 MiB; the hourly
-  limits slow a flood, removing the member stops it.
+- **A flood shortens a room's history, down to an equal share.** A room keeps 4 to 8 MiB, shared
+  between the instances that posted in it. A member that floods it, alone or with others, pushes out its
+  own messages, and those of an instance only above an equal share (4 MiB divided by the instances with
+  messages in the room). At 16 MiB an hour that takes minutes; removing the member stops it.
 - **Stop from the page ends a conversation.** The confirm is the only guard.
 - **A manager suspended from the page while the proxy is down** comes back only with `lever up` on
   the host.

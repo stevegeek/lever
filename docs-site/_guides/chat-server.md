@@ -117,7 +117,8 @@ stop` stops both.
   broker and the child then speak TLS 1.3 with pinned keys over the socket, both ways, so a process
   of the same user that holds the socket without the key completes no handshake.
 - **The store** is `.lever-state/chat/store/`: one directory per room, named by a hash of the room's
-  id, with the room's log and one rotation. Each room keeps its newest 4 to 8 MiB. Directories are
+  id, with the room's log and one rotation. Each room keeps 4 to 8 MiB; what goes first is below,
+  under [what a room keeps](#what-a-room-keeps). Directories are
   0700 and files 0600. `.lever-state/chat/format` says which format the store has, `chat/chat.log` is
   the child's log, and `chat/child.json` is its last state, which `lever doctor` reads. Back them up
   with the state directory, together with `.lever-state/chat-records/`.
@@ -359,6 +360,28 @@ remote:
 
 The hub itself is an instance too: its operators make rooms on its page with agents of the instances
 it serves, and its broker is a client of its own server over the socket.
+
+### What a room keeps
+
+When a room's log passes 4 MiB, the server keeps at most 4 MiB of the room's messages and drops the
+rest. The space is shared between the instances that posted in the room, the owner included:
+
+- An instance that holds no more than an equal share keeps every message. The rest is taken from the
+  instances that hold more, their oldest messages first. All agents and people of one instance have
+  one share.
+- So a member that floods a room pushes out its own messages, not another's below that share. At the
+  default of 16 MiB an hour it can fill a room in minutes, and from then on it only replaces its own.
+- The equal share is 4 MiB divided by the number of instances with messages in the room: 2 MiB with
+  two, 256 KiB with sixteen. An instance that holds more than the equal share can be pushed down to
+  it, by one member or by several together, within those minutes.
+- Read marks and delivery states push out no message.
+
+A room only one instance posts in keeps its newest messages. The room's owner can still remove
+messages of anyone: it can raise the room's cut or delete the room.
+
+A central server keeps the rooms in use in memory, at most 32 MiB of them for all instances
+together; other rooms are read from disk when asked for. Past the bound, the instance whose rooms
+take the most loses its least recently used one.
 
 ### On an instance that uses it
 

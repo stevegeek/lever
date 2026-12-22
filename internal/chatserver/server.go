@@ -130,8 +130,10 @@ type Server struct {
 	// (a second would keep its own room state over the same directory).
 	stores map[string]*msgstore.Store
 	reg    *Registry // central mode: who is served
-	card   json.RawMessage
-	now    func() time.Time
+	// cache is every store's parsed rooms on a central server.
+	cache *msgstore.Cache
+	card  json.RawMessage
+	now   func() time.Time
 	// refused is the keys TLS handshakes refused; equalRev the records
 	// refused for an equal rev with other content (GET /v1/status).
 	refused  *refusedKeys
@@ -207,6 +209,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 		s.t = u
 		return s, nil
 	}
+	s.cache = msgstore.NewCache(hubCache)
 	// The served list is the whole of who is served.
 	reg := newRegistry(cfg.Pins)
 	s.reg = reg
@@ -225,7 +228,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	st.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
+	st.ShareCache(s.cache)
 	t := &tenant{instance: cfg.Local, store: st}
 	if err := s.openRecords(t, dir); err != nil {
 		return nil, err
@@ -245,8 +248,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 }
 
 // addTenant opens the store of a served instance, bound to its key, and
-// serves it. The cache is shared by the most instances one server serves,
-// so approving one later never changes another's.
+// serves it.
 func (s *Server) addTenant(p identity.Pin) error {
 	dir := filepath.Join(s.root, p.ID)
 	if err := bindStore(dir, p); err != nil {
@@ -260,7 +262,7 @@ func (s *Server) addTenant(p identity.Pin) error {
 		if st, err = msgstore.Open(dir); err != nil {
 			return err
 		}
-		st.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
+		st.ShareCache(s.cache)
 	}
 	q := s.cfg.quotaOf(p.ID)
 	t := &tenant{instance: p.ID, store: st, quota: &q}
@@ -335,10 +337,9 @@ func bindStore(dir string, p identity.Pin) error {
 	return nil
 }
 
-// totalCachedRooms is how many parsed rooms a central server keeps in
-// memory across its instances (each up to 8 MiB of log), shared evenly,
-// at least one each (a server serves at most MaxInstances).
-const totalCachedRooms = 64
+// hubCache bounds the parsed rooms a central server keeps in memory, those
+// of every instance together and those being read included.
+const hubCache = 32 << 20
 
 // checkKeyed refuses a config New cannot serve. Every key is kept apart:
 // the server's own, the supervising instance's and each served one differ,

@@ -52,7 +52,7 @@ const topLine = "top"
 
 // DeleteBefore removes the messages of room dated before cut, with their
 // delivery lines, and answers how many it removed. Read marks stay (a mark
-// on a removed message is before every message left). The room's top
+// on a removed message keeps its place among those left). The room's top
 // number is kept, so a number is never handed out again.
 //
 // Each of the two log files is replaced whole (a synced temporary file
@@ -82,7 +82,7 @@ func (s *Store) DeleteBefore(room string, cut time.Time) (int, error) {
 		return 0, err
 	}
 	defer unlock()
-	delete(s.rooms, room)
+	s.cache.drop(s, room)
 	if _, err := os.Lstat(filepath.Join(d, roomFile)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0, nil
@@ -92,6 +92,12 @@ func (s *Store) DeleteBefore(room string, cut time.Time) (int, error) {
 	if err := checkRoomFile(d, room); err != nil {
 		return 0, err
 	}
+	// The lines and the rows of both files are in memory at once.
+	st, err := statFiles(d)
+	if err != nil {
+		return 0, err
+	}
+	defer s.cache.reserve(4 * (st[1].size + st[2].size))()
 	// Read both files: the top, and the ids of the messages to remove.
 	names := []string{rotatedFile, logFile}
 	raws := make([][][]byte, len(names))

@@ -7,6 +7,18 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Changed
+
+- **A central chat server bounds the parsed rooms it keeps in memory at 32 MiB** for all instances
+  together, not one room for each instance: two busy rooms of one owner no longer evict each other. A
+  local chat server keeps up to 128 MiB.
+
+### Security
+
+- **A member can no longer push the others' messages out of a shared room by volume.** Rotation shares
+  the room's space between the instances that posted: one that holds no more than an equal share keeps
+  every message, and a flood pushes out its own.
+
 ## [2.0.0-alpha.7] - 2026-12-22
 
 ### Upgrade

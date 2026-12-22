@@ -215,7 +215,7 @@ func TestStateLinesChecked(t *testing.T) {
 }
 
 // TestSeqAcrossRotation: numbers keep growing across rotations, including
-// one that leaves only delivery and read lines in both files.
+// one that leaves no message in either file.
 func TestSeqAcrossRotation(t *testing.T) {
 	smallCap(t, 1500)
 	s := open(t)
@@ -226,17 +226,10 @@ func TestSeqAcrossRotation(t *testing.T) {
 	if last.Seq != 30 {
 		t.Fatalf("seq = %d", last.Seq)
 	}
-	// Push every msg line out of both files with read lines: the mark that
-	// rotates the last msg line away is the last one the store takes.
-	for i := 0; ; i++ {
-		other := fmt.Sprintf("user:%s/r%d@example.com", inst, i)
-		err := s.MarkRead(pRoom, other, last.ID)
-		if errors.Is(err, ErrInvalid) {
-			break
-		}
-		if err != nil || i > 1000 {
-			t.Fatalf("mark %d: %v", i, err)
-		}
+	// A rotation that keeps no row at all: none fits the cap.
+	smallCap(t, 100)
+	if err := s.MarkRead(pRoom, pB, last.ID); err != nil {
+		t.Fatal(err)
 	}
 	s2, _ := Open(s.dir)
 	if ms, _, _ := s2.Page(pRoom, 0, 0, 0); len(ms) != 0 {
@@ -494,20 +487,19 @@ func TestSeqUsedUp(t *testing.T) {
 	}
 }
 
-// TestCacheEvicts: past maxCached rooms the least recently used is dropped
+// TestCacheEvicts: past the cache's bound the least recently used is dropped
 // from memory, and reads it again from its files, whole.
 func TestCacheEvicts(t *testing.T) {
-	old := maxCached
-	maxCached = 2
-	t.Cleanup(func() { maxCached = old })
 	s := open(t)
+	c := NewCache(3*roomMem + 4000) // two rooms of one row
+	s.ShareCache(c)
 	room := func(i int) string { return fmt.Sprintf("%s.r%032x", inst, i) }
 	for i := 1; i <= 4; i++ {
 		m := posted(i, fmt.Sprintf("in room %d", i))
 		m.Room = room(i)
 		post(t, s, m)
-		if len(s.rooms) > 2 {
-			t.Fatalf("%d rooms cached", len(s.rooms))
+		if n, _ := c.Held(); n > 2 {
+			t.Fatalf("%d rooms cached", n)
 		}
 	}
 	for i := 1; i <= 4; i++ {
@@ -516,8 +508,8 @@ func TestCacheEvicts(t *testing.T) {
 			t.Fatalf("room %d: %v %v", i, ms, err)
 		}
 	}
-	if len(s.rooms) > 2 {
-		t.Fatalf("%d rooms cached", len(s.rooms))
+	if n, _ := c.Held(); n != 2 {
+		t.Fatalf("%d rooms cached", n)
 	}
 	if has, err := s.HasRoom(room(1)); !has || err != nil {
 		t.Fatalf("HasRoom = %v %v", has, err)

@@ -6,9 +6,11 @@
 // turn.
 //
 // It records only the header values the broker forwarded; no key is embedded
-// here.
+// here. With -ratelimits it also answers with the four unified rate-limit
+// headers a subscription's responses carry (5h at 0.18, 7d at 0.63, each
+// resetting ahead of now), for the status line's gateway file.
 //
-// Usage: fakeupstream -addr 127.0.0.1:8098 -log /path/to/requests.log
+// Usage: fakeupstream -addr 127.0.0.1:8098 -log /path/to/requests.log [-ratelimits]
 package main
 
 import (
@@ -19,12 +21,15 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
+	"time"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8098", "listen address")
 	logPath := flag.String("log", "", "append a one-line record per request here (also stdout)")
+	rateLimits := flag.Bool("ratelimits", false, "answer with the unified rate-limit headers")
 	flag.Parse()
 
 	var mu sync.Mutex
@@ -63,6 +68,13 @@ func main() {
 			"usage":       map[string]int{"input_tokens": input, "output_tokens": 1},
 		})
 		w.Header().Set("Content-Type", "application/json")
+		if *rateLimits {
+			now := time.Now().Unix()
+			w.Header().Set("Anthropic-Ratelimit-Unified-5h-Utilization", "0.18")
+			w.Header().Set("Anthropic-Ratelimit-Unified-5h-Reset", strconv.FormatInt(now+3600, 10))
+			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Utilization", "0.63")
+			w.Header().Set("Anthropic-Ratelimit-Unified-7d-Reset", strconv.FormatInt(now+5*86400, 10))
+		}
 		w.WriteHeader(http.StatusOK)
 		w.Write(body)
 	}

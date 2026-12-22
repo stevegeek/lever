@@ -1587,6 +1587,40 @@ manager:
   `lever worker purge <name>` or a recycle. An older image ignores the block, and doctor's row
   shows the difference.
 
+### The status line
+
+Every agent's Claude Code shows one line under its prompt, the same for every template:
+
+```text
+opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%
+```
+
+- **What it shows.** The model (the model id, shortened; a 1M-context model keeps its `[1m]`, as in `opus-5.6[1m]`), the git branch checked out in the
+  agent's working directory (the first 7 digits of the commit on a detached HEAD), how much of the
+  context window is used, and how much of the subscription's 5-hour and 7-day limits is used. A
+  value that is not known is left out: the context share right after a start, the branch outside a
+  repository, and the 5h and 7d figures when neither source below has them.
+- **Where it comes from.** Boot writes Claude Code's `statusLine` into the managed-settings file
+  of every agent, running `/usr/local/bin/lever-agent statusline`. That command reads the JSON Claude Code gives
+  it, reads `.git/HEAD` itself (it runs no `git` and makes no network call) and prints one line.
+  The 5h and 7d figures come from Claude Code when it supplies them: under
+  `llm_auth: subscription` Claude Code calls `api.anthropic.com` directly, never through the
+  gateway, and its own `rate_limits` carry them. In api-key mode with `broker.oauth_token_file`
+  they come from the rate-limit headers of the agent's last model call, which the broker passes
+  through and the agent's gateway records in `/tmp/lever-ratelimits.json`. In api-key mode with
+  `broker.api_key_file` the API sends no such headers and the 5h and 7d figures are left out.
+  They are the account's figures, so every agent on one account shows the same use, as of its
+  own last call.
+- **It is the agent's own view.** Every value comes from files the agent can change, so the line
+  is the agent's word. Lever strips control and bidirectional characters and caps the length of
+  every value before it is printed; the host never reads the line or the file back.
+- **Turning it off.** Set `status_line: false` at the top of `lever.yaml` and run `lever apply`;
+  each agent drops the line at its next start (for a running manager, `lever apply` warns and
+  `lever stop && lever up` applies it). An agent's own `statusLine`, in its
+  `~/.claude/settings.json` or its image, then applies; while lever's line is on, the managed
+  setting wins over it.
+- **Images.** The line needs an agent image built from this lever or later.
+
 ## A frozen attach view
 
 The view `lever attach` (or `lever up`) gives you can freeze, or keep an old terminal's size,

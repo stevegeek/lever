@@ -49,7 +49,7 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		TaskPath:         app.WorkerTaskPath(g),
 		APIKey:           app.EffectiveWorkerLLMAuth(g) == config.LLMAuthAPIKey,
 		Recyclable:       g.Recyclable,
-		Claude:           g.Claude(),
+		Claude:           app.WorkerClaude(g),
 		// Own resources only — never the manager's.
 		Resources:     apply.AgentResources(g.Resources),
 		MemoryBytes:   config.AgentMemoryBytes(g.Resources),

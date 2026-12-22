@@ -146,7 +146,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	for _, w := range app.Workers {
 		workerNames = append(workerNames, w.Name)
 		workerDirs[w.Name] = app.WorkerDir(w)
-		workerClaude[w.Name] = w.Claude()
+		workerClaude[w.Name] = app.WorkerClaude(w)
 	}
 
 	spawnedState, spawnedErr := brokerctl.LoadAgents(state)

@@ -94,6 +94,28 @@ func TestCheckPushesANewMessageWithoutText(t *testing.T) {
 // anyone but itself, or an agent's post to the whole room. Never a post
 // addressed to others, a person's post to the whole room, a system line or
 // an imported row.
+// A room of another owner pushes nothing until the login opened it (a read
+// mark): a pinned owner cannot push to a person's devices by listing the
+// login (design 1.3). The mark still moves, so nothing pushes later for
+// what came before.
+func TestCheckNoPushForAnUnopenedForeignRoom(t *testing.T) {
+	e := newTriggerEnv(t)
+	e.p.store.Add(chatOp, sub("op"))
+	e.p.store.SetMark(chatOp, roomCore, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
+	e.p.setForeign(chatOp, map[string]bool{roomCore: true})
+	if err := e.check(chatOp, roomCore, unread(agentPost("m1", t0)), false); err != nil || len(e.fs.all()) != 0 {
+		t.Fatalf("pushed for an unopened room of another owner: %v %v", err, e.fs.all())
+	}
+	if m, _ := e.p.store.Mark(chatOp, roomCore); m.ID != "m1" {
+		t.Fatalf("mark %+v", m)
+	}
+	page := unread(agentPost("m2", t0.Add(time.Second)))
+	page.Read = "m1"
+	if err := e.check(chatOp, roomCore, page, false); err != nil || len(e.fs.all()) != 1 {
+		t.Fatalf("no push once opened: %v %v", err, e.fs.all())
+	}
+}
+
 func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 	at := t0
 	msg := func(fromKind, from string, to []string, mod func(*ChatMessage)) ChatMessage {
@@ -117,6 +139,8 @@ func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 		{"the login's own post", msg("user", "op", []string{"op"}, func(m *ChatMessage) { m.Mine = true }), false},
 		{"a system line", msg("system", "", nil, func(m *ChatMessage) { m.Kind = "system" }), false},
 		{"an imported row", msg("agent", "w1", nil, func(m *ChatMessage) { m.Kind, m.Imported = "", true }), false},
+		{"another instance's agent", msg("remote", "w9", nil, func(m *ChatMessage) { m.Instance = "lab" }), true},
+		{"an unverified row (S4 of the W9 review)", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Unverified = "lab", true }), false},
 	} {
 		e := newTriggerEnv(t)
 		e.p.store.Add(chatOp, sub("op"))

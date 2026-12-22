@@ -76,6 +76,9 @@ type Push struct {
 
 	mu   sync.Mutex
 	last map[string]time.Time // login\x00agent → last push (push_trigger.go)
+	// foreign is, per login, the rooms of another owner its last room list
+	// held (push_watch.go): no push for one until the login opened it.
+	foreign map[string]map[string]bool
 
 	// stopping closes when Run stops; outstanding sends get shutdownGrace more.
 	stopping chan struct{}

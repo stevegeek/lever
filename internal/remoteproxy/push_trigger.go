@@ -65,6 +65,25 @@ func newerRow(at time.Time, id string, than time.Time, thanID string) bool {
 	return c > 0 || c == 0 && id > thanID
 }
 
+// setForeign keeps the rooms of another owner of login's last room list.
+func (p *Push) setForeign(login string, rooms map[string]bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.foreign == nil {
+		p.foreign = map[string]map[string]bool{}
+	}
+	p.foreign[login] = rooms
+}
+
+// unopened reports a room of another owner that login has no read mark
+// in: design 1.3, no push for such a room until the login opened it, so
+// a pinned owner cannot push to a person's devices by listing the login.
+func (p *Push) unopened(login, room string, page ChatPage) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return page.Read == "" && p.foreign[login][room]
+}
+
 // pushesFor reports whether m asks the reader whose handle is handle for a
 // push: a message of another party (no system line, no imported row) that
 // mentions the handle, or an agent's post to the whole room: one of this
@@ -72,7 +91,9 @@ func newerRow(at time.Time, id string, than time.Time, thanID string) bool {
 // message with an agent's name; one a person of that instance wrote does
 // not push, as a local person's does not).
 func pushesFor(m ChatMessage, handle string) bool {
-	if m.Mine || m.Imported || m.Kind != "msg" {
+	// A row whose sender this instance does not pin pushes nothing (design
+	// 1.5: no unread count, no push, no mention).
+	if m.Mine || m.Imported || m.Unverified || m.Kind != "msg" {
 		return false
 	}
 	if handle != "" && slices.Contains(m.To, handle) {
@@ -88,7 +109,8 @@ var errCheck = errors.New("push check: no decision")
 // check decides one (login, room). last, when known, is the room's newest
 // message from its list: a room with nothing past the mark is not read. On
 // catchUp (a new subscription, or the broker stream back) a room never seen
-// only sets the mark, and a message older than pushCatchUp only moves it. A
+// only sets the mark, and a message older than pushCatchUp only moves it; so
+// does any message of a room of another owner the login has not opened. A
 // page with nothing for the login, or nothing unread, moves the mark
 // without a push. schedule asks for a later check (the trailing push); nil:
 // none.
@@ -119,7 +141,7 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 		return nil
 	}
 	next := PushMark{ID: newest.ID, At: newest.Time}
-	if catchUp && (!had || p.now().Sub(newest.Time) > pushCatchUp) {
+	if catchUp && (!had || p.now().Sub(newest.Time) > pushCatchUp) || p.unopened(login, room, page) {
 		_ = p.store.SetMark(login, room, next)
 		return nil
 	}

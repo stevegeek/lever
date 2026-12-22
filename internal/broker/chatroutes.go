@@ -696,14 +696,24 @@ func (b *Broker) unread(ctx context.Context, reader rooms.Party, roomIDs []strin
 }
 
 // boundedUnread is sum's unread count, for a reader the join bound holds
-// (plan 3.9) never more than the others' messages it may read after its
-// read mark: the server counts from a mark that may be before the join,
-// or from the room's start. A read that fails counts nothing.
+// (plan 3.9), or in a room with other instances, never more than the
+// others' messages it may read after its read mark that are not
+// unverified or past: the server counts from a mark that may be before
+// the join, or from the room's start, and knows no pins. A read that fails
+// counts nothing.
 func (b *Broker) boundedUnread(ctx context.Context, reader rooms.Party, key string, sum chatserver.Summary) int {
-	if sum.Unread == 0 || b.joins == nil {
+	if sum.Unread == 0 {
 		return sum.Unread
 	}
-	if _, bound := b.joins.joined(key, reader); !bound {
+	bounded := false
+	if b.joins != nil {
+		_, bounded = b.joins.joined(key, reader)
+	}
+	// In a room with other instances the server also counts rows whose
+	// sender this instance does not pin, or pins no more: they count for
+	// no one (design 1.5).
+	others := b.recRooms != nil && b.othersIn(key)
+	if !bounded && !others {
 		return sum.Unread
 	}
 	msgs, _, err := b.readRoomShown(ctx, reader, key, 0, msgstore.MaxUnread+1)
@@ -713,7 +723,7 @@ func (b *Broker) boundedUnread(ctx context.Context, reader rooms.Party, key stri
 	self := b.fullParty(reader)
 	n := 0
 	for i := len(msgs) - 1; i >= 0 && msgs[i].ID != sum.Read; i-- {
-		if msgs[i].From != self {
+		if msgs[i].From != self && msgs[i].Tier != tierUnverified && msgs[i].Tier != tierPast {
 			n++
 		}
 	}

@@ -112,3 +112,8 @@ func sortMembers(ms []identity.Member) []identity.Member {
 	}
 	return ms
 }
+
+// verifyMsg is verifyMessage at a reader clock well after every test row.
+func verifyMsg(rec *identity.Record, t identity.Trust, m msgstore.Message) msgVerdict {
+	return verifyMessage(rec, t, m, rcAt(240*time.Hour))
+}

@@ -83,27 +83,27 @@ func TestVerifyMessageCurrentAndTier(t *testing.T) {
 	at := rcAt(30 * time.Minute)
 	o, p := f.o.ID(), f.p.ID()
 
-	v := verifyMessage(rec, f.trust(), signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", at, agentP(p, "rev")))
+	v := verifyMsg(rec, f.trust(), signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", at, agentP(p, "rev")))
 	wantClass(t, "own agent", v, identity.ClassCurrent)
 
 	// An own row keeps its signed tier: the contact fence reads it.
-	v = verifyMessage(rec, f.trust(), signedRow(t, f.o, f.id, userP(o, "op@x"), msgstore.KindMsg, rooms.TierOperator, at))
+	v = verifyMsg(rec, f.trust(), signedRow(t, f.o, f.id, userP(o, "op@x"), msgstore.KindMsg, rooms.TierOperator, at))
 	wantClass(t, "own operator", v, identity.ClassCurrent)
 	if v.Tier != rooms.TierOperator || v.From != userP(o, "op@x") {
 		t.Errorf("own operator: tier %q from %v", v.Tier, v.From)
 	}
-	v = verifyMessage(rec, f.trust(), signedRow(t, f.o, f.id, userP(o, "con@x"), msgstore.KindMsg, rooms.TierContact, at))
+	v = verifyMsg(rec, f.trust(), signedRow(t, f.o, f.id, userP(o, "con@x"), msgstore.KindMsg, rooms.TierContact, at))
 	if v.Class != identity.ClassCurrent || v.Tier != rooms.TierContact {
 		t.Errorf("own contact: %+v", v)
 	}
 
 	// Another instance's tier is ignored, whatever it signed.
-	v = verifyMessage(rec, f.trust(), signedRow(t, f.p, f.id, userP(p, "boss@p"), msgstore.KindMsg, rooms.TierOperator, at))
+	v = verifyMsg(rec, f.trust(), signedRow(t, f.p, f.id, userP(p, "boss@p"), msgstore.KindMsg, rooms.TierOperator, at))
 	wantClass(t, "pinned person", v, identity.ClassCurrent)
 	if v.Tier != "" {
 		t.Errorf("another instance's tier was kept: %q", v.Tier)
 	}
-	v = verifyMessage(rec, f.trust(), signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", at))
+	v = verifyMsg(rec, f.trust(), signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", at))
 	wantClass(t, "pinned agent", v, identity.ClassCurrent)
 }
 
@@ -114,11 +114,11 @@ func TestVerifyMessageUnverified(t *testing.T) {
 	at := rcAt(30 * time.Minute)
 	z := f.z.ID()
 
-	v := verifyMessage(f.shared(t), f.trust(), signedRow(t, f.z, f.id, userP(z, "x@z"), msgstore.KindMsg, rooms.TierOperator, at))
+	v := verifyMsg(f.shared(t), f.trust(), signedRow(t, f.z, f.id, userP(z, "x@z"), msgstore.KindMsg, rooms.TierOperator, at))
 	if v.Class != identity.ClassDropped {
 		t.Errorf("a login with no span: %v", v.Class)
 	}
-	v = verifyMessage(f.shared(t), f.trust(), signedRow(t, f.z, f.id, agentP(z, "za"), msgstore.KindMsg, rooms.TierOperator, at))
+	v = verifyMsg(f.shared(t), f.trust(), signedRow(t, f.z, f.id, agentP(z, "za"), msgstore.KindMsg, rooms.TierOperator, at))
 	wantClass(t, "unpinned instance", v, identity.ClassUnverified)
 	if v.Tier != "" {
 		t.Errorf("unverified row kept its tier %q", v.Tier)
@@ -133,7 +133,7 @@ func TestVerifyMessageUnverified(t *testing.T) {
 	pTrust := identity.Trust{Self: f.p.ID(), SelfKey: f.p.PublicKey(), Pins: map[string]ed25519.PublicKey{f.o.ID(): f.o.PublicKey()}}
 	rec := signVerified(t, f.o, r, pTrust, rcAt(time.Hour))
 	row := signedRow(t, forger, f.id, userP(z, "boss@z"), msgstore.KindMsg, rooms.TierOperator, at)
-	v = verifyMessage(rec, pTrust, row)
+	v = verifyMsg(rec, pTrust, row)
 	wantClass(t, "owner-chosen key", v, identity.ClassUnverified)
 	if v.Tier != "" {
 		t.Errorf("a forged operator kept its tier")
@@ -166,13 +166,13 @@ func TestVerifyMessageUnverified(t *testing.T) {
 	})}
 	rec2 := signVerified(t, f.o, r2, zTrust, rcAt(time.Hour))
 	old := signedRow(t, forger, f.id, agentP(z, "za"), msgstore.KindMsg, "", at)
-	wantClass(t, "closed key never pinned", verifyMessage(rec2, zTrust, old), identity.ClassUnverified)
+	wantClass(t, "closed key never pinned", verifyMsg(rec2, zTrust, old), identity.ClassUnverified)
 	hist, err := identity.PinHistory{}.Observe(rcT0, []identity.Pin{{ID: z, Key: forger.PublicKey()}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	zTrust.PinHistory = hist
-	wantClass(t, "closed key in pin history", verifyMessage(rec2, zTrust, old), identity.ClassPast)
+	wantClass(t, "closed key in pin history", verifyMsg(rec2, zTrust, old), identity.ClassPast)
 }
 
 func mustMessageID(t *testing.T, inst string) string {
@@ -206,12 +206,18 @@ func TestVerifyMessagePastAndForgotten(t *testing.T) {
 	rec := signVerified(t, cur, r, trust, rcAt(time.Hour))
 
 	opRow := signedRow(t, old, id, userP(u, "op@x"), msgstore.KindMsg, rooms.TierOperator, rcAt(10*time.Minute))
-	v := verifyMessage(rec, trust, opRow)
+	v := verifyMsg(rec, trust, opRow)
 	wantClass(t, "operator row of a retired key", v, identity.ClassPast)
+	if v.Tier != "" || v.forAgents() {
+		t.Errorf("a past row carries tier %q (for agents %v)", v.Tier, v.forAgents())
+	}
+	if cv := verifyMsg(rec, trust, signedRow(t, cur, id, userP(u, "op@x"), msgstore.KindMsg, rooms.TierOperator, rcAt(30*time.Minute))); cv.Class != identity.ClassCurrent || cv.Tier != rooms.TierOperator {
+		t.Errorf("a current operator row: %+v", cv)
+	}
 	// Signed by the retired key but dated after its span: dropped.
 	late := signedRow(t, old, id, userP(u, "op@x"), msgstore.KindMsg, rooms.TierOperator, rcAt(30*time.Minute))
-	wantClass(t, "retired key after its span", verifyMessage(rec, trust, late), identity.ClassDropped)
-	wantClass(t, "current key", verifyMessage(rec, trust, signedRow(t, cur, id, agentP(u, "dev"), msgstore.KindMsg, "", rcAt(30*time.Minute))), identity.ClassCurrent)
+	wantClass(t, "retired key after its span", verifyMsg(rec, trust, late), identity.ClassDropped)
+	wantClass(t, "current key", verifyMsg(rec, trust, signedRow(t, cur, id, agentP(u, "dev"), msgstore.KindMsg, "", rcAt(30*time.Minute))), identity.ClassCurrent)
 
 	// rotate --forget: the record still verifies, the rows drop.
 	forgot, _ := retired.Forget(old.PublicKey())
@@ -222,7 +228,7 @@ func TestVerifyMessagePastAndForgotten(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a record with a forgotten key's span: %v", err)
 	}
-	wantClass(t, "forgotten key", verifyMessage(rec2, ft, opRow), identity.ClassDropped)
+	wantClass(t, "forgotten key", verifyMsg(rec2, ft, opRow), identity.ClassDropped)
 
 	// An own closed key in neither list refuses the record.
 	nt := trust
@@ -248,7 +254,7 @@ func TestVerifyMessagePastOfOthers(t *testing.T) {
 	trust.PinHistory = hist
 	r := identity.Record{ID: f.id, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: sortMembers([]identity.Member{f.ownEntry(), pe})}
 	rec := signVerified(t, f.o, r, trust, rcAt(time.Hour))
-	v := verifyMessage(rec, trust, signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", at))
+	v := verifyMsg(rec, trust, signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", at))
 	wantClass(t, "pin-history key", v, identity.ClassPast)
 
 	// P left the room: its whole entry is closed; its earlier rows are past.
@@ -257,8 +263,8 @@ func TestVerifyMessagePastOfOthers(t *testing.T) {
 	pe2.Until, pe2.Keys[0].Until, pe2.Agents[0].Until = end, end, end
 	r2 := identity.Record{ID: f.id, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: sortMembers([]identity.Member{f.ownEntry(), pe2})}
 	rec2 := signVerified(t, f.o, r2, f.trust(), rcAt(time.Hour))
-	wantClass(t, "closed span of a pinned key", verifyMessage(rec2, f.trust(), signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", at)), identity.ClassPast)
-	wantClass(t, "after the span closed", verifyMessage(rec2, f.trust(), signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", rcAt(50*time.Minute))), identity.ClassDropped)
+	wantClass(t, "closed span of a pinned key", verifyMsg(rec2, f.trust(), signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", at)), identity.ClassPast)
+	wantClass(t, "after the span closed", verifyMsg(rec2, f.trust(), signedRow(t, f.p, f.id, agentP(p, "rev"), msgstore.KindMsg, "", rcAt(50*time.Minute))), identity.ClassDropped)
 }
 
 func TestVerifyMessageDropped(t *testing.T) {
@@ -304,13 +310,13 @@ func TestVerifyMessageDropped(t *testing.T) {
 			return resign(m, f.o)
 		},
 	}
-	if v := verifyMessage(rec, f.trust(), good()); v.Class != identity.ClassCurrent {
+	if v := verifyMsg(rec, f.trust(), good()); v.Class != identity.ClassCurrent {
 		t.Fatalf("the good row: %+v", v)
 	}
 	for name, mut := range cases {
-		wantClass(t, name, verifyMessage(rec, f.trust(), mut(good())), identity.ClassDropped)
+		wantClass(t, name, verifyMsg(rec, f.trust(), mut(good())), identity.ClassDropped)
 	}
-	if v := verifyMessage(nil, f.trust(), good()); v.Class != identity.ClassDropped {
+	if v := verifyMsg(nil, f.trust(), good()); v.Class != identity.ClassDropped {
 		t.Error("a row with no record")
 	}
 }
@@ -322,12 +328,12 @@ func TestVerifyMessageSystemRows(t *testing.T) {
 	at := rcAt(30 * time.Minute)
 	o, p := f.o.ID(), f.p.ID()
 	sys := signedRow(t, f.o, f.id, systemP(o), msgstore.KindSystem, "", at)
-	v := verifyMessage(f.alone(t), f.trust(), sys)
+	v := verifyMsg(f.alone(t), f.trust(), sys)
 	wantClass(t, "system row, unshared", v, identity.ClassCurrent)
 	if !v.System {
 		t.Error("not marked system")
 	}
-	wantClass(t, "system row, shared", verifyMessage(f.shared(t), f.trust(), sys), identity.ClassDropped)
+	wantClass(t, "system row, shared", verifyMsg(f.shared(t), f.trust(), sys), identity.ClassDropped)
 
 	// From a member: P's system party, P with a closed entry so the room is
 	// unshared now.
@@ -336,10 +342,10 @@ func TestVerifyMessageSystemRows(t *testing.T) {
 	pe.Until, pe.Keys[0].Until, pe.Agents[0].Until = end, end, end
 	r := identity.Record{ID: f.id, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: sortMembers([]identity.Member{f.ownEntry(), pe})}
 	rec := signVerified(t, f.o, r, f.trust(), rcAt(time.Hour))
-	wantClass(t, "system row of the owner, member gone", verifyMessage(rec, f.trust(), sys), identity.ClassCurrent)
-	wantClass(t, "system row of a member", verifyMessage(rec, f.trust(), signedRow(t, f.p, f.id, systemP(p), msgstore.KindSystem, "", rcAt(5*time.Minute))), identity.ClassDropped)
+	wantClass(t, "system row of the owner, member gone", verifyMsg(rec, f.trust(), sys), identity.ClassCurrent)
+	wantClass(t, "system row of a member", verifyMsg(rec, f.trust(), signedRow(t, f.p, f.id, systemP(p), msgstore.KindSystem, "", rcAt(5*time.Minute))), identity.ClassDropped)
 	// A system row with a tier is refused.
-	wantClass(t, "system row with a tier", verifyMessage(f.alone(t), f.trust(), signedRow(t, f.o, f.id, systemP(o), msgstore.KindSystem, rooms.TierOperator, at)), identity.ClassDropped)
+	wantClass(t, "system row with a tier", verifyMsg(f.alone(t), f.trust(), signedRow(t, f.o, f.id, systemP(o), msgstore.KindSystem, rooms.TierOperator, at)), identity.ClassDropped)
 }
 
 // B2.4: imported rows verify as past against the importer's record.
@@ -360,17 +366,17 @@ func TestVerifyMessageImported(t *testing.T) {
 	trust := identity.Trust{Self: u, SelfKey: cur.PublicKey(), Retired: retired}
 	rec := signVerified(t, cur, r, trust, rcAt(time.Hour))
 
-	v := verifyMessage(rec, trust, importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour)))
+	v := verifyMsg(rec, trust, importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour)))
 	wantClass(t, "imported by the retired key", v, identity.ClassPast)
 	if !v.Imported || v.forAgents() {
 		t.Errorf("imported: %+v", v)
 	}
-	wantClass(t, "imported by the current key", verifyMessage(rec, trust, importedRow(t, cur, id, agentP(u, "dev"), rcAt(time.Minute))), identity.ClassPast)
-	wantClass(t, "imported before cut", verifyMessage(rec, trust, importedRow(t, old, id, userP(u, "op@x"), oldest.Add(-time.Hour))), identity.ClassDropped)
-	wantClass(t, "imported by no party", verifyMessage(rec, trust, importedRow(t, old, id, userP(u, "nobody@x"), oldest.Add(time.Hour))), identity.ClassDropped)
+	wantClass(t, "imported by the current key", verifyMsg(rec, trust, importedRow(t, cur, id, agentP(u, "dev"), rcAt(time.Minute))), identity.ClassPast)
+	wantClass(t, "imported before cut", verifyMsg(rec, trust, importedRow(t, old, id, userP(u, "op@x"), oldest.Add(-time.Hour))), identity.ClassDropped)
+	wantClass(t, "imported by no party", verifyMsg(rec, trust, importedRow(t, old, id, userP(u, "nobody@x"), oldest.Add(time.Hour))), identity.ClassDropped)
 	bad := importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour))
 	bad.Tier = rooms.TierOperator
-	wantClass(t, "imported with a tier", verifyMessage(rec, trust, bad), identity.ClassDropped)
+	wantClass(t, "imported with a tier", verifyMsg(rec, trust, bad), identity.ClassDropped)
 
 	// In a room the reader does not own, an import is dropped.
 	f := newVfx(t)
@@ -379,7 +385,7 @@ func TestVerifyMessageImported(t *testing.T) {
 		f.ownEntry(), f.entry(f.p, f.p.PublicKey(), "rev", ""),
 	})}
 	srec := signVerified(t, f.o, shared, pTrust, rcAt(time.Hour))
-	wantClass(t, "import in another owner's room", verifyMessage(srec, pTrust, importedRow(t, f.p, f.id, agentP(f.p.ID(), "rev"), rcAt(time.Minute))), identity.ClassDropped)
+	wantClass(t, "import in another owner's room", verifyMsg(srec, pTrust, importedRow(t, f.p, f.id, agentP(f.p.ID(), "rev"), rcAt(time.Minute))), identity.ClassDropped)
 }
 
 // B3: after a tombstone and a reopen no old row verifies; a span dropped
@@ -390,10 +396,10 @@ func TestVerifyMessageReopenAndDroppedSpan(t *testing.T) {
 	tr := f.trust()
 	before := signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", rcAt(30*time.Minute))
 	live := f.alone(t)
-	wantClass(t, "row before the delete", verifyMessage(live, tr, before), identity.ClassCurrent)
+	wantClass(t, "row before the delete", verifyMsg(live, tr, before), identity.ClassCurrent)
 
 	tomb := signVerified(t, f.o, identity.NewTombstone(f.id, 2, rcAt(2*time.Hour), f.o.PublicKey()), tr, rcAt(2*time.Hour))
-	wantClass(t, "row against the tombstone", verifyMessage(tomb, tr, before), identity.ClassDropped)
+	wantClass(t, "row against the tombstone", verifyMsg(tomb, tr, before), identity.ClassDropped)
 
 	want := rooms.StandingRoom{ID: f.id, Members: []ids.Party{agentP(o, "dev"), userP(o, "op@x")}}
 	next, _, _, err := standingRecord(tomb, want, tr, rcAt(3*time.Hour))
@@ -412,20 +418,27 @@ func TestVerifyMessageReopenAndDroppedSpan(t *testing.T) {
 	if !reopened.Cut.Equal(tomb.Cut) {
 		t.Errorf("reopen moved cut from %v to %v", tomb.Cut, reopened.Cut)
 	}
-	wantClass(t, "old row after the reopen", verifyMessage(reopened, tr, before), identity.ClassDropped)
+	wantClass(t, "old row after the reopen", verifyMsg(reopened, tr, before), identity.ClassDropped)
 	// A row between the tombstone and the reopen has no span either.
-	wantClass(t, "row while deleted", verifyMessage(reopened, tr, signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", rcAt(150*time.Minute))), identity.ClassDropped)
-	wantClass(t, "row after the reopen", verifyMessage(reopened, tr, signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", rcAt(4*time.Hour))), identity.ClassCurrent)
+	wantClass(t, "row while deleted", verifyMsg(reopened, tr, signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", rcAt(150*time.Minute))), identity.ClassDropped)
+	wantClass(t, "row after the reopen", verifyMsg(reopened, tr, signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", rcAt(4*time.Hour))), identity.ClassCurrent)
 
 	// A dropped closed span: the row is still in the store, but no longer
 	// verifies.
 	r := identity.Record{ID: f.id, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: []identity.Member{f.ownEntry()}}
 	r.Members[0].Agents = []identity.PartySpan{party("dev", rcT0, rcAt(40*time.Minute))}
 	withSpan := signVerified(t, f.o, r, tr, rcAt(time.Hour))
-	wantClass(t, "row in a closed span", verifyMessage(withSpan, tr, before), identity.ClassCurrent)
+	v := verifyMsg(withSpan, tr, before)
+	wantClass(t, "row in a closed span", v, identity.ClassCurrent)
+	if v.SpanOpen {
+		t.Error("a row of a closed span says the sender's span is open")
+	}
+	if v := verifyMsg(live, tr, before); !v.SpanOpen {
+		t.Error("a row of an open span says the sender's span is closed")
+	}
 	r.Members[0].Agents = nil
 	without := signVerified(t, f.o, r, tr, rcAt(time.Hour))
-	wantClass(t, "row of a dropped span", verifyMessage(without, tr, before), identity.ClassDropped)
+	wantClass(t, "row of a dropped span", verifyMsg(without, tr, before), identity.ClassDropped)
 }
 
 func TestRowReadableAndContactFence(t *testing.T) {
@@ -459,4 +472,23 @@ func TestRowReadableAndContactFence(t *testing.T) {
 	if contactWithOthers(rec, o, func(string) bool { return false }) {
 		t.Error("a shared record with no contact was fenced")
 	}
+}
+
+// S6: a row dated more than RecordSkew after the reader's clock is
+// dropped, whatever its class; one inside the skew passes.
+func TestVerifyMessageFuture(t *testing.T) {
+	f := newVfx(t)
+	o := f.o.ID()
+	rec := f.alone(t)
+	now := rcAt(time.Hour)
+	in := signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", now.Add(identity.RecordSkew))
+	wantClass(t, "inside the skew", verifyMessage(rec, f.trust(), in, now), identity.ClassCurrent)
+	ahead := signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", now.Add(identity.RecordSkew+time.Second))
+	v := verifyMessage(rec, f.trust(), ahead, now)
+	wantClass(t, "past the skew", v, identity.ClassDropped)
+	if v.Why != "future" {
+		t.Errorf("why = %q", v.Why)
+	}
+	imp := importedRow(t, f.o, f.id, agentP(o, "dev"), now.Add(time.Hour))
+	wantClass(t, "an imported row from the future", verifyMessage(rec, f.trust(), imp, now), identity.ClassDropped)
 }

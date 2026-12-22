@@ -22,10 +22,16 @@ type msgVerdict struct {
 	Class identity.Class
 	// From is the sender, parsed (zero when dropped).
 	From ids.Party
-	// Tier is the signed tier of a row of this instance; it is "" for a row
-	// of any other instance, whatever that row signed: who counts as an
-	// operator there comes from this instance's config (1.3, 1.4).
+	// Tier is the signed tier of a row of this instance in class current;
+	// it is "" for a row of any other instance, whatever that row signed
+	// (who counts as an operator there comes from this instance's config,
+	// 1.3, 1.4), and for a row of class past or unverified (B6).
 	Tier string
+	// SpanOpen reports whether the sender's party span is open in rec now.
+	// Class current says only that a span of the sender held the row's
+	// time; a caller that admits a row as an operator's or delivers it to
+	// an agent also wants the sender to be a member now.
+	SpanOpen bool
 	// System and Imported say what kind of row passed.
 	System, Imported bool
 	// Why names the check a dropped row failed, for the drop count; "" when
@@ -49,15 +55,24 @@ func dropRow(why string) msgVerdict { return msgVerdict{Class: identity.ClassDro
 
 // verifyMessage checks the row m against rec, the room's record, which has
 // already passed identity.VerifyRoom with the same trust t (the reader's
-// own key, retired keys, current pins and pin history). It requires: m is
-// of rec's room, which is not a tombstone; m.Time is not before cut; the
-// form of the row's kind; the sender's instance is the message id's; the
-// sender has a party span that holds m.Time (a system row: the owner's
-// system party in a room with no other member instance, 2.4); every
-// addressee has a span that holds m.Time; a key span of the sender's entry
-// holds m.Time and the signature verifies with that key. The class is
-// SenderClass's; an imported row is always past.
-func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message) msgVerdict {
+// own key, retired keys, current pins and pin history), at the reader's
+// clock now. It requires: m is of rec's room, which is not a tombstone;
+// m.Time is not before cut and not more than identity.RecordSkew after
+// now (the server's own time check is not trusted); the form of the row's
+// kind; the sender's instance is the message id's; the sender has a party
+// span that holds m.Time (a system row: the owner's system party in a room
+// with no other member instance, 2.4); every addressee has a span that
+// holds m.Time; a key span of the sender's entry holds m.Time and the
+// signature verifies with that key. The class is SenderClass's; an
+// imported row is always past.
+//
+// The spans checked are the sender's party span, the addressees' party
+// spans and the sender instance's key span, each at m.Time, open or
+// closed. So class current means a span of the sender held m.Time, not
+// that it holds now (see SpanOpen), and not that the sender's instance
+// span is open now. The caller still filters States (own agents, a valid
+// state, at most msgstore's bound) as checkMessage did.
+func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, now time.Time) msgVerdict {
 	switch {
 	case rec == nil:
 		return dropRow("no record")
@@ -67,6 +82,8 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message) m
 		return dropRow("deleted room")
 	case m.Time.Before(rec.Cut):
 		return dropRow("before cut")
+	case m.Time.After(now.Add(identity.RecordSkew)):
+		return dropRow("future")
 	case m.Sig == "":
 		return dropRow("unsigned")
 	case len(m.To) > msgstore.MaxParties:
@@ -124,7 +141,8 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message) m
 		return dropRow("signature")
 	}
 	v.Class = class
-	if t.Self != "" && from.Instance == t.Self {
+	v.SpanOpen = rec.PartyOpen(from)
+	if class == identity.ClassCurrent && t.Self != "" && from.Instance == t.Self {
 		v.Tier = m.Tier
 	}
 	return v

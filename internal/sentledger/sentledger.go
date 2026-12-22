@@ -599,6 +599,40 @@ func (l *Ledger) ByRef(recipient, id string) (Sent, bool, error) {
 	return Sent{}, false, nil
 }
 
+// ByMessage returns a send to recipient that delivered the room post
+// msgID (Post.MsgID), the first one recorded; an index miss rereads the
+// recipient's changed files once.
+func (l *Ledger) ByMessage(recipient, msgID string) (Sent, bool, error) {
+	if msgID == "" {
+		return Sent{}, false, nil
+	}
+	if err := hostledger.CheckDir(l.dir, label); err != nil {
+		return Sent{}, false, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	find := func() (Sent, bool) {
+		var best *Sent
+		for _, s := range l.index {
+			if s.Recipient == recipient && s.Post != nil && s.Post.MsgID == msgID && (best == nil || s.Before.Before(best.Before)) {
+				best = s
+			}
+		}
+		if best == nil {
+			return Sent{}, false
+		}
+		return *best, true
+	}
+	if s, ok := find(); ok {
+		return s, true, nil
+	}
+	if err := l.refresh(recipient); err != nil {
+		return Sent{}, false, err
+	}
+	s, ok := find()
+	return s, ok, nil
+}
+
 // Count is the number of record files in dir (for doctor), or an error
 // when dir is unsafe. A missing directory is zero files.
 func Count(dir string) (int, error) {

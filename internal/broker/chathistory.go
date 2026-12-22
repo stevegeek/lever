@@ -114,19 +114,24 @@ func (b *Broker) contactFenced(slug string) bool {
 // server's). A dm or agent room has none: its id names it.
 func (b *Broker) agentRoomName(key string) string {
 	switch roomKind(key) {
-	case "room", "page", "hub":
+	case "room", "page", "hub", "remote":
 		return b.roomName(key)
 	}
 	return ""
 }
 
 // agentRoomKind is a room's kind as the agent tools show it: dm, agent,
-// room or page (wire.ChatRoom). A hub room is a room.
+// room or page (wire.ChatRoom). A room of another owner is a room; a
+// remote/ room (an agent and a pinned instance's operators) is a dm.
 func agentRoomKind(key string) string {
-	if k := roomKind(key); k != "hub" {
+	switch k := roomKind(key); k {
+	case "hub":
+		return "room"
+	case "remote":
+		return "dm"
+	default:
 		return k
 	}
-	return "room"
 }
 
 // agentMessage is m (local form, from acceptMessage) as chat_history shows
@@ -134,6 +139,18 @@ func agentRoomKind(key string) string {
 // marker quoted, as in a delivered body.
 func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 	v := wire.ChatHistoryMessage{ID: m.ID, Tier: m.Tier, Text: neutraliseMarkers(m.Text), Time: m.Time.UTC().Format(time.RFC3339Nano)}
+	if kind, name, ok := b.foreignName(m.From); ok {
+		// Another instance's row the feed delivered to this agent
+		// (deliveredForeign): its sender by name and the local name of its
+		// instance; the tier is the one the delivery used.
+		v.Kind, v.From = kind, name
+		for _, t := range m.To {
+			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
+				v.To = append(v.To, p.Name)
+			}
+		}
+		return v
+	}
 	switch p, ok := parseLocal(m.From); {
 	case !ok:
 		v.Kind = partySystem

@@ -326,6 +326,11 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
+	if b.recRooms != nil {
+		if v, ok := b.viewForeign(m, v); ok {
+			return v
+		}
+	}
 	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
 		// A person of another instance: its login there, as text; the page
 		// marks it only when this instance's config lists it as an operator.
@@ -528,7 +533,7 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 	// A message of this instance's, or, in a shared room, another instance's
 	// (the page shows them, so the mark must be able to pass them: the
 	// server's own count of unread messages would otherwise never clear).
-	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() && b.sharedKey(b.roomID(room)) == "" {
+	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() && !b.othersIn(room) {
 		refuse(w, ReasonChatBadID, "not a message id", http.StatusBadRequest)
 		return
 	}

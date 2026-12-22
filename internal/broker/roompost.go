@@ -1169,8 +1169,13 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 			continue
 		}
 		am, forAgents, ok := b.acceptRow(id, m)
-		if !ok && foreign {
+		if !ok && foreign && b.recRooms == nil {
 			am, ok = b.shownForeign(id, m)
+		}
+		if ok && !forAgents && reader.Kind == rooms.KindAgent {
+			// A row of another instance reaches an agent's reads only as
+			// the feed delivered it to that agent (design 4.5).
+			am, forAgents = b.deliveredForeign(reader, am)
 		}
 		if !ok || !forAgents && (reader.Kind != rooms.KindUser || !foreign) {
 			// A row of class past or unverified (design 1.5), whatever tier

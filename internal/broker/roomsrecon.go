@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
@@ -234,6 +235,7 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 		r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
 		r.ok(id)
 	}
+	failed = append(failed, r.resign(ctx, list)...)
 	// A failure of an id with no local file (a post whose first record
 	// could not be written) is not kept past a repair: the next post there
 	// tries again, and the record loop has nothing to retry.
@@ -411,4 +413,73 @@ func (b *Broker) FailedRooms() []RecordFailure {
 	}
 	slices.SortFunc(out, func(x, y RecordFailure) int { return strings.Compare(x.ID, y.ID) })
 	return out
+}
+
+// maxResignPerPass bounds the re-signs of one repair, so 512 records of a
+// rotation stay under the server's record write rate (600 an hour, design
+// 3.2) at a repair every few minutes.
+const maxResignPerPass = 16
+
+// resign signs again, with the same content, each own live record with
+// another member instance that is nearly identity.RecordResign old
+// (design 2.3 rule 9: a reader refuses another owner's record older than
+// identity.RecordMaxAge), and puts it. Its server record must be known
+// and in line (list): nothing is signed above a server that is ahead. A
+// room made on the page is re-signed under the page lock and a standing
+// room under the set's, so a re-sign never puts back what a change wrote.
+func (r *recordRooms) resign(ctx context.Context, list map[string]serverRec) []roomFailure {
+	due, failed, err := r.rs.records.resignDue(r.trustNow(), r.b.now())
+	if err != nil {
+		return []roomFailure{{ID: "", Err: err}}
+	}
+	for i, id := range due {
+		if i >= maxResignPerPass {
+			break
+		}
+		srv, ok := list[id]
+		if !ok {
+			continue
+		}
+		raw, err := r.resignOne(id, srv)
+		if err == nil && raw == nil {
+			continue
+		}
+		if err == nil {
+			err = r.put(ctx, raw)
+		}
+		if err != nil {
+			r.forget(id)
+			r.serverUnknown(id)
+			r.fail(id, fmt.Errorf("re-sign: %w", err))
+			failed = append(failed, roomFailure{ID: id, Err: err})
+			continue
+		}
+		rec, _ := identity.ParseRecord(raw)
+		if rec != nil {
+			r.wrote(rec)
+			r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
+		}
+	}
+	return failed
+}
+
+// resignOne signs the local record of id again under the lock of its
+// kind; nil bytes when it is no longer due or the server is not in line.
+func (r *recordRooms) resignOne(id string, srv serverRec) ([]byte, error) {
+	r.pageMu.Lock()
+	defer r.pageMu.Unlock()
+	r.rs.mu.Lock()
+	defer r.rs.mu.Unlock()
+	r.forget(id)
+	rec, err := r.rs.records.ownRecord(r.trustNow(), id)
+	if err != nil || rec == nil || rec.Deleted || len(rec.OpenInstances()) < 2 {
+		return nil, err
+	}
+	if aheadOf(srv, rec) != nil || srv.Rev != rec.Rev {
+		return nil, nil
+	}
+	w := r.write(srv)
+	w.Page = rec.Name != ""
+	_, raw, err := r.rs.records.signOwn(w, *rec)
+	return raw, err
 }

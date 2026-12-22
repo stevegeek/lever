@@ -438,3 +438,96 @@ func (r *recordRooms) recordForeign(id string, named []mention.Foreign) (parties
 	}
 	return parties, "", true
 }
+
+// othersIn reports whether other instances take part in the room key.
+func (b *Broker) othersIn(room string) bool {
+	_, ok := b.multiRoom(room)
+	return ok
+}
+
+// deliveredForeign is a row of another instance in its local form (a
+// remote sender, class current) as the agent reader may read it: only when
+// the sent ledger records its delivery to that agent, with the tier the
+// delivery used (operator for a pinned operator's, else none: the
+// information it was delivered as). false for any other row.
+func (b *Broker) deliveredForeign(reader rooms.Party, m msgstore.Message) (msgstore.Message, bool) {
+	if b.recRooms == nil || reader.Kind != rooms.KindAgent || m.Tier != "" {
+		return m, false
+	}
+	_, _, agent := sentledger.ParseRemoteKind(m.From)
+	_, _, _, person := sentledger.ParseRemotePersonKind(m.From)
+	if !agent && !person {
+		return m, false
+	}
+	cn, _, _, ok := b.identity(reader.Name)
+	if !ok {
+		return m, false
+	}
+	l, err := b.sent.get(b.now())
+	if err != nil {
+		return m, false
+	}
+	s, found, err := l.ByMessage(cn, m.ID)
+	if err != nil || !found || s.Post == nil || s.Post.RoomID != m.Room {
+		return m, false
+	}
+	if _, _, op, ok := sentledger.ParseRemotePersonKind(s.Kind); ok && op {
+		m.Tier = rooms.TierOperator
+	}
+	return m, true
+}
+
+// foreignName is how an agent's read names a sender of another instance:
+// its agent name or login, "@", and the local name this instance's config
+// gives that instance (or its id's digits).
+func (b *Broker) foreignName(from string) (kind, name string, ok bool) {
+	if inst, agent, isAgent := sentledger.ParseRemoteKind(from); isAgent {
+		return string(rooms.KindAgent), agent + "@" + b.instanceLabel(inst), true
+	}
+	if inst, login, _, isPerson := sentledger.ParseRemotePersonKind(from); isPerson {
+		return string(rooms.KindUser), login + "@" + b.instanceLabel(inst), true
+	}
+	return "", "", false
+}
+
+// instanceLabel is the local name of a pinned instance, or its id's
+// digits.
+func (b *Broker) instanceLabel(inst string) string {
+	if b.recRooms != nil {
+		return b.recRooms.pins.name(inst)
+	}
+	return instanceDigits(inst)
+}
+
+// viewForeign is a row of another instance (recordRooms.accept's local
+// form) as the page shows it: the instance by the local name of its pin
+// (or its id's digits), the person's login as text, operator only when
+// this instance counts it so, and the unverified mark from the row's
+// class. false for a row of this instance.
+func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bool) {
+	v.Tier, v.Unverified = "", m.Tier == tierUnverified
+	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
+		v.FromKind, v.Person, v.Instance = "remote", login, b.instanceLabel(inst)
+		if operator {
+			v.Tier = rooms.TierOperator
+		}
+	} else if inst, agent, remote := sentledger.ParseRemoteKind(m.From); remote {
+		v.FromKind, v.From, v.Instance = "remote", agent, b.instanceLabel(inst)
+	} else {
+		return v, false
+	}
+	for _, t := range m.To {
+		if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
+			v.To = append(v.To, p.Name)
+		}
+	}
+	if len(m.States) > 0 {
+		v.States = map[string]string{}
+		for p, st := range m.States {
+			if q, ok := parseLocal(p); ok && q.Kind == rooms.KindAgent {
+				v.States[q.Name] = st
+			}
+		}
+	}
+	return v, true
+}

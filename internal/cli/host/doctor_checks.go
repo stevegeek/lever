@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1727,7 +1728,10 @@ func chatChildRuns(app *config.App) bool { return app.ServesChat() || !app.Chat.
 // checkChatSandbox reports what confines the chat server child on this
 // host (design 3.3, 8 threat 2): Landlock (the store only) and its network
 // rule, the seccomp filter, or nothing, and what the child does without
-// them (mode). On Linux a child that cannot sandbox itself refuses to run.
+// them (mode). support is what this lever and kernel give; last is what the
+// running child reported (brokerctl.ChatChildState.Sandbox), "" when none
+// runs. The child requires its sandbox where support has one, and serves
+// without it elsewhere, which this row warns of for as long as it lasts.
 func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode chatserver.SandboxMode, last string) checkResult {
 	const name = "chat sandbox"
 	if !chatChildRuns(app) {
@@ -1735,15 +1739,24 @@ func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode ch
 	}
 	detail := support.String() + " (mode " + string(mode) + ")"
 	if last != "" {
-		detail += "; the running child says: " + termsafe.Sanitize(boundedField(last))
+		detail += "; the running child says: " + termsafe.Sanitize(last)
 	}
 	switch {
 	case !support.Enforced() && mode != chatserver.SandboxBest:
 		return checkResult{name, false, detail + ": the chat server child refuses to run without its sandbox, so chat is off",
 			"run lever on a Linux kernel with Landlock (5.13 or later, enabled in the lsm= boot list)"}
+	case last != "" && last != support.String():
+		return warnResult(name, detail+": the running chat server child does not have what this lever and kernel give: "+
+			"the broker runs from another build of lever, or a sandbox layer failed in the child",
+			"restart the broker with this lever (lever stop, then lever up; a hub: restart lever hub serve), then read chat/chat.log in the state directory")
 	case !support.Enforced():
-		return warnResult(name, detail+": nothing confines the chat server child; a fault in it can reach the instance key through the "+
-			"identity file or the broker, which run as the same user", "")
+		fix := ""
+		if runtime.GOOS == "linux" {
+			fix = "run lever on a Linux kernel with Landlock (5.13 or later, enabled in the lsm= boot list), from a release build " +
+				"or one built with CGO_ENABLED=0 (make install does), then restart the broker"
+		}
+		return warnResult(name, detail+": the chat server child runs WITHOUT its sandbox: nothing confines it, and a fault in it can reach "+
+			"the instance key through the identity file or the broker, which run as the same user", fix)
 	case !support.Sockets:
 		return warnResult(name, detail+": without the seccomp filter the broker binds the chat listeners again at each restart", "")
 	}

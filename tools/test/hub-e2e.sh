@@ -72,7 +72,7 @@ CP=$(pick); WP_=$(pick); RP=$(pick)
 say "binaries"
 mkdir -p "$WORK/bin"
 if [ -z "${LEVER:-}" ] || [ -z "${SHAREDPOST:-}" ]; then
-	(cd "$REPO_ROOT" && GOMEMLIMIT=2GiB go build -p 2 -o "$WORK/bin/" ./cmd/lever ./tools/test/sharedpost) || { bad "building lever and sharedpost"; exit 1; }
+	(cd "$REPO_ROOT" && CGO_ENABLED=0 GOMEMLIMIT=2GiB go build -p 2 -o "$WORK/bin/" ./cmd/lever ./tools/test/sharedpost) || { bad "building lever and sharedpost"; exit 1; }
 	LEVER="$WORK/bin/lever"
 	SHAREDPOST="$WORK/bin/sharedpost"
 fi

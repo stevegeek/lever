@@ -314,7 +314,7 @@ func TestDoctorChatSandbox(t *testing.T) {
 	if r := checkChatSandbox(central, ll, chatserver.SandboxRequire, ""); r.name != "" {
 		t.Fatalf("a row on a central instance: %+v", r)
 	}
-	if r := checkChatSandbox(local, ll, chatserver.SandboxRequire, "landlock 6: the store only"); !r.ok || r.fix != "" ||
+	if r := checkChatSandbox(local, ll, chatserver.SandboxRequire, ll.String()); !r.ok || r.fix != "" ||
 		!strings.Contains(r.detail, "landlock 6") || !strings.Contains(r.detail, "mode require") || !strings.Contains(r.detail, "the running child says") {
 		t.Fatalf("enforced: %+v", r)
 	}
@@ -329,6 +329,23 @@ func TestDoctorChatSandbox(t *testing.T) {
 	if r := checkChatSandbox(local, chatserver.SandboxStatus{ABI: 3}, chatserver.SandboxRequire, ""); !r.ok ||
 		!strings.Contains(r.detail, "binds the chat listeners again") {
 		t.Fatalf("no filter: %+v", r)
+	}
+	// A kernel or build without Landlock: chat runs, and the row warns
+	// for as long as it lasts, with a way out on Linux.
+	none := chatserver.SandboxStatus{Missing: "no Landlock", Sockets: true}
+	if r := checkChatSandbox(local, none, chatserver.SandboxBest, none.String()); !r.ok ||
+		!strings.Contains(r.detail, "WITHOUT its sandbox") || (runtime.GOOS == "linux" && !strings.Contains(r.fix, "CGO_ENABLED=0")) {
+		t.Fatalf("no Landlock: %+v", r)
+	}
+	// The running child reports less than this lever and kernel give (a
+	// broker from a cgo build, or a layer that failed): a warning, not
+	// doctor's own probe passing.
+	if r := checkChatSandbox(local, ll, chatserver.SandboxRequire, "unavailable (no Landlock)"); !r.ok || r.fix == "" ||
+		!strings.Contains(r.detail, "does not have what this lever and kernel give") {
+		t.Fatalf("a running child with less: %+v", r)
+	}
+	if r := checkChatSandbox(local, ll, chatserver.SandboxRequire, ll.String()); !r.ok || r.fix != "" {
+		t.Fatalf("a running child with the same: %+v", r)
 	}
 }
 

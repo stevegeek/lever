@@ -7,11 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,11 +49,21 @@ import (
 // the supervisor then binds fresh listeners for each start instead of
 // reusing them (chatserver.SandboxStatus.Sockets).
 
-// ChatSandboxMode is what the child does without an enforced sandbox:
-// require one on Linux; elsewhere (macOS) serve without it, which doctor
-// says (row chat sandbox).
+// ChatSandboxMode is what the child does without an enforced sandbox. It
+// requires the sandbox where this kernel and this build can enforce it
+// (chatserver.SandboxSupport: a Landlock domain), so a layer the kernel has
+// and refuses, or a failed probe, stops the child. Where they cannot (a
+// kernel without Landlock, a cgo build below Landlock ABI 8, macOS) the
+// child serves without it: no attacker can take Landlock out of a running
+// kernel, and chat and agent messages stay on. The supervisor logs that at
+// each start and doctor's row chat sandbox warns of it for as long as it
+// lasts.
 func ChatSandboxMode() chatserver.SandboxMode {
-	if runtime.GOOS == "linux" {
+	return sandboxModeFor(chatserver.SandboxSupport())
+}
+
+func sandboxModeFor(support chatserver.SandboxStatus) chatserver.SandboxMode {
+	if support.Enforced() {
 		return chatserver.SandboxRequire
 	}
 	return chatserver.SandboxBest
@@ -231,7 +241,8 @@ func (c *chatChild) once(ctx context.Context) error {
 	sandbox := ""
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	if s, err := client.Status(sctx); err == nil {
-		sandbox = s.Sandbox
+		// The child's word: bounded before the log and the status file.
+		sandbox = boundedReason(errors.New(s.Sandbox))
 	}
 	cancel()
 	c.writeStatusSandbox(true, "", sandbox)
@@ -242,6 +253,10 @@ func (c *chatChild) once(ctx context.Context) error {
 		c.onUp = nil
 	}
 	c.log("the chat server is up (sandbox: " + sandbox + ")")
+	if c.sandbox != chatserver.SandboxRequire {
+		c.warn("the chat server runs WITHOUT its sandbox (" + sandbox + "): nothing confines it on this system; " +
+			"lever doctor (row chat sandbox) says how to get one")
+	}
 	select {
 	case err := <-exited:
 		c.up.Store(false)
@@ -361,7 +376,10 @@ func (c *chatChild) prove(ctx context.Context, client *chatclient.Client, exited
 	}
 }
 
-func (c *chatChild) log(msg string) {
+func (c *chatChild) log(msg string)  { c.logAt(slog.LevelInfo, msg) }
+func (c *chatChild) warn(msg string) { c.logAt(slog.LevelWarn, msg) }
+
+func (c *chatChild) logAt(level slog.Level, msg string) {
 	if c.logPath == "" {
 		return
 	}
@@ -370,7 +388,7 @@ func (c *chatChild) log(msg string) {
 		return
 	}
 	defer f.Close()
-	logging.New(f, "broker").Info(msg)
+	logging.New(f, "broker").Log(context.Background(), level, msg)
 }
 
 // ChatChildState is the chat server child's state as its supervisor last

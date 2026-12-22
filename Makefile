@@ -12,7 +12,9 @@ LEVER_INSTANCE ?= $(HOME)/lever-instance
 .PHONY: install
 install:
 	@mkdir -p $(PREFIX)
-	go build $(LEVER_BUILDVCS) -ldflags "$(LEVER_STAMP_LDFLAGS)" -o $(PREFIX)/lever ./cmd/lever
+	# Without cgo, as the release builds: the chat server child's Landlock
+	# sandbox needs it on a kernel below 7.0 (chatserver.SandboxSupport).
+	CGO_ENABLED=0 go build $(LEVER_BUILDVCS) -ldflags "$(LEVER_STAMP_LDFLAGS)" -o $(PREFIX)/lever ./cmd/lever
 	@echo "installed $(PREFIX)/lever"; $(PREFIX)/lever version
 	go build -ldflags "-X main.Version=$(LEVER_VERSION)" -o $(PREFIX)/lever-tool-github ./cmd/lever-tool-github
 	@echo "installed $(PREFIX)/lever-tool-github"

@@ -192,7 +192,11 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 		sandbox: ChatSandboxMode(), client: &swapClient{},
 		first: chatBackoffFirst, most: chatBackoffMost, helloWait: chatHelloWait, done: make(chan struct{}),
 	}
-	child.reuse.Store(chatserver.SandboxSupport().Sockets)
+	support := chatserver.SandboxSupport()
+	child.reuse.Store(support.Sockets)
+	if child.sandbox != chatserver.SandboxRequire {
+		slog.Warn("chat: the chat server runs without its sandbox on this system; see lever doctor (row chat sandbox)", "sandbox", support.String())
+	}
 	if app.ServesChat() {
 		key, served, err := hubServerKey(app, st, id)
 		if err != nil {

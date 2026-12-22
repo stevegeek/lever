@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
@@ -150,6 +151,11 @@ func TestChatChildFreshListenersWithoutFilter(t *testing.T) {
 	c := s.child
 	waitChat(t, "the first start", c.Ready)
 	c.reuse.Store(false) // read by the next start only
+	// A second link keeps the first socket's inode in use, so a socket
+	// bound afresh cannot get its number.
+	if err := os.Link(st.ChatSock(), filepath.Join(filepath.Dir(st.Dir), "first.sock")); err != nil {
+		t.Fatal(err)
+	}
 	ino, pid := socketIno(t, st.ChatSock()), c.pid.Load()
 	_ = syscall.Kill(int(pid), syscall.SIGKILL)
 	waitChat(t, "the restart", func() bool { return c.Ready() && c.pid.Load() != pid })
@@ -361,4 +367,25 @@ func mustInstanceID(t *testing.T, st state.State) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// The child requires its sandbox only where this kernel and build can
+// enforce it; elsewhere it serves without, and chat stays on (B1).
+func TestChatSandboxModeFollowsSupport(t *testing.T) {
+	for _, c := range []struct {
+		s    chatserver.SandboxStatus
+		want chatserver.SandboxMode
+	}{
+		{chatserver.SandboxStatus{ABI: 6, Net: true, Scoped: true, Sockets: true}, chatserver.SandboxRequire},
+		{chatserver.SandboxStatus{ABI: 1}, chatserver.SandboxRequire},
+		{chatserver.SandboxStatus{Sockets: true, Missing: "no Landlock"}, chatserver.SandboxBest},
+		{chatserver.SandboxStatus{Missing: "no sandbox on this system"}, chatserver.SandboxBest},
+	} {
+		if got := sandboxModeFor(c.s); got != c.want {
+			t.Errorf("%s: mode %s, want %s", c.s, got, c.want)
+		}
+	}
+	if got, want := ChatSandboxMode(), sandboxModeFor(chatserver.SandboxSupport()); got != want {
+		t.Fatalf("ChatSandboxMode %s, want %s", got, want)
+	}
 }

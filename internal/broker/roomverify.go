@@ -2,9 +2,9 @@ package broker
 
 // Messages against a room record (design 2.4): one check for every row a
 // reader takes from the chat server, own rows and rows of other instances
-// alike, answering the class of 1.5. It is not wired yet: accept.go and
-// the shared feed still use their own checks until the standing rooms move
-// to records.
+// alike, answering the class of 1.5. acceptRow uses it for every own room
+// on records (W7a); page rooms (W8) and the shared feed (W9) still use
+// their own checks.
 
 import (
 	"time"

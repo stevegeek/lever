@@ -668,14 +668,37 @@ func (r *recordRooms) joined(key string, p rooms.Party) (time.Time, bool) {
 	return r.b.now(), true
 }
 
-// noRecord reports whether id is a standing room that has no record here
-// yet, so no row: its reads are answered without the server.
+// noRecord reports whether id is a room on records (onRecords) that has
+// no record here, so no row: its reads are answered without the server.
 func (r *recordRooms) noRecord(id string) bool {
-	if !r.isStandingRoomID(id) {
+	if !r.onRecords(id) {
 		return false
 	}
 	rec, err := r.record(id)
 	return err == nil && rec == nil
+}
+
+// onRecords reports whether the rows of id are checked against a local
+// record: every id this instance owns that is not a page room's. It goes
+// by the id and the local file, never by the standing set now, so a room
+// that left the set (a destroy, a seal, a lost reach) between a reader's
+// May and the check is still checked against its record, and an id with
+// no record has no row. Page rooms have no records until W8 and are
+// checked by acceptOld meanwhile.
+func (r *recordRooms) onRecords(id string) bool {
+	if owner, ok := ids.RoomOwner(id); !ok || owner != r.cfg.Self {
+		return false
+	}
+	if rec, err := r.record(id); err != nil || rec != nil {
+		return true // a record, or a file that does not read: no row passes
+	}
+	return !r.pageRoomID(id)
+}
+
+// pageRoomID reports whether id is a page room's (the book's, hidden
+// rooms included).
+func (r *recordRooms) pageRoomID(id string) bool {
+	return r.b.book != nil && r.b.book.keyOfID(id, r.b.roomID) != ""
 }
 
 // recordJoins is the join bound with the standing rooms on records: the
@@ -690,14 +713,4 @@ func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 		return j.r.joined(room, p)
 	}
 	return j.other.joined(room, p)
-}
-
-// isStandingRoomID reports whether id is a standing room's id now.
-func (r *recordRooms) isStandingRoomID(id string) bool {
-	s := r.set()
-	if s == nil {
-		return false
-	}
-	_, ok := s.Room(id)
-	return ok
 }

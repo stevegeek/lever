@@ -32,6 +32,8 @@ type fakeRecs struct {
 	recs map[string][]byte
 	puts int
 	fail error
+	// onPut, when set, runs before each put, outside the lock.
+	onPut func(raw []byte)
 }
 
 func newFakeRecs() *fakeRecs { return &fakeRecs{recs: map[string][]byte{}} }
@@ -50,6 +52,12 @@ func (f *fakeRecs) Record(_ context.Context, id string) ([]byte, error) {
 }
 
 func (f *fakeRecs) PutRecord(_ context.Context, raw []byte) (uint64, error) {
+	f.mu.Lock()
+	hook := f.onPut
+	f.mu.Unlock()
+	if hook != nil {
+		hook(raw)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil {
@@ -111,25 +119,34 @@ func withRecords(dir string, srv *fakeRecs, retired identity.RetiredKeys) config
 	}
 }
 
-// stopRecords ends b's records loop at the end of the test.
-func stopRecords(t *testing.T, b *Broker) {
+// stopRecords ends b's records loop at the end of the test, and returns a
+// func that ends it at once (after its start reconcile), for a test that
+// starts another broker on the same records directory: two live loops on
+// one directory would race.
+func stopRecords(t *testing.T, b *Broker) func() {
 	t.Helper()
 	if b.recRooms == nil {
 		t.Fatal("the broker does not keep its standing rooms on records")
 	}
-	t.Cleanup(func() {
-		close(b.recStop)
-		b.recJob.Wait()
-	})
+	var once sync.Once
+	halt := func() {
+		once.Do(func() {
+			close(b.recStop)
+			b.recJob.Wait()
+		})
+	}
+	t.Cleanup(halt)
+	return halt
 }
 
 // recFixture is the chat fixture with the standing rooms on records, over a
 // fake chat server and fake record routes the test may share between
-// brokers (a restart, a config change).
+// brokers (a restart, a config change). halt ends its records loop.
 type recFixture struct {
 	*chatFixture
 	dir  string
 	recs *fakeRecs
+	halt func()
 }
 
 func recBroker(t *testing.T, dir string, recs *fakeRecs, chat *fakeChat, opts ...configOpt) *recFixture {
@@ -142,8 +159,8 @@ func recBroker(t *testing.T, dir string, recs *fakeRecs, chat *fakeChat, opts ..
 	if chat != nil {
 		f.chat = chat
 	}
-	stopRecords(t, f.b)
-	return &recFixture{chatFixture: f, dir: dir, recs: recs}
+	halt := stopRecords(t, f.b)
+	return &recFixture{chatFixture: f, dir: dir, recs: recs, halt: halt}
 }
 
 func newRecFixture(t *testing.T, opts ...configOpt) *recFixture {
@@ -361,12 +378,14 @@ func TestRecordRoomsRetiredKeyRowsArePageOnly(t *testing.T) {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
 	}
 	settle(before.b)
+	before.halt()
 	// The rotation: the old key is retired now, testID is the key.
 	retired, err := identity.RetiredKeys{}.Add(old.PublicKey(), time.Now().Add(-time.Hour), time.Now(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	after := recBroker(t, dir, recs, chat, withRecords(dir, recs, retired))
+	after.halt()
 	after.b.recRooms.reconcile(context.Background())
 	rec := after.localRecord(t, key)
 	m, _ := rec.Entry(testID.ID())
@@ -404,6 +423,7 @@ func TestRecordRoomsContactFence(t *testing.T) {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
 	}
 	settle(first.b)
+	first.halt()
 	fenced := func(c *Config) { c.Chat.ContactSession = func(string) error { return errors.New("stale") } }
 	promoted := func(c *Config) {
 		c.Dispatch.Rooms.Operators = append(c.Dispatch.Rooms.Operators, contactLogin)
@@ -415,6 +435,7 @@ func TestRecordRoomsContactFence(t *testing.T) {
 		opt  configOpt
 	}{{"unchanged", func(*Config) {}}, {"promoted", promoted}} {
 		f := recBroker(t, dir, recs, chat, fenced, tc.opt)
+		f.halt()
 		f.b.recRooms.reconcile(context.Background())
 		h, code := f.history(t, opLogin, key)
 		if code != http.StatusOK || len(h.Messages) != 1 || h.Messages[0].Tier != rooms.TierContact {
@@ -427,12 +448,14 @@ func TestRecordRoomsContactFence(t *testing.T) {
 	}
 	// With a fresh session the agent reads it, as a contact's.
 	g := recBroker(t, dir, recs, chat)
+	g.halt()
 	ah, _ := historyAs(t, g.b, "scratch", wire.ChatHistoryRequest{Room: g.id(key)})
 	if len(ah.Messages) != 1 || ah.Messages[0].Tier != rooms.TierContact {
 		t.Fatalf("a fresh session reads %+v", ah)
 	}
 	// Removed: the room is retired, its agent and contact spans closed.
 	f := recBroker(t, dir, recs, chat, fenced, removed)
+	f.halt()
 	f.b.recRooms.reconcile(context.Background())
 	rec := f.localRecord(t, key)
 	con := ids.Party{Kind: ids.KindUser, Instance: testID.ID(), Name: contactLogin}
@@ -442,6 +465,7 @@ func TestRecordRoomsContactFence(t *testing.T) {
 	// Listed again: new spans, so neither the agent nor the contact reads
 	// what was said before.
 	again := recBroker(t, dir, recs, chat)
+	again.halt()
 	again.b.recRooms.reconcile(context.Background())
 	ah, _ = historyAs(t, again.b, "scratch", wire.ChatHistoryRequest{Room: again.id(key)})
 	if len(ah.Messages) != 0 {
@@ -460,7 +484,10 @@ func TestRecordRoomsContactFence(t *testing.T) {
 func TestRecordRoomsReconcile(t *testing.T) {
 	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
 	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
+	// Each broker's loop is stopped (after its start reconcile) before the
+	// test acts, so only the reconciles the test runs touch the directory.
 	f := recBroker(t, dir, recs, chat, team)
+	f.halt()
 	key := rooms.NamedRoom("team")
 	if out := chatSendAs(t, f.b, "worker", f.id(key), "first"); !out.OK {
 		t.Fatalf("send %+v", out)
@@ -480,6 +507,7 @@ func TestRecordRoomsReconcile(t *testing.T) {
 		c.Dispatch.Rooms.RoomContacts = []string{contactLogin}
 		c.Dispatch.Rooms.Named = []rooms.Named{{Name: "team", Members: []string{"assistant"}, People: []string{opLogin}}}
 	})
+	gone.halt()
 	if failed := gone.b.recRooms.reconcile(context.Background()); len(failed) != 0 {
 		t.Fatal(failed)
 	}
@@ -491,6 +519,7 @@ func TestRecordRoomsReconcile(t *testing.T) {
 	}
 	// It comes back: a new span, so it reads nothing said before.
 	back := recBroker(t, dir, recs, chat, team)
+	back.halt()
 	if failed := back.b.recRooms.reconcile(context.Background()); len(failed) != 0 {
 		t.Fatal(failed)
 	}
@@ -509,6 +538,7 @@ func TestRecordRoomsReconcile(t *testing.T) {
 	}
 	// A config with no such room: retired, never deleted, the operator reads.
 	none := recBroker(t, dir, recs, chat)
+	none.halt()
 	none.b.recRooms.reconcile(context.Background())
 	r5, err := none.b.recRooms.rs.records.ownRecord(none.b.recRooms.trust, ids.Room(testID.ID(), ids.NamedSlot("team")))
 	if err != nil {

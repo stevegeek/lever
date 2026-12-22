@@ -134,9 +134,9 @@ func (b *Broker) hubDiff(dir map[string]chatclient.SharedRoom) {
 	// The table's word is final: a room whose derived name another room
 	// has is not one.
 	in := map[string]string{} // key -> id
-	for _, k := range b.rooms.SharedRooms() {
-		if b.rooms.SharedSource(k) == rooms.SourceHub {
-			id, _ := b.rooms.SharedID(k)
+	for _, k := range b.roomq().SharedRooms() {
+		if b.roomq().SharedSource(k) == rooms.SourceHub {
+			id, _ := b.roomq().SharedID(k)
 			in[k] = id
 		}
 	}

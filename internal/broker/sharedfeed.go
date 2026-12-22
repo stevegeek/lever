@@ -441,9 +441,9 @@ func (b *Broker) sharedStatus() []ChatSharedStatus {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []ChatSharedStatus
-	for _, key := range b.rooms.SharedRooms() {
-		id, _ := b.rooms.SharedID(key)
-		st := ChatSharedStatus{Room: b.roomName(key), Source: b.rooms.SharedSource(key), Delivered: f.delivered[id], DirError: f.dirErr}
+	for _, key := range b.roomq().SharedRooms() {
+		id, _ := b.roomq().SharedID(key)
+		st := ChatSharedStatus{Room: b.roomName(key), Source: b.roomq().SharedSource(key), Delivered: f.delivered[id], DirError: f.dirErr}
 		dr, ok := f.dir[id]
 		st.Member = ok
 		// Unlisted is a configured room's agents the server does not list:
@@ -456,7 +456,7 @@ func (b *Broker) sharedStatus() []ChatSharedStatus {
 					listed = m.Agents
 				}
 			}
-			locals, _ := b.rooms.Members(key)
+			locals, _ := b.roomq().Members(key)
 			for _, l := range locals {
 				if l.Kind == rooms.KindAgent && !slices.Contains(listed, l.Name) {
 					st.Unlisted = append(st.Unlisted, l.Name)
@@ -496,7 +496,7 @@ func (b *Broker) runSharedFeed(ctx context.Context) {
 // chat is on and kept on a central server, where shared page rooms and hub
 // rooms come and go while the broker runs, or a configured room is shared.
 func (b *Broker) runsSharedFeed() bool {
-	return b.chat != nil && b.chatID != nil && b.rooms != nil && (b.central || len(b.rooms.SharedRooms()) > 0)
+	return b.chat != nil && b.chatID != nil && b.rooms != nil && (b.central || len(b.roomq().SharedRooms()) > 0)
 }
 
 // sharedPass decides the hub rooms (hubDiff) and reads each shared room's
@@ -513,8 +513,8 @@ func (b *Broker) sharedPass(ctx context.Context) {
 		return
 	}
 	b.hubDiff(dir)
-	for _, key := range b.rooms.SharedRooms() {
-		id, _ := b.rooms.SharedID(key)
+	for _, key := range b.roomq().SharedRooms() {
+		id, _ := b.roomq().SharedID(key)
 		if _, ok := dir[id]; !ok {
 			// The server does not list this instance as a member: nothing is
 			// read, and a later re-adding starts at the room's top again.
@@ -597,11 +597,11 @@ func (b *Broker) handleForeign(ctx context.Context, key, id string, room chatcli
 	if why == "" && (b.now().Sub(m.Time) > sharedMaxSkew || m.Time.Sub(b.now()) > sharedMaxSkew) {
 		why = "stale"
 	}
-	if why == "" && b.rooms.SharedSource(key) == rooms.SourceHub {
+	if why == "" && b.roomq().SharedSource(key) == rooms.SourceHub {
 		// A hub room is the hub's and this instance's: the hub's key is the
 		// one config pins, or nothing it says is read (hubDiff left such a
 		// room already; this holds between two looks).
-		pin, _ := b.rooms.Pin(inst)
+		pin, _ := b.roomq().Pin(inst)
 		if m := memberOf(room, inst); m == nil || pin == "" || keyFingerprint(inst, m.Key) != pin {
 			why = "key"
 		}
@@ -618,7 +618,7 @@ func (b *Broker) handleForeign(ctx context.Context, key, id string, room chatcli
 	}
 	// The local agents it names, that are members of this room here and that
 	// the server's directory lists for this instance in it.
-	members, _ := b.rooms.Members(key)
+	members, _ := b.roomq().Members(key)
 	var mine []string
 	for _, mm := range room.Members {
 		if mm.Instance == self {
@@ -744,7 +744,7 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		if cn2, slug2, _, ok := b.identity(to.Name); !ok || cn2 != cn || slug2 != slug {
 			return "the recipient is no longer the agent it was for"
 		}
-		if !b.rooms.May(to, rooms.Post, key) {
+		if !b.roomq().May(to, rooms.Post, key) {
 			return "the recipient is no longer a member of the room"
 		}
 		return ""
@@ -891,7 +891,7 @@ func (b *Broker) sharedMemberName(id, inst string) string {
 // pinned. The server cannot make an operator by listing a member of the same
 // id with another key.
 func (b *Broker) countsAsOperator(id, inst, login string) bool {
-	want, ok := b.rooms.SharedOperatorPin(id, inst, login)
+	want, ok := b.roomq().SharedOperatorPin(id, inst, login)
 	if !ok || want == "" {
 		return false
 	}
@@ -918,7 +918,7 @@ func (b *Broker) dirFingerprint(id, inst string) string {
 // one. Only then is a message of that instance its own to this instance:
 // the server alone vouches for any other key.
 func (b *Broker) pinnedKey(id, inst string) (pinned, match bool) {
-	want, ok := b.rooms.Pin(inst)
+	want, ok := b.roomq().Pin(inst)
 	if !ok || want == "" {
 		return false, false
 	}

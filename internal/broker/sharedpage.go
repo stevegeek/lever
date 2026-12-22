@@ -107,7 +107,7 @@ func (b *Broker) checkOtherInstance(inst string) *refusal {
 	if !ids.ValidInstance(inst) || inst == b.chatID.ID() || inst == b.roomsCfg.SharedServer {
 		return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "not another instance of the chat server: "+boundedLogin(inst))
 	}
-	if _, pinned := b.rooms.Pin(inst); b.isHub() && !pinned {
+	if _, pinned := b.roomq().Pin(inst); b.isHub() && !pinned {
 		return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "not an instance this hub pins in chat.instances: "+boundedLogin(inst))
 	}
 	return nil
@@ -570,7 +570,7 @@ func (b *Broker) handleOperatorRoomsInstances(w http.ResponseWriter, r *http.Req
 		}
 		seen[in.ID] = true
 		fp := normFingerprint(in.Fingerprint)
-		pin, pinned := b.rooms.Pin(in.ID)
+		pin, pinned := b.roomq().Pin(in.ID)
 		as := agents[in.ID]
 		slices.Sort(as)
 		if as == nil {

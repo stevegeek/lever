@@ -73,7 +73,7 @@ func chatPins(app *config.App, c *rooms.Config) {
 	}
 }
 
-// ChatJoins is chat.instances[].join by pinned instance (design 1.3, 4.5):
+// ChatJoins is chat.instances[].join by pinned instance:
 // the rooms each pinned instance owns in which this instance takes part,
 // and the remote/ rooms of its operators. A hub has none (config refuses
 // join on a hub).
@@ -99,9 +99,9 @@ func ChatJoins(app *config.App) map[string]broker.JoinPolicy {
 // refuses stops the broker at start instead of leaving it with no rooms,
 // which would refuse every message. For an instance with agents it builds
 // the standing set with no spawned agents as well, which checks the
-// configured rooms (a configured room past rooms.MaxRoomParties members,
-// t2098-w7a-review.md, S4); dispatchConfig adds the remote/ rooms of the
-// joins (broker.CheckStandingRooms).
+// configured rooms (it refuses one past rooms.MaxRoomParties members);
+// dispatchConfig adds the remote/ rooms of the joins
+// (broker.CheckStandingRooms).
 func checkRooms(c rooms.Config) error {
 	if _, err := rooms.NewPolicy(c); err != nil {
 		return err

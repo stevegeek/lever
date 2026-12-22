@@ -60,7 +60,7 @@ func TestCheckChatStateEarlier(t *testing.T) {
 			want := ".lever-state holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read; " +
 				"2 queued chat messages will be dropped: move both away (for example to chat.old and rooms.old) and run again"
 			if what == "book" {
-				// No chat/ at all: only rooms/ is named (N7 of gate C).
+				// No chat/ at all: only rooms/ is named.
 				want = ".lever-state holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read " +
 					"(rooms made on the page are room records now); 2 queued chat messages will be dropped: move it away (for example to rooms.old) and run again"
 			}
@@ -159,7 +159,7 @@ func TestChatStateInsideTree(t *testing.T) {
 }
 
 // A hub on another's server keeps no chat/, and keeps its rooms on
-// records (W9): its room book is refused; a hub with chat.serve refuses an
+// records: its room book is refused; a hub with chat.serve refuses an
 // earlier store and its room book, with advice that keeps its state
 // directory to what a hub holds.
 func TestCheckChatStateHub(t *testing.T) {

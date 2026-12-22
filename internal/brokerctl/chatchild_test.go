@@ -78,7 +78,7 @@ func socketIno(t *testing.T, p string) uint64 {
 	return fi.Sys().(*syscall.Stat_t).Ino
 }
 
-// The child killed three times (design 9, Child row): each start has a new
+// The child killed three times: each start has a new
 // key and a new client pinned to it, so the broker's calls go on after
 // each restart and a client pinned to an old key is refused; with the
 // seccomp filter in force the listeners survive the restarts. The stop
@@ -410,7 +410,7 @@ func mustInstanceID(t *testing.T, st state.State) string {
 }
 
 // The child requires its sandbox only where this kernel and build can
-// enforce it; elsewhere it serves without, and chat stays on (B1).
+// enforce it; elsewhere it serves without, and chat stays on.
 func TestChatSandboxModeFollowsSupport(t *testing.T) {
 	for _, c := range []struct {
 		s    chatserver.SandboxStatus
@@ -519,7 +519,7 @@ func TestChatChildProveRefusesAHolderWithoutTheKey(t *testing.T) {
 	}
 }
 
-// Records are required in every child (design 3, W9): through the real
+// Records are required in every child: through the real
 // child a signed post, a read and a mark on a room id that has no record
 // are refused, and a post in a room whose record the instance put goes
 // in.
@@ -570,7 +570,7 @@ func TestChatChildRecordsRequired(t *testing.T) {
 	}
 }
 
-// Gate A S7: a broker started while the previous one still holds the
+// A broker started while the previous one still holds the
 // socket (its child shutting down) binds once that ends, within
 // chatBindWait, rather than having no chat for its whole life.
 func TestChatFirstBindRetries(t *testing.T) {
@@ -597,7 +597,7 @@ func TestChatFirstBindRetries(t *testing.T) {
 	waitChat(t, "the start", s.child.Ready)
 }
 
-// Gate A S7: the child is in its own process group and dies with its
+// The child is in its own process group and dies with its
 // parent: a broker killed outright leaves no child serving. The broker
 // here is this test binary in supervise mode (TestMain), killed with
 // SIGKILL. (A child that ends at its standard input's end passes this
@@ -669,7 +669,7 @@ func superviseForTest(dir string) {
 	select {}
 }
 
-// Gate A S6: a child restart checks the format file again, and makes the
+// A child restart checks the format file again, and makes the
 // store only inside chat/: with chat/ moved away under a running broker,
 // the next start makes nothing and says why.
 func TestChatChildRestartChecksFormat(t *testing.T) {

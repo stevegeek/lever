@@ -19,7 +19,7 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// A central chat server (plan 1.6): a hub's (chat.serve), usually on
+// A central chat server: a hub's (chat.serve), usually on
 // another host; this instance's broker does not start it. The broker
 // holds one TLS client of it, which presents the instance's certificate
 // and accepts only the server key pinned in lever.yaml. Chat is up while the server answers hello naming

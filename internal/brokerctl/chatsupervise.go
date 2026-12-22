@@ -28,7 +28,7 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// The chat server child and its supervisor (design 3.3). The parent (the
+// The chat server child and its supervisor. The parent (the
 // broker, or lever hub serve with chat.serve) binds the Unix socket and, on
 // a hub, the TCP listener, and holds them for its own life. Each start of
 // the child, `lever broker chat --instance <id>`, gets:
@@ -86,7 +86,7 @@ type chatChild struct {
 	socket   string       // the Unix socket's path
 	listen   string       // the TCP address (a hub with chat.serve); "" for none
 	store    string       // the child's working directory
-	format   func() error // before each start: the format file is this version's (design 5.3); nil: no check
+	format   func() error // before each start: the format file is this version's; nil: no check
 	logPath  string       // the broker's log, for the supervisor's lines
 	childLog *boundedLog  // the child's standard output and error; nil: none
 	status   string       // the status file (ChatChildStatus); "" for none
@@ -336,7 +336,7 @@ func (c *chatChild) once(ctx context.Context) error {
 
 // start starts one child on the bound listeners and hands it key.
 func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, error) {
-	// The format file before the store, at every start (design 5.3): a
+	// The format file before the store, at every start: a
 	// chat/ moved away under a running broker is not made again here, and
 	// the store is made in it only beside its format.
 	if c.format != nil {

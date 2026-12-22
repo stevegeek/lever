@@ -133,7 +133,7 @@ func TestCheckHubState(t *testing.T) {
 	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
 		t.Fatalf("chat/ without chat.serve: %v", err)
 	}
-	// The rooms made on the page are records (W9, on any server): a room
+	// The rooms made on the page are records (on any server): a room
 	// book is not a hub's, and is named as an earlier pre-release's.
 	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
 		t.Fatal(err)

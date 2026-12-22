@@ -71,7 +71,7 @@ func realPath(p string) string {
 }
 
 // CheckChatState refuses a state directory whose chat state this version
-// does not read (design 5.3), with one line that says what to do: chat
+// does not read, with one line that says what to do: chat
 // state an earlier 2.0 pre-release left (chat/store with no chat/format,
 // or rooms/ at any time: this version keeps rooms made on the page as
 // records and never makes a room book), with the count of queued room
@@ -79,8 +79,8 @@ func realPath(p string) string {
 // lever up, apply, reload and hub serve call it before anything starts;
 // the broker calls it again before it writes the format file. A state
 // directory inside the tree has no chat state; a hub on another's server
-// keeps no chat/, and keeps the rooms made on its page as records there
-// (W9), so its rooms/ is an earlier pre-release's too.
+// keeps no chat/, and keeps the rooms made on its page as records there,
+// so its rooms/ is an earlier pre-release's too.
 func CheckChatState(app *config.App, st state.State) error {
 	if !app.IsHub() && StateInsideTree(app, st) {
 		return nil
@@ -94,7 +94,7 @@ func CheckChatState(app *config.App, st state.State) error {
 	switch cs.Kind {
 	case state.ChatStateEarlier:
 		if k := st.ReadChatState(false).Kind; hubNoChat || k == state.ChatStateCurrent || k == state.ChatStateNew {
-			// The store is this version's, or there is none (N7 of gate C):
+			// The store is this version's, or there is none:
 			// only the room book is not. With no store, earlier queued
 			// messages are dropped too.
 			dropped := ""
@@ -222,8 +222,8 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 	}
 	// The broker (or lever hub serve) now holds the instance key, on every
 	// path (local, a hub's chat.serve, a central server): no other process
-	// of this user reads its memory or gets a core file of it (design 3.3;
-	// a no-op where the system has no such setting).
+	// of this user reads its memory or gets a core file of it (a no-op
+	// where the system has no such setting).
 	if err := chatserver.SetNotDumpable(); err != nil {
 		slog.Warn("chat: not-dumpable", "err", err)
 	}
@@ -297,7 +297,7 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 		}
 		child.stable, child.served, child.listen = key, served, app.Chat.Serve.Listen
 	}
-	// chat/ and its format file before the store (design 5.3): the child
+	// chat/ and its format file before the store: the child
 	// makes chat/store only after this.
 	if err := markChatFormat(app, st); err != nil {
 		return fail(err.Error())
@@ -328,7 +328,7 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	cctx, cancel := context.WithCancel(ctx)
 	go child.run(cctx)
 	// An instance with agents keeps its standing rooms and the rooms made
-	// on its page on records on its keyed local server (design 4.1 to 4.4);
+	// on its page on records on its keyed local server;
 	// a hub that serves chat keeps the rooms made on its page (it has no
 	// standing rooms).
 	cfg := broker.ChatConfig{Server: child.client, Identity: id, Ready: child.Ready, Why: child.Why, ContactSession: env.ContactSession,

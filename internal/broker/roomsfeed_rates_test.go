@@ -3,8 +3,10 @@ package broker
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/msgstore"
 )
@@ -101,6 +103,81 @@ func TestRecordFeedRates(t *testing.T) {
 	a.b.handleRecordRow(ctx, fr, x.row(t, joint, "one person too many"), false)
 	if n := sends(); n != 3 {
 		t.Fatalf("the row after the rate allows it: %d sends", n)
+	}
+}
+
+// Gate B, S4: a stale row never enters the seen set, so old rows cannot
+// push out the ids that were delivered; one handled again only gets the
+// expired state again.
+func TestRecordFeedStaleRowsKeepTheSeenSet(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})
+	ctx := context.Background()
+	joint := x.create(t, "joint")
+	a := x.start()
+	a.b.recRooms.joinPass(ctx)
+	a.b.roomsFeedPass(ctx)
+	fr := feedRoom{key: joinedKey(joint), id: joint, rec: a.b.recRooms.joinedRecord(joint)}
+	if fr.rec == nil {
+		t.Fatal("A did not join the room")
+	}
+	f := &a.b.shared
+	drops := func(why string) uint64 {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.dropped[joint][why]
+	}
+	sends := func() int {
+		settle(a.b)
+		return len(a.rt.sends())
+	}
+	x.post(t, op2Login, joint, "delivered", "k0")
+	row := x.row(t, joint, "delivered")
+	row.States = nil
+	a.b.handleRecordRow(ctx, fr, row, false)
+	if n := sends(); n != 1 {
+		t.Fatalf("the first row: %d sends", n)
+	}
+	// The set is full, the delivered id its oldest entry.
+	f.mu.Lock()
+	at := f.seen[row.ID]
+	for i := 0; len(f.seen) < sharedSeenMax; i++ {
+		f.seen[fmt.Sprintf("filler-%d", i)] = at.Add(time.Second)
+	}
+	f.mu.Unlock()
+	// Rows posted now are stale once this broker's clock is past the skew.
+	for i := range 3 {
+		x.post(t, op2Login, joint, fmt.Sprintf("old %d", i), fmt.Sprintf("s%d", i))
+	}
+	later := time.Now().Add(sharedMaxSkew + time.Minute)
+	a.b.clock = func() time.Time { return later }
+	for range 2 {
+		for i := range 3 {
+			stale := x.row(t, joint, fmt.Sprintf("old %d", i))
+			stale.States = nil
+			a.b.handleRecordRow(ctx, fr, stale, false)
+		}
+	}
+	settle(a.b)
+	f.mu.Lock()
+	_, kept := f.seen[row.ID]
+	n := len(f.seen)
+	f.mu.Unlock()
+	if !kept || n != sharedSeenMax {
+		t.Fatalf("stale rows changed the seen set: delivered id kept %v, %d entries", kept, n)
+	}
+	for i := range 3 {
+		if st := x.workerState(t, joint, fmt.Sprintf("old %d", i)); st != msgstore.StateExpired {
+			t.Errorf("old %d: state %q", i, st)
+		}
+	}
+	if d := drops("stale"); d != 6 {
+		t.Errorf("%d stale drops, want 6", d)
+	}
+	// Served again, the delivered row is a repeat, not a second delivery.
+	a.b.clock = nil
+	a.b.handleRecordRow(ctx, fr, row, false)
+	if n := sends(); n != 1 || drops("repeat") != 1 {
+		t.Fatalf("the delivered row served again: %d sends, %d repeats", n, drops("repeat"))
 	}
 }
 

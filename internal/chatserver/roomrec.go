@@ -74,11 +74,11 @@ type recEntry struct {
 	deleted bool
 	time    time.Time
 	cut     time.Time
-	open    map[string]bool     // instances with an open span
-	from    map[string]uint64   // each open instance: the room's top when its span opened
-	epoch   map[string]uint64   // each open instance: its numbering's epoch (newEpoch)
-	born    uint64              // the owner's numbering's epoch: when the room's rows began
-	past    map[string]pastView // the record each past member is served
+	open    map[string]ed25519.PublicKey // instances with an open span: their open key
+	from    map[string]uint64            // each open instance: the room's top when its span opened
+	epoch   map[string]uint64            // each open instance: its numbering's epoch (newEpoch)
+	born    uint64                       // the owner's numbering's epoch: when the room's rows began
+	past    map[string]pastView          // the record each past member is served
 }
 
 // An epoch names one numbering of a caller's rows in a room. A member's
@@ -305,10 +305,10 @@ func splitPast(name string) (id, inst string, ok bool) {
 // indexOf is the index of a record, with no past members.
 func indexOf(rec *identity.Record) *recEntry {
 	e := &recEntry{rev: rec.Rev, hash: rec.DigestHex(), deleted: rec.Deleted, time: rec.Time, cut: rec.Cut,
-		open: map[string]bool{}, from: map[string]uint64{}, epoch: map[string]uint64{}, past: map[string]pastView{}}
+		open: map[string]ed25519.PublicKey{}, from: map[string]uint64{}, epoch: map[string]uint64{}, past: map[string]pastView{}}
 	for _, m := range rec.Members {
 		if m.Open() {
-			e.open[m.Instance] = true
+			e.open[m.Instance] = m.OpenKey()
 		}
 	}
 	return e
@@ -339,9 +339,12 @@ func (e *recEntry) expired(now time.Time) bool {
 }
 
 // viewLocked is caller's view of room id, the file and triple of the
-// record it is served, and the bounds of the rows it reads. Caller holds
-// rs.mu.
-func (rs *recordSet) viewLocked(id, caller string, now time.Time) (view, string, RoomTriple, bounds) {
+// record it is served, and the bounds of the rows it reads. key is the
+// caller's key as the server pins it now: an open entry admits the caller
+// only when its open key is that key, so an instance id pinned again
+// under a new key has no view of a room until the owner signs a record
+// with the new key. Caller holds rs.mu.
+func (rs *recordSet) viewLocked(id, caller string, key ed25519.PublicKey, now time.Time) (view, string, RoomTriple, bounds) {
 	e := rs.rooms[id]
 	all := bounds{hi: math.MaxUint64}
 	if e != nil {
@@ -353,7 +356,10 @@ func (rs *recordSet) viewLocked(id, caller string, now time.Time) (view, string,
 	case caller == rs.owner:
 		all.epoch = e.born
 		return viewOwner, rs.currentFile(id), RoomTriple{ID: id, Rev: e.rev, Hash: e.hash, Epoch: e.born}, all
-	case e.open[caller]:
+	case e.open[caller] != nil:
+		if len(key) != ed25519.PublicKeySize || !e.open[caller].Equal(key) {
+			return viewNone, "", RoomTriple{}, bounds{}
+		}
 		all.lo, all.epoch = e.from[caller], e.epoch[caller]
 		return viewMember, rs.currentFile(id), RoomTriple{ID: id, Rev: e.rev, Hash: e.hash, Epoch: all.epoch}, all
 	}
@@ -369,10 +375,10 @@ func (rs *recordSet) viewLocked(id, caller string, now time.Time) (view, string,
 
 // served is the record caller is served of room id, as stored, its view
 // and the bounds of its rows; viewNone with no bytes when there is none.
-func (rs *recordSet) served(id, caller string, now time.Time) (view, *identity.Record, []byte, bounds, error) {
+func (rs *recordSet) served(id, caller string, key ed25519.PublicKey, now time.Time) (view, *identity.Record, []byte, bounds, error) {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
-	v, file, _, bd := rs.viewLocked(id, caller, now)
+	v, file, _, bd := rs.viewLocked(id, caller, key, now)
 	if v == viewNone {
 		return viewNone, nil, nil, bounds{}, nil
 	}
@@ -408,7 +414,7 @@ func (rs *recordSet) current(id string) (*identity.Record, error) {
 }
 
 // list is caller's page of the owner's rooms above after.
-func (rs *recordSet) list(caller, after string, now time.Time) RoomList {
+func (rs *recordSet) list(caller string, key ed25519.PublicKey, after string, now time.Time) RoomList {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
 	idsAbove := make([]string, 0, len(rs.rooms))
@@ -420,7 +426,7 @@ func (rs *recordSet) list(caller, after string, now time.Time) RoomList {
 	slices.Sort(idsAbove)
 	out := RoomList{Rooms: []RoomTriple{}}
 	for _, id := range idsAbove {
-		v, _, tr, _ := rs.viewLocked(id, caller, now)
+		v, _, tr, _ := rs.viewLocked(id, caller, key, now)
 		if v == viewNone {
 			continue
 		}
@@ -664,7 +670,7 @@ func (s *Server) listRooms(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, RoomList{Rooms: []RoomTriple{}})
 		return
 	}
-	writeJSON(w, t.recs.list(who.Instance, after, s.now()))
+	writeJSON(w, t.recs.list(who.Instance, s.pinKey(who.Instance), after, s.now()))
 }
 
 // listQuery parses the list query strictly.
@@ -703,7 +709,7 @@ func (s *Server) getRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.chargeRoomRead(w, who, ten, t.instance) {
 		return
 	}
-	v, _, b, _, err := t.recs.served(r.PathValue("room"), who.Instance, s.now())
+	v, _, b, _, err := t.recs.served(r.PathValue("room"), who.Instance, s.pinKey(who.Instance), s.now())
 	if err != nil {
 		slog.Error("chat server: read a record", "err", err)
 		refuse(w, http.StatusInternalServerError, WordStore, "")

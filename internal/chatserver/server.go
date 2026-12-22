@@ -127,9 +127,8 @@ type Server struct {
 	root      string // the directory the instances' stores are in
 	tenantsMu sync.RWMutex
 	tenants   map[string]*tenant // by instance UUID
-	// stores are the opened stores by instance UUID. A revoked instance's
-	// stays, so approving it again reuses the one store (a second would
-	// keep its own room state over the same directory).
+	// stores are the opened stores by instance UUID, one per directory
+	// (a second would keep its own room state over the same directory).
 	stores map[string]*msgstore.Store
 	reg    *Registry // central mode: who is served
 	card   json.RawMessage

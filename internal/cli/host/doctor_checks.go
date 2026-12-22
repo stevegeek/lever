@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
@@ -22,6 +25,7 @@ import (
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -226,22 +230,16 @@ func checkRemoteExposure(app *config.App) checkResult {
 	if len(warnings) == 0 {
 		return checkResult{name, true, fmt.Sprintf("loopback-only listener (%s), identity from %s", app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader()), ""}
 	}
-	if app.Chat.Server.AdminSocket != "" {
-		// A hub: whoever sets the identity header is every operator, and
-		// every operator makes rooms with other instances' agents.
-		return checkResult{name, false, strings.Join(warnings, "; ") + "; this instance makes rooms on the chat server (chat.server.admin_socket), so it needs a loopback listener",
-			"set remote.bind to a loopback address and put the authenticating front on this host"}
-	}
 	return warnResult(name, strings.Join(warnings, "; "),
 		"confirm only the authenticating front can reach "+app.RemoteListenAddr()+" and that it overwrites "+
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
 }
 
-// checkMessageStore reports the local chat server's message store (package
+// checkChatStore reports the local chat server's message store (package
 // msgstore), where every room is kept: web chat and every message between
 // agents (msg send). The server refuses a store another user could write,
 // so chat is then off.
-func checkMessageStore(app *config.App, st state.State) checkResult {
+func checkChatStore(app *config.App, st state.State) checkResult {
 	const name = "message store"
 	if inside, what, fix := stateInTree(app, st); inside {
 		return checkResult{name, false, "off: " + what + " (agents mount the tree), so there is no chat: no web chat, and `msg send` between agents is refused", fix}
@@ -285,6 +283,21 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 	if change == "" {
 		change = brokerctl.ChatServerRecentChange(app, st, time.Now())
 	}
+	if app.ServesChat() {
+		detail := fmt.Sprintf("central, run by this hub (chat.serve): it listens on %s for %d instance(s), "+
+			"its key in %s/; the hub reads every room of its own and keeps every instance's messages in %s/",
+			termsafe.Sanitize(app.Chat.Serve.Listen), len(app.Chat.Serve.Instances),
+			stateRel(st, identity.ServerDir(identity.Dir(st.Dir))), stateRel(st, st.ChatStore()))
+		if host, _, err := net.SplitHostPort(app.Chat.Serve.Listen); err == nil {
+			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+				// Agent containers on this host may reach a loopback
+				// address.
+				return warnResult(name, detail+": a loopback address, which agent containers on this host may reach",
+					"listen on the address the served instances reach this hub by (a tailnet or LAN address)")
+			}
+		}
+		return checkResult{name, true, detail, ""}
+	}
 	if !app.Chat.Central() {
 		if change != "" {
 			return warnResult(name, "local; "+change, "nothing to do if you meant to change it; the old history is not moved")
@@ -299,7 +312,7 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 		if id, err := identity.Load(identity.Dir(st.Dir), iid); err == nil {
 			if err := id.CheckNotSelf(card.Pin()); err != nil {
 				return checkResult{name, false, "the pinned chat server card carries this instance's own id or key, so the broker refuses chat",
-					"pin the card of the central server itself (`lever chat card` on the server's host), not this instance's"}
+					"pin the card of the central server itself (`lever identity show --server` on the hub that serves it), not this instance's"}
 			}
 		}
 	}
@@ -314,6 +327,35 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 		return warnResult(name, detail+"; "+change, "nothing to do if you meant to change it; the old history is not moved")
 	}
 	return warnResult(name, detail, "")
+}
+
+// checkPeerAddresses lists the page address (url) of each pinned instance
+// that has one, and the pins with none: the chat page links an agent of a
+// pinned instance with a url to its chat and terminal there. A url is a key
+// of the pin itself, so it never names an instance that is not pinned. No
+// row when no pin has a url. Nothing is called.
+func checkPeerAddresses(app *config.App) checkResult {
+	const name = "peer addresses"
+	var with, without []string
+	for _, p := range app.PinnedInstances() {
+		label := p.Name
+		if label == "" {
+			label = p.Instance
+		}
+		if p.URL == "" {
+			without = append(without, label)
+			continue
+		}
+		with = append(with, label+" "+p.URL)
+	}
+	if len(with) == 0 {
+		return checkResult{}
+	}
+	detail := "the chat page links agents of " + strings.Join(with, ", ")
+	if len(without) > 0 {
+		detail += "; no address for " + strings.Join(without, ", ") + " (its agents show no link)"
+	}
+	return checkResult{name, true, termsafe.Sanitize(detail), ""}
 }
 
 // checkChatLive asks the running broker whether chat is on, and how many
@@ -343,10 +385,14 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	if resp.Breaches > 0 {
 		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
 	}
-	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms)
-	if resp.HubRooms != nil && resp.HubRooms.HubKey == broker.HubKeyMismatch {
-		return checkResult{name, false, "on, but the chat server gives the hub (chat.hub.instance) a key that is not the one chat.instances pins: no hub room is joined" + contact,
-			"compare the hub's fingerprint (`lever identity show` on the hub) with chat.instances; if the hub's key changed on purpose, pin the new one"}
+	contact += joinedDetail(resp)
+	if o := resp.OperatorRecord; o != nil && (o.Full || o.Error != "") {
+		why := fmt.Sprintf("is full at %d entries", o.Entries)
+		if o.Error != "" {
+			why = "cannot be used: " + termsafe.Sanitize(boundedField(o.Error))
+		}
+		return warnResult(name, "on, but no message of another instance counts as an operator's now: the operator record "+why+contact,
+			"see the operator record row, and the broker log")
 	}
 	if len(resp.Rooms) == 0 {
 		return checkResult{name, true, "on; no message read from the chat server failed its checks" + contact, ""}
@@ -367,35 +413,40 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 		"the chat server returned messages that do not verify: its store was changed by something other than lever; see the audit log")
 }
 
-// sharedDetail says how each shared room is doing: delivered and dropped
-// messages from other instances, and a room the server does not list this
-// instance in (nothing is read from it then).
-func sharedDetail(rooms []broker.ChatSharedStatus) string {
+// joinedDetail is the rooms of other owners the last join pass saw, per
+// pinned owner, and the feed's rows of other instances not delivered, by
+// why (classes unverified and past are page-only).
+func joinedDetail(resp broker.ChatDroppedResponse) string {
 	var parts []string
-	for _, r := range rooms {
-		var drops uint64
-		for _, n := range r.Dropped {
-			drops += n
+	for _, o := range resp.Joined {
+		s := fmt.Sprintf("instance %s: %d rooms listed, %d joined, %d shown", termsafe.Sanitize(boundedField(o.Instance)), o.Listed, o.Joined, o.Shown)
+		if o.Error != "" {
+			s += " (list: " + termsafe.Sanitize(boundedField(o.Error)) + ")"
 		}
-		what := "shared room"
-		switch r.Source {
-		case "page":
-			what = "shared page room"
-		case "hub":
-			what = "hub room"
+		if o.Unresolved {
+			s += " (its key is not known yet: it is pinned by fingerprint only; give its pin a card:, or have that instance make a room with this one)"
 		}
-		s := fmt.Sprintf("%s %s: %d delivered, %d dropped", what, termsafe.Sanitize(boundedField(r.Room)), r.Delivered, drops)
-		if !r.Member {
-			s += ", the server does not list this instance in it"
-			if r.DirError != "" {
-				s += " (directory: " + termsafe.Sanitize(boundedField(r.DirError)) + ")"
+		if len(o.Refused) > 0 {
+			var why []string
+			for _, w := range slices.Sorted(maps.Keys(o.Refused)) {
+				why = append(why, fmt.Sprintf("%s %d", termsafe.Sanitize(boundedField(w)), o.Refused[w]))
 			}
-		}
-		if len(r.Unlisted) > 0 {
-			s += ", and the server does not allow " + termsafe.Sanitize(boundedField(strings.Join(r.Unlisted, ", "))) +
-				" there: posts from or to them are refused (ask the server's operator to list them)"
+			s += ", refused: " + strings.Join(why, ", ")
 		}
 		parts = append(parts, s)
+	}
+	byWhy := map[string]uint64{}
+	for _, m := range resp.Feed {
+		for w, n := range m {
+			byWhy[w] += n
+		}
+	}
+	if len(byWhy) > 0 {
+		var why []string
+		for _, w := range slices.Sorted(maps.Keys(byWhy)) {
+			why = append(why, fmt.Sprintf("%s %d", termsafe.Sanitize(boundedField(w)), byWhy[w]))
+		}
+		parts = append(parts, "rows of other instances not delivered: "+strings.Join(why, ", "))
 	}
 	if len(parts) == 0 {
 		return ""
@@ -1709,4 +1760,380 @@ func checkVMSize(app *config.App, vm *backend.VMSize, vmErr error) checkResult {
 		cfg = "the same as lever.yaml"
 	}
 	return checkResult{name, true, fmt.Sprintf("VM has %s memory and %d cpus (%s)", fmtBytes(vm.MemoryBytes), vm.CPUs, cfg), ""}
+}
+
+// chatChildRuns reports an instance or hub that runs the chat server child:
+// local chat, or a hub with chat.serve. An instance on another's central
+// server runs none.
+func chatChildRuns(app *config.App) bool { return app.ServesChat() || !app.Chat.Central() }
+
+// checkChatSandbox reports what confines the chat server child on this
+// host: Landlock (the store only) and its network
+// rule, the seccomp filter, or nothing, and what the child does without
+// them (mode). support is what this lever and kernel give; last is what the
+// running child reported (brokerctl.ChatChildState.Sandbox), "" when none
+// runs. The child requires its sandbox where support has one, and serves
+// without it elsewhere, which this row warns of for as long as it lasts:
+// mode follows support (brokerctl.ChatSandboxMode), so a missing sandbox
+// never turns chat off.
+func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode chatserver.SandboxMode, last string) checkResult {
+	const name = "chat sandbox"
+	if !chatChildRuns(app) {
+		return checkResult{}
+	}
+	detail := support.String() + " (mode " + string(mode) + ")"
+	if last != "" {
+		detail += "; the running child says: " + termsafe.Sanitize(last)
+	}
+	switch {
+	case last != "" && last != support.String():
+		return warnResult(name, detail+": the running chat server child does not have what this lever and kernel give: "+
+			"the broker runs from another build of lever, or a sandbox layer failed in the child",
+			"restart the broker with this lever (lever stop, then lever up; a hub: restart lever hub serve), then read chat/chat.log in the state directory")
+	case !support.Enforced():
+		fix := ""
+		if runtime.GOOS == "linux" {
+			fix = "run lever on a Linux kernel with Landlock (5.13 or later, enabled in the lsm= boot list), from a release build " +
+				"or one built with CGO_ENABLED=0 (make install does), then restart the broker"
+		}
+		return warnResult(name, detail+": the chat server child runs WITHOUT its sandbox: nothing confines it, and a fault in it can reach "+
+			"the instance key through the identity file or the broker, which run as the same user", fix)
+	case !support.Sockets:
+		return warnResult(name, detail+": without the seccomp filter the broker binds the chat listeners again at each restart", "")
+	}
+	return checkResult{name, true, detail, ""}
+}
+
+// checkChatChild reports the chat server child as its supervisor last
+// wrote it (brokerctl.ReadChatChildState): up with its process, or why it
+// is down. alive says whether a process id still runs. Up needs both the
+// child and its supervisor alive: a child whose broker is gone, or a
+// process id the system gave to another process after both ended, is not
+// a running chat server.
+func checkChatChild(app *config.App, st state.State, alive func(pid int) bool) checkResult {
+	const name = "chat server child"
+	if !chatChildRuns(app) {
+		return checkResult{}
+	}
+	s, err := brokerctl.ReadChatChildState(st)
+	logs := "read " + stateRel(st, st.ChatLog()) + " and " + stateRel(st, st.Log())
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return checkResult{name, true, "not started yet (the broker starts it)", ""}
+	case err != nil:
+		return checkResult{name, false, "cannot read its status: " + termsafe.Sanitize(boundedField(err.Error())),
+			"remove " + st.ChatChildStatus() + " and restart the broker (lever stop, then lever up; a hub: restart lever hub serve)"}
+	case s.Up && (!alive(s.Parent) || !alive(s.PID)):
+		return warnResult(name, fmt.Sprintf("last seen up as process %d under process %d, and one of them is gone: the broker stopped without a word", s.PID, s.Parent),
+			"start the broker again (lever up, or the hub's service)")
+	case s.Up:
+		return checkResult{name, true, fmt.Sprintf("up: process %d, %d start(s), since %s", s.PID, s.Starts, s.At.Format("2006-01-02 15:04 UTC")), ""}
+	case s.Why == "stopped with the broker":
+		return checkResult{name, true, "stopped with the broker at " + s.At.Format("2006-01-02 15:04 UTC"), ""}
+	}
+	return checkResult{name, false, fmt.Sprintf("down after %d start(s): %s", s.Starts, termsafe.Sanitize(boundedField(s.Why))),
+		logs + "; chat and agent messages are off until it is up"}
+}
+
+// processAlive reports a process that exists (signal 0).
+func processAlive(pid int) bool {
+	return pid > 0 && syscall.Kill(pid, 0) == nil
+}
+
+// checkChatKeys proves the chat key files by size and mode only: the
+// identity key, retired.json, pins.json and, on a hub with
+// chat.serve, the chat server key. Each is a regular file of this user's,
+// not empty, 0600 or tighter (as the loader takes it), or absent; their
+// directories are this user's and closed to others. It also warns when the
+// current key is listed in retired.json: a rotation stopped midway.
+func checkChatKeys(app *config.App, st state.State) checkResult {
+	const name = "chat keys"
+	if inside, _, _ := stateInTree(app, st); inside {
+		return checkResult{}
+	}
+	dir := identity.Dir(st.Dir)
+	dirs := []string{dir}
+	files := []string{identity.Path(dir), filepath.Join(dir, identity.RetiredFile), filepath.Join(dir, identity.PinsFile)}
+	if app.ServesChat() {
+		dirs = append(dirs, identity.ServerDir(dir))
+		files = append(files, identity.Path(identity.ServerDir(dir)))
+	}
+	for _, d := range dirs {
+		fi, err := os.Lstat(d)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return checkResult{name, false, "cannot read " + stateRel(st, d) + ": " + termsafe.Sanitize(err.Error()), "check " + d}
+		case !fi.IsDir():
+			return checkResult{name, false, stateRel(st, d) + " is not a directory (a symlink?)", "check " + d}
+		case fi.Mode().Perm()&0o077 != 0:
+			return checkResult{name, false, fmt.Sprintf("%s/ is %v, open to other users", stateRel(st, d), fi.Mode().Perm()), "chmod 700 " + d}
+		}
+		if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
+			return checkResult{name, false, fmt.Sprintf("%s/ belongs to uid %d, not to you", stateRel(st, d), owner), "check " + d}
+		}
+	}
+	var parts []string
+	for _, p := range files {
+		fi, err := os.Lstat(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			parts = append(parts, stateRel(st, p)+" absent")
+			continue
+		case err != nil:
+			return checkResult{name, false, "cannot read " + stateRel(st, p) + ": " + termsafe.Sanitize(err.Error()), "check " + p}
+		case !fi.Mode().IsRegular():
+			return checkResult{name, false, stateRel(st, p) + " is not a regular file (a symlink?)", "check " + p}
+		case fi.Mode().Perm()&^0o600 != 0:
+			return checkResult{name, false, fmt.Sprintf("%s is %v, not 0600 or tighter", stateRel(st, p), fi.Mode().Perm()), "chmod 600 " + p}
+		case fi.Size() == 0:
+			return checkResult{name, false, stateRel(st, p) + " is empty", "check " + p + "; restore it from a backup of the state directory"}
+		}
+		if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
+			return checkResult{name, false, fmt.Sprintf("%s belongs to uid %d, not to you", stateRel(st, p), owner), "check " + p}
+		}
+		parts = append(parts, fmt.Sprintf("%s %d bytes, %#o", stateRel(st, p), fi.Size(), fi.Mode().Perm()))
+	}
+	detail := strings.Join(parts, "; ")
+	if iid, err := st.ReadInstanceID(); err == nil {
+		if id, err := identity.Load(dir, iid); err == nil {
+			if r, err := identity.ReadRetired(dir); err == nil {
+				if _, listed := r.Lookup(id.PublicKey()); listed {
+					return warnResult(name, detail+": the current key is listed in "+identity.RetiredFile+": a rotation did not finish",
+						"run lever identity rotate again (lever stop first; a hub: stop lever hub serve)")
+				}
+			}
+		}
+	}
+	return checkResult{name, true, detail, ""}
+}
+
+// lastChatSandbox is what the running child said of its sandbox, "" when
+// none is known.
+func lastChatSandbox(st state.State) string {
+	if s, err := brokerctl.ReadChatChildState(st); err == nil && s.Up {
+		return s.Sandbox
+	}
+	return ""
+}
+
+// checkChatState is the doctor row of the chat state format: chat state of an
+// earlier 2.0 pre-release, or a format file of another format, which lever
+// up refuses with the same line.
+func checkChatState(app *config.App, st state.State) checkResult {
+	const name = "chat state"
+	if !app.IsHub() {
+		if inside, _, _ := stateInTree(app, st); inside {
+			return checkResult{}
+		}
+	}
+	if err := brokerctl.CheckChatState(app, st); err != nil {
+		fix := chatStateFix(st)
+		if app.IsHub() {
+			fix = strings.TrimSuffix(fix, "lever up") + "start the hub (lever hub serve)"
+		}
+		return checkResult{name, false, err.Error(), fix}
+	}
+	if st.ReadChatState(true).Kind == state.ChatStateCurrent {
+		return checkResult{name, true, "format " + state.ChatFormatVersion + " (" + stateRel(st, st.ChatFormat()) + ")", ""}
+	}
+	return checkResult{name, true, "no chat state yet", ""}
+}
+
+// chatStateFix is the fix column of a refused chat state: what to move away
+// is what the refusal found. Only rooms/ when the store is this version's
+// (moving chat/ would move a current store aside), else each of chat/ and
+// rooms/ that is there.
+func chatStateFix(st state.State) string {
+	cs := st.ReadChatState(true)
+	if cs.Kind == state.ChatStateOther && cs.Err != nil {
+		return "check " + filepath.Join(st.Dir, cs.Path) + ": a file or directory of yours, then lever up"
+	}
+	if st.ReadChatState(false).Kind == state.ChatStateCurrent {
+		return "move " + st.RoomBook() + " away, then lever up"
+	}
+	var move []string
+	for _, p := range []string{st.ChatDir(), st.RoomBook()} {
+		if _, err := os.Lstat(p); err == nil {
+			move = append(move, p)
+		}
+	}
+	if len(move) == 0 {
+		move = []string{st.ChatDir()}
+	}
+	return "move " + strings.Join(move, " and ") + " away, then lever up"
+}
+
+// chatRecordsReport is the chat state of an instance on its local chat
+// server, as doctor reads it; nil when the instance keeps no room records
+// (the state directory is in the tree, a central server, or no identity
+// yet), with why.
+func chatRecordsReport(app *config.App, st state.State) (*broker.ChatRecordsReport, string) {
+	if inside, _, _ := stateInTree(app, st); inside {
+		return nil, "the state directory is inside the tree"
+	}
+	if app.Chat.Central() {
+		return nil, "a central chat server keeps this instance's rooms"
+	}
+	iid, err := st.ReadInstanceID()
+	if err != nil {
+		return nil, "no instance identity yet"
+	}
+	dir := identity.Dir(st.Dir)
+	id, err := identity.Load(dir, iid)
+	if err != nil {
+		return nil, "the instance identity does not load: " + err.Error()
+	}
+	t := identity.Trust{Self: id.ID(), SelfKey: id.PublicKey()}
+	if r, err := identity.ReadRetired(dir); err == nil {
+		for _, k := range r.Keys {
+			if !bytes.Equal(k.Key, t.SelfKey) {
+				t.Retired.Keys = append(t.Retired.Keys, k)
+			}
+		}
+	}
+	if p, err := identity.ReadPins(dir); err == nil {
+		t.PinHistory = p
+	}
+	rep, err := broker.CheckChatRecords(broker.ChatCheckInput{RecordsDir: st.ChatRecords(), StoreDir: st.ChatStore(),
+		Trust: t, Now: time.Now(), Rows: doctorChatRows})
+	if err != nil {
+		return nil, "the room records cannot be listed: " + err.Error()
+	}
+	return &rep, ""
+}
+
+// cutField cuts a line of the chat state (a room id, with why) to 240
+// bytes for a doctor row: a room id alone is about 70.
+func cutField(s string) string {
+	if len(s) > 240 {
+		return s[:240] + "..."
+	}
+	return s
+}
+
+// doctorChatRows bounds the rows chat messages reads per room, the newest.
+const doctorChatRows = 2000
+
+// retiredWarn is when chat rooms warns of the retired rooms: 80 percent of
+// the most retired rooms an owner keeps (256).
+const retiredWarn = 256 * 8 / 10
+
+// checkChatRooms is the doctor row of the own room records: live, retired, made on the page and deleted; an own record
+// that does not read and a chat server ahead of the local file each fail.
+// From the running broker (live, nil when none runs): a broker with no
+// rooms fails, rooms whose records are failed now warn, and the record
+// puts of the last hour are shown.
+func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string, live func(*broker.ChatDroppedResponse) error) checkResult {
+	const name = "chat rooms"
+	if rep == nil {
+		if why == "the state directory is inside the tree" {
+			return checkResult{}
+		}
+		return checkResult{name, true, "no room records here: " + termsafe.Sanitize(why), ""}
+	}
+	if n := len(rep.Unreadable); n > 0 {
+		return checkResult{name, false, fmt.Sprintf("%d own room record(s) do not read, so those rooms refuse every post (%s)", n, termsafe.Sanitize(cutField(rep.Unreadable[0]))),
+			"check the owner and mode (0600) of the files in " + filepath.Join(st.ChatRecords(), "own") + ", or restore them from a backup"}
+	}
+	if n := len(rep.ServerAhead); n > 0 {
+		return checkResult{name, false, fmt.Sprintf("the chat server holds %d room record(s) newer than or other than this state directory's (%s): a state directory restored or copied apart from its chat store; those rooms refuse posts",
+			n, termsafe.Sanitize(cutField(rep.ServerAhead[0]))),
+			"restore " + stateRel(st, st.ChatRecords()) + "/ and " + stateRel(st, st.ChatDir()) + "/ from the same backup"}
+	}
+	var resp broker.ChatDroppedResponse
+	running := live != nil && live(&resp) == nil
+	if running && resp.RoomsOff != "" {
+		return checkResult{name, false, "the broker has no rooms, so every message between agents is refused: " + termsafe.Sanitize(boundedField(resp.RoomsOff)),
+			"fix what `lever apply` says of the rooms, then restart the broker"}
+	}
+	detail := fmt.Sprintf("%d live, %d retired, %d made on the page, %d deleted", rep.Live, rep.Retired, rep.Page, rep.Tombstones)
+	if rep.NotOnServer > 0 {
+		detail += fmt.Sprintf("; %d not on the chat server yet (the broker puts them)", rep.NotOnServer)
+	}
+	if running {
+		detail += fmt.Sprintf("; %d record puts in the last hour, of the chat server's %d", resp.RecordPuts, chatserver.MaxRecordWrites)
+		if n := len(resp.RecordFailures); n > 0 {
+			f := resp.RecordFailures[0]
+			room := f.Room
+			if room == "" {
+				room = f.ID
+			}
+			return warnResult(name, fmt.Sprintf("%s: %d room(s) whose records are not in line refuse posts (%s, %s: %s)", detail, n,
+				termsafe.Sanitize(boundedField(room)), termsafe.Sanitize(f.Kind), termsafe.Sanitize(boundedField(f.Error))),
+				"a room the chat server is ahead in or holds alone: `lever identity records`; the broker tries the others again")
+		}
+	}
+	if rep.Retired >= retiredWarn {
+		return warnResult(name, detail+fmt.Sprintf(": past %d retired rooms the one retired longest ago is deleted, with its history", 256),
+			"delete the retired rooms you no longer need, or keep their agents in lever.yaml")
+	}
+	return checkResult{name, true, detail, ""}
+}
+
+// checkChatMessages is the doctor row of the rows of the rooms with a
+// record: how many of the newest rows are current, past
+// (imported among them), unverified or dropped; rows of a room with no
+// record fail.
+func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResult {
+	const name = "chat messages"
+	if rep == nil {
+		return checkResult{}
+	}
+	if rep.StoreError != "" {
+		return checkResult{name, false, "the chat store cannot be read: " + termsafe.Sanitize(boundedField(rep.StoreError)), "check " + st.ChatStore()}
+	}
+	r := rep.Rows
+	detail := fmt.Sprintf("of the newest %d rows of each room: %d current, %d past (%d imported), %d unverified, %d dropped",
+		doctorChatRows, r[identity.ClassCurrent], r[identity.ClassPast], rep.Imported, r[identity.ClassUnverified], r[identity.ClassDropped])
+	if rep.Orphans > 0 {
+		return checkResult{name, false, fmt.Sprintf("%d room(s) in the chat store have rows and no record here, so no one is shown them; %s", rep.Orphans, detail),
+			"if " + stateRel(st, st.ChatStore()) + "/ is not this state directory's, move " + st.ChatDir() + " away"}
+	}
+	if r[identity.ClassDropped] > 0 {
+		return warnResult(name, detail+": the dropped rows do not verify against their room's record and are not shown",
+			"the chat store was changed by something other than lever; see the audit log")
+	}
+	return checkResult{name, true, detail, ""}
+}
+
+// checkQueuedMessages is the doctor row of the persisted message queue
+// what waits, the room posts an earlier 2.0 pre-release
+// queued (dropped at the next start), and posts for a room this instance
+// does not have (dropped at delivery), which fail.
+func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecordsReport) checkResult {
+	const name = "message queue"
+	if inside, _, _ := stateInTree(app, st); inside {
+		return checkResult{}
+	}
+	q, err := broker.ReadQueue(st.MessageQueue())
+	if err != nil {
+		return checkResult{name, false, "the queue cannot be read: " + termsafe.Sanitize(err.Error()), "check " + st.MessageQueue()}
+	}
+	posts, unknown := 0, 0
+	first := ""
+	for _, e := range q.Entries {
+		if e.Room == "" {
+			continue
+		}
+		posts++
+		if rep != nil && !e.Earlier && !rep.Known[e.Room] {
+			unknown++
+			if first == "" {
+				first = fmt.Sprintf("to %s, queued %s", e.Agent, e.QueuedAt.UTC().Format(time.RFC3339))
+			}
+		}
+	}
+	detail := fmt.Sprintf("%d waiting (%d room posts, %d notes)", len(q.Entries), posts, len(q.Entries)-posts)
+	switch {
+	case unknown > 0:
+		return checkResult{name, false, fmt.Sprintf("%s; %d for a room this instance does not have (%s): they are dropped at delivery", detail, unknown, termsafe.Sanitize(first)),
+			"nothing to do: the broker drops them, with an audit line, when the agent next runs"}
+	case q.Earlier() > 0:
+		return warnResult(name, fmt.Sprintf("%s; %d queued by an earlier 2.0 pre-release for its rooms: the broker drops them at its next start, with an audit line each", detail, q.Earlier()), "")
+	case q.Unreadable > 0:
+		return warnResult(name, fmt.Sprintf("%s; %d file(s) could not be read", detail, q.Unreadable), "check "+st.MessageQueue())
+	}
+	return checkResult{name, true, detail, ""}
 }

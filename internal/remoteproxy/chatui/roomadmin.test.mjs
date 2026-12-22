@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, tick } from './fakebrowser.mjs';
-import { ASK_GUARD_MS, HOLD_MS, agentNames, candidatesOf, confirmOf, instancesOf, instanceText, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
+import { AHEAD, ASK_GUARD_MS, HOLD_MS, KEPT, PENDING, agentNames, candidatesOf, confirmOf, instancesOf, instanceText, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
 
 // The page's clock, moved on by a test: a question's Confirm takes no click
 // in its first ASK_GUARD_MS.
@@ -25,9 +25,9 @@ const W9 = rid(40); // the room of two with a started agent
 const ME = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 const ALICE = { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' };
 const AG = (name) => ({ kind: 'agent', name, state: 'running' });
-const two = (agent, id) => ({ id, name: 'direct', kind: 'dm', canPost: true, members: [AG(agent), ME] });
-const core = { id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true, members: [AG('boss'), ME] };
-const pageRoom = (over = {}) => ({ id: PAGE, name: 'lab', kind: 'page', source: 'page', canPost: true, canChange: true, members: [AG('boss'), ME, ALICE], contacts: true, ...over });
+const two = (agent, id) => ({ id, name: 'direct', shape: 'direct', canPost: true, members: [AG(agent), ME] });
+const core = { id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true, members: [AG('boss'), ME] };
+const pageRoom = (over = {}) => ({ id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, members: [AG('boss'), ME, ALICE], contacts: true, ...over });
 
 const NOTE = 'alice (contact) will be able to message every agent in this room: boss, <b>w1</b>, and will not see earlier messages.';
 const confirm = (token, note = NOTE) => ({ status: 409, body: { error: 'confirm', confirm: note, token } });
@@ -47,8 +47,8 @@ function hub(over = {}) {
     tier: 'operator',
     rooms: [two('boss', TWO), core, pageRoom()],
     candidates: () => ({ status: 200, body: candidates }),
-    // Not a hub, unless a test says otherwise.
-    instances: () => ({ status: 409, body: { error: 'no-rooms-admin' } }),
+    // No other instance pinned, unless a test says otherwise.
+    instances: () => ({ status: 200, body: { instances: [] } }),
     templates: () => ({ status: 200, body: templates }),
     create: () => ({ status: 201, body: { id: NEW, name: 'new', kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] } }),
     add: () => ({ status: 200, body: { ...pageRoom(), members: [AG('boss'), ME, ALICE, AG('w1')] } }),
@@ -58,6 +58,10 @@ function hub(over = {}) {
       return { status: 200, body: { ...pageRoom(), members: s.rooms.find((r) => r.id === PAGE).members } };
     },
     del: () => ({ status: 200, body: { deleted: true } }),
+    rename: (body) => {
+      s.rooms = s.rooms.map((r) => (r.id === PAGE ? { ...r, name: body.name } : r));
+      return { status: 200, body: { ...pageRoom(), name: body.name } };
+    },
     spawn: () => ({ status: 201, body: { name: 'w9', template: 'bench', phase: 'starting' } }),
     ...over,
   };
@@ -76,6 +80,7 @@ function hub(over = {}) {
     if (method === 'DELETE') return s.del(path, body);
     if (path.endsWith('/members/remove')) return s.remove(body, path);
     if (path.endsWith('/members')) return s.add(body, path);
+    if (path.endsWith('/name')) return s.rename(body, path);
     if (path.endsWith('/read')) return { status: 204, body: '' };
     return { status: 200, body: { messages: [] } };
   };
@@ -127,7 +132,7 @@ test('an operator gets the controls; a contact gets none and makes no request fo
   assert.deepEqual(listButtons(env), ['+ New room', '+ Start an agent']);
   assert.equal(slotText(env), 'Set in lever.yaml');
   await env.clickRoom('# lab');
-  assert.deepEqual(buttons(env.els.roomslot).map(textOf), ['Add to room']);
+  assert.deepEqual(buttons(env.els.roomslot).map(textOf), ['Manage room']);
   await env.clickRoom('boss');
   assert.equal(slotText(env), '');
 
@@ -144,15 +149,15 @@ test('an operator gets the controls; a contact gets none and makes no request fo
 
 test('the header controls are built once per room, so a list read keeps the focus', async () => {
   const env = await start(hub(), PAGE);
-  const b = btn(env.els.roomslot, 'Add to room');
+  const b = btn(env.els.roomslot, 'Manage room');
   await env.poll();
-  assert.equal(btn(env.els.roomslot, 'Add to room'), b);
+  assert.equal(btn(env.els.roomslot, 'Manage room'), b);
 });
 
 test('+ New room: the candidates, a name checked first, then the room is made and opened', async () => {
   const h = hub();
   h.s.create = (body) => {
-    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] }];
+    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, shape: 'group', source: 'page', canPost: true, canChange: true, members: [ME] }];
     return { status: 201, body: { id: NEW, name: body.name, canPost: true, canChange: true, members: [ME] } };
   };
   const env = await start(h);
@@ -292,7 +297,7 @@ test('refusals: each word in plain words, rate limits included; an unknown word 
   assert.equal(textOf(errorLine(dialogOf(env))), 'Who may join cannot be read: only an operator may change rooms.');
 });
 
-test('Add to room: members with Remove, who may be added, a confirm on the add', async () => {
+test('Manage room: members with Remove, who may be added, a confirm on the add', async () => {
   const h = hub();
   const adds = [];
   h.s.add = (body, path) => {
@@ -302,7 +307,7 @@ test('Add to room: members with Remove, who may be added, a confirm on the add',
     return { status: 200, body: { ...pageRoom(), members: [AG('boss'), ME, ALICE, AG('w1')] } };
   };
   const env = await start(h, PAGE);
-  const opener = btn(env.els.roomslot, 'Add to room');
+  const opener = btn(env.els.roomslot, 'Manage room');
   await click(opener);
   const d = dialogOf(env);
   assert.equal(textOf(d.children[0]), '# lab');
@@ -321,7 +326,7 @@ test('Add to room: members with Remove, who may be added, a confirm on the add',
   assert.deepEqual(adds[1].body, { agent: 'w1', token: 'TA' });
   assert.deepEqual(rows(), ['boss | Remove', 'you | Leave', 'alice (contact) | Remove', 'w1 | Remove']);
   assert.equal(pick.children.length, 1);
-  // Escape (the dialog's close) gives the focus back to Add to room.
+  // Escape (the dialog's close) gives the focus back to Manage room.
   d.close();
   assert.equal(env.focused(), opener);
   assert.equal(dialogOf(env), null);
@@ -330,7 +335,7 @@ test('Add to room: members with Remove, who may be added, a confirm on the add',
 test('remove takes no token; delete asks first and sends no body', async () => {
   const h = hub();
   const env = await start(h, PAGE);
-  await click(btn(env.els.roomslot, 'Add to room'));
+  await click(btn(env.els.roomslot, 'Manage room'));
   let d = dialogOf(env);
   const removeAlice = all(d, (n) => n.tag === 'button' && n.attrs['aria-label'] === 'Remove alice (contact) from # lab')[0];
   await click(removeAlice);
@@ -370,7 +375,7 @@ test('remove takes no token; delete asks first and sends no body', async () => {
   // not taken for a delete.
   for (const [answer, want] of [[refuse(409, 'config-room'), 'this room is set in lever.yaml'], [{ status: 200, body: {} }, 'the server did not say it was']]) {
     const e2 = await start(hub({ del: () => answer }), PAGE);
-    await click(btn(e2.els.roomslot, 'Add to room'));
+    await click(btn(e2.els.roomslot, 'Manage room'));
     d = dialogOf(e2);
     await click(btn(d, 'Delete room'));
     await click(btn(d, 'Delete'));
@@ -393,7 +398,7 @@ test('a template with sizes but no default lets the broker pick', async () => {
 test('a redraw keeps what the operator picked', async () => {
   const h = hub();
   const env = await start(h, PAGE);
-  await click(btn(env.els.roomslot, 'Add to room'));
+  await click(btn(env.els.roomslot, 'Manage room'));
   const d = dialogOf(env);
   const [pick] = inputs(d, 'select');
   pick.value = 'person:op2@x';
@@ -409,7 +414,7 @@ test('a redraw keeps what the operator picked', async () => {
 test('the members dialog follows its room and closes when the room goes', async () => {
   const h = hub();
   const env = await start(h, PAGE);
-  await click(btn(env.els.roomslot, 'Add to room'));
+  await click(btn(env.els.roomslot, 'Manage room'));
   const d = dialogOf(env);
   const first = all(d, (n) => n.tag === 'li')[0];
   await env.poll();
@@ -590,7 +595,7 @@ test('the broker\'s question loses format and control characters, and keeps its 
 
 test('Leave asks first, naming the room', async () => {
   const env = await start(hub(), PAGE);
-  await click(btn(env.els.roomslot, 'Add to room'));
+  await click(btn(env.els.roomslot, 'Manage room'));
   const d = dialogOf(env);
   await click(btn(d, 'Leave'));
   assert.equal(posts(env, '/members/remove').length, 0);
@@ -605,7 +610,7 @@ test('Leave asks first, naming the room', async () => {
 test('the members list is not drawn again while a pointer is down, nor just after', async () => {
   const h = hub();
   const env = await start(h, PAGE);
-  await click(btn(env.els.roomslot, 'Add to room'));
+  await click(btn(env.els.roomslot, 'Manage room'));
   const d = dialogOf(env);
   const rows = () => all(d, (n) => n.tag === 'li').length;
   assert.equal(rows(), 3);
@@ -660,10 +665,9 @@ test('the instances reader: ids and fingerprints checked, a hostile name left ou
   assert.deepEqual(membersOf([{ kind: 'agent', name: 'w1', instance: OTHER, instanceName: '<b>x</b>' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' },
     { kind: 'agent', name: 'w3', instance: 'bad' }]),
   [{ kind: 'remote', name: 'w1', instance: OTHER, instanceName: '' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' }]);
-  assert.match(refusalText({ status: 409, body: { error: 'no-rooms-admin' } }, ROOM_WORDS), /makes no rooms with other instances/);
 });
 
-test('+ New room on an instance that makes no shared rooms shows no picker', async () => {
+test('+ New room on an instance that pins no other instance shows no picker', async () => {
   const env = await start(hub());
   await click(btn(env.els.listslot, '+ New room'));
   const d = dialogOf(env);
@@ -675,7 +679,7 @@ test('+ New room on an instance that makes no shared rooms shows no picker', asy
 test('+ New room on a hub: an instance picked with typed agents makes a shared room of people only', async () => {
   const h = hub({ instances: () => ({ status: 200, body: instances }) });
   h.s.create = (body) => {
-    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, kind: 'page', source: 'page', shared: true, canPost: true, canChange: true, members: [ME] }];
+    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, shape: 'group', source: 'page', shared: true, canPost: true, canChange: true, members: [ME] }];
     return { status: 201, body: { id: NEW, name: body.name, canPost: true, canChange: true, members: [ME] } };
   };
   const env = await start(h);
@@ -690,7 +694,7 @@ test('+ New room on a hub: an instance picked with typed agents makes a shared r
   pick.value = THIRD;
   pick.dispatch('change');
   await tick(5);
-  assert.ok(all(d, (n) => n.text === 'Key fingerprint fedc ba98 7654 3210 fedc ba98 7654 3210: not pinned here: its messages show as unverified until chat.instances pins it.').length === 1);
+  assert.ok(all(d, (n) => n.text === 'Key fingerprint fedc ba98 7654 3210 fedc ba98 7654 3210: not pinned here: a room can hold it once chat.instances pins it.').length === 1);
   pick.value = OTHER;
   pick.dispatch('change');
   // A bad agent name is refused here.
@@ -726,16 +730,177 @@ test('+ New room on a hub whose list cannot be read says so and still makes loca
   assert.ok(checks(d).every((b) => !b.disabled));
 });
 
-test('Add to room in a shared room: other instances\' agents read-only, no local agent or contact offered', async () => {
+test('Manage room in a shared room: other instances\' agents read-only, no local agent or contact offered', async () => {
   const h = hub();
   const shared = pageRoom({ shared: true, contacts: false, members: [ME, { kind: 'agent', name: 'w1', instance: OTHER, instanceName: 'Lab two' },
     { kind: 'agent', name: 'w2', instance: THIRD, instanceName: '<i>x</i>' }] });
   h.s.rooms = [two('boss', TWO), core, shared];
   const env = await start(h, PAGE);
-  await click(btn(env.els.roomslot, 'Add to room'));
+  await click(btn(env.els.roomslot, 'Manage room'));
   const d = dialogOf(env);
   const rows = all(d, (n) => n.tag === 'li').map((li) => li.children.map(textOf).join(' | '));
   assert.deepEqual(rows, ['you | Leave', 'w1 · Lab two | other instance', 'w2 · another instance | other instance']);
   const [pick] = inputs(d, 'select');
   assert.deepEqual(pick.children.map((o) => o.value), ['person:op2@x']);
+});
+
+const nameBox = (d) => inputs(d, 'input').find((n) => n.type === 'text');
+const noteLine = (d) => all(d, (n) => n.tag === 'p' && n.attrs.role === 'status')[0];
+
+test('Manage room: rename, checked first, the title and the list follow; refusals in words', async () => {
+  const h = hub();
+  const env = await start(h, PAGE);
+  await click(btn(env.els.roomslot, 'Manage room'));
+  const d = dialogOf(env);
+  const box = nameBox(d);
+  assert.equal(box.value, 'lab');
+  // The same name, a bad name: said here, nothing sent.
+  await click(btn(d, 'Rename'));
+  assert.equal(textOf(errorLine(d)), 'Not renamed: that is already its name.');
+  box.value = 'Lab Two';
+  await click(btn(d, 'Rename'));
+  assert.match(textOf(errorLine(d)), /^Not renamed: that name is not allowed/);
+  assert.equal(posts(env, '/name').length, 0);
+  box.value = ' lab-two ';
+  await click(btn(d, 'Rename'));
+  const [p] = posts(env, '/name');
+  assert.deepEqual([p.path, p.body], [`/lever/api/rooms/${encodeURIComponent(PAGE)}/name`, { name: 'lab-two' }]);
+  assert.equal(textOf(d.children[0]), '# lab-two');
+  assert.equal(textOf(errorLine(d)), '');
+  assert.equal(noteLine(d).hidden, true);
+  await env.runTimers();
+  assert.equal(env.els.room.textContent, '# lab-two');
+  // The questions name the new name.
+  await click(btn(d, 'Delete room'));
+  assert.match(all(d, (n) => n.tag === 'p' && /^Delete # /.test(n.text || ''))[0].text, /^Delete # lab-two\?/);
+  await click(btn(d, 'Keep it'));
+  // A refusal keeps the dialog and says why.
+  h.s.rename = () => refuse(409, 'name-taken');
+  box.value = 'core';
+  await click(btn(d, 'Rename'));
+  assert.equal(textOf(errorLine(d)), 'Not renamed: a room already has that name.');
+  assert.equal(textOf(d.children[0]), '# lab-two');
+});
+
+test('a change the chat server has yet to take says so; a refused one says it stands here', async () => {
+  const h = hub();
+  h.s.add = () => ({ status: 200, body: { ...pageRoom(), members: [AG('boss'), ME, ALICE, AG('w1')], pending: true } });
+  const env = await start(h, PAGE);
+  await click(btn(env.els.roomslot, 'Manage room'));
+  const d = dialogOf(env);
+  const [pick] = inputs(d, 'select');
+  pick.value = 'agent:w1';
+  await click(btn(d, 'Add'));
+  assert.equal(noteLine(d).hidden, false);
+  assert.equal(textOf(noteLine(d)), PENDING);
+  assert.equal(textOf(errorLine(d)), '');
+  // Refused by the chat server: kept here, said so, the lists read again.
+  const lists = () => env.count('GET', '/lever/api/rooms');
+  const before = lists();
+  h.s.remove = () => refuse(502, 'server-refused');
+  await click(btn(d, 'Remove'));
+  await click(btn(d, 'Remove boss'));
+  assert.equal(noteLine(d).hidden, true);
+  assert.equal(textOf(errorLine(d)), KEPT);
+  assert.ok(lists() > before, 'the lists are read again');
+  h.s.add = () => refuse(502, 'server-refused');
+  pick.value = 'person:op2@x';
+  await click(btn(d, 'Add'));
+  assert.equal(textOf(errorLine(d)), KEPT);
+  // The chat server ahead of a change: what settles it.
+  h.s.add = () => refuse(409, 'server-ahead');
+  pick.value = 'person:op2@x';
+  await click(btn(d, 'Add'));
+  assert.equal(textOf(errorLine(d)), 'Not added: the chat server holds a newer version of this room than this instance (settle it with lever identity records on this instance, or delete the room).');
+});
+
+test('a new room the chat server refuses was not made; too many deleted rooms says when', async () => {
+  for (const [answer, want] of [[refuse(502, 'server-refused'), 'The room was not made: the chat server refused it (lever doctor on this instance says why).'],
+    [refuse(409, 'too-many-deleted'), 'The room was not made: too many deleted rooms are still remembered on this instance; each is forgotten 30 days after its delete, and then a new room can be made.']]) {
+    const env = await start(hub({ create: () => answer }));
+    await click(btn(env.els.listslot, '+ New room'));
+    const d = dialogOf(env);
+    nameBox(d).value = 'lab2';
+    await click(btn(d, 'Make room'));
+    assert.equal(textOf(errorLine(d)), want);
+  }
+  // Made, and waiting for the chat server: the room opens all the same.
+  const h = hub();
+  h.s.create = (body) => {
+    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, shape: 'group', source: 'page', canPost: true, canChange: true, pending: true, members: [ME] }];
+    return { status: 201, body: { id: NEW, name: body.name, canPost: true, canChange: true, members: [ME], pending: true } };
+  };
+  const env = await start(h);
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  nameBox(d).value = 'lab2';
+  await click(btn(d, 'Make room'));
+  assert.equal(dialogOf(env), null);
+  await env.runTimers();
+  assert.equal(env.els.room.textContent, '# lab2');
+  assert.match(env.els.roomnote.textContent, /^Waiting for the chat server/);
+});
+
+test('delete anyway: offered only when the chat server is ahead, asked first, sent with force', async () => {
+  const h = hub();
+  const dels = [];
+  h.s.del = (path, body) => {
+    dels.push(body);
+    if (!body || body.force !== true) return refuse(409, 'server-ahead');
+    h.s.rooms = h.s.rooms.filter((r) => r.id !== PAGE);
+    return { status: 200, body: { deleted: true } };
+  };
+  const env = await start(h, PAGE);
+  await click(btn(env.els.roomslot, 'Manage room'));
+  const d = dialogOf(env);
+  await click(btn(d, 'Delete room'));
+  await click(btn(d, 'Delete'));
+  assert.deepEqual(dels, [undefined]);
+  // The question, as text, and Keep it is focused.
+  assert.equal(all(d, (n) => n.tag === 'p' && n.text === AHEAD).length, 1);
+  assert.equal(env.focused(), btn(d, 'Keep it'));
+  assert.equal(textOf(errorLine(d)), '');
+  await click(btn(d, 'Keep it'));
+  assert.equal(buttons(d).some((b) => textOf(b) === 'Delete anyway'), false);
+  assert.equal(dels.length, 1);
+  // Asked again, then confirmed.
+  await click(btn(d, 'Delete room'));
+  await click(btn(d, 'Delete'));
+  await click(btn(d, 'Delete anyway'));
+  assert.deepEqual(dels[2], { force: true });
+  const forced = env.calls.filter((c) => c.method === 'DELETE')[2];
+  assert.equal(forced.headers['Content-Type'], 'application/json');
+  assert.equal(dialogOf(env), null);
+  // Another refusal never offers it; a refused force says why.
+  for (const [del, want] of [[() => refuse(409, 'config-room'), 'this room is set in lever.yaml'], [(p, b) => (b ? refuse(503, 'unavailable') : refuse(409, 'server-ahead')), 'the rooms cannot be changed now; nothing changed']]) {
+    const e2 = await start(hub({ del }), PAGE);
+    await click(btn(e2.els.roomslot, 'Manage room'));
+    const d2 = dialogOf(e2);
+    await click(btn(d2, 'Delete room'));
+    await click(btn(d2, 'Delete'));
+    if (buttons(d2).some((b) => textOf(b) === 'Delete anyway')) await click(btn(d2, 'Delete anyway'));
+    assert.equal(textOf(errorLine(d2)), `The room was not deleted: ${want}.`);
+    assert.equal(buttons(d2).some((b) => textOf(b) === 'Delete anyway'), false);
+  }
+});
+
+test('a retired room: labelled read only, no controls', async () => {
+  const h = hub();
+  h.s.rooms = [two('boss', TWO), { id: PAGE, name: 'retired room of w2', shape: 'group', source: 'retired', canPost: false, members: [ME] }];
+  const env = await start(h, PAGE);
+  assert.equal(slotText(env), 'Retired: read only');
+  assert.deepEqual(buttons(env.els.roomslot), []);
+});
+
+test('the picker refuses an instance that is not pinned here', async () => {
+  const env = await start(hub({ instances: () => ({ status: 200, body: instances }) }));
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  const [pick] = inputs(d, 'select');
+  pick.value = THIRD;
+  pick.dispatch('change');
+  inputs(d, 'input').filter((n) => n.type === 'text')[1].value = 'w1';
+  await click(btn(d, 'Add instance'));
+  assert.equal(textOf(errorLine(d)), 'Not added: that instance is not pinned here. Pin it in chat.instances first.');
+  assert.deepEqual(all(d, (n) => n.className === 'dlgname'), []);
 });

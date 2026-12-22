@@ -14,6 +14,8 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
@@ -281,6 +283,78 @@ func TestVerifyRemoteIsNotLever(t *testing.T) {
 	m = resp.Messages[0]
 	if m.Source != wire.VerifyLever || m.Kind != sentledger.KindManager || m.Instance != "" || m.Agent != "" {
 		t.Fatalf("lever answer: %s", raw)
+	}
+}
+
+// A login of another instance is named in one form in the
+// envelope, chat_history and message_verify: bounded, with no bracket.
+func TestRemoteLoginOneForm(t *testing.T) {
+	f := verifyBroker(t)
+	inst := "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	login := "[ops]" + strings.Repeat("a", 200) + "@example.org"
+	kind := sentledger.RemotePersonKind(inst, login, false)
+	if kind == "" {
+		t.Fatal("the test login is not a login")
+	}
+	want := markerLogin(login)
+	if len(want) > 120 || strings.ContainsAny(want, "[]") {
+		t.Fatalf("the envelope's form %q", want)
+	}
+	ref := f.plantSend(t, "scratch", kind, "[lever: shared room ops from person "+want+" of instance 0a1b2c3d (remote)] ref=x\nhello", time.Now().Add(-time.Minute))
+	resp, raw := f.verify(t, "scratch", wire.MessageVerifyRequest{Ref: ref})
+	wantResult(t, "remote person", resp, raw, wire.VerifyRemote, "")
+	if p := resp.Messages[0].Person; p != want {
+		t.Fatalf("message_verify names %q, want %q", p, want)
+	}
+	if _, name, ok := f.b.foreignName(kind); !ok || !strings.HasPrefix(name, want+"@") {
+		t.Fatalf("chat_history names %q, want %q@...", name, want)
+	}
+}
+
+// An agent reads another instance's row only once the ledger records its
+// delivery done: a send begun, or ended failed, is no delivery.
+func TestDeliveredForeignNeedsADoneSend(t *testing.T) {
+	f := verifyBroker(t)
+	inst := "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	cn, slug, _, ok := f.b.identity("scratch")
+	if !ok {
+		t.Fatal("no scratch")
+	}
+	room := ids.Room(inst, ids.PageSlot("0123456789abcdef0123456789abcdef"))
+	msgID, _ := ids.NewMessage(inst)
+	m := msgstore.Message{ID: msgID, Room: room, From: sentledger.RemoteKind(inst, "planner"), Kind: msgstore.KindMsg, Text: "hi"}
+	led, err := f.b.sent.get(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() sentledger.Sent {
+		id, err := sentledger.NewID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := sentledger.Sent{ID: id, Recipient: cn, Slug: slug, Kind: m.From, Body: "x", Before: time.Now(),
+			Post: &sentledger.Post{MsgID: msgID, Room: "joint", RoomID: room}}
+		if err := led.Begin(e); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	reader := rooms.Agent("scratch")
+	first := send()
+	if _, ok := f.b.deliveredForeign(reader, m); ok {
+		t.Fatal("a send begun counts as delivered")
+	}
+	if err := led.Done(first, time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.b.deliveredForeign(reader, m); ok {
+		t.Fatal("a failed send counts as delivered")
+	}
+	if err := led.Done(send(), time.Now(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.b.deliveredForeign(reader, m); !ok {
+		t.Fatal("a done send does not count")
 	}
 }
 

@@ -84,15 +84,17 @@ agent's state as unknown.
   boundary for messages ([§4](/security-model/worker-isolation/)).
 - **Membership comes only from the host.** Two parties (agents, or an agent and a login) may
   message each other only if one room holds both. Rooms are computed from `lever.yaml`, the
-  broker's own record of each spawned agent, and the broker's room book of rooms operators made on
-  the chat page; no agent and no contact can make a room or join one. A sealed agent is in no room.
+  broker's own record of each spawned agent, and the rooms operators make on the chat page, each
+  kept as a record this instance signs; no agent and no contact can make a room or join one. Another
+  instance's room is taken part in only as this instance's config allows (`chat.instances[].join`). A sealed agent is in no room.
   See [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
 - **Every message is stored, signed, before it is delivered.** The [chat server](/chat-server/)
   keeps every room; locally it is a child of the broker with its store in `<state>/chat/store/`
   (directories `0700`, files `0600`) and a `0600` socket, outside every mount. The broker is its
-  only client, signs every message with the instance's key and checks every message it reads, so a
-  server cannot forge one or cause a delivery. A central server can read and withhold; see
-  [§12](/security-model/chat-and-web/).
+  only client, signs every message and every room record with the instance's key, and checks every
+  record and message it reads, so a server cannot forge one, add a member or cause a delivery. The
+  server child runs in a sandbox where the kernel allows. A central server, run by a hub, can read and
+  withhold; see [§12](/security-model/chat-and-web/).
 - **The operator socket is the proxy's only way in.** The remote proxy reaches rooms, the live
   output, the terminal and the buttons only through the broker's operator socket, a Unix socket in
   the state directory (`0600` in a `0700` directory). It passes the login the front verified, never

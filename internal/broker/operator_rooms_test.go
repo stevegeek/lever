@@ -3,47 +3,35 @@ package broker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // The page room fixture: the chat fixture with the configured room core
-// (the manager, scratch and the operator), the room book in a temporary
-// directory, contactLogin (handle "client") on remote.room_contacts and
-// otherContact off it, and a second operator.
+// (the manager, scratch and the operator), contactLogin (handle "client")
+// on remote.room_contacts and otherContact off it, and a second operator.
 const op2Login = "op2@example.com"
 
-func withBook(dir string) configOpt {
-	return func(c *Config) { c.Chat.RoomBookDir = dir }
-}
-
-func bookOpts(dir string) []configOpt {
+func pageOpts() []configOpt {
 	return []configOpt{
 		withNamed(rooms.Named{Name: "core", Members: []string{"assistant", "scratch"}, People: []string{opLogin}}),
 		func(c *Config) {
 			c.Dispatch.Rooms.RoomContacts = []string{contactLogin}
 			c.Dispatch.Rooms.Operators = append(c.Dispatch.Rooms.Operators, op2Login)
 		},
-		withBook(dir),
 	}
 }
 
-func bookBroker(t *testing.T, opts ...configOpt) (*chatFixture, string) {
+func pageBroker(t *testing.T, opts ...configOpt) *chatFixture {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "rooms")
-	return chatBroker(t, append(bookOpts(dir), opts...)...), dir
+	return chatBroker(t, append(pageOpts(), opts...)...)
 }
 
 func roomsPost(t *testing.T, b *Broker, path string, v any) *httptest.ResponseRecorder {
@@ -128,7 +116,7 @@ func TestReservedRoomNameIsConfigs(t *testing.T) {
 // Each refusal of plan 4.8 on create, and the order: a request that fails
 // two steps answers the earlier one.
 func TestRoomCreateRefusals(t *testing.T) {
-	f, _ := bookBroker(t)
+	f := pageBroker(t)
 	req := func(login, name string, agents, people []string) RoomCreateRequest {
 		return RoomCreateRequest{Login: login, Name: name, Agents: agents, People: people}
 	}
@@ -163,8 +151,8 @@ func TestRoomCreateRefusals(t *testing.T) {
 	}
 	wantRefusal(t, "an unknown field", callOperator(t, f.b, http.MethodPost, PathOperatorRoomsCreate, `{"login":"`+opLogin+`","name":"x","by":"y"}`),
 		http.StatusBadRequest, ReasonBadRequest)
-	if len(f.b.book.PageRooms()) != 0 {
-		t.Fatal("a refusal changed the book")
+	if live, _ := f.b.recRooms.pageIDs(); len(live) != 0 {
+		t.Fatal("a refusal made a room")
 	}
 	cr := f.create(t, opLogin, "plans", []string{"scratch"}, []string{contactLogin}, true)
 	if cr.Name != "plans" || cr.Source != "page" || !cr.Contacts || !slices.Equal(memberNames(cr), []string{contactLogin, opLogin, "scratch"}) {
@@ -176,8 +164,8 @@ func TestRoomCreateRefusals(t *testing.T) {
 // The caps and the rate, in their order: 64 page rooms, then 60 changes an
 // hour for one login, each counted only once written.
 func TestRoomCapsAndRate(t *testing.T) {
-	f, _ := bookBroker(t)
-	for i := range maxPageRooms {
+	f := pageBroker(t)
+	for i := range maxRoomsOnPage {
 		login := opLogin
 		if i >= 40 {
 			login = op2Login
@@ -187,8 +175,9 @@ func TestRoomCapsAndRate(t *testing.T) {
 	wantRefusal(t, "the 65th room", roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "more"}), http.StatusConflict, ReasonRoomTooMany)
 	wantRefusal(t, "a bad name at the cap", roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "core"}), http.StatusConflict, ReasonRoomNameTaken)
 	// opLogin has made 40; 20 deletes bring it to 60.
-	for _, pr := range f.b.book.PageRooms()[:20] {
-		rec := roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: f.b.roomID(pr.Key)})
+	live, _ := f.b.recRooms.pageIDs()
+	for _, id := range live[:20] {
+		rec := roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: id})
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 		}
@@ -199,33 +188,11 @@ func TestRoomCapsAndRate(t *testing.T) {
 	f.create(t, op2Login, "more", nil, nil, false)
 }
 
-// A failed write changes nothing: not the memory copy, not the count, and
-// no system line is written.
-func TestRoomBookFailedWriteChangesNothing(t *testing.T) {
-	f, _ := bookBroker(t)
-	cr := f.create(t, opLogin, "plans", nil, nil, false)
-	key := f.keyOf(t, cr.ID)
-	before := f.roomLen(t, key)
-	f.b.book.writeFile = func(string, string, []byte) error { return errors.New("disk full") }
-	wantRefusal(t, "create", roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "other"}), http.StatusServiceUnavailable, ReasonRoomUnavailable)
-	wantRefusal(t, "add", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker"}), http.StatusServiceUnavailable, ReasonRoomUnavailable)
-	wantRefusal(t, "delete", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}), http.StatusServiceUnavailable, ReasonRoomUnavailable)
-	if prs := f.b.book.PageRooms(); len(prs) != 1 || len(prs[0].Members) != 1 {
-		t.Fatalf("memory changed: %+v", prs)
-	}
-	if f.b.rooms.May(rooms.Agent("worker"), rooms.Post, key) || f.roomLen(t, key) != before {
-		t.Fatal("a failed add took effect")
-	}
-	if !f.b.roomChanges.fits(opLogin, time.Now(), 0, 2, 0) {
-		t.Fatal("a failed write was counted")
-	}
-}
-
 // Add, remove and delete: the room named must be a page room; a member
 // twice, a non-member, an operator removing itself; each change is live at
 // once, with no broker restart, and writes its system line.
 func TestRoomMembersAndDelete(t *testing.T) {
-	f, _ := bookBroker(t)
+	f := pageBroker(t)
 	cr := f.create(t, opLogin, "plans", []string{"scratch"}, nil, false)
 	key := f.keyOf(t, cr.ID)
 	member := func(login, agent, person string, add bool) *httptest.ResponseRecorder {
@@ -236,8 +203,8 @@ func TestRoomMembersAndDelete(t *testing.T) {
 		return roomsPost(t, f.b, path, RoomMemberRequest{Login: login, Room: cr.ID, Agent: agent, Person: person})
 	}
 	wantRefusal(t, "a configured room", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: f.id("room:core"), Agent: "worker"}), http.StatusConflict, ReasonRoomConfig)
-	wantRefusal(t, "a room of two", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: f.id(rooms.DM("scratch", opLogin)), Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
-	wantRefusal(t, "the manager's room", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: f.id(rooms.AgentRoom("scratch"))}), http.StatusNotFound, ReasonRoomNoRoom)
+	wantRefusal(t, "a room of two", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: f.id(rooms.DirectKey("scratch", opLogin)), Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
+	wantRefusal(t, "the manager's room", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: f.id(rooms.AgentsKey("scratch"))}), http.StatusNotFound, ReasonRoomNoRoom)
 	wantRefusal(t, "an unknown id", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: "nope", Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
 	wantRefusal(t, "a contact adds", member(contactLogin, "worker", "", true), http.StatusForbidden, ReasonRoomNotAllowed)
 	wantRefusal(t, "a contact's add to a configured room", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: contactLogin, Room: f.id("room:core"), Agent: "worker"}), http.StatusForbidden, ReasonRoomNotAllowed)
@@ -294,7 +261,7 @@ func TestRoomMembersAndDelete(t *testing.T) {
 // cannot reach a room route: the broker checks the tier on each, and the
 // routes are on the operator socket only, not the agents' listener.
 func TestRoomRoutesOperatorsOnly(t *testing.T) {
-	f, _ := bookBroker(t)
+	f := pageBroker(t)
 	cr := f.create(t, opLogin, "plans", nil, nil, false)
 	for _, login := range []string{contactLogin, "", "nobody@example.com", "assistant", "agent:scratch"} {
 		wantRefusal(t, "create as "+login, roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: login, Name: "x"}), http.StatusForbidden, ReasonRoomNotAllowed)
@@ -310,15 +277,15 @@ func TestRoomRoutesOperatorsOnly(t *testing.T) {
 			t.Errorf("%s on the agents' listener: %d", path, rec.Code)
 		}
 	}
-	if len(f.b.book.PageRooms()) != 1 {
-		t.Fatal("a refused route changed the book")
+	if live, _ := f.b.recRooms.pageIDs(); len(live) != 1 {
+		t.Fatal("a refused route changed the rooms")
 	}
 }
 
 // The candidates: agents that may be members, operators, and only the
 // contacts room_contacts lists.
 func TestRoomCandidates(t *testing.T) {
-	f, _ := bookBroker(t)
+	f := pageBroker(t)
 	rec := callOperator(t, f.b, http.MethodGet, PathOperatorRoomsCands+"?login="+opLogin, "")
 	var out RoomCandidatesResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
@@ -336,288 +303,10 @@ func TestRoomCandidates(t *testing.T) {
 	}
 }
 
-// The file: 0600 in a 0700 directory; a link for the directory or the file
-// is refused; a book that does not parse is refused, not read as empty.
-func TestRoomBookFile(t *testing.T) {
-	f, dir := bookBroker(t)
-	f.create(t, opLogin, "plans", nil, nil, false)
-	for p, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, bookFileName): 0o600} {
-		fi, err := os.Lstat(p)
-		if err != nil || fi.Mode().Perm() != want {
-			t.Fatalf("%s: %v %v", p, fi.Mode(), err)
-		}
-	}
-	link := filepath.Join(t.TempDir(), "rooms")
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openBook(link); !errors.Is(err, hostledger.ErrUnsafe) {
-		t.Fatalf("a linked directory: %v", err)
-	}
-	other := filepath.Join(t.TempDir(), "rooms")
-	if err := os.Mkdir(other, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(dir, bookFileName), filepath.Join(other, bookFileName)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openBook(other); !errors.Is(err, hostledger.ErrUnsafe) {
-		t.Fatalf("a linked file: %v", err)
-	}
-	open := filepath.Join(t.TempDir(), "rooms")
-	if err := os.Mkdir(open, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openBook(open); !errors.Is(err, hostledger.ErrUnsafe) {
-		t.Fatalf("a group-readable directory: %v", err)
-	}
-	if err := os.Chmod(filepath.Join(dir, bookFileName), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openBook(dir); !errors.Is(err, hostledger.ErrUnsafe) {
-		t.Fatalf("a readable file: %v", err)
-	}
-	bad := filepath.Join(t.TempDir(), "rooms")
-	_ = os.Mkdir(bad, 0o700)
-	_ = os.WriteFile(filepath.Join(bad, bookFileName), []byte("{\"room\":{\"key\":1}}\n"), 0o600)
-	if _, err := openBook(bad); err == nil {
-		t.Fatal("a book that does not parse was opened")
-	}
-	// A broker whose book cannot be opened has no page rooms, refuses the
-	// routes, and bounds every join at its start.
-	g := chatBroker(t, bookOpts(bad)...)
-	if g.b.book != nil {
-		t.Fatal("a bad book was used")
-	}
-	wantRefusal(t, "create with no book", roomsPost(t, g.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "x"}), http.StatusServiceUnavailable, ReasonRoomUnavailable)
-	if at, ok := g.b.joins.joined("room:core", rooms.Agent("scratch")); !ok || !at.Equal(g.b.bookSince) {
-		t.Fatalf("join with no book: %v %v", at, ok)
-	}
-	// No book directory at all fails closed the same way.
-	n := chatBroker(t)
-	if n.b.book != nil || n.b.joins == nil {
-		t.Fatalf("no book dir: book %v joins %v", n.b.book, n.b.joins)
-	}
-	if at, ok := n.b.joins.joined("room:core", rooms.Agent("scratch")); !ok || !at.Equal(n.b.bookSince) {
-		t.Fatalf("join with no book dir: %v %v", at, ok)
-	}
-}
-
-// A page room with a configured room's name is hidden, not merged, and
-// comes back when the configured room goes. A deleted room's name gives a
-// new, empty room.
-func TestPageRoomHiddenAndNamesNotReused(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "rooms")
-	f := chatBroker(t, bookOpts(dir)...)
-	old := f.create(t, opLogin, "plans", []string{"scratch"}, nil, false)
-	if rec := postChat(t, f.b, opLogin, old.ID, "the old plan", "k1", false); rec.Code != http.StatusCreated {
-		t.Fatalf("post %d %s", rec.Code, rec.Body)
-	}
-	settle(f.b)
-	if rec := roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: old.ID}); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete %d", rec.Code)
-	}
-	cr := f.create(t, opLogin, "plans", []string{"scratch"}, nil, false)
-	if cr.ID == old.ID {
-		t.Fatal("a deleted room's id was reused")
-	}
-	key := f.keyOf(t, cr.ID)
-	msgs, _, err := f.b.readRoom(context.Background(), rooms.User(opLogin), key, 0, 0)
-	if err != nil || len(msgs) != 1 || msgs[0].Text != "op made this room" {
-		t.Fatalf("the new room holds %+v %v", msgs, err)
-	}
-
-	plans := rooms.Named{Name: "plans", Members: []string{"worker", "assistant"}}
-	g := chatBroker(t, append(bookOpts(dir), func(c *Config) { c.Dispatch.Rooms.Named = append(c.Dispatch.Rooms.Named, plans) })...)
-	if slices.Contains(g.b.rooms.AllRooms(), key) || g.b.rooms.May(rooms.Agent("scratch"), rooms.Read, key) || g.b.rooms.May(rooms.User(opLogin), rooms.Read, key) {
-		t.Fatal("a hidden page room is still a room")
-	}
-	if got := g.b.book.hidden(); !slices.Equal(got, []string{"plans"}) {
-		t.Fatalf("hidden %v", got)
-	}
-	if m, _ := g.b.rooms.Members("room:plans"); slices.Contains(m, rooms.Agent("scratch")) {
-		t.Fatal("the two rooms were merged")
-	}
-	wantRefusal(t, "a hidden room's name", roomsPost(t, g.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "plans"}), http.StatusConflict, ReasonRoomNameTaken)
-	wantRefusal(t, "an add to a hidden room", roomsPost(t, g.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
-
-	h := chatBroker(t, bookOpts(dir)...)
-	if !h.b.rooms.May(rooms.Agent("scratch"), rooms.Post, key) || len(h.b.book.hidden()) != 0 {
-		t.Fatal("the page room did not come back")
-	}
-
-	// A hidden page room can be deleted, through the book.
-	i := chatBroker(t, append(bookOpts(dir), func(c *Config) { c.Dispatch.Rooms.Named = append(c.Dispatch.Rooms.Named, plans) })...)
-	if rec := roomsPost(t, i.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete a hidden room: %d %s", rec.Code, rec.Body)
-	}
-	if len(i.b.book.hidden()) != 0 || len(i.b.book.PageRooms()) != 0 {
-		t.Fatal("the hidden room was not deleted")
-	}
-}
-
-// texts is the texts of the msg rows reader reads in room.
-func readTexts(t *testing.T, b *Broker, reader rooms.Party, room string) []string {
-	t.Helper()
-	msgs, _, err := b.readRoom(context.Background(), reader, room, 0, 0)
-	if err != nil {
-		t.Fatalf("read %s as %v: %v", room, reader, err)
-	}
-	var out []string
-	for _, m := range msgs {
-		if m.Kind == msgstore.KindMsg {
-			out = append(out, m.Text)
-		}
-	}
-	return out
-}
-
-// The join bound in a page room: an agent and a contact read from their
-// add; an operator reads all; a party removed and added again does not
-// read the gap.
-func TestJoinBoundPageRoom(t *testing.T) {
-	f, _ := bookBroker(t)
-	now := time.Now().UTC()
-	clock := func() time.Time { return now }
-	f.b.clock, f.b.book.now = clock, clock
-	cr := f.create(t, opLogin, "plans", nil, nil, false)
-	key := f.keyOf(t, cr.ID)
-	f.seed(t, key, rooms.User(opLogin), now.Add(time.Minute), nil) // before the adds
-	now = now.Add(2 * time.Minute)
-	for _, rq := range []RoomMemberRequest{{Agent: "scratch"}, {Person: contactLogin}} {
-		rq.Login, rq.Room = opLogin, cr.ID
-		if rec := addConfirmed(t, f.b, rq); rec.Code != http.StatusOK {
-			t.Fatalf("add %d %s", rec.Code, rec.Body)
-		}
-	}
-	f.seed(t, key, rooms.User(opLogin), now.Add(time.Minute), nil) // after
-	count := func(p rooms.Party) int { return len(readTexts(t, f.b, p, key)) }
-	if count(rooms.Agent("scratch")) != 1 || count(rooms.User(contactLogin)) != 1 || count(rooms.User(opLogin)) != 2 {
-		t.Fatalf("agent %d contact %d operator %d", count(rooms.Agent("scratch")), count(rooms.User(contactLogin)), count(rooms.User(opLogin)))
-	}
-	// A page that reaches back past the join says there is no more.
-	if _, more, err := f.b.readRoom(context.Background(), rooms.Agent("scratch"), key, 0, 4); err != nil || more {
-		t.Fatalf("more past the join: %v %v", more, err)
-	}
-	// Removed, a message, added again: the gap is not read.
-	now = now.Add(2 * time.Minute)
-	roomsPost(t, f.b, PathOperatorRoomsRemove, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "scratch"})
-	f.seed(t, key, rooms.User(opLogin), now.Add(time.Minute), nil)
-	now = now.Add(2 * time.Minute)
-	addConfirmed(t, f.b, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "scratch"})
-	f.seed(t, key, rooms.User(opLogin), now.Add(time.Minute), nil)
-	if count(rooms.Agent("scratch")) != 1 || count(rooms.User(contactLogin)) != 3 {
-		t.Fatalf("after re-add: agent %d contact %d", count(rooms.Agent("scratch")), count(rooms.User(contactLogin)))
-	}
-}
-
-// The join bound in a configured room: the first time this broker saw the
-// party there, kept in the book across restarts; a party taken out of the
-// room and put back joins again.
-func TestJoinBoundConfiguredRoom(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "rooms")
-	club := rooms.Named{Name: "club", Members: []string{"scratch"}, People: []string{opLogin, contactLogin}}
-	withClub := func(c *Config) { c.Dispatch.Rooms.Named = append(c.Dispatch.Rooms.Named, club) }
-	f := chatBroker(t, append(bookOpts(dir), withClub)...)
-	start := f.b.book.since
-	f.seed(t, "room:club", rooms.User(opLogin), start.Add(-time.Hour), nil)
-	f.seed(t, "room:club", rooms.User(opLogin), start.Add(time.Hour), nil)
-	for _, p := range []rooms.Party{rooms.Agent("scratch"), rooms.User(contactLogin)} {
-		if n := len(readTexts(t, f.b, p, "room:club")); n != 1 {
-			t.Fatalf("%v reads %d", p, n)
-		}
-	}
-	if n := len(readTexts(t, f.b, rooms.User(opLogin), "room:club")); n != 2 {
-		t.Fatalf("the operator reads %d", n)
-	}
-	// A restart keeps the first sight.
-	g := chatBroker(t, append(bookOpts(dir), withClub)...)
-	if at, _ := g.b.joins.joined("room:club", rooms.Agent("scratch")); at.Sub(start).Abs() > time.Second {
-		t.Fatalf("join moved to %v from %v", at, start)
-	}
-	// Out of the room (a broker on a config without scratch), then back.
-	club.Members = []string{"assistant"}
-	chatBroker(t, append(bookOpts(dir), withClub)...)
-	club.Members = []string{"scratch"}
-	h := chatBroker(t, append(bookOpts(dir), withClub)...)
-	if at, _ := h.b.joins.joined("room:club", rooms.Agent("scratch")); !at.After(start) {
-		t.Fatalf("a party put back kept its old join %v", at)
-	}
-	// Rooms of two and operators have no bound.
-	if _, ok := h.b.joins.joined(rooms.DM("scratch", contactLogin), rooms.User(contactLogin)); ok {
-		t.Fatal("a room of two is bounded")
-	}
-	if _, ok := h.b.joins.joined("room:club", rooms.User(opLogin)); ok {
-		t.Fatal("an operator is bounded")
-	}
-}
-
-// The prune at start: a removed login, a contact off the list, a destroyed
-// agent, an agent whose name a newer record has, and a sealed agent are
-// taken out; the others stay.
-func TestRoomBookPrune(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "rooms")
-	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	rec := func(name string, at time.Time, state string, sealed bool) AgentRecord {
-		return AgentRecord{Name: name, Template: "session", CreatedBy: operatorActor, CreatedAt: at, State: state, Dir: "sessions/" + name, Sealed: sealed}
-	}
-	spawned := func(recs ...AgentRecord) configOpt {
-		return func(c *Config) { c.Persistence.Agents = AgentsState{Agents: recs} }
-	}
-	names := []string{"s-aaaaaa", "s-bbbbbb", "s-cccccc", "s-dddddd"}
-	f := chatBroker(t, append(bookOpts(dir), spawned(rec(names[0], t0, AgentActive, false), rec(names[1], t0, AgentActive, false),
-		rec(names[2], t0, AgentActive, false), rec(names[3], t0, AgentActive, false)))...)
-	cr := f.create(t, opLogin, "plans", append([]string{"assistant", "scratch"}, names...), []string{op2Login, contactLogin}, true)
-	if len(cr.Members) != 9 {
-		t.Fatalf("members %v", memberNames(cr))
-	}
-	g := chatBroker(t, append(bookOpts(dir),
-		func(c *Config) {
-			c.Dispatch.Rooms.Operators = []string{opLogin} // op2 removed
-			c.Dispatch.Rooms.RoomContacts = nil            // the contact off the list
-		},
-		spawned(rec(names[0], t0, AgentActive, false), rec(names[1], t0, AgentDestroyed, false),
-			rec(names[2], t0.Add(time.Hour), AgentActive, false), rec(names[3], t0, AgentActive, true)))...)
-	prs := g.b.book.PageRooms()
-	got := map[string]bool{}
-	for _, m := range g.b.book.rooms[0].Members {
-		got[m.Party.Name] = true
-	}
-	want := map[string]bool{opLogin: true, "assistant": true, "scratch": true, names[0]: true}
-	if len(prs) != 1 || len(got) != len(want) {
-		t.Fatalf("after the prune: %v", got)
-	}
-	for n := range want {
-		if !got[n] {
-			t.Fatalf("after the prune: %v, missing %s", got, n)
-		}
-	}
-	// Written, not only filtered: a third broker reads the pruned book.
-	k, err := openBook(dir)
-	if err != nil || len(k.rooms[0].Members) != 4 {
-		t.Fatalf("on disk: %+v %v", k, err)
-	}
-}
-
-// A destroyed agent leaves the book at destroy.
-func TestDestroyedAgentLeavesTheBook(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "rooms")
-	t0 := time.Now().Add(-time.Hour).UTC()
-	f := chatBroker(t, append(bookOpts(dir), func(c *Config) {
-		c.Persistence.Agents = AgentsState{Agents: []AgentRecord{{Name: "s-aaaaaa", Template: "session", CreatedAt: t0, State: AgentActive, Dir: "sessions/s-aaaaaa"}}}
-	})...)
-	f.create(t, opLogin, "plans", []string{"s-aaaaaa"}, nil, false)
-	f.b.pruneAgentState("s-aaaaaa")
-	if m := f.b.book.rooms[0].Members; len(m) != 1 || m[0].Party != rooms.User(opLogin) {
-		t.Fatalf("members %+v", m)
-	}
-}
-
 // A message queued (in the disk queue) for a member that is then removed
 // is not pasted, and leaves the disk queue.
 func TestRemovedMemberGetsNoQueuedMessage(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "rooms")
-	f := roomBroker(t, "suspended", withBook(dir))
+	f := roomBroker(t, "suspended")
 	rec := roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: "op@x", Name: "plans", Agents: []string{"scratch", "worker"}})
 	var cr ChatRoom
 	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &cr) != nil {
@@ -646,33 +335,10 @@ func TestRemovedMemberGetsNoQueuedMessage(t *testing.T) {
 	}
 }
 
-// The book's own caps, with every party allowed: 64 members a room.
-func TestRoomBookMemberCap(t *testing.T) {
-	k, err := openBook(filepath.Join(t.TempDir(), "rooms"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	k.member = func(rooms.Party) (time.Time, string) { return time.Time{}, "" }
-	var many []rooms.Party
-	for i := range maxPageMembers {
-		many = append(many, rooms.Agent("a"+string(rune('a'+i/26))+string(rune('a'+i%26))))
-	}
-	if _, rf := k.create(opLogin, "big", many, bookChange{}); rf == nil || rf.word != ReasonRoomTooManyMembers {
-		t.Fatalf("65 members: %v", rf)
-	}
-	r, rf := k.create(opLogin, "big", many[:maxPageMembers-1], bookChange{})
-	if rf != nil {
-		t.Fatal(rf)
-	}
-	if rf := k.add(opLogin, r.Key, rooms.Agent("zz"), bookChange{}); rf == nil || rf.word != ReasonRoomTooManyMembers {
-		t.Fatalf("the 65th add: %v", rf)
-	}
-}
-
 // With no chat identity there is no room id: the write routes answer 503
 // before anything changes.
 func TestRoomRoutesWithoutChat(t *testing.T) {
-	f, _ := bookBroker(t)
+	f := pageBroker(t)
 	cr := f.create(t, opLogin, "plans", nil, nil, false)
 	// The start's sweep reads these fields: let it end before the swap.
 	f.b.sweepJob.Wait()
@@ -682,7 +348,7 @@ func TestRoomRoutesWithoutChat(t *testing.T) {
 	wantRefusal(t, "create", roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "x"}), http.StatusServiceUnavailable, ReasonRoomUnavailable)
 	wantRefusal(t, "add", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker"}), http.StatusServiceUnavailable, ReasonRoomUnavailable)
 	wantRefusal(t, "delete", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}), http.StatusServiceUnavailable, ReasonRoomUnavailable)
-	if len(f.b.book.PageRooms()) != 1 {
-		t.Fatal("the book changed")
+	if live, _ := f.b.recRooms.pageIDs(); len(live) != 1 {
+		t.Fatal("the rooms changed")
 	}
 }

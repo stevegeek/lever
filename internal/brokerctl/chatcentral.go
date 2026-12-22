@@ -19,10 +19,10 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// A central chat server (plan 1.6): started by its operator, on another
-// host, never by the broker. The broker holds one TLS client of it, which
-// presents the instance's certificate and accepts only the server key
-// pinned in lever.yaml. Chat is up while the server answers hello naming
+// A central chat server: a hub's (chat.serve), usually on
+// another host; this instance's broker does not start it. The broker
+// holds one TLS client of it, which presents the instance's certificate
+// and accepts only the server key pinned in lever.yaml. Chat is up while the server answers hello naming
 // this instance as the caller and carrying the pinned card; the broker asks
 // again every chatRemoteEvery, and every chat call fails closed while it is
 // down. There is no fallback to a local server, ever.
@@ -54,9 +54,6 @@ type chatRemote struct {
 	instance string
 	server   identity.Pin
 	logPath  string
-	// card is this instance's own identity card, sent to a server that does
-	// not serve it yet (nil: never).
-	card []byte
 
 	first, most time.Duration // backoff while down
 	every       time.Duration // how often hello is asked while up
@@ -134,38 +131,12 @@ func (c *chatRemote) prove(ctx context.Context) error {
 	switch {
 	case err != nil:
 		return err
-	case h.State == "pending" || h.State == "refused" || h.State == "revoked":
-		return c.notServed(hctx, h)
 	case h.Caller != c.instance:
 		return errors.New("the chat server authenticated this instance as another one (is its card pinned there?)")
 	case h.Card == nil || h.Card.Kind != identity.KindServer || !h.Card.Pin().Equal(c.server):
 		return errors.New("the chat server's hello does not carry the pinned card")
 	}
 	return nil
-}
-
-// notServed is a server that does not serve this instance (yet): it sends
-// its card, once for each look, so the operator sees the request, and says
-// what the operator has to do. The server's own card is checked first, so a
-// card is never sent to a server that is not the pinned one.
-func (c *chatRemote) notServed(ctx context.Context, h chatclient.Hello) error {
-	if h.Card == nil || h.Card.Kind != identity.KindServer || !h.Card.Pin().Equal(c.server) {
-		return errors.New("the chat server's hello does not carry the pinned card")
-	}
-	switch h.State {
-	case "refused":
-		return errors.New("the chat server's operator refused this instance; ask them to forget it, then restart the broker")
-	case "revoked":
-		return errors.New("the chat server's operator revoked this instance; ask them to approve it again")
-	}
-	if c.card == nil {
-		return errors.New("the chat server does not serve this instance yet")
-	}
-	ans, err := c.client.Connect(ctx, c.card)
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("waiting for the chat server's operator to approve this instance (fingerprint to compare: %s)", ans.Fingerprint)
 }
 
 func (c *chatRemote) log(msg string) {

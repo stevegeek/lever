@@ -81,6 +81,20 @@ func (h *hourBudget) take(key string, now time.Time, n, maxUses, maxBytes int) b
 	return true
 }
 
+// give takes back one use of no bytes that take counted for key at at (a
+// change that did not stand).
+func (h *hourBudget) give(key string, at time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	list := h.uses[key]
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].n == 0 && list[i].t.Equal(at) {
+			h.uses[key] = slices.Delete(list, i, i+1)
+			return
+		}
+	}
+}
+
 // fits is take without counting.
 func (h *hourBudget) fits(key string, now time.Time, n, maxUses, maxBytes int) bool {
 	h.mu.Lock()

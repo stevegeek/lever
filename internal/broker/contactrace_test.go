@@ -3,8 +3,6 @@ package broker
 import (
 	"context"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,12 +72,20 @@ func TestRoomPostContactRulesRace(t *testing.T) {
 	}
 }
 
-// swapBook is a page room book a test changes during a post.
-type swapBook struct {
-	rooms atomic.Pointer[[]rooms.PageRoom]
+// flipContact is the broker's rooms, but the room key holds a contact
+// once on is set: a contact added to the room during a post.
+type flipContact struct {
+	brokerRooms
+	key string
+	on  atomic.Bool
 }
 
-func (s *swapBook) PageRooms() []rooms.PageRoom { return *s.rooms.Load() }
+func (f *flipContact) HoldsContact(room string) bool {
+	if room == f.key && f.on.Load() {
+		return true
+	}
+	return f.brokerRooms.HoldsContact(room)
+}
 
 // hookRuntime runs hook at the phase read, between the post's first look
 // at the room and its locks.
@@ -100,22 +106,13 @@ func TestRoomPostContactAddedDuringPost(t *testing.T) {
 	f := roomBroker(t, "running")
 	f.b.sweepJob.Wait()
 	settle(f.b)
-	key := "page:" + strings.Repeat("ab", 16)
-	plain := []rooms.PageRoom{{Key: key, Name: "pg", Members: []rooms.Party{rooms.Agent("worker"), rooms.Agent("scratch"), rooms.User("op@x")}}}
-	withContact := []rooms.PageRoom{{Key: key, Name: "pg", Members: append(slices.Clone(plain[0].Members), rooms.User("c@x"))}}
-	book := &swapBook{}
-	book.rooms.Store(&plain)
-	c := rooms.Config{Manager: f.b.managerSlug, Workers: []string{"scratch", "worker"}, Operators: []string{"op@x"}, Contacts: map[string][]string{"c@x": {"worker"}},
-		RoomContacts: []string{"c@x"}, Handles: map[string]string{"op@x": "op", "c@x": "cee"}}
-	tbl, err := rooms.New(c, spawnedRegistry{f.b}, book, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.b.rooms = tbl
+	key := "room:core"
+	flip := &flipContact{brokerRooms: f.b.rooms, key: key}
+	f.b.rooms = flip
 	if f.b.rooms.HoldsContact(key) {
 		t.Fatal("the room holds a contact before the post")
 	}
-	f.b.runtime = hookRuntime{WorkerRuntime: f.b.runtime, hook: func() { book.rooms.Store(&withContact) }}
+	f.b.runtime = hookRuntime{WorkerRuntime: f.b.runtime, hook: func() { flip.on.Store(true) }}
 	_, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), key, "@scratch hello", "", postOpts{})
 	if rf == nil || rf.word != ReasonChatUnavailable {
 		t.Fatalf("post with a contact added during it: %v", rf)

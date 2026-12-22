@@ -1,6 +1,6 @@
 // Package mention finds the candidate names in a chat message's text. It is
-// pure: no I/O and no knowledge of rooms. rooms.Table.Address decides which
-// candidates are mentions, against the members of one room.
+// pure: no I/O and no knowledge of rooms. The rooms package's Address
+// decides which candidates are mentions, against the members of one room.
 //
 // The rules, in full:
 //
@@ -35,7 +35,7 @@
 // letter or a digit, Names reports that token as first even when rules 1
 // to 3 refuse it, so that a mistyped first mention is refused rather than
 // sent to the whole room. A refused token is not a candidate, so it
-// resolves (rooms.Table.Address) only when the same name also appears
+// resolves (the rooms package's Address) only when the same name also appears
 // later in the text as a valid mention: "\u200d@bob hi @bob" names bob.
 package mention
 

@@ -70,10 +70,12 @@ graph TB
   agent container.
 - **The broker**: a host process outside the jail. It holds the credentials, gates every tool call
   and relays every message.
-- **The chat server**: keeps every message as a post in a room. By default it is local, a child of
-  the broker on the host, with nothing to set up. An instance can instead use one central server
-  that you run with `lever chat serve`, pinned in `chat.server` by its identity card and
-  fingerprint (`lever identity ...` shows and checks cards). See [the chat server](docs-site/_guides/chat-server.md).
+- **The chat server**: keeps every message as a post in a room, and every room as a record its owner
+  signs. By default it is local, a child of the broker on the host (sandboxed on Linux), with nothing to set up.
+  Several instances can instead share one central server, run by a hub (`lever hub serve` with
+  `chat.serve`) and pinned in `chat.server` by its card and fingerprint, so a room can hold agents of
+  more than one instance (`lever identity ...` shows and checks cards). See [the chat
+  system](docs-site/_guides/chat-server.md).
 - **The web page**: with `remote.enabled`, `lever remote serve` serves a chat page on the host,
   behind Tailscale or another authenticating HTTPS front. See [remote access](docs-site/_guides/remote-access.md).
 
@@ -179,7 +181,8 @@ see [upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md).
 - [Conventions](docs-site/_guides/conventions.md), recommended (not enforced) tree patterns.
 - [Operations](docs-site/_guides/operations.md), recipes for running an instance day to day.
 - [Remote access](docs-site/_guides/remote-access.md), the web page: rooms, live output, the terminal and the buttons.
-- [The chat server](docs-site/_guides/chat-server.md), where rooms are kept, local or central, and the instance's identity.
+- [The chat system](docs-site/_guides/chat-server.md): rooms and their records, local or central, and the instance's identity.
+- [A hub](docs-site/_guides/hub.md): the central chat server and a chat page with no jail.
 - [Contacts in rooms](docs-site/_guides/contacts-in-rooms.md), letting chat-only logins into rooms.
 - [Operator directives](docs-site/_guides/operator-directives.md), authenticated directives to running agents.
 - [Upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md), moving a 1.x install to 2.0 with `lever-upgrade-1x`.

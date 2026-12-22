@@ -45,14 +45,17 @@ type centralFixture struct {
 	srv  *Server
 	addr string
 	self *identity.Identity
-	dir  string
+	dir  string // the store root
 }
 
-// startCentral runs a central server on loopback for pins.
+// startCentral runs a central server on loopback for pins, supervised by
+// a key of its own.
 func startCentral(t *testing.T, self *identity.Identity, quotas map[string]Quota, pins ...identity.Pin) *centralFixture {
 	t.Helper()
-	dir := t.TempDir()
-	srv, err := Listen(Config{StateDir: dir, Listen: "127.0.0.1:0", Server: self, Pins: pins, Quotas: quotas, Name: "relay"})
+	sock, tcp, store := bindParent(t, true)
+	sup := memID(t)
+	srv, err := New(Config{Server: self, Local: sup.ID(), SupervisorKey: sup.PublicKey(), Store: store, Pins: pins,
+		Quotas: quotas, Name: "relay"}, Listeners{Unix: sock.Listener(), TCP: tcp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +63,7 @@ func startCentral(t *testing.T, self *identity.Identity, quotas map[string]Quota
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return &centralFixture{srv: srv, addr: srv.Addr().String(), self: self, dir: dir}
+	return &centralFixture{srv: srv, addr: srv.Addr().String(), self: self, dir: store}
 }
 
 // dial opens a TLS connection to f as id (nil: no client certificate),
@@ -87,7 +90,7 @@ func (f *centralFixture) dial(t *testing.T, id *identity.Identity, conf *tls.Con
 // connection the server refused or closed.
 func hello(c net.Conn) (Hello, int, error) {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(c, "GET /v1/hello HTTP/1.1\r\nHost: chat\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "GET /v1/hello HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 2\r\n\r\n"); err != nil {
 		return Hello{}, 0, err
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
@@ -187,32 +190,41 @@ func TestCentralClientPinsTheServer(t *testing.T) {
 func TestCentralTenants(t *testing.T) {
 	srvID, a, b := newIdentity(t), newIdentity(t), newIdentity(t)
 	f := startCentral(t, srvID, nil, a.Pin(), b.Pin())
-	sign := func(id *identity.Identity, m msgstore.Message) msgstore.Message {
+	signMsg := func(id *identity.Identity, m msgstore.Message) msgstore.Message {
 		m.Sig = id.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
 		return m
 	}
+	now := time.Now().UTC()
 	msgOf := func(id *identity.Identity, n int) msgstore.Message {
-		return sign(id, msgstore.Message{ID: msgID(id.ID(), n), Room: ids.Room(id.ID(), "room:plans"), From: "user:" + id.ID() + "/op@example.com",
-			Kind: msgstore.KindMsg, Text: "hello", Time: t0, Tier: "operator"})
+		return signMsg(id, msgstore.Message{ID: msgID(id.ID(), n), Room: ids.Room(id.ID(), "room:plans"), From: "user:" + id.ID() + "/op@example.com",
+			Kind: msgstore.KindMsg, Text: "hello", Time: now, Tier: "operator"})
 	}
 	whoA := &Caller{Instance: a.ID(), Key: a.PublicKey()}
 	whoB := &Caller{Instance: b.ID(), Key: b.PublicKey()}
+	// Each owns a room of its own, with no entry of the other.
+	for _, id := range []*identity.Identity{a, b} {
+		since := now.Add(-time.Hour)
+		rec := sign(t, id, ids.Room(id.ID(), "room:plans"), 1, since, since, ent(id, since, time.Time{}, "op@example.com"))
+		if r := do(t, f.srv, &Caller{Instance: id.ID(), Key: id.PublicKey()}, "PUT", "/v1/rooms/"+ids.Room(id.ID(), "room:plans"), rec); r.code != 200 {
+			t.Fatalf("put: %d %s", r.code, r.body)
+		}
+	}
 	if r := do(t, f.srv, whoA, "POST", postPath(ids.Room(a.ID(), "room:plans")), msgOf(a, 1)); r.code != 200 {
 		t.Fatalf("own room: %d %s", r.code, r.body)
 	}
 	bRoom := ids.Room(b.ID(), "room:plans")
-	if r := do(t, f.srv, whoA, "POST", postPath(bRoom), msgOf(b, 1)); r.code != 403 {
+	if r := do(t, f.srv, whoA, "POST", postPath(bRoom), msgOf(b, 1)); r.code != 404 {
 		t.Fatalf("A posts B's message to B's room: %d", r.code)
 	}
-	if r := do(t, f.srv, whoA, "GET", postPath(bRoom), nil); r.code != 403 {
+	if r := do(t, f.srv, whoA, "GET", postPath(bRoom), nil); r.code != 404 {
 		t.Fatalf("A reads B's room: %d", r.code)
 	}
 	// A's ids signed by B's key, posted as A: forbidden by the signature.
-	forged := sign(b, msgOf(a, 2))
+	forged := signMsg(b, msgOf(a, 2))
 	if r := do(t, f.srv, whoA, "POST", postPath(forged.Room), forged); r.code != 403 || r.word() != WordForbidden {
 		t.Fatalf("A's message signed by B: %d %s", r.code, r.body)
 	}
-	if r := do(t, f.srv, whoB, "GET", postPath(ids.Room(a.ID(), "room:plans")), nil); r.code != 403 {
+	if r := do(t, f.srv, whoB, "GET", postPath(ids.Room(a.ID(), "room:plans")), nil); r.code != 404 {
 		t.Fatalf("B reads A's room: %d", r.code)
 	}
 	// The same read over real TLS: the caller is the pinned key the
@@ -223,7 +235,7 @@ func TestCentralTenants(t *testing.T) {
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(c, "GET "+postPath(ids.Room(a.ID(), "room:plans"))+" HTTP/1.1\r\nHost: chat\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "GET "+postPath(ids.Room(a.ID(), "room:plans"))+" HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 2\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
@@ -232,17 +244,16 @@ func TestCentralTenants(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 403 || strings.Contains(string(body), "hello") {
+	if resp.StatusCode != 404 || strings.Contains(string(body), "hello") {
 		t.Fatalf("B reads A's room over TLS: %d %s", resp.StatusCode, body)
 	}
 	for _, id := range []*identity.Identity{a, b} {
-		if fi, err := os.Stat(filepath.Join(f.dir, storeDir, id.ID())); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		if fi, err := os.Stat(filepath.Join(f.dir, id.ID())); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 			t.Fatalf("store of %s: %v %v", id.ID(), fi, err)
 		}
 	}
-	rooms, _, err := f.srv.tenants[b.ID()].store.Usage()
-	if err != nil || rooms != 0 {
-		t.Fatalf("B's store holds %d rooms: %v", rooms, err)
+	if has, err := f.srv.tenants[b.ID()].store.HasRoom(ids.Room(a.ID(), "room:plans")); err != nil || has {
+		t.Fatalf("B's store holds A's room: %v %v", has, err)
 	}
 	// A caller the transport did not prove has no tenant.
 	stranger := &Caller{Instance: other}
@@ -254,8 +265,8 @@ func TestCentralTenants(t *testing.T) {
 	}
 }
 
-// TestCentralQuota: posts and bytes per hour, rooms and store size, each
-// refused past its quota, and the window moves on.
+// TestCentralQuota: posts and bytes per hour and store size, each refused
+// past its quota, and the window moves on.
 func TestCentralQuota(t *testing.T) {
 	q := func(change func(*Quota)) *Server {
 		s := handlerServer(t)
@@ -265,9 +276,7 @@ func TestCentralQuota(t *testing.T) {
 		return s
 	}
 	post := func(s *Server, n int, room string) answer {
-		m := message(n)
-		m.Room = room
-		return do(t, s, local, "POST", postPath(room), m)
+		return do(t, s, local, "POST", postPath(room), message(n))
 	}
 	s := q(func(q *Quota) { q.Posts = 2 })
 	for i := 1; i <= 2; i++ {
@@ -282,23 +291,20 @@ func TestCentralQuota(t *testing.T) {
 	if a := do(t, s, local, "POST", "/v1/rooms/"+rm+"/marks", Mark{Kind: MarkRead, Reader: op, Upto: msgID(inst, 1)}); a.code != 200 {
 		t.Fatalf("mark: %d %s", a.code, a.body)
 	}
-	s.now = func() time.Time { return time.Now().Add(61 * time.Minute) }
-	if a := post(s, 3, rm); a.code != 200 {
+	s.now = func() time.Time { return t0.Add(61 * time.Minute) }
+	later := message(3)
+	later.Time = t0.Add(61 * time.Minute)
+	if a := do(t, s, local, "POST", postPath(rm), signed(later)); a.code != 200 {
 		t.Fatalf("an hour later: %d %s", a.code, a.body)
 	}
 
-	s = q(func(q *Quota) { q.Rooms = 1 })
-	if a := post(s, 1, rm); a.code != 200 {
-		t.Fatal(a.code)
+	// The store holds rm's record: one byte more takes one post.
+	s = q(func(*Quota) {})
+	_, used, err := s.tenants[inst].store.Usage()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if a := post(s, 2, ids.Room(inst, "room:other")); a.code != 507 || a.word() != WordFull {
-		t.Fatalf("second room: %d %s", a.code, a.body)
-	}
-	if a := post(s, 3, rm); a.code != 200 {
-		t.Fatalf("the first room again: %d", a.code)
-	}
-
-	s = q(func(q *Quota) { q.Store = 1 })
+	s.tenants[inst].quota.Store = used + 1
 	if a := post(s, 1, rm); a.code != 200 {
 		t.Fatal(a.code)
 	}
@@ -444,15 +450,15 @@ func waitFor(t *testing.T, ok func() bool) {
 	}
 }
 
-// TestCentralConfigRefusals: a central config Listen refuses.
+// TestCentralConfigRefusals: a central config New refuses.
 func TestCentralConfigRefusals(t *testing.T) {
-	srvID, a, b := newIdentity(t), newIdentity(t), newIdentity(t)
-	good := Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{a.Pin(), b.Pin()}}
+	srvID, sup, a, b := newIdentity(t), memID(t), newIdentity(t), newIdentity(t)
+	sock, tcp, store := bindParent(t, true)
+	good := Config{Server: srvID, Local: sup.ID(), SupervisorKey: sup.PublicKey(), Store: store, Pins: []identity.Pin{a.Pin(), b.Pin()}}
+	ls := Listeners{Unix: sock.Listener(), TCP: tcp}
 	for name, change := range map[string]func(*Config){
-		"no identity":      func(c *Config) { c.Server = nil },
-		"no pins":          func(c *Config) { c.Pins = nil },
-		"a socket":         func(c *Config) { c.Socket = "/tmp/x.sock" },
-		"a local instance": func(c *Config) { c.Local = a.ID() },
+		"no identity":         func(c *Config) { c.Server = nil },
+		"a pin as supervisor": func(c *Config) { c.Local, c.SupervisorKey = a.ID(), a.PublicKey() },
 		"the server's own id": func(c *Config) {
 			c.Pins = append(c.Pins, identity.Pin{ID: srvID.ID(), Key: newIdentity(t).PublicKey()})
 		},
@@ -465,12 +471,12 @@ func TestCentralConfigRefusals(t *testing.T) {
 	} {
 		c := good
 		change(&c)
-		if srv, err := Listen(c); err == nil {
+		if srv, err := New(c, ls); err == nil {
 			srv.Close()
-			t.Errorf("%s: Listen succeeded", name)
+			t.Errorf("%s: New succeeded", name)
 		}
 	}
-	srv, err := Listen(good)
+	srv, err := New(good, ls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,10 +498,12 @@ func TestAddrGroup(t *testing.T) {
 // key. After A is unpinned, a card that claims A's UUID with another key
 // cannot open A's history: the server refuses to start, naming the UUID.
 func TestCentralStoreBoundToKey(t *testing.T) {
-	srvID, a, b := newIdentity(t), newIdentity(t), newIdentity(t)
+	srvID, sup, a, b := newIdentity(t), memID(t), newIdentity(t), newIdentity(t)
 	dir := t.TempDir()
 	start := func(pins ...identity.Pin) error {
-		srv, err := Listen(Config{StateDir: dir, Listen: "127.0.0.1:0", Server: srvID, Pins: pins})
+		sock, tcp, _ := bindParent(t, true)
+		srv, err := New(Config{Server: srvID, Local: sup.ID(), SupervisorKey: sup.PublicKey(), Store: dir, Pins: pins},
+			Listeners{Unix: sock.Listener(), TCP: tcp})
 		if err == nil {
 			srv.Close()
 		}

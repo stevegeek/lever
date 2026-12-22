@@ -25,19 +25,19 @@ import (
 type Action string
 
 const (
-	ActPage       Action = "page"        // the page, its assets, the manifest, the stable agent links
-	ActChat       Action = "chat"        // rooms, messages, read marks, events, the agent list: the broker decides
-	ActLive       Action = "live"        // an agent's live output
-	ActInfo       Action = "info"        // an agent's info
-	ActTerminal   Action = "terminal"    // the web terminal: watch and type
-	ActLifecycle  Action = "lifecycle"   // start, suspend, restart, stop, new conversation
-	ActRoomsAdmin Action = "rooms-admin" // make a room, add or remove a member, delete a room
-	ActSpawn      Action = "spawn"       // the template list, start an agent
-	ActFiles      Action = "files"       // the file exchange
-	ActVoice      Action = "voice"       // dictation and read-aloud
-	ActPush       Action = "push"        // Web Push subscriptions
-	ActWake       Action = "wake"        // resume a sleeping worker
-	ActAudit      Action = "audit"       // the audit log (no route reads it yet)
+	ActPage      Action = "page"        // the page, its assets, the manifest, the stable agent links
+	ActChat      Action = "chat"        // rooms, messages, read marks, events, the agent list: the broker decides
+	ActLive      Action = "live"        // an agent's live output
+	ActInfo      Action = "info"        // an agent's info
+	ActTerminal  Action = "terminal"    // the web terminal: watch and type
+	ActLifecycle Action = "lifecycle"   // start, suspend, restart, stop, new conversation
+	ActRoomEdit  Action = "rooms-admin" // make a room, add or remove a member, delete a room
+	ActSpawn     Action = "spawn"       // the template list, start an agent
+	ActFiles     Action = "files"       // the file exchange
+	ActVoice     Action = "voice"       // dictation and read-aloud
+	ActPush      Action = "push"        // Web Push subscriptions
+	ActWake      Action = "wake"        // resume a sleeping worker
+	ActAudit     Action = "audit"       // the audit log (no route reads it yet)
 )
 
 // actionRule is which tiers may take an action. listedAgent: a contact may
@@ -49,19 +49,19 @@ type actionRule struct {
 // actionRules holds every Action. A missing one is denied (and fails
 // TestRouteTable).
 var actionRules = map[Action]actionRule{
-	ActPage:       {operator: true, contact: true},
-	ActChat:       {operator: true, contact: true},
-	ActFiles:      {operator: true, contact: true, listedAgent: true},
-	ActVoice:      {operator: true, contact: true},
-	ActPush:       {operator: true, contact: true},
-	ActWake:       {operator: true, contact: true, listedAgent: true},
-	ActLive:       {operator: true},
-	ActInfo:       {operator: true},
-	ActTerminal:   {operator: true},
-	ActLifecycle:  {operator: true},
-	ActRoomsAdmin: {operator: true},
-	ActSpawn:      {operator: true},
-	ActAudit:      {operator: true},
+	ActPage:      {operator: true, contact: true},
+	ActChat:      {operator: true, contact: true},
+	ActFiles:     {operator: true, contact: true, listedAgent: true},
+	ActVoice:     {operator: true, contact: true},
+	ActPush:      {operator: true, contact: true},
+	ActWake:      {operator: true, contact: true, listedAgent: true},
+	ActLive:      {operator: true},
+	ActInfo:      {operator: true},
+	ActTerminal:  {operator: true},
+	ActLifecycle: {operator: true},
+	ActRoomEdit:  {operator: true},
+	ActSpawn:     {operator: true},
+	ActAudit:     {operator: true},
 }
 
 // authorize reports whether login may take act, on agent when one is named.
@@ -208,12 +208,13 @@ func routeRows() []route {
 		{method: "POST", pattern: "/lever/api/rooms/{room}/read", act: ActChat, rule: ruleJSON, serve: (*gate).serveRoomRead},
 
 		// Rooms made on the page.
-		{method: "POST", pattern: "/lever/api/rooms", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomCreate},
-		{method: "GET", pattern: "/lever/api/rooms/candidates", act: ActRoomsAdmin, serve: serveRoomCandidates},
-		{method: "GET", pattern: "/lever/api/rooms/instances", act: ActRoomsAdmin, serve: serveRoomInstances},
-		{method: "POST", pattern: "/lever/api/rooms/{room}/members", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(true)},
-		{method: "POST", pattern: "/lever/api/rooms/{room}/members/remove", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(false)},
-		{method: "DELETE", pattern: "/lever/api/rooms/{room}", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomDelete},
+		{method: "POST", pattern: "/lever/api/rooms", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomCreate},
+		{method: "GET", pattern: "/lever/api/rooms/candidates", act: ActRoomEdit, serve: serveRoomCandidates},
+		{method: "GET", pattern: "/lever/api/rooms/instances", act: ActRoomEdit, serve: serveRoomInstances},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/members", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomMember(true)},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/members/remove", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomMember(false)},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/name", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomRename},
+		{method: "DELETE", pattern: "/lever/api/rooms/{room}", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomDelete},
 
 		// Starting an agent from a template.
 		{method: "GET", pattern: "/lever/api/templates", act: ActSpawn, serve: serveTemplates},

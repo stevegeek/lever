@@ -149,8 +149,7 @@ func TestValidateHubStructural(t *testing.T) {
 		"operator":       {func(a *App) { a.Operator.SigningKey = "k" }, "operator is not allowed"},
 		"tree_backup":    {func(a *App) { a.TreeBackup.Enabled = true }, "tree_backup is not allowed"},
 		"cpus":           {func(a *App) { a.CPUs = 2 }, "cpus is not allowed"},
-		"chat.hub":       {func(a *App) { a.Chat.Hub = &ChatHub{} }, "chat.hub is for an agent instance"},
-		"local chat":     {func(a *App) { a.Chat.Server = ChatServer{} }, "needs a central chat.server"},
+		"local chat":     {func(a *App) { a.Chat.Server = ChatServer{} }, "a hub needs chat.serve"},
 		"remote off":     {func(a *App) { a.Remote.Enabled = false }, "needs remote.enabled: true"},
 		"room_contacts":  {func(a *App) { a.Remote.RoomContacts = []string{"x"} }, "remote.room_contacts is not available"},
 		"labels_file":    {func(a *App) { a.Remote.LabelsFile = "l" }, "remote.labels_file is not available"},
@@ -201,7 +200,7 @@ func TestHubRemoteRules(t *testing.T) {
 			t.Errorf("%s: %v (want %q)", name, err, tc.want)
 		}
 	}
-	// chat.hub is refused, a pin of a member instance is kept.
+	// A pin of a member instance is kept.
 	p := writeHub(t, "hub: {}\n", "", hubRemote)
 	b, _ := os.ReadFile(p)
 	withPin := strings.Replace(string(b), "remote:", "  instances: [{instance: "+hubID+", fingerprint: \""+hubFP+"\"}]\nremote:", 1)
@@ -210,13 +209,6 @@ func TestHubRemoteRules(t *testing.T) {
 	}
 	if app, err := LoadHubAware(p); err != nil || len(app.Chat.Instances) != 1 {
 		t.Fatalf("pin: %v", err)
-	}
-	withHub := strings.Replace(withPin, "remote:", "  hub: {instance: "+hubID+", agents: [hub]}\nremote:", 1)
-	if err := os.WriteFile(p, []byte(withHub), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.hub is for an agent instance") {
-		t.Fatalf("chat.hub: %v", err)
 	}
 }
 
@@ -246,14 +238,30 @@ func TestHubHostPaths(t *testing.T) {
 	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), `no ".."`) {
 		t.Fatalf("dotdot card: %v", err)
 	}
-	// An admin socket that is a symbolic link.
-	link := filepath.Join(root, "admin.sock")
-	if err := os.Symlink(filepath.Join(root, "elsewhere"), link); err != nil {
+	// A pin's card on a hub: read and checked, and never a symbolic link.
+	peer := serverCard(t, identity.KindInstance)
+	if err := os.WriteFile(filepath.Join(root, "peer.card.json"), peer.Marshal(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	write(strings.Replace(string(b), "    fingerprint:", "    admin_socket: "+link+"\n    fingerprint:", 1))
-	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "symbolic link") {
-		t.Fatalf("linked admin socket: %v", err)
+	pin := func(card string) string {
+		return strings.Replace(string(b), "remote:", "  instances: [{instance: "+peer.ID+", fingerprint: \""+peer.Fingerprint()+"\", card: "+card+"}]\nremote:", 1)
+	}
+	write(pin("peer.card.json"))
+	if app, err := LoadHubAware(p); err != nil {
+		t.Fatalf("a pin's card: %v", err)
+	} else if got, ok := app.Chat.Instances[0].Pin(); !ok || !got.Equal(peer.Pin()) {
+		t.Fatalf("a pin's card: pin %v %v", got, ok)
+	}
+	if err := os.Symlink(filepath.Join(root, "peer.card.json"), filepath.Join(root, "link.card.json")); err != nil {
+		t.Fatal(err)
+	}
+	write(pin("link.card.json"))
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.instances[].card") || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("linked pin card: %v", err)
+	}
+	write(pin("d/../peer.card.json"))
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), `no ".."`) {
+		t.Fatalf("dotdot pin card: %v", err)
 	}
 	// An ordinary config still loads through LoadHubAware, with its host checks.
 	c := serverCard(t, identity.KindServer)

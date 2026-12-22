@@ -566,7 +566,7 @@ func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 	if err := b.refuseReadOnlyOverlap(spec.Name, realRel); err != nil {
 		return err
 	}
-	return b.verifySharedSources(spec)
+	return b.verifySharedFolders(spec)
 }
 
 // ErrReadOnlyOverlap refuses a worker workspace that is, contains or lies

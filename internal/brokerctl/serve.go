@@ -63,6 +63,12 @@ const workerLiveSettle = 10 * time.Second
 // broker. env is what apply passed through the environment. jobs are host
 // work the broker runs while it serves; each ends when its context does.
 func Serve(ctx context.Context, app *config.App, st state.State, version string, env ServeEnv, jobs ...func(context.Context)) error {
+	// Chat state this version does not read stops the broker before it
+	// writes anything; the format file goes before the room records or the
+	// chat store are made.
+	if err := markChatFormat(app, st); err != nil {
+		return err
+	}
 	kp, caInst, err := EnsureKeys(st)
 	if err != nil {
 		return err
@@ -106,10 +112,9 @@ func Serve(ctx context.Context, app *config.App, st state.State, version string,
 	chat := startChat(ctx, app, st, env)
 	defer chat.stop()
 	chat.cfg.UsedPath, chat.cfg.SentLedgerDir = cfg.Chat.UsedPath, cfg.Chat.SentLedgerDir
-	// The room book, like the store, lies outside the tree, or there is none.
-	if !StateInsideTree(app, st) {
-		chat.cfg.RoomBookDir = st.RoomBook()
-	}
+	// No room book: rooms made on the page are room records, on the
+	// instance's own server or on a central one alike; a rooms/ directory
+	// is an earlier pre-release's (CheckChatState).
 	cfg.Chat = chat.cfg
 
 	b := broker.New(cfg)
@@ -312,6 +317,15 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	}
 	if err := checkRooms(d.Rooms); err != nil {
 		return broker.DispatchConfig{}, err
+	}
+	if !app.IsHub() {
+		// An instance keeps its standing rooms on records, on its local
+		// chat server or a central one: a config those refuse (with the
+		// remote/ rooms of its joins) stops the start here, as one the
+		// table refuses does.
+		if err := broker.CheckStandingRooms(d.Rooms, ChatJoins(app)); err != nil {
+			return broker.DispatchConfig{}, err
+		}
 	}
 	if caPEM, err := os.ReadFile(st.CACert()); err == nil {
 		d.BrokerCAPEM = string(caPEM)

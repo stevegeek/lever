@@ -69,8 +69,17 @@ export function shown(node, text) {
 // (ids.Room: "<instance uuid>.r<32 hex>"); a row with any other id is left
 // out, so no path is ever built from a malformed one.
 export const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.r[0-9a-f]{32}$/;
-const KINDS = new Set(['dm', 'agent', 'room', 'page']);
-const SOURCES = new Set(['config', 'page', 'hub']);
+// SHAPES: how the page draws a room, a display hint the broker gives (no
+// access rule reads it): direct (one agent and one person), agents (agents
+// only), group (anything else).
+const SHAPES = new Set(['direct', 'agents', 'group']);
+// SOURCES: where a room comes from. config (lever.yaml), page (made on this
+// page), hub (another instance's room), retired (lever.yaml no longer sets
+// it up: its operators still read it, nobody posts or changes it).
+const SOURCES = new Set(['config', 'page', 'hub', 'retired']);
+// FAILED: why the chat server does not hold a room's latest change. Any
+// other word reads as none.
+const FAILED = new Set(['server-refused', 'server-ahead']);
 const TIERS = new Set(['operator', 'contact']);
 const ROOMS_MAX = 512;
 const MEMBERS_MAX = 128;
@@ -92,7 +101,10 @@ function member(m, states) {
   if (!m || typeof m !== 'object') return null;
   if (m.kind === 'agent' && m.instance !== undefined) {
     if (!NAME.test(str(m.name)) || !INSTANCE_ID.test(str(m.instance))) return null;
-    return { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '' };
+    const r = { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '' };
+    // A row the broker marks unverified never gets a link (peerLink).
+    if (m.unverified === true) r.unverified = true;
+    return r;
   }
   if (m.kind === 'agent') {
     if (!NAME.test(str(m.name))) return null;
@@ -120,7 +132,7 @@ export function roomList(body) {
     out.push({
       id: r.id,
       name: oneLine(r.name, 80),
-      kind: KINDS.has(str(r.kind)) ? r.kind : 'room',
+      shape: SHAPES.has(str(r.shape)) ? r.shape : 'group',
       source: SOURCES.has(str(r.source)) ? r.source : '',
       // On the central server; label is the name the server or the hub
       // gives it, the other side's word, shown as text.
@@ -129,6 +141,10 @@ export function roomList(body) {
       canPost: r.canPost === true,
       canChange: r.canChange === true,
       contacts: r.contacts === true,
+      // pending: the room's latest change is saved on this instance and the
+      // chat server has not taken it yet (it heals); failed: see FAILED.
+      pending: r.pending === true,
+      failed: FAILED.has(str(r.failed)) ? r.failed : '',
       members,
       unread: Number.isInteger(r.unread) && r.unread > 0 ? Math.min(r.unread, UNREAD_KEEP) : 0,
       last,
@@ -172,13 +188,13 @@ export function memberName(m, roster) {
 
 export const agentsOf = (room) => room.members.filter((m) => m.kind === 'agent');
 
-// roomTitle: "# name" for a configured or page room; the agent for a room
-// of two the reader is in, "agent · person" for one it reads as an
-// operator; the two agents of a manager room.
+// roomTitle: "# name" for a group room (configured, page or hub); the agent
+// for a direct room the reader is in, "agent · person" for one it reads as
+// an operator; the agents of an agents room (a manager room).
 export function roomTitle(room, roster) {
-  if (room.kind === 'room' || room.kind === 'page') return `# ${room.name || 'room'}`;
+  if (room.shape === 'group') return `# ${room.name || 'room'}`;
   const agents = agentsOf(room).map((m) => m.name);
-  if (room.kind === 'agent') return agents.join(' · ') || 'manager room';
+  if (room.shape === 'agents') return agents.join(' · ') || 'manager room';
   const person = room.members.find((m) => m.kind === 'user');
   const agent = agents[0] || 'direct';
   if (!person || room.canPost || isMe(person, roster)) return agent;
@@ -189,7 +205,7 @@ export function roomTitle(room, roster) {
 // it, so the one person there is the reader), or '': the rooms where files,
 // voice, wake and the thinking dots apply.
 export function twoAgent(room) {
-  if (!room || room.kind !== 'dm' || !room.canPost) return '';
+  if (!room || room.shape !== 'direct' || !room.canPost) return '';
   const agent = room.members.find((m) => m.kind === 'agent');
   return agent ? agent.name : '';
 }
@@ -198,6 +214,31 @@ export function twoAgent(room) {
 // "reads this room" mark.
 function contactNames(room) {
   return room.members.filter((m) => m.kind === 'user' && m.tier === 'contact').map(personName);
+}
+
+// roomStateMark is a room's state in a few words, for its row in the list:
+// a change the chat server has not taken, or refused, or a retired room;
+// '' for none.
+export function roomStateMark(room) {
+  if (room.failed === 'server-refused') return 'refused by the chat server';
+  if (room.failed === 'server-ahead') return 'out of step with the chat server';
+  if (room.pending) return 'waiting for the chat server';
+  return room.source === 'retired' ? 'retired' : '';
+}
+
+// roomStateNote says the same in sentences, in the open room. What to do
+// about it is for an operator, who runs this instance.
+export function roomStateNote(room, tier) {
+  const op = tier === 'operator';
+  if (room.failed === 'server-refused') {
+    return `The chat server refused the latest change to this room. The change is kept on this instance, and nobody can post here until the chat server takes it.${op ? ' lever doctor on this instance says why.' : ''}`;
+  }
+  if (room.failed === 'server-ahead') {
+    return `The chat server holds a newer version of this room than this instance. Nobody can post here until that is settled.${op ? ' Settle it with lever identity records on this instance, or delete the room.' : ''}`;
+  }
+  if (room.pending) return 'Waiting for the chat server: the latest change to this room is saved on this instance and reaches the chat server when it answers.';
+  if (room.source === 'retired') return 'This room is retired: its agent or its entry in lever.yaml is gone. You can read its history; nobody can post in it.';
+  return '';
 }
 
 export function contactMark(room) {
@@ -221,7 +262,7 @@ export function roomHandles(room, roster) {
 export const RULE = 'Everyone sees every message · no @ = every agent gets it · @name = only that agent';
 
 export function placeholder(room, roster) {
-  if (room.kind === 'room' || room.kind === 'page') return `Message ${roomTitle(room, roster)} · no @ = every agent, @name = only that agent`;
+  if (room.shape === 'group') return `Message ${roomTitle(room, roster)} · no @ = every agent, @name = only that agent`;
   return 'Message';
 }
 
@@ -370,10 +411,11 @@ export function fromName(m, roster) {
   }
 }
 
-// UNVERIFIED marks a message of another instance whose key, as the server
-// gives it, is not the one this instance pins for that instance: the server
-// could have written it.
-export const UNVERIFIED = 'unverified: the sender\'s instance key does not match the key pinned here';
+// UNVERIFIED marks a message of another instance signed with a key this
+// instance does not pin for it (now or before): an instance that is not
+// pinned here at all, or a key that is not the pinned one. The chat server
+// or another instance could have written it.
+export const UNVERIFIED = 'unverified: the sender is not pinned here, so this message may not be from who it names';
 
 // unverifiedMark is the mark a message carries, or ''.
 export function unverifiedMark(m) {
@@ -396,7 +438,7 @@ const STATE_WORDS = {
   queued: 'waits until it runs',
   skipped: 'not delivered: not running with a fresh session',
   failed: NOT_DELIVERED,
-  expired: 'not delivered: it did not run in time',
+  expired: 'not delivered: it waited too long',
 };
 
 export function deliveryMarks(m, now, single) {
@@ -755,12 +797,14 @@ export function unresolvedNote(body) {
 }
 
 // hiddenNote is the line above a room's first message when the server has
-// messages before it the page will never be given: after a key rotation,
-// before the reader joined, or rotated out of the log.
+// messages before it the page will never be given: the broker's dropped
+// class (before the room's cut, a key this instance forgot, no span, a bad
+// signature), before the reader joined, or rotated out of the log. A
+// retired key's rows are not among them: they are shown as past.
 export function hiddenNote(tier) {
   return tier === 'operator'
-    ? 'Older messages are hidden: they were signed with a key this instance no longer uses, or are no longer kept.'
-    : 'Older messages are hidden: they were sent before you joined, signed with a key this instance no longer uses, or are no longer kept.';
+    ? 'Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.'
+    : 'Older messages are hidden: they were sent before you joined or before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.';
 }
 
 const SEND_WORDS = {
@@ -874,12 +918,81 @@ export function agentList(body) {
     // chatServer: the central chat server's host (operator only), shown as
     // text; '' for local chat.
     chatServer: body.tier === 'operator' ? oneLine(str(body.chatServer), 255) : '',
+    // peers: the pinned instances with a page address (operator only).
+    peers: body.tier === 'operator' ? peerList(body.peers) : [],
     agents,
     files: filesConfig(body),
     voice: voiceConfig(body),
     readAloud: !!(body && typeof body === 'object' && body.readAloud === true),
     speech: speechConfig(body),
   };
+}
+
+// Links to another instance's own page. The address of each comes
+// from this instance's config only (chat.instances[].url, on a hub
+// chat.serve.instances[].url), through the agent list's peers: never from a
+// room, a record or a message. The page never calls it; a person opens a
+// link in a new tab and signs in there.
+
+// PEER_ORIGIN is a page address as config allows it: the scheme, a host of
+// letters, digits, '-' and '.', and an optional port; nothing else.
+const PEER_ORIGIN = /^https[:][/][/][A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?$/;
+const PEERS_MAX = 64;
+
+// peerList reads the agent list's peers: {instance, name, url}, each with
+// a well-formed id and address, an instance once.
+export function peerList(v) {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const p of v.slice(0, PEERS_MAX)) {
+    if (!p || typeof p !== 'object' || !INSTANCE_ID.test(str(p.instance)) || !PEER_ORIGIN.test(str(p.url)) || seen.has(p.instance)) continue;
+    seen.add(p.instance);
+    out.push({ instance: p.instance, name: NAME.test(str(p.name)) ? p.name : '', url: p.url });
+  }
+  return out;
+}
+
+// peerLabel names a pinned instance as this instance's config does: its
+// name, else its id's first 16 hex digits. Never the name an instance gives
+// itself.
+export function peerLabel(p) {
+  return p.name || str(p.instance).replaceAll('-', '').slice(0, 16);
+}
+
+export const NO_PEER_ADDRESS = 'no address configured for this instance';
+
+// peerLink is what the member list shows beside an agent of another
+// instance, for an operator: {label, chat, terminal} (that instance's
+// stable links to the agent) when this instance pins it with a page
+// address, {note} when it has none, and null for anyone else, for any other
+// member, and for a row marked unverified.
+export function peerLink(m, roster) {
+  if (!m || m.kind !== 'remote' || m.unverified === true || !roster || roster.tier !== 'operator') return null;
+  if (!NAME.test(str(m.name)) || !INSTANCE_ID.test(str(m.instance))) return null;
+  const p = (Array.isArray(roster.peers) ? roster.peers : []).find((x) => x.instance === m.instance);
+  if (!p) return { note: NO_PEER_ADDRESS };
+  const base = `${p.url}/lever/go/${encodeURIComponent(m.name)}`;
+  return { label: peerLabel(p), chat: `${base}/chat`, terminal: `${base}/terminal` };
+}
+
+// peerFor is the pinned instance whose page href is on, or null: the
+// "leaves Lever" dialog says so.
+export function peerFor(href, roster) {
+  let origin;
+  try {
+    origin = new URL(str(href)).origin;
+  } catch {
+    return null;
+  }
+  for (const p of roster && Array.isArray(roster.peers) ? roster.peers : []) {
+    try {
+      if (new URL(p.url).origin === origin) return p;
+    } catch {
+      // a peer that is no address: none
+    }
+  }
+  return null;
 }
 
 const CHIP = {

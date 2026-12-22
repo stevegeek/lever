@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
@@ -28,10 +27,6 @@ func loadNoJailHub(t *testing.T, dir string) *config.App {
 	return app
 }
 
-func noAdminState(context.Context) (chatserver.AdminState, error) {
-	return chatserver.AdminState{}, errors.New("no admin socket")
-}
-
 func hubProbes() doctorProbes {
 	return doctorProbes{dial: func(string) error { return errors.New("refused") },
 		remoteHealthz: func(healthzProbe) (int, error) { return 0, errors.New("refused") }}
@@ -42,10 +37,10 @@ func TestHubDoctorRows(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)
 	app := loadNoJailHub(t, dir)
 	var names []string
-	for _, c := range runHubDoctorChecks(context.Background(), app, filepath.Join(dir, config.CanonicalName), st, hubProbes(), noAdminState, os.Getuid()) {
+	for _, c := range runHubDoctorChecks(context.Background(), app, filepath.Join(dir, config.CanonicalName), st, hubProbes(), os.Getuid()) {
 		names = append(names, c.name)
 	}
-	want := []string{"hub config", "hub state", "hub", "remote access", "remote exposure", "chat server", "chat", "room admin", "room book"}
+	want := []string{"hub config", "hub state", "chat state", "hub", "remote access", "remote exposure", "chat server", "chat keys", "chat"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("rows %q, want %q", names, want)
 	}
@@ -113,20 +108,20 @@ func TestCheckHubConfig(t *testing.T) {
 func TestCheckHubState(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)
 	uid := os.Getuid()
-	if r := checkHubState(st, uid); !r.ok {
+	if r := checkHubState(&config.App{}, st, uid); !r.ok {
 		t.Fatalf("pass: %+v", r)
 	}
-	if r := checkHubState(st, 0); r.ok || !strings.Contains(r.detail, "root") {
+	if r := checkHubState(&config.App{}, st, 0); r.ok || !strings.Contains(r.detail, "root") {
 		t.Fatalf("root: %+v", r)
 	}
-	if r := checkHubState(st, uid+1); r.ok || !strings.Contains(r.detail, "does not belong to the hub's user") {
+	if r := checkHubState(&config.App{}, st, uid+1); r.ok || !strings.Contains(r.detail, "does not belong to the hub's user") {
 		t.Fatalf("another user's: %+v", r)
 	}
 	key := identity.Path(identity.Dir(st.Dir))
 	if err := os.Chmod(key, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := checkHubState(st, uid); r.ok || !strings.Contains(r.detail, "not 0600") {
+	if r := checkHubState(&config.App{}, st, uid); r.ok || !strings.Contains(r.detail, "not 0600") {
 		t.Fatalf("key 0644: %+v", r)
 	}
 	if err := os.Chmod(key, 0o600); err != nil {
@@ -141,7 +136,7 @@ func TestCheckHubState(t *testing.T) {
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkHubState(st, uid); r.ok || !strings.Contains(r.detail, "is not something a hub keeps") {
+		if r := checkHubState(&config.App{}, st, uid); r.ok || !strings.Contains(r.detail, "is not something a hub keeps") {
 			t.Fatalf("%s: %+v", p, r)
 		}
 		if err := os.RemoveAll(p); err != nil {
@@ -151,10 +146,10 @@ func TestCheckHubState(t *testing.T) {
 	if err := os.Remove(st.PushDir()); err != nil {
 		t.Fatal(err)
 	}
-	if r := checkHubState(st, uid); !r.ok {
+	if r := checkHubState(&config.App{}, st, uid); !r.ok {
 		t.Fatalf("cleaned: %+v", r)
 	}
-	if r := checkHubState(state.ForConfig(filepath.Join(dir, "none")), uid); r.ok || !strings.Contains(r.detail, "does not exist") {
+	if r := checkHubState(&config.App{}, state.ForConfig(filepath.Join(dir, "none")), uid); r.ok || !strings.Contains(r.detail, "does not exist") {
 		t.Fatalf("missing: %+v", r)
 	}
 }
@@ -226,14 +221,38 @@ func TestCheckHubRemoteFix(t *testing.T) {
 	}
 }
 
-func TestCheckHubRoomsAdmin(t *testing.T) {
+// The hub's chat state row fails as hub serve would on a chat
+// store with no format file, and names the hub's start, not lever up.
+func TestCheckHubChatState(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)
 	app := loadNoJailHub(t, dir)
-	if r := checkHubRoomsAdmin(app, st, noAdminState); !r.ok || r.fix == "" {
-		t.Fatalf("no admin socket is a warning: %+v", r)
+	if r := checkChatState(app, st); !r.ok {
+		t.Fatalf("no chat state: %+v", r)
 	}
-	app.Chat.Server.AdminSocket = filepath.Join(t.TempDir(), "admin", "admin.sock")
-	if r := checkHubRoomsAdmin(app, st, noAdminState); r.ok {
-		t.Fatalf("a missing admin socket: %+v", r)
+	if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := checkChatState(app, st)
+	if r.ok || !strings.Contains(r.fix, "lever hub serve") || strings.Contains(r.fix, "lever up") {
+		t.Fatalf("a store with no format: %+v", r)
+	}
+}
+
+// The peer addresses row lists each pinned instance's page address and
+// the pins with none; no row when no pin has one.
+func TestCheckPeerAddresses(t *testing.T) {
+	const a, b = "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+	app := &config.App{Chat: config.Chat{Instances: []config.ChatInstancePin{{Instance: a, Name: "lab"}, {Instance: b}}}}
+	if r := checkPeerAddresses(app); r.name != "" {
+		t.Fatalf("no url: %+v", r)
+	}
+	app.Chat.Instances[0].URL = "https://lab.example.com"
+	r := checkPeerAddresses(app)
+	if r.name != "peer addresses" || !r.ok || r.detail != "the chat page links agents of lab https://lab.example.com; no address for "+b+" (its agents show no link)" {
+		t.Fatalf("instance: %+v", r)
+	}
+	hub := &config.App{Hub: &config.Hub{}, Chat: config.Chat{Serve: &config.ChatServe{Instances: []config.ChatServeInstance{{Instance: b, URL: "https://b.example.com:8445"}}}}}
+	if r := checkPeerAddresses(hub); r.detail != "the chat page links agents of "+b+" https://b.example.com:8445" {
+		t.Fatalf("hub: %+v", r)
 	}
 }

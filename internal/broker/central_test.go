@@ -3,7 +3,9 @@ package broker
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -50,9 +52,26 @@ type centralWorld struct {
 
 func centralBrokers(t *testing.T, opts ...configOpt) *centralWorld {
 	t.Helper()
-	w := &centralWorld{server: newInstanceIdentity(t), ida: newInstanceIdentity(t), idb: newInstanceIdentity(t), stateDir: t.TempDir()}
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: w.stateDir, Listen: "127.0.0.1:0", Server: w.server,
-		Pins: []identity.Pin{w.ida.Pin(), w.idb.Pin()}})
+	d, err := os.MkdirTemp("", "lv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	w := &centralWorld{server: newInstanceIdentity(t), ida: newInstanceIdentity(t), idb: newInstanceIdentity(t), stateDir: d}
+	sock, err := chatserver.BindSocket(filepath.Join(d, "chat.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sock.Close() })
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A hub supervises it; the two instances are its served list.
+	hub := newInstanceIdentity(t)
+	srv, err := chatserver.New(chatserver.Config{Server: w.server, Local: hub.ID(), SupervisorKey: hub.PublicKey(),
+		Store: filepath.Join(d, "store"), Pins: []identity.Pin{w.ida.Pin(), w.idb.Pin()}},
+		chatserver.Listeners{Unix: sock.Listener(), TCP: tcp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +92,18 @@ func centralBrokers(t *testing.T, opts ...configOpt) *centralWorld {
 	}
 	w.ca = client(w.ida)
 	cb := client(w.idb)
-	w.a = chatBroker(t, append([]configOpt{func(c *Config) { c.Chat.Server, c.Chat.Identity = w.ca, w.ida }}, opts...)...)
-	w.b = chatBroker(t, append([]configOpt{func(c *Config) { c.Chat.Server, c.Chat.Identity = cb, w.idb }}, opts...)...)
+	// The rooms on records on the real server: each broker's record routes
+	// are its own client.
+	on := func(cl *chatclient.Client, id *identity.Identity) configOpt {
+		return func(c *Config) {
+			c.Chat.Server, c.Chat.Identity = cl, id
+			c.Chat.Records = &ChatRecords{Dir: filepath.Join(t.TempDir(), "recs"), Server: cl}
+		}
+	}
+	w.a = chatBroker(t, append([]configOpt{on(w.ca, w.ida)}, opts...)...)
+	w.b = chatBroker(t, append([]configOpt{on(cb, w.idb)}, opts...)...)
+	stopRecords(t, w.a.b)
+	stopRecords(t, w.b.b)
 	return w
 }
 
@@ -94,7 +123,7 @@ func (w *centralWorld) store(t *testing.T, id *identity.Identity) *msgstore.Stor
 // stores are apart.
 func TestCentralTwoInstances(t *testing.T) {
 	w := centralBrokers(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	for name, f := range map[string]*chatFixture{"A": w.a, "B": w.b} {
 		rec := f.post(t, opLogin, room, "hello from "+name, "k1")
 		if rec.Code != http.StatusCreated {
@@ -116,18 +145,19 @@ func TestCentralTwoInstances(t *testing.T) {
 	}
 	ctx := context.Background()
 	var e *chatclient.Error
-	if _, _, err := w.ca.History(ctx, w.b.id(room), 0, 0, 0); !errors.As(err, &e) || e.Status != 403 {
+	if _, _, err := w.ca.History(ctx, w.b.id(room), 0, 0, 0); !errors.As(err, &e) || e.Status != 404 {
 		t.Fatalf("A reads B's room: %v", err)
 	}
 	mid, _ := ids.NewMessage(w.idb.ID())
 	m := msgstore.Message{ID: mid, Room: w.b.id(room), From: "user:" + w.idb.ID() + "/" + opLogin, Kind: msgstore.KindMsg,
 		Text: "planted", Time: time.Now().UTC(), Tier: rooms.TierOperator}
 	m.Sig = w.ida.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
-	if _, err := w.ca.Post(ctx, m); !errors.As(err, &e) || e.Status != 403 {
+	if _, err := w.ca.Post(ctx, m); !errors.As(err, &e) || e.Status != 404 {
 		t.Fatalf("A posts in B's room: %v", err)
 	}
 	for _, id := range []*identity.Identity{w.ida, w.idb} {
-		msgs, _, err := w.store(t, id).Page(ids.Room(id.ID(), room), 0, 0, 0)
+		f := map[*identity.Identity]*chatFixture{w.ida: w.a, w.idb: w.b}[id]
+		msgs, _, err := w.store(t, id).Page(f.id(room), 0, 0, 0)
 		if err != nil || len(msgs) != 1 {
 			t.Fatalf("store of %s: %d %v", id.ID(), len(msgs), err)
 		}
@@ -140,7 +170,7 @@ func TestCentralTwoInstances(t *testing.T) {
 // counted; the read path never delivers, however often a message is shown.
 func TestCentralHostileStore(t *testing.T) {
 	w := centralBrokers(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := w.a.post(t, opLogin, room, "genuine", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post %d", rec.Code)
 	}
@@ -203,7 +233,7 @@ func TestCentralNoServer(t *testing.T) {
 		cfg.Chat.Server, cfg.Chat.Identity = c, a
 		cfg.Chat.Ready = func() bool { return false }
 	})
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, room, "nobody keeps this", "k1"); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("post %d %s", rec.Code, rec.Body)
 	}
@@ -217,7 +247,7 @@ func TestCentralNoServer(t *testing.T) {
 // not loosen the reply rule: the broker counts the posts it stored.
 func TestContactRuleCountsHiddenOwnPosts(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 	for i := range contactRepliesPerPost {
 		if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
@@ -245,7 +275,7 @@ func TestContactRuleCountsHiddenOwnPosts(t *testing.T) {
 // reopen the answers: the rule reads signed times, not the server's order.
 func TestContactRuleIgnoresServerOrder(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 	for i := range contactRepliesPerPost {
 		if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
@@ -281,7 +311,7 @@ func TestContactRuleIgnoresServerOrder(t *testing.T) {
 // count: the newest contact post by signed time decides.
 func TestContactRuleIgnoresReplayedOlderPost(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	older := f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-2*time.Hour), nil)
 	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 	for i := range contactRepliesPerPost {

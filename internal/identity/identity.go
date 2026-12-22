@@ -8,7 +8,8 @@
 // for. A state directory copied to another path carries another instance id,
 // so Load answers ErrOtherInstance and chat stays off until the operator
 // chooses: Replace (a copy: a new identity) or Keep (a move or a restore).
-// Rotate makes a new key under the same UUID; the old key is not kept.
+// Rotate makes a new key under the same UUID; the old private key is not
+// kept, and its public key is recorded in retired.json (keyhist.go).
 //
 // One lock, <state>/identity/lock (Lock), serializes every writer. Rotate,
 // Replace and Keep take it themselves and hold it across their check, read
@@ -89,15 +90,39 @@ type Identity struct {
 	id         string
 	priv       ed25519.PrivateKey
 	instanceID string
+	// keySince is when the key was made (the zero time when the file is
+	// older than the field): the first use retired.json records at a
+	// rotation.
+	keySince time.Time
 }
 
-// record is the file form. Seed is the 32-byte Ed25519 seed.
+// record is the file form. Seed is the 32-byte Ed25519 seed; KeySince is
+// when the key was made, in the signed time form.
 type record struct {
 	V          int    `json:"v"`
 	ID         string `json:"id"`
 	Seed       string `json:"seed"`
 	InstanceID string `json:"instance_id"`
+	KeySince   string `json:"key_since,omitempty"`
 }
+
+// unknownKeySince is the first use recorded for a key whose file does not
+// say when it was made: the start of time, so no row it signed falls
+// outside its retired span.
+var unknownKeySince = time.Unix(0, 0).UTC()
+
+// ServerDirName is the directory, inside the identity directory, of a
+// hub's chat server key (lever hub serve with chat.serve): an identity file
+// of the same form, made for the hub's instance id, with a UUID of its own.
+const ServerDirName = "server"
+
+// ServerDir is the server key's directory in the identity directory dir.
+func ServerDir(dir string) string { return filepath.Join(dir, ServerDirName) }
+
+// Drop overwrites the private key in memory; the identity signs nothing
+// after it. A parent drops the key of a local chat server once its child
+// has it.
+func (i *Identity) Drop() { clear(i.priv) }
 
 // String, GoString and Format print the UUID and fingerprint only, so a
 // log line or a %+v never carries the private key. They take a value, so
@@ -337,8 +362,11 @@ func sweep(dir string) error {
 
 // Replace makes a new identity in dir for instanceID, replacing any there
 // (`lever identity new`: a copied state directory becomes an instance of its
-// own). The old UUID and key are gone. Without force, an identity that
-// already loads for instanceID is ErrOwn and is kept. It holds Lock.
+// own). The old UUID and key are gone, and so is the old UUID's
+// retired.json. A hub's chat server key (ServerDir) is replaced too: a copy
+// must not serve with the original's key, so every instance it serves must
+// pin the new server card. Without force, an identity that already loads for
+// instanceID is ErrOwn and is kept. It holds Lock.
 func Replace(dir, instanceID string, force bool) (*Identity, error) {
 	id, err := fresh(instanceID)
 	if err != nil {
@@ -356,15 +384,25 @@ func Replace(dir, instanceID string, force bool) (*Identity, error) {
 	case lerr != nil && !errors.Is(lerr, ErrNone) && !errors.Is(lerr, ErrOtherInstance):
 		return nil, lerr
 	}
+	// The retired keys were the old UUID's: none of them is this one's.
+	if err := os.Remove(filepath.Join(dir, RetiredFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("identity: %w", err)
+	}
 	if err := write(dir, id, true); err != nil {
 		return nil, err
+	}
+	if _, err := os.Lstat(Path(ServerDir(dir))); err == nil {
+		if _, err := Replace(ServerDir(dir), instanceID, true); err != nil {
+			return nil, fmt.Errorf("identity: the chat server key: %w", err)
+		}
 	}
 	return id, nil
 }
 
 // Keep binds the identity in dir to instanceID (`lever identity keep`: the
-// state directory was moved or restored, and is still this instance). It
-// holds Lock.
+// state directory was moved or restored, and is still this instance), and a
+// hub's chat server key (ServerDir) with it: the same key, so no served
+// instance pins anything new. It holds Lock.
 func Keep(dir, instanceID string) (*Identity, error) {
 	if !state.ValidInstanceID(instanceID) {
 		return nil, fmt.Errorf("identity: invalid instance id")
@@ -382,14 +420,52 @@ func Keep(dir, instanceID string) (*Identity, error) {
 	if err := write(dir, id, true); err != nil {
 		return nil, err
 	}
+	if err := keepServer(ServerDir(dir), instanceID); err != nil {
+		return nil, fmt.Errorf("identity: the chat server key: %w", err)
+	}
 	return id, nil
 }
 
+// keepServer binds the chat server key in sdir, if there is one, to
+// instanceID. The caller holds the identity lock of sdir's parent.
+func keepServer(sdir, instanceID string) error {
+	if _, err := os.Lstat(Path(sdir)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	unlock, err := lock(sdir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	key, err := read(sdir)
+	if err != nil {
+		return err
+	}
+	key.instanceID = instanceID
+	return write(sdir, key, true)
+}
+
+// HasServerKey reports whether the identity directory dir holds a hub's
+// chat server key.
+func HasServerKey(dir string) bool {
+	_, err := os.Lstat(Path(ServerDir(dir)))
+	return err == nil
+}
+
 // Rotate gives the identity in dir made for instanceID a new key under the
-// same UUID and instance id. The old key is overwritten and kept nowhere,
-// so nothing it signed verifies again. It holds Lock, and loads under it,
-// so the instance-id check and the write see one file.
-func Rotate(dir, instanceID string) (*Identity, error) {
+// same UUID and instance id (lever identity rotate). The old private key is
+// overwritten and kept nowhere; its public key, its first use and the
+// rotation time are added to retired.json first, so rows and records it
+// signed stay readable as past. It holds Lock, and loads under
+// it, so the instance-id check and the writes see one file.
+func Rotate(dir, instanceID string) (*Identity, error) { return rotate(dir, instanceID, false) }
+
+// RotateForget is Rotate for a leaked key (lever identity rotate
+// --forget): the old public key is recorded as forgotten, so records that
+// carry its span still verify and every row it signed is dropped.
+func RotateForget(dir, instanceID string) (*Identity, error) { return rotate(dir, instanceID, true) }
+
+func rotate(dir, instanceID string, forget bool) (*Identity, error) {
 	if !state.ValidInstanceID(instanceID) {
 		return nil, fmt.Errorf("identity: invalid instance id")
 	}
@@ -402,15 +478,52 @@ func Rotate(dir, instanceID string) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := retire(dir, id, time.Now(), forget); err != nil {
+		return nil, err
+	}
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("identity: key: %w", err)
 	}
-	id.priv = priv
+	clear(id.priv)
+	id.priv, id.keySince = priv, signedNow()
 	if err := write(dir, id, true); err != nil {
 		return nil, err
 	}
 	return id, nil
+}
+
+// retire records id's key in retired.json, from its first use to now. It
+// runs before the new key is written, so a stop between the two leaves the
+// live key listed with the time of that attempt; the broker goes on signing
+// with it. A rotation run again finds the entry and replaces it with one
+// that ends now (forgotten if either attempt said so), so the rows signed
+// between the attempts stay inside the retired span.
+func retire(dir string, id *Identity, now time.Time, forget bool) error {
+	r, err := ReadRetired(dir)
+	if err != nil {
+		return err
+	}
+	key := id.PublicKey()
+	until := now.UTC()
+	since := id.keySince
+	if old, ok := r.Lookup(key); ok {
+		since, forget = old.Since, forget || old.Forgotten
+		r = r.without(key)
+	}
+	if since.IsZero() || !since.Before(until) {
+		since = unknownKeySince
+	}
+	if r, err = r.Add(key, since, until, forget); err != nil {
+		return err
+	}
+	return WriteRetired(dir, r)
+}
+
+// signedNow is now in the signed time form's precision.
+func signedNow() time.Time {
+	t, _ := ParseSignedTime(FormatSignedTime(time.Now()))
+	return t
 }
 
 func fresh(instanceID string) (*Identity, error) {
@@ -425,7 +538,7 @@ func fresh(instanceID string) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity: key: %w", err)
 	}
-	return &Identity{id: uuid, priv: priv, instanceID: instanceID}, nil
+	return &Identity{id: uuid, priv: priv, instanceID: instanceID, keySince: signedNow()}, nil
 }
 
 // checkDir requires a real directory of this user's that no one else can
@@ -515,7 +628,13 @@ func decode(b []byte, p string) (*Identity, error) {
 	if err != nil {
 		return nil, bad
 	}
-	return &Identity{id: r.ID, priv: ed25519.NewKeyFromSeed(seed), instanceID: r.InstanceID}, nil
+	var since time.Time
+	if r.KeySince != "" {
+		if since, err = ParseSignedTime(r.KeySince); err != nil {
+			return nil, bad
+		}
+	}
+	return &Identity{id: r.ID, priv: ed25519.NewKeyFromSeed(seed), instanceID: r.InstanceID, keySince: since}, nil
 }
 
 // write publishes the identity file through a 0600 temporary file in dir:
@@ -526,12 +645,16 @@ func write(dir string, id *Identity, replace bool) error {
 	if err := checkDir(dir); err != nil {
 		return err
 	}
-	b, err := json.Marshal(record{
+	rec := record{
 		V:          1,
 		ID:         id.id,
 		Seed:       base64.StdEncoding.EncodeToString(id.priv.Seed()),
 		InstanceID: id.instanceID,
-	})
+	}
+	if !id.keySince.IsZero() {
+		rec.KeySince = FormatSignedTime(id.keySince)
+	}
+	b, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}

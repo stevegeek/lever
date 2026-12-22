@@ -31,9 +31,7 @@ type fakeChat struct {
 	fail   error
 	tamper func([]msgstore.Message) []msgstore.Message
 	posts  int
-	dir    []chatclient.SharedRoom
-	// dirCalls counts the Directory calls answered.
-	dirCalls int
+	nmarks int
 	// postCheck, when set, may refuse a post as the server would.
 	postCheck func(m msgstore.Message) error
 }
@@ -126,34 +124,6 @@ func (f *fakeChat) History(_ context.Context, room string, before, after uint64,
 	return msgs, more, err
 }
 
-// Directory is the shared rooms f was given (setDirectory).
-func (f *fakeChat) Directory(_ context.Context) ([]chatclient.SharedRoom, error) {
-	leave, err := f.enter()
-	if err != nil {
-		return nil, err
-	}
-	defer leave()
-	if err := f.err(); err != nil {
-		return nil, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.dirCalls++
-	return append([]chatclient.SharedRoom{}, f.dir...), nil
-}
-
-func (f *fakeChat) directoryCalls() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.dirCalls
-}
-
-func (f *fakeChat) setDirectory(d []chatclient.SharedRoom) {
-	f.mu.Lock()
-	f.dir = d
-	f.mu.Unlock()
-}
-
 func (f *fakeChat) Mark(_ context.Context, room string, mk chatclient.Mark) error {
 	leave, err := f.enter()
 	if err != nil {
@@ -163,10 +133,20 @@ func (f *fakeChat) Mark(_ context.Context, room string, mk chatclient.Mark) erro
 	if err := f.err(); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	f.nmarks++
+	f.mu.Unlock()
 	if mk.Kind == chatserver.MarkRead {
 		return f.st.MarkRead(room, mk.Reader, mk.Upto)
 	}
 	return f.st.SetState(room, mk.ID, mk.Party, mk.State)
+}
+
+// marks counts the mark calls answered.
+func (f *fakeChat) marks() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nmarks
 }
 
 func (f *fakeChat) Summary(_ context.Context, reader string, rooms []string) (map[string]chatclient.Summary, error) {

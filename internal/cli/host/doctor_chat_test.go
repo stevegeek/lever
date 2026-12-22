@@ -32,20 +32,20 @@ func TestCheckMessageStore(t *testing.T) {
 	t.Run("remote off still checks the store: msg send uses it", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
 		app.Remote.Enabled = false
-		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
+		if r := checkChatStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
 			t.Fatalf("row = %+v, want a plain pass", r)
 		}
 	})
 	t.Run("state inside the tree fails", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
 		app.Tree = filepath.Dir(st.Dir)
-		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.detail, "no web chat") || !strings.Contains(r.detail, "msg send") {
+		if r := checkChatStore(app, st); r.ok || !strings.Contains(r.detail, "no web chat") || !strings.Contains(r.detail, "msg send") {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
 	t.Run("no message yet", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
-		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
+		if r := checkChatStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
 			t.Fatalf("row = %+v", r)
 		}
 	})
@@ -54,7 +54,7 @@ func TestCheckMessageStore(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(st.ChatStore(), "0123"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "1 rooms") {
+		if r := checkChatStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "1 rooms") {
 			t.Fatalf("row = %+v, want a pass", r)
 		}
 	})
@@ -66,7 +66,7 @@ func TestCheckMessageStore(t *testing.T) {
 		if err := os.Chmod(st.ChatStore(), 0o770); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.fix, "chmod 700") {
+		if r := checkChatStore(app, st); r.ok || !strings.Contains(r.fix, "chmod 700") {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
@@ -78,7 +78,7 @@ func TestCheckMessageStore(t *testing.T) {
 		if err := os.Symlink(t.TempDir(), st.ChatStore()); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkMessageStore(app, st); r.ok {
+		if r := checkChatStore(app, st); r.ok {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
@@ -242,6 +242,13 @@ func TestCheckChatLive(t *testing.T) {
 	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Breaches: 2, LastContact: &at}, nil)); !r.ok ||
 		!strings.Contains(r.detail, "last answered") || !strings.Contains(r.detail, "2 answers broke") {
 		t.Fatalf("client stats: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, OperatorRecord: &broker.ChatOperatorRecord{Entries: 9, Full: true}}, nil)); r.fix == "" ||
+		!strings.Contains(r.detail, "the operator record is full at 9 entries") {
+		t.Fatalf("operator record full: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, OperatorRecord: &broker.ChatOperatorRecord{Entries: 1}}, nil)); !r.ok || r.fix != "" {
+		t.Fatalf("operator record in use: %+v", r)
 	}
 	r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Rooms: map[string]uint64{"room:core": 2, "dm:a:b": 1}}, nil))
 	if !r.ok || r.fix == "" || !strings.Contains(r.detail, "3 messages") || !strings.Contains(r.detail, "room:core: 2") {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -9,10 +10,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// refuseUnknownAgentKeys refuses a key of a workers[] or templates[] entry
-// that the config does not have, at any depth. The rest of the file ignores
-// one, but here a misspelt limit (`egres: closed`) would leave an agent with
-// more than its operator wrote. b has already been parsed into an App.
+// refuseUnknownAgentKeys refuses a key of a workers[], templates[] or
+// rooms[] entry that the config does not have, at any depth. The rest of
+// the file ignores one, but here a misspelt limit (`egres: closed`) would
+// leave an agent with more than its operator wrote, and a misspelt room key
+// (`member:`) a room with other parties. b has already been parsed into an
+// App.
 func refuseUnknownAgentKeys(b []byte) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
@@ -24,8 +27,10 @@ func refuseUnknownAgentKeys(b []byte) error {
 	for _, l := range []struct {
 		key string
 		typ reflect.Type
-	}{{"workers", reflect.TypeFor[Worker]()}, {"templates", reflect.TypeFor[Template]()}} {
-		list := deref(mapValue(doc.Content[0], l.key))
+	}{{"workers", reflect.TypeFor[Worker]()}, {"templates", reflect.TypeFor[Template]()}, {"rooms", reflect.TypeFor[Room]()}} {
+		// keyIn follows merge keys, so a list brought in by a top-level
+		// merge is checked too.
+		_, list := keyIn(doc.Content[0], l.key)
 		if list == nil || list.Kind != yaml.SequenceNode {
 			continue
 		}
@@ -39,6 +44,67 @@ func refuseUnknownAgentKeys(b []byte) error {
 			if err := unknownKey(item, l.typ, who); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// appTopKeys are the top-level keys of an instance's config: App's yaml
+// names, read from the struct so the list cannot drift from it.
+var appTopKeys = func() []string {
+	var keys []string
+	typ := reflect.TypeFor[App]()
+	for i := range typ.NumField() {
+		if k, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ","); k != "" && k != "-" {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}()
+
+// refuseUnknownTopKeys refuses a top-level key of an instance's config that
+// App does not have, merge keys followed, as checkHubTopKeys does for a
+// hub. A key that starts with "x-" is allowed and ignored: a place for
+// anchors that other keys merge in. A key that is not a plain scalar (an
+// alias, or a complex key) is refused before its name is read. Removed keys
+// are refused by name before this runs (refuseRemovedKeys).
+func refuseUnknownTopKeys(b []byte) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return err
+	}
+	if len(doc.Content) == 0 {
+		return nil
+	}
+	return unknownTopKey(deref(doc.Content[0]), 0)
+}
+
+func unknownTopKey(m *yaml.Node, depth int) error {
+	if depth > maxMergeDepth {
+		return errors.New("config: the top level's merge keys nest too deep")
+	}
+	if m.Kind != yaml.MappingNode {
+		return fmt.Errorf("config: the top level (line %d) must be a map", m.Line)
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		switch {
+		case k.Kind != yaml.ScalarNode:
+			return fmt.Errorf("config: line %d: a top-level key is an alias or not a plain word", k.Line)
+		case k.Tag == "!!merge":
+			merged := []*yaml.Node{v}
+			if d := deref(v); d.Kind == yaml.SequenceNode {
+				merged = d.Content
+			}
+			for _, mm := range merged {
+				if err := unknownTopKey(deref(mm), depth+1); err != nil {
+					return err
+				}
+			}
+		case strings.HasPrefix(k.Value, "x-"):
+		case !slices.Contains(appTopKeys, k.Value):
+			return fmt.Errorf("config: unknown top-level key %q (line %d); keys are %s", k.Value, k.Line, strings.Join(appTopKeys, ", "))
 		}
 	}
 	return nil

@@ -141,8 +141,8 @@ guarantee above. Config validation enforces a non-git tree root.
 | rootless podman | the container runtime of every agent (rootless, see security-model.md) | core (inside the jail) |
 | Agent runtime (`internal/podmanrt`) | one runtime for every agent, used by the capability broker and by `lever up`, `apply`, `stop`, `attach`, doctor and the conversation commands: one `podman create`, `podman init` and `podman start` per start, with the mount check, and a closed agent's network rules, between init and start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored. The manager's record follows the config: `lever up` and `lever apply` write it before every start of a manager that is not running; the broker never writes its shape | **core** (runs on host, drives the jail) |
 | `lever-agent init` | PID 1 of every agent container, the manager's included: enrols with the broker, writes Claude's first-run state, starts the gateway and renewal sidecars, runs Claude in tmux, reaps children. Claude's hooks and the `report_status` tool post the agent's activity to the broker's `/agent/status` | **core** (inside each agent) |
-| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), signs every message with the instance's key and posts it to the chat server before it delivers it, keeps the rooms made on the page in its room book (`.lever-state/rooms/book.json`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
-| Chat server (`lever chat serve`) | the store of every room's messages, read marks and delivery states. Local by default: a child of the broker on the host, on the Unix socket `.lever-state/chat.sock`, with its store in `.lever-state/chat/store/`. The broker is its only client. Or central, on any host, for several instances, which may share rooms. See [the chat server](/chat-server/) | **core** (runs on host) |
+| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), signs every message with the instance's key and posts it to the chat server before it delivers it, signs the record of every room it owns (`.lever-state/chat-records/`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
+| Chat server (`lever broker chat`, a hidden command) | the store of every room's record, messages, read marks and delivery states. Local by default: a sandboxed child of the broker on the host, on the Unix socket `.lever-state/chat.sock` (TLS with a key made at each start), with its store in `.lever-state/chat/store/`. The broker is its only client. Or central: the same child run by a [hub](/hub/) (`chat.serve`) with one TCP listener, for several instances whose rooms may hold agents of more than one. See [the chat system](/chat-server/) | **core** (runs on host) |
 | First-party broker tools | MCP servers the broker supervises on the host (`command:` in `broker.tools`): `lever-tool-github` ([github](/github-tool/)), `lever-tool-whisper` ([whisper](/whisper-tool/)), `lever-tool-tts` ([tts](/tts-tool/)); the jail holds none of their credentials | **core** (runs on host) |
 | Remote proxy (`lever remote serve`) | optional (`remote:`): the web front for the chat page, on loopback (default port 8445). It answers every request itself and forwards nothing. The front's verified header is the identity, and `lever.yaml` decides what each login may do. It reaches rooms, agent states, the live output, the terminal and the buttons only through the broker's operator socket | **core** (runs on host) |
 | Manager **runtime/role** | a singleton agent with the whole-tree workspace that dispatches work and watches events | **core role** |
@@ -200,11 +200,15 @@ message's ref); see [verified web chat](/remote-access/#verified-web-chat).
 ### Rooms
 
 Two parties may message each other only if one room holds both. A party is an agent or a login in
-`remote.allowed_users`. Rooms come from three places: `lever.yaml`, the broker's record of each
-spawned agent, and the broker's room book of rooms an operator made on the chat page. There is a
+`remote.allowed_users`. Rooms come from four places: `lever.yaml`, the broker's record of each
+spawned agent, the rooms an operator made on the chat page, and, on a central server, the signed
+records of other instances that this instance's config lets its agents join. Each room has a record its owner
+signs, which lists its members and the time span of each; the room's id starts with the owner's
+instance id. There is a
 room of two for each login and agent it may message, a room for the manager and each worker (and
 each agent the manager spawned from a template that still lists it), the rooms of `rooms:` (agents
-and people), which templates may name, and the page rooms. A sealed agent is in no room. One broker
+and people), which templates may name, the page rooms, and, on a central server, the rooms of other instances this instance's config lets
+its agents join. A sealed agent is in no room. One broker
 function decides every send and every read; no agent and no contact can make a room or join one.
 See
 [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
@@ -233,29 +237,31 @@ verifies the ref and gets back `web`, the tier and the text.
 event stream tells the proxy, which tells the open pages of that room's readers and, with push on,
 their devices.
 
-**Between instances (shared rooms).** With a [central chat server](/chat-server/#central), rooms can
-be shared by several instances. There are three roles, each an ordinary instance or server:
+**Between instances.** On a [central chat server](/chat-server/#central), run by a [hub](/hub/), a
+room may hold agents and people of several instances. There are no special room kinds: such a room
+is a room whose record names more than one member instance.
 
-- **The chat server** keeps the shared room, decides which instance may touch it and which agents
-  of each may be named in it, and lists each member with its public key.
-- **A hub** is an instance on the server's host with `chat.server.admin_socket`: its operators make
-  shared rooms on its chat page, through its broker and the server's admin socket.
-- **An agent instance** takes part through a `rooms[]` entry with `shared:`, or joins the hub's
-  rooms by `chat.hub`, and pins the other instances' keys in `chat.instances`.
+- **The owner** (any instance on the server, such as the hub) makes the room on its page and signs
+  its record.
+- **The chat server** stores it, checks that only the owner writes the record and that each member
+  posts as itself, and serves each member only what its own span allows.
+- **Each other member instance** decides for itself, from its own config: it pins the instances it
+  trusts (`chat.instances`), and its agents take part only in rooms of an owner whose pin has a `join`
+  block, under the join rule. It checks every record and every message against its own pins.
 
 One post from a hub's operator to an agent of another instance: the page posts to the hub's proxy,
-its broker signs the message with the hub's key and posts it to the server with the other
-instance's agents as addressees. The agent instance's broker reads the room every 5 seconds,
-checks the member list, the pinned key, the signature, its join rule, the rate and the age, decides
-from its own config whether the person counts as its operator, and pastes the message to the
-running agent with a first line that names the room and the sender's instance. The agent verifies
-the ref with `message_verify` (result `remote`) and answers with `chat_send` in the same room.
+its broker signs the message with the hub's key and posts it to the server. The agent instance's
+broker reads the room every 5 seconds, checks the record, the pinned key, the signature, the rate and
+the age, decides from its own config whether the person counts as its operator, and pastes the
+message to the running agent (or queues it, in that agent's `remote` room with the hub) with a first
+line that names the room and the sender's instance. The agent verifies the ref with `message_verify`
+(result `remote`) and answers with `chat_send` in the same room.
 
 ```
 agent ──msg send / chat_send──▶ broker ──▶ chat server ──▶ sent ledger ──podman exec (paste)──▶ agent pane
 page ──▶ proxy ──operator socket──▶ broker ──▶ (as above)
 broker ──events──▶ proxy ──▶ page
-hub page ──▶ hub proxy ──▶ hub broker ──▶ central server ◀──read every 5 s── other broker ──checks, paste──▶ agent pane
+hub page ──▶ hub proxy ──▶ hub broker ──▶ hub's chat server ◀──read every 5 s── other broker ──checks, paste──▶ agent pane
 ```
 
 **The task ↔ agent contract.** The core knows nothing about an instance's task records and carries

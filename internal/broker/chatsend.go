@@ -58,7 +58,7 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := msgstore.MaxText
-	if b.rooms.HoldsContact(room) {
+	if b.roomq().HoldsContact(room) {
 		limit = min(b.agentMsgs.MaxChars, msgstore.MaxText)
 	}
 	res, rf := b.postRoom(r.Context(), p, room, req.Text, "", postOpts{limit: limit})
@@ -70,7 +70,7 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		case msgstore.ReasonBadText, msgstore.ReasonEmpty, msgstore.ReasonTooLong:
 			note = "the text is refused: see the skill's text rules"
 		}
-		refuse(rf.word, note, rf.word+" in "+roomKind(room)+" room", rf.next, rf.handles)
+		refuse(rf.word, note, rf.word+" in "+keyKind(room)+" room", rf.next, rf.handles)
 		return
 	}
 	writeJSON(w, sendAnswer(res))

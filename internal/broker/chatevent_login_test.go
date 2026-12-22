@@ -17,7 +17,7 @@ func TestChatEventsNameTheLoginTheyConcern(t *testing.T) {
 	f.b.sweepJob.Wait()
 	events, cancel := f.b.chatEvents.subscribe()
 	defer cancel()
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	sent := decodeSend(t, f.post(t, opLogin, room, "hello", "k1"))
 	settle(f.b)
 	next := func(kind string) ChatEvent {

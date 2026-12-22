@@ -63,6 +63,9 @@ type chatFixture struct {
 	fleet *fakeRuntime
 	chat  *fakeChat
 	sent  string
+	// records is the broker's records config: a second broker of the same
+	// instance (a restart) takes it.
+	records *ChatRecords
 }
 
 func chatRooms(manager string, workers []string, named ...rooms.Named) rooms.Config {
@@ -93,6 +96,7 @@ func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 	for _, o := range opts {
 		o(&cfg)
 	}
+	f.records = cfg.Chat.Records
 	f.b = New(cfg)
 	t.Cleanup(func() {
 		settle(f.b)
@@ -118,11 +122,12 @@ func (f *chatFixture) roomLen(t *testing.T, key string) int {
 // post would have left it.
 func (f *chatFixture) seed(t *testing.T, key string, p rooms.Party, at time.Time, states map[string]string) msgstore.Message {
 	t.Helper()
+	recordSince(t, f.b, key, at)
 	id, _ := ids.NewMessage(testID.ID())
 	m := msgstore.Message{ID: id, Room: f.id(key), From: f.b.fullParty(p), Kind: msgstore.KindMsg, Text: "seeded",
 		Time: at.UTC(), States: states}
 	if p.Kind == rooms.KindUser {
-		m.Tier = f.b.rooms.Tier(p.Name)
+		m.Tier = f.b.roomq().Tier(p.Name)
 	}
 	m.Sig = testID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
 	got, err := f.chat.st.Post(m)
@@ -130,6 +135,30 @@ func (f *chatFixture) seed(t *testing.T, key string, p rooms.Party, at time.Time
 		t.Fatal(err)
 	}
 	return got
+}
+
+// recordSince writes the record of the standing room key, when it has
+// none yet, as one written just before at: a row seeded at at is then
+// inside its cut and its members' spans, as an earlier post would have
+// left it on records. A room that has its record keeps it.
+func recordSince(t *testing.T, b *Broker, key string, at time.Time) {
+	t.Helper()
+	r := b.recRooms
+	if r == nil || !isStandingKey(key) {
+		return
+	}
+	id, ok := r.standingID(key)
+	if !ok {
+		t.Fatalf("no standing room %s", key)
+	}
+	if rec, err := r.record(id); err != nil || rec != nil {
+		return
+	}
+	w := r.write(serverRec{Known: true})
+	w.Now = at.Add(-time.Second)
+	if _, _, _, _, err := r.rs.syncRecord(w, id, r.wrote); err != nil {
+		t.Fatalf("the record of %s: %v", key, err)
+	}
 }
 
 func (f *chatFixture) post(t *testing.T, login, key, text, idem string) *httptest.ResponseRecorder {
@@ -241,11 +270,11 @@ func TestChatRoutesFollowTheRooms(t *testing.T) {
 }
 
 // History reads only verified messages, oldest first, by sequence; an
-// operator reads every room (rule 6) but has a mark only where it is a
+// operator reads every room but has a mark only where it is a
 // member; a read mark moves only for a member.
 func TestChatHistoryAndReadMarks(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	a := decodeSend(t, f.post(t, contactLogin, room, "first", "k1")).Message
 	settle(f.b)
 	f.seed(t, room, rooms.Agent("scratch"), time.Now(), nil)
@@ -332,8 +361,31 @@ func TestChatRoomsRoute(t *testing.T) {
 	if !sawLogin {
 		t.Fatal("an operator sees no login")
 	}
+	// Every room carries the shape its kind maps to, and the list holds a
+	// room of each shape: rooms of two (an operator's and a contact's),
+	// the manager rooms and the configured room.
+	shapes := map[string]bool{}
+	for _, r := range op.Rooms {
+		if want := map[string]string{"dm": ShapeDirect, "agent": ShapeAgents, "room": ShapeGroup, "page": ShapeGroup}[r.Kind]; r.Shape != want {
+			t.Fatalf("room %s of kind %s has shape %q, want %q", r.Name, r.Kind, r.Shape, want)
+		}
+		shapes[r.Shape] = true
+	}
+	if !shapes[ShapeDirect] || !shapes[ShapeAgents] || !shapes[ShapeGroup] {
+		t.Fatalf("shapes listed %v", shapes)
+	}
 	if _, code := f.roomsOf(t, "nobody@example.org"); code != http.StatusForbidden {
 		t.Fatalf("an unknown login: %d", code)
+	}
+}
+
+// Each kind of room maps to its shape; a kind the page does not show has
+// none.
+func TestRoomShape(t *testing.T) {
+	for kind, want := range map[string]string{"dm": ShapeDirect, "agent": ShapeAgents, "room": ShapeGroup, "page": ShapeGroup, "hub": "", "": "", "other": ""} {
+		if got := roomShape(kind); got != want {
+			t.Errorf("roomShape(%q) = %q, want %q", kind, got, want)
+		}
 	}
 }
 
@@ -384,7 +436,7 @@ func TestChatEvents(t *testing.T) {
 			}
 		}
 	}
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	m := decodeSend(t, f.post(t, opLogin, room, "the secret text", "k1")).Message
 	settle(f.b)
 	e := next()
@@ -400,7 +452,7 @@ func TestChatEvents(t *testing.T) {
 func TestChatRoutesWhileChatIsDown(t *testing.T) {
 	up := true
 	f := chatBroker(t, func(c *Config) { c.Chat.Ready = func() bool { return up } })
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, room, "hi", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("up: %d", rec.Code)
 	}

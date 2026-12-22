@@ -19,23 +19,54 @@ def load(text):
 
 
 def rid(login, spec, rooms_json):
-    """The id of a room in a page room list: room:<name> (a configured or
-    page room), dm:<agent> (the login's own room with the agent, when the list
-    is an operator's: its member list carries logins), agent:<agent> (the
-    agent's room with the manager)."""
+    """The id of a room in a page room list, by its members and name (the
+    list has no room kind): room:<name> (a named room: configured, made on
+    the page or retired), direct:<agent> (the login's own room with the
+    agent, when the list is an operator's: its member list carries logins;
+    the broker names it "direct"), agents:<agent> (the agent's room with the
+    manager; the broker names it "manager room").  A room:<name> lookup is
+    never answered by those two display names."""
     rooms = load(rooms_json).get("rooms") or []
-    kind, _, name = spec.partition(":")
+    form, _, name = spec.partition(":")
     for r in rooms:
         ms = r.get("members") or []
         agents = [m.get("name") for m in ms if m.get("kind") == "agent"]
-        logins = [m.get("login") for m in ms if m.get("kind") == "user" and m.get("login")]
-        if kind == "room" and r.get("kind") in ("room", "page") and r.get("name") == name:
+        people = [m for m in ms if m.get("kind") == "user"]
+        logins = [m.get("login") for m in people if m.get("login")]
+        if form == "room" and r.get("name") == name and r.get("shape") == "group":
             return r.get("id", "")
-        if kind == "dm" and r.get("kind") == "dm" and name in agents and (not logins or login in logins):
+        if form == "direct" and r.get("shape") == "direct" and r.get("name") in ("", None, "direct") and agents == [name] \
+                and len(people) == 1 and (not logins or login in logins):
             return r.get("id", "")
-        if kind == "agent" and r.get("kind") == "agent" and name in agents:
+        if form == "agents" and r.get("shape") == "agents" and r.get("name") in ("", None, "manager room") and name in agents and not people:
             return r.get("id", "")
     return ""
+
+
+def own_spans(records_dir):
+    """The open spans of every own room record (chat-records/own): one line
+    "<room> <instance> <agent|person> <name> <since>" each, sorted. The
+    record holds public keys and names only; no secret."""
+    out = []
+    try:
+        names = sorted(os.listdir(records_dir))
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        try:
+            d = json.load(open(os.path.join(records_dir, n), encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict) or d.get("deleted"):
+            continue
+        for m in d.get("members") or []:
+            for kind, field, key in (("agent", "agents", "name"), ("person", "people", "login")):
+                for p in m.get(field) or []:
+                    if not p.get("until"):
+                        out.append("%s %s %s %s %s" % (d.get("id", ""), m.get("instance", ""), kind, p.get(key, ""), p.get("since", "")))
+    return sorted(out)
 
 
 def ref(ledger, agent, msg_id):
@@ -71,26 +102,53 @@ def main():
     elif cmd == "ref":
         print(ref(args[0], args[1], args[2]))
     elif cmd == "agentroom":
-        # agentroom <kind> [name] [tier] [handle]: a room_id from a
-        # chat_rooms answer: the room of that kind (dm: the agent's room with
-        # a person of the tier, operator by default, and the handle, none by
-        # default; agent: with the manager), or the named room.
+        # agentroom <direct|agents|named> [name] [tier] [handle]: a room_id
+        # from a chat_rooms answer, which has no room kind, by members and
+        # name: direct, the agent's room with one person (of the tier,
+        # operator by default, and the handle, none by default); agents, its
+        # room with the manager or a worker (agents only, no name); named,
+        # the room of that name.
         d = load(sys.stdin.read())
+        form = args[0]
         tier = args[2] if len(args) > 2 else "operator"
+        handle = args[3] if len(args) > 3 else "-"
         for r in d.get("rooms") or []:
-            if r.get("kind") != args[0]:
+            ms = r.get("members") or []
+            people = [m for m in ms if m.get("kind") != "agent"]
+            if form == "named":
+                if not (len(args) > 1 and args[1] and r.get("name") == args[1]):
+                    continue
+            elif r.get("name"):
                 continue
-            if len(args) > 1 and args[1] and r.get("name") != args[1]:
-                continue
-            # The person: of the tier, and with the handle when one is given
-            # ("-" for none: the operator, whose derived handle is reserved).
-            handle = args[3] if len(args) > 3 else "-"
-            if args[0] == "dm" and not any(m.get("tier") == tier and (m.get("handle") or "-") == handle
-                                           for m in r.get("members") or []):
+            elif form == "direct":
+                # The person: of the tier, and with the handle when one is
+                # given ("-" for none: the operator, whose derived handle is
+                # reserved).
+                if len(people) != 1 or people[0].get("tier") != tier or (people[0].get("handle") or "-") != handle:
+                    continue
+            elif form == "agents":
+                if people:
+                    continue
+            else:
                 continue
             print(r.get("room_id", ""))
             return
         print("")
+    elif cmd == "spans":
+        # spans <chat-records/own>: the open spans of the own records.
+        print("\n".join(own_spans(args[0])))
+    elif cmd == "rec":
+        # rec <record file> <python expression over d>: a field of a room
+        # record (public data: ids, names, times, public keys).
+        try:
+            d = json.load(open(args[0], encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        try:
+            v = eval(args[1], {}, {"d": d})
+        except Exception:
+            v = ""
+        print("" if v is None else v)
     elif cmd == "hist_ids":
         # The ids of a page (page history JSON) or a chat_history answer.
         d = load(sys.stdin.read())

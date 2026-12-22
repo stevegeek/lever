@@ -42,7 +42,7 @@ func chatSendAs(t *testing.T, b *Broker, cn, room, text string) wire.ChatSendRes
 func (f *chatFixture) chatSend(t *testing.T, cn, login, text string) wire.ChatSendResponse {
 	t.Helper()
 	_, slug, _, _ := f.b.identity(cn)
-	return chatSendAs(t, f.b, cn, f.id(rooms.DM(slug, login)), text)
+	return chatSendAs(t, f.b, cn, f.id(rooms.DirectKey(slug, login)), text)
 }
 
 // An operator login is in a room with every agent: the manager and a worker
@@ -58,14 +58,14 @@ func TestChatSendToAnOperator(t *testing.T) {
 		if !out.OK || !ids.ValidMessage(out.ID) || out.Reason != "" {
 			t.Fatalf("%s: %+v", cn, out)
 		}
-		msgs := f.all(t, rooms.DM(slug, opLogin))
+		msgs := f.all(t, rooms.DirectKey(slug, opLogin))
 		if len(msgs) != 1 || msgs[0].ID != out.ID || msgs[0].From != f.b.fullParty(rooms.Agent(slug)) ||
 			msgs[0].Text != "the build is green" || len(msgs[0].States) != 0 {
 			t.Fatalf("%s: history %+v", cn, msgs)
 		}
 		select {
 		case e := <-events:
-			if e.Kind != "message" || e.ID != out.ID || e.FromKind != "agent" || e.Room != f.id(rooms.DM(slug, opLogin)) {
+			if e.Kind != "message" || e.ID != out.ID || e.FromKind != "agent" || e.Room != f.id(rooms.DirectKey(slug, opLogin)) {
 				t.Fatalf("%s: event %+v", cn, e)
 			}
 		case <-time.After(time.Second):
@@ -86,18 +86,18 @@ func TestChatSendNotAllowed(t *testing.T) {
 	audit := &bytes.Buffer{}
 	f := chatBroker(t, withAudit(audit))
 	for _, room := range []string{
-		f.id(rooms.DM("worker", opLogin)),
-		f.id(rooms.DM("scratch", otherContact)),
-		f.id(rooms.DM("assistant", contactLogin)),
-		f.id(rooms.DM("scratch", "nobody@example.org")),
-		opLogin, contactLogin, "", " " + f.id(rooms.DM("scratch", opLogin)), "direct", "manager room",
+		f.id(rooms.DirectKey("worker", opLogin)),
+		f.id(rooms.DirectKey("scratch", otherContact)),
+		f.id(rooms.DirectKey("assistant", contactLogin)),
+		f.id(rooms.DirectKey("scratch", "nobody@example.org")),
+		opLogin, contactLogin, "", " " + f.id(rooms.DirectKey("scratch", opLogin)), "direct", "manager room",
 	} {
 		out := chatSendAs(t, f.b, "scratch", room, "hello")
 		if out.OK || out.Reason != refuseNotAllowed || out.Note != roomNotYoursNote || out.ID != "" {
 			t.Errorf("scratch->%q: %+v", room, out)
 		}
 	}
-	for _, room := range []string{rooms.DM("worker", opLogin), rooms.DM("scratch", otherContact), rooms.DM("assistant", contactLogin), rooms.DM("scratch", "nobody@example.org")} {
+	for _, room := range []string{rooms.DirectKey("worker", opLogin), rooms.DirectKey("scratch", otherContact), rooms.DirectKey("assistant", contactLogin), rooms.DirectKey("scratch", "nobody@example.org")} {
 		if n := f.roomLen(t, room); n != 0 {
 			t.Errorf("%s holds %d", room, n)
 		}
@@ -117,20 +117,14 @@ func TestChatSendSealedCaller(t *testing.T) {
 			c.Workers = append(c.Workers, n)
 		}
 	}
-	tbl, err := rooms.New(c, spawnedRegistry{e.b}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The start's sweep reads these fields: let it end before the swap.
-	e.b.sweepJob.Wait()
-	e.b.rooms = tbl
-	if out := chatSendAs(t, e.b, "s-mine", e.b.roomID(rooms.DM("s-mine", opLogin)), "hi"); !out.OK {
+	setRoomsConfig(t, e.b, c)
+	if out := chatSendAs(t, e.b, "s-mine", e.b.roomID(rooms.DirectKey("s-mine", opLogin)), "hi"); !out.OK {
 		t.Fatalf("unsealed: %+v", out)
 	}
-	if out := chatSendAs(t, e.b, "s-sealed", e.b.roomID(rooms.DM("s-sealed", opLogin)), "hi"); out.OK || out.Reason != refuseNotAllowed || out.Note != roomNotYoursNote {
+	if out := chatSendAs(t, e.b, "s-sealed", e.b.roomID(rooms.DirectKey("s-sealed", opLogin)), "hi"); out.OK || out.Reason != refuseNotAllowed || out.Note != roomNotYoursNote {
 		t.Fatalf("sealed: %+v", out)
 	}
-	if msgs := chatOf(t, e.b).all(t, e.b.roomID(rooms.DM("s-sealed", opLogin))); len(msgs) != 0 {
+	if msgs := chatOf(t, e.b).all(t, e.b.roomID(rooms.DirectKey("s-sealed", opLogin))); len(msgs) != 0 {
 		t.Fatalf("sealed stored %d", len(msgs))
 	}
 }
@@ -144,7 +138,7 @@ func TestChatSendRepliesToAContact(t *testing.T) {
 			opts = append(opts, agentMessagesOn)
 		}
 		f := chatBroker(t, opts...)
-		room := rooms.DM("scratch", contactLogin)
+		room := rooms.DirectKey("scratch", contactLogin)
 		f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 		for i := range 3 {
 			if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
@@ -170,7 +164,7 @@ func TestChatSendRepliesToAContact(t *testing.T) {
 func TestChatSendStartRule(t *testing.T) {
 	for _, wrote := range []bool{false, true} {
 		off := chatBroker(t)
-		room := rooms.DM("scratch", contactLogin)
+		room := rooms.DirectKey("scratch", contactLogin)
 		if wrote {
 			off.seed(t, room, rooms.User(contactLogin), time.Now().Add(-25*time.Hour), nil)
 		}
@@ -227,11 +221,11 @@ func TestChatSendHourlyRate(t *testing.T) {
 	if out := f.chatSend(t, "worker", opLogin, "another agent"); !out.OK {
 		t.Fatalf("the limit is per agent: %+v", out)
 	}
-	f.seed(t, rooms.DM("scratch", contactLogin), rooms.User(contactLogin), now.Add(-time.Minute), nil)
+	f.seed(t, rooms.DirectKey("scratch", contactLogin), rooms.User(contactLogin), now.Add(-time.Minute), nil)
 	for range agentContactRoomPerHour {
 		f.b.sendHour.take("contact-rooms\x00worker", now, 0, 0, 0)
 	}
-	f.seed(t, rooms.DM("worker", otherContact), rooms.User(otherContact), now.Add(-time.Minute), nil)
+	f.seed(t, rooms.DirectKey("worker", otherContact), rooms.User(otherContact), now.Add(-time.Minute), nil)
 	if out := f.chatSend(t, "worker", otherContact, "one more"); out.OK || out.Reason != refuseRate {
 		t.Fatalf("contact: %+v", out)
 	}
@@ -248,7 +242,7 @@ func TestChatSendHourlyRate(t *testing.T) {
 // nothing is stored.
 func TestChatSendRefusesText(t *testing.T) {
 	f := chatBroker(t, agentMessagesOn)
-	contactRoom := rooms.DM("scratch", contactLogin)
+	contactRoom := rooms.DirectKey("scratch", contactLogin)
 	f.seed(t, contactRoom, rooms.User(contactLogin), time.Now().Add(-time.Minute), nil)
 	for _, tc := range []struct{ to, text, reason string }{
 		{contactLogin, strings.Repeat("x", 51), refuseTooLong},
@@ -265,7 +259,7 @@ func TestChatSendRefusesText(t *testing.T) {
 	if n := f.roomLen(t, contactRoom); n != 1 {
 		t.Fatalf("contact room holds %d", n)
 	}
-	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 {
+	if n := f.roomLen(t, rooms.DirectKey("scratch", opLogin)); n != 0 {
 		t.Fatalf("operator room holds %d", n)
 	}
 	if out := f.chatSend(t, "scratch", contactLogin, strings.Repeat("x", 50)); !out.OK {
@@ -285,7 +279,7 @@ func TestChatSendUnavailable(t *testing.T) {
 		t.Fatalf("failing server: %+v", out)
 	}
 	f.chat.setFail(nil)
-	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 {
+	if n := f.roomLen(t, rooms.DirectKey("scratch", opLogin)); n != 0 {
 		t.Fatalf("stored %d", n)
 	}
 	none := chatBroker(t, withoutChat())
@@ -324,7 +318,7 @@ func TestChatSendRoomByteBudget(t *testing.T) {
 	if out := f.chatSend(t, "scratch", opLogin, long); out.OK || out.Reason != refuseRate {
 		t.Fatalf("past the budget: %+v", out)
 	}
-	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != want {
+	if n := f.roomLen(t, rooms.DirectKey("scratch", opLogin)); n != want {
 		t.Fatalf("room holds %d, want %d", n, want)
 	}
 	if out := f.chatSend(t, "worker", opLogin, long); !out.OK {

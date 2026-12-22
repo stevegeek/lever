@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/rooms"
 )
@@ -108,6 +110,16 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 	}
 	testIdentity(t)
 	withChat(newFakeChat(t))(&cfg)
+	// Every broker keeps its rooms on records, as production does with
+	// chat on, over fake record routes. Outside t.TempDir:
+	// a records loop a test does not stop may still write there when the
+	// test ends; the directory goes when it can.
+	recs, err := os.MkdirTemp("", "lever-test-records")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(recs) })
+	withRecords(recs, newFakeRecs(), identity.RetiredKeys{})(&cfg)
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -343,15 +355,36 @@ func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
 			c.Workers = append(c.Workers, n)
 		}
 	}
-	tbl, err := rooms.New(c, spawnedRegistry{b}, nil, nil)
+	setRoomsConfig(t, b, c)
+}
+
+// setRoomsConfig gives b the rooms of c: the standing set and the policy
+// of c, the records loop stopped first.
+func setRoomsConfig(t *testing.T, b *Broker, c rooms.Config) {
+	t.Helper()
+	// The rooms are fixed while a broker runs: let the start's sweep (and
+	// the records loop) finish before the test swaps them.
+	b.sweepJob.Wait()
+	settle(b)
+	stopRecords(t, b)()
+	swapRoomsConfig(t, b, c)
+}
+
+// swapRoomsConfig puts the standing set and the policy of c in place at
+// once; the caller has stopped the records loop.
+func swapRoomsConfig(t *testing.T, b *Broker, c rooms.Config) {
+	t.Helper()
+	r := b.recRooms
+	sc, err := standingConfig(r.cfg.Self, c, r.joins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The table is fixed while a broker runs: let the start's sweep finish
-	// before the test swaps it.
-	b.sweepJob.Wait()
-	settle(b)
-	b.rooms = tbl
+	pol, err := rooms.NewPolicy(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cfg, r.policy, b.policy = sc, pol, pol
+	r.cur.Store(nil)
 }
 
 // msgBroker deliberately makes the manager cert CN ("manager") and the

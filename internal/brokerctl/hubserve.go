@@ -21,7 +21,7 @@ import (
 
 // A hub's broker (config hub:, lever hub serve). ServeHub runs it in the
 // process that runs the hub's page: the chat identity and the central chat
-// server (startChat), the room book, the rooms table of the hub's operators
+// server (startChat), the room records, the rooms table of the hub's operators
 // and the operator socket with the hub's routes only. There is no CA, no
 // broker key, no backend, no jail or admin listener, no /llm proxy, no tool
 // supervisor and no usage meter.
@@ -31,24 +31,35 @@ var ErrNotHub = errors.New(`this lever.yaml is not a hub (no "hub: {}"); an inst
 
 // hubStateEntries are the names a hub writes in its state directory, and
 // the only ones CheckHubState lets it hold: its identity (identity/,
-// instance-id.json), room book, grants, audit, logs, pid files, operator
-// socket, lifecycle lock and chat records. Anything else (a CA or broker
-// key, agent records, push keys, an old instance's chat store or ledgers,
-// a file a later version writes) is refused until it is removed, or listed
-// here. An allowlist, as the config's keys are.
-func hubStateEntries(st state.State) []string {
-	return []string{
-		identity.DirName, st.InstanceIDFile(), st.RoomBook(), st.RemoteGrantsFile(), st.RemoteAudit(),
+// instance-id.json, the chat server key in identity/server/), grants,
+// audit, logs, pid files, operator socket, lifecycle lock, chat records
+// and, with chat.serve only (servesChat), the chat server's directory,
+// socket and socket lock. Anything else (a CA or broker key,
+// agent records, push keys, an old instance's ledgers or chat store, a file
+// a later version writes) is refused until it is removed, or listed here. An
+// allowlist, as the config's keys are.
+func hubStateEntries(st state.State, servesChat bool) []string {
+	entries := []string{
+		identity.DirName, st.InstanceIDFile(), st.RemoteGrantsFile(), st.RemoteAudit(),
 		st.Log(), st.PID(), st.RemotePID(), st.OperatorSock(), st.ConversationLock(),
 		OperatorSeenPath(st), ChatServerUsedPath(st),
 	}
+	if servesChat {
+		// The chat server's directory (its store, status and log), socket
+		// and socket lock, and the records of the rooms made on the hub's
+		// page.
+		return append(entries, st.ChatDir(), st.ChatSock(), st.ChatSock()+".lock", st.ChatRecords())
+	}
+	// A hub on another's server keeps the records of the rooms made on its
+	// page; it has no chat server of its own.
+	return append(entries, st.ChatRecords())
 }
 
 // CheckHubState refuses a hub's state directory that is a symbolic link,
 // is not uid's, is open to another user, or holds an entry the hub does not
-// write (hubStateEntries) or a symbolic link. A missing directory passes:
-// ServeHub makes it 0700.
-func CheckHubState(st state.State, uid int) error {
+// write (hubStateEntries; servesChat is config.App.ServesChat) or a
+// symbolic link. A missing directory passes: ServeHub makes it 0700.
+func CheckHubState(st state.State, servesChat bool, uid int) error {
 	fi, err := os.Lstat(st.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -68,7 +79,7 @@ func CheckHubState(st state.State, uid int) error {
 		return fmt.Errorf("hub: the state directory %s does not belong to the hub's user (uid %d); run the hub as the user that owns it", st.Dir, uid)
 	}
 	allow := map[string]bool{}
-	for _, p := range hubStateEntries(st) {
+	for _, p := range hubStateEntries(st, servesChat) {
 		allow[filepath.Base(p)] = true
 	}
 	entries, err := os.ReadDir(st.Dir)
@@ -77,6 +88,10 @@ func CheckHubState(st state.State, uid int) error {
 	}
 	for _, e := range entries {
 		p := filepath.Join(st.Dir, e.Name())
+		if !allow[e.Name()] && p == st.RoomBook() {
+			return fmt.Errorf("hub: %s is the room book of an earlier 2.0 pre-release, which this version does not read (rooms made on the page are room records now): "+
+				"move it out of the state directory, which holds nothing else on a hub, and run again", p)
+		}
 		if !allow[e.Name()] {
 			return fmt.Errorf("hub: %s is not something a hub keeps (an instance's state, or a stray file); a hub's state directory holds only %s. "+
 				"Remove it (keep identity/ and instance-id.json to keep this hub's identity)", p, strings.Join(slices.Sorted(maps.Keys(allow)), ", "))
@@ -90,8 +105,8 @@ func CheckHubState(st state.State, uid int) error {
 
 // checkHubSocket is CheckHubState with the operator socket bound: the
 // directory is still private and the hub's, and the socket is 0600.
-func checkHubSocket(st state.State) error {
-	if err := CheckHubState(st, os.Geteuid()); err != nil {
+func checkHubSocket(st state.State, servesChat bool) error {
+	if err := CheckHubState(st, servesChat, os.Geteuid()); err != nil {
 		return err
 	}
 	fi, err := os.Lstat(st.OperatorSock())
@@ -114,7 +129,10 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	if !app.IsHub() {
 		return ErrNotHub
 	}
-	if err := CheckHubState(st, os.Geteuid()); err != nil {
+	if err := CheckHubState(st, app.ServesChat(), os.Geteuid()); err != nil {
+		return err
+	}
+	if err := CheckChatState(app, st); err != nil {
 		return err
 	}
 	instanceID, err := st.EnsureInstanceID()
@@ -134,7 +152,6 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	if chat.off != "" {
 		return fmt.Errorf("hub: chat is off: %s; a hub serves nothing without it", chat.off)
 	}
-	chat.cfg.RoomBookDir = st.RoomBook()
 	b, err := broker.NewHub(broker.HubConfig{
 		Chat:       chat.cfg,
 		Rooms:      RoomsConfig(app),
@@ -153,7 +170,7 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	// chmod, and after, is the private state directory: check both again
 	// now that the socket is there. (broker.ServeHub also checks each
 	// peer's user.)
-	if err := checkHubSocket(st); err != nil {
+	if err := checkHubSocket(st, app.ServesChat()); err != nil {
 		daemon.CloseListeners(ln)
 		return err
 	}

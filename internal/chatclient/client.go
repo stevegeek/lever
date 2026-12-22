@@ -10,16 +10,16 @@
 // counts it for doctor (Stats). What a message says is checked by the broker
 // (acceptMessage), never here.
 //
-// A local client reaches the server over its Unix socket (NewLocal). A
-// central client (NewCentral) reaches it over TLS 1.3, presenting the
+// A local client (NewUnix) reaches the server over TLS 1.3 on its Unix
+// socket, pinned to the key the supervisor handed its child. A central
+// client (NewCentral) reaches it over TLS 1.3 too, presenting the
 // instance's own certificate and accepting only the server key pinned in
-// lever.yaml; the methods are the same.
+// lever.yaml. The methods are the same.
 package chatclient
 
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -78,22 +78,13 @@ type Hello struct {
 	// the server sent none. Whether it is the pinned one is the caller's
 	// check.
 	Card *identity.Card
-	// State is what the server says of this client's key: "approved", or
-	// "pending", "refused" or "revoked" (the instance asked to connect and
-	// has not been, or is no longer, served). "" from a server with no such
-	// notion.
+	// State is "approved" from a central server, which serves this
+	// client's key; "" from a local server.
 	State string
 }
 
 // Mark is a read mark or a delivery state (chatserver.Mark).
 type Mark = chatserver.Mark
-
-// SharedRoom is one shared room of the directory (chatserver.SharedRoomView),
-// SharedMember one of its members.
-type (
-	SharedRoom   = chatserver.SharedRoomView
-	SharedMember = chatserver.SharedMemberView
-)
 
 // Summary is one reader's view of one room (chatserver.Summary).
 type Summary = chatserver.Summary
@@ -113,6 +104,10 @@ const (
 	callTimeout    = 60 * time.Second
 	maxHeaderBytes = 16 << 10
 	maxConns       = 8
+	// localDials is half the handshakes a local server keeps for its
+	// supervisor (chatserver's maxPerPeer, 4): the server counts a
+	// handshake a moment past its end on the client's side.
+	localDials = 2
 )
 
 // Client calls one chat server. Safe for concurrent use.
@@ -129,14 +124,52 @@ type Client struct {
 	lastOK   time.Time
 }
 
-// NewLocal is a client of the local chat server on the Unix socket.
-func NewLocal(socket string) *Client {
-	d := net.Dialer{Timeout: dialTimeout}
-	return newClient("http://chat", &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return d.DialContext(ctx, "unix", socket)
+// NewUnix is a client of the local chat server (chatserver.New) on its
+// Unix socket: mutual TLS 1.3 over the socket, presenting self's
+// certificate (the supervising instance's key) and accepting only the
+// server key pinned in server, which the supervisor made or read and handed
+// the child itself. A process that holds the socket without that key
+// cannot complete a handshake. A supervisor makes a new client for each
+// child start, pinned to that start's key, and closes the old one.
+func NewUnix(socket string, server identity.Pin, self *identity.Identity) (*Client, error) {
+	if socket == "" {
+		return nil, errors.New("chatclient: a local client needs the socket")
+	}
+	if self == nil {
+		return nil, errors.New("chatclient: a local client needs the instance's identity")
+	}
+	if err := identity.CheckPins([]identity.Pin{server}); err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	if err := self.CheckNotSelf(server); err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	conf, err := chatserver.ClientTLSConfig(self, server)
+	if err != nil {
+		return nil, err
+	}
+	d := &net.Dialer{Timeout: dialTimeout}
+	td := &tls.Dialer{NetDialer: d, Config: conf}
+	// The server takes a few unproved handshakes of its supervisor at once
+	// and closes the rest: a burst of calls on new connections waits here
+	// instead (localDials).
+	dials := make(chan struct{}, localDials)
+	return newClient("https://chat", &http.Transport{
+		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, dialTimeout+tlsHandshakeTimeout)
+			defer cancel()
+			select {
+			case dials <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			defer func() { <-dials }()
+			return td.DialContext(ctx, "unix", socket)
 		},
-	})
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("chatclient: the server is reached over TLS only")
+		},
+	}), nil
 }
 
 // NewCentral is a client of the central chat server at url (https, a host
@@ -238,13 +271,16 @@ func (c *Client) Close() { c.tr.CloseIdleConnections() }
 func (c *Client) Hello(ctx context.Context) (Hello, error) {
 	var ans chatserver.Hello
 	if err := c.call(ctx, http.MethodGet, "/v1/hello", nil, &ans, nil); err != nil {
+		// A server of protocol 2 or later refuses a caller of another
+		// version with 426 and says so in the shared words.
+		var e *Error
+		if errors.As(err, &e) && e.Status == http.StatusUpgradeRequired {
+			return Hello{}, fmt.Errorf("%w: %s", ErrVersion, e.Detail)
+		}
 		return Hello{}, err
 	}
-	switch {
-	case ans.Protocol > chatserver.Protocol:
-		return Hello{}, fmt.Errorf("%w: it speaks %d and this Lever %d: upgrade Lever on this instance", ErrVersion, ans.Protocol, chatserver.Protocol)
-	case ans.Protocol < chatserver.Protocol:
-		return Hello{}, fmt.Errorf("%w: it speaks %d and this Lever %d: upgrade the chat server", ErrVersion, ans.Protocol, chatserver.Protocol)
+	if ans.Protocol != chatserver.Protocol {
+		return Hello{}, fmt.Errorf("%w: %s", ErrVersion, chatserver.VersionText(ans.Protocol, chatserver.Protocol))
 	}
 	h := Hello{Protocol: ans.Protocol, Caller: ans.Caller, State: ans.State}
 	if len(ans.Card) != 0 {
@@ -255,15 +291,6 @@ func (c *Client) Hello(ctx context.Context) (Hello, error) {
 		h.Card = &card
 	}
 	return h, nil
-}
-
-// Connect sends this instance's identity card to a server that does not
-// serve it yet, so its operator can approve it. The answer is the key's state
-// and the fingerprint the operator will compare.
-func (c *Client) Connect(ctx context.Context, card []byte) (chatserver.ConnectAnswer, error) {
-	var ans chatserver.ConnectAnswer
-	err := c.call(ctx, http.MethodPost, "/v1/connect", chatserver.ConnectRequest{Card: card}, &ans, nil)
-	return ans, err
 }
 
 // Post stores one signed message, with its recipients' first delivery
@@ -296,8 +323,19 @@ func (c *Client) Post(ctx context.Context, m msgstore.Message) (uint64, error) {
 // before and after), oldest first, and whether more lie beyond it. limit 0
 // means the server's most.
 func (c *Client) History(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, error) {
+	p, err := c.HistoryPage(ctx, room, before, after, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	return p.Messages, p.More, nil
+}
+
+// HistoryPage is History with the page's epoch: the numbering its numbers
+// are in (chatserver.RoomTriple.Epoch). A reader that keeps a number of
+// the room starts again from 0 when the epoch changes.
+func (c *Client) HistoryPage(ctx context.Context, room string, before, after uint64, limit int) (chatserver.Page, error) {
 	if limit < 0 || limit > chatserver.MaxPage {
-		return nil, false, fmt.Errorf("chatclient: a page holds 1 to %d messages", chatserver.MaxPage)
+		return chatserver.Page{}, fmt.Errorf("chatclient: a page holds 1 to %d messages", chatserver.MaxPage)
 	}
 	q := url.Values{}
 	if before != 0 {
@@ -338,9 +376,9 @@ func (c *Client) History(ctx context.Context, room string, before, after uint64,
 		return nil
 	}
 	if err := c.call(ctx, http.MethodGet, path, nil, &ans, check); err != nil {
-		return nil, false, err
+		return chatserver.Page{}, err
 	}
-	return ans.Messages, ans.More, nil
+	return ans, nil
 }
 
 // Mark moves a read mark or a delivery state in room.
@@ -380,106 +418,143 @@ func (c *Client) Summary(ctx context.Context, reader string, rooms []string) (ma
 	return ans.Rooms, nil
 }
 
-// Directory is the shared rooms this instance is a member of on a central
-// server, with each member's public key: what a foreign message's signature
-// is checked against. The answer is the pinned server's word and nothing
-// else: a shape the server could not have meant is a breach.
-func (c *Client) Directory(ctx context.Context) ([]SharedRoom, error) {
-	var ans chatserver.SharedDirectory
-	check := func() error {
-		if ans.Rooms == nil || len(ans.Rooms) > chatserver.MaxSharedRooms {
-			return fmt.Errorf("%w: a directory out of bounds", ErrBreach)
+// RoomTriple is one room of the list (chatserver.RoomTriple).
+type RoomTriple = chatserver.RoomTriple
+
+// Rooms is one page of owner's rooms above after ("" for the first page),
+// as the server shows them to this instance: the id, rev and digest of the
+// record it would serve, never the record. more says the next page starts
+// after the last id. Each triple is checked for shape and order only;
+// what a record says is checked when it is fetched (Record, then
+// identity.VerifyRoom).
+func (c *Client) Rooms(ctx context.Context, owner, after string) ([]RoomTriple, bool, error) {
+	if !ids.ValidInstance(owner) {
+		return nil, false, fmt.Errorf("chatclient: %q is not an instance id", owner)
+	}
+	q := url.Values{"owner": {owner}}
+	if after != "" {
+		if o, ok := ids.RoomOwner(after); !ok || o != owner {
+			return nil, false, fmt.Errorf("chatclient: %q is not a room of %s", after, owner)
 		}
-		seen := map[string]bool{}
-		members, agents := 0, 0
-		for _, r := range ans.Rooms {
-			if !ids.ValidRoom(r.ID) || seen[r.ID] || len(r.Members) > chatserver.MaxRoomMembers || r.Members == nil {
-				return fmt.Errorf("%w: a shared room that is not one", ErrBreach)
+		q.Set("after", after)
+	}
+	var ans chatserver.RoomList
+	check := func() error {
+		if ans.Rooms == nil || len(ans.Rooms) > chatserver.MaxRoomList || ans.More && len(ans.Rooms) == 0 {
+			return fmt.Errorf("%w: a room list out of bounds", ErrBreach)
+		}
+		prev := after
+		for _, t := range ans.Rooms {
+			o, ok := ids.RoomOwner(t.ID)
+			if !ok || o != owner || t.ID <= prev || t.Rev == 0 || t.Rev > identity.MaxRev || !validHash(t.Hash) {
+				return fmt.Errorf("%w: a room list entry that is not one, or out of order", ErrBreach)
 			}
-			seen[r.ID] = true
-			// The server's book holds no more than this in all rooms.
-			members += len(r.Members)
-			for _, m := range r.Members {
-				agents += len(m.Agents)
-			}
-			if members > chatserver.MaxBookMembers || agents > chatserver.MaxBookAgents {
-				return fmt.Errorf("%w: a directory with more members or agents than a server keeps", ErrBreach)
-			}
-			in := map[string]bool{}
-			for _, m := range r.Members {
-				if !ids.ValidInstance(m.Instance) || in[m.Instance] || len(m.Key) != ed25519.PublicKeySize ||
-					len(m.Agents) > chatserver.MaxMemberAgents {
-					return fmt.Errorf("%w: a shared room member that is not one", ErrBreach)
-				}
-				in[m.Instance] = true
-				for _, a := range m.Agents {
-					if !ids.ValidSlug(a) {
-						return fmt.Errorf("%w: an agent name that is not one", ErrBreach)
-					}
-				}
+			prev = t.ID
+		}
+		return nil
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/rooms?"+q.Encode(), nil, &ans, check); err != nil {
+		return nil, false, err
+	}
+	return ans.Rooms, ans.More, nil
+}
+
+// validHash reports whether h is a lower-case hex SHA-256.
+func validHash(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// Record is the record of room id the server serves this instance, byte
+// for byte as its owner signed it. It is checked for shape (rules 1 to 3,
+// identity.ParseRecord) and id only: the caller verifies it with its own
+// trust (identity.VerifyRoom) before any use.
+func (c *Client) Record(ctx context.Context, id string) ([]byte, error) {
+	if !ids.ValidRoom(id) {
+		return nil, fmt.Errorf("chatclient: %q is not a room id", id)
+	}
+	raw, err := c.roundTrip(ctx, http.MethodGet, "/v1/rooms/"+url.PathEscape(id), nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > identity.MaxRecordBytes {
+		return nil, c.breach(fmt.Errorf("%w: a record over %d bytes", ErrBreach, identity.MaxRecordBytes))
+	}
+	rec, err := identity.ParseRecord(raw)
+	if err != nil {
+		return nil, c.breach(fmt.Errorf("%w: the record: %v", ErrBreach, err))
+	}
+	if rec.ID != id {
+		return nil, c.breach(fmt.Errorf("%w: the record of another room", ErrBreach))
+	}
+	c.ok()
+	return raw, nil
+}
+
+// PutRecord writes a record this instance signed (identity.SignRoom) and
+// answers the rev the server holds. A record the server holds at a later
+// rev, or at this rev with other content, is an *Error with status 409.
+func (c *Client) PutRecord(ctx context.Context, rec []byte) (uint64, error) {
+	r, err := identity.ParseRecord(rec)
+	if err != nil {
+		return 0, fmt.Errorf("chatclient: %w", err)
+	}
+	raw, err := c.roundTrip(ctx, http.MethodPut, "/v1/rooms/"+url.PathEscape(r.ID), rec)
+	if err != nil {
+		return 0, err
+	}
+	var ans chatserver.PutAnswer
+	if err := decodeStrict(raw, &ans); err != nil {
+		return 0, c.breach(fmt.Errorf("%w: %v", ErrBreach, err))
+	}
+	if ans.Rev != r.Rev {
+		return 0, c.breach(fmt.Errorf("%w: a write answered with another rev", ErrBreach))
+	}
+	c.ok()
+	return ans.Rev, nil
+}
+
+// Status is what the server shows its supervising instance: the keys its
+// handshakes refused and the records refused for an equal rev.
+func (c *Client) Status(ctx context.Context) (chatserver.Status, error) {
+	var ans chatserver.Status
+	check := func() error {
+		if ans.Refused == nil || len(ans.Refused) > chatserver.MaxRefusedKeys {
+			return fmt.Errorf("%w: a status out of bounds", ErrBreach)
+		}
+		for _, k := range ans.Refused {
+			if !validHash(k.Key) || k.Count == 0 {
+				return fmt.Errorf("%w: a refused key that is not one", ErrBreach)
 			}
 		}
 		return nil
 	}
-	if err := c.call(ctx, http.MethodGet, "/v1/shared", nil, &ans, check); err != nil {
-		return nil, err
-	}
-	return ans.Rooms, nil
+	err := c.call(ctx, http.MethodGet, "/v1/status", nil, &ans, check)
+	return ans, err
 }
 
 // call makes one request and decodes a 200 answer strictly into out, then
 // runs check on it. A refusal is an *Error. An answer over the cap, one
 // that does not decode, or one check refuses is a breach.
 func (c *Client) call(ctx context.Context, method, path string, in, out any, check func() error) error {
-	c.mu.Lock()
-	if now := c.now(); now.Before(c.until) {
-		c.mu.Unlock()
-		return fmt.Errorf("%w until %s", ErrBackoff, c.until.Format(time.RFC3339))
-	}
-	c.mu.Unlock()
-	var body io.Reader
+	var body []byte
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return fmt.Errorf("chatclient: %w", err)
 		}
-		if len(b) > chatserver.MaxBody {
-			return fmt.Errorf("chatclient: a request of %d bytes is over %d", len(b), chatserver.MaxBody)
-		}
-		body = bytes.NewReader(b)
+		body = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	raw, err := c.roundTrip(ctx, method, path, body)
 	if err != nil {
-		return fmt.Errorf("chatclient: %w", err)
-	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("chatclient: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.ContentLength > chatserver.MaxResponse {
-		return c.breach(fmt.Errorf("%w: an answer of %d bytes", ErrBreach, resp.ContentLength))
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, chatserver.MaxResponse+1))
-	if err != nil {
-		return fmt.Errorf("chatclient: %w", err)
-	}
-	if len(raw) > chatserver.MaxResponse {
-		return c.breach(fmt.Errorf("%w: an answer over %d bytes", ErrBreach, chatserver.MaxResponse))
-	}
-	if resp.StatusCode != http.StatusOK {
-		e := &Error{Status: resp.StatusCode, Word: "http-" + strconv.Itoa(resp.StatusCode)}
-		var ea chatserver.ErrorAnswer
-		if isJSON(resp) && decodeStrict(raw, &ea) == nil && ea.Error != "" {
-			e.Word, e.Detail, e.Message = ea.Error, capDetail(ea.Detail), ea.Message
-		}
-		return e
-	}
-	if !isJSON(resp) {
-		return c.breach(fmt.Errorf("%w: an answer that is not JSON", ErrBreach))
+		return err
 	}
 	if err := decodeStrict(raw, out); err != nil {
 		return c.breach(fmt.Errorf("%w: %v", ErrBreach, err))
@@ -489,10 +564,70 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any, che
 			return c.breach(err)
 		}
 	}
+	c.ok()
+	return nil
+}
+
+// roundTrip sends one request, with the protocol header and body (JSON,
+// nil for none), and answers the body of a 200 JSON answer. A refusal is an
+// *Error; an answer over the cap or not JSON is a breach. The caller checks
+// the body and then calls ok.
+func (c *Client) roundTrip(ctx context.Context, method, path string, in []byte) ([]byte, error) {
+	c.mu.Lock()
+	if now := c.now(); now.Before(c.until) {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%w until %s", ErrBackoff, c.until.Format(time.RFC3339))
+	}
+	c.mu.Unlock()
+	var body io.Reader
+	if in != nil {
+		if len(in) > chatserver.MaxBody {
+			return nil, fmt.Errorf("chatclient: a request of %d bytes is over %d", len(in), chatserver.MaxBody)
+		}
+		body = bytes.NewReader(in)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	req.Header.Set(chatserver.ProtocolHeader, strconv.Itoa(chatserver.Protocol))
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.ContentLength > chatserver.MaxResponse {
+		return nil, c.breach(fmt.Errorf("%w: an answer of %d bytes", ErrBreach, resp.ContentLength))
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, chatserver.MaxResponse+1))
+	if err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	if len(raw) > chatserver.MaxResponse {
+		return nil, c.breach(fmt.Errorf("%w: an answer over %d bytes", ErrBreach, chatserver.MaxResponse))
+	}
+	if resp.StatusCode != http.StatusOK {
+		e := &Error{Status: resp.StatusCode, Word: "http-" + strconv.Itoa(resp.StatusCode)}
+		var ea chatserver.ErrorAnswer
+		if isJSON(resp) && decodeStrict(raw, &ea) == nil && ea.Error != "" {
+			e.Word, e.Detail, e.Message = ea.Error, capDetail(ea.Detail), ea.Message
+		}
+		return nil, e
+	}
+	if !isJSON(resp) {
+		return nil, c.breach(fmt.Errorf("%w: an answer that is not JSON", ErrBreach))
+	}
+	return raw, nil
+}
+
+// ok ends a call the server answered well: the back-off resets.
+func (c *Client) ok() {
 	c.mu.Lock()
 	c.backoff, c.lastOK = 0, c.now()
 	c.mu.Unlock()
-	return nil
 }
 
 // maxDetail bounds the server's detail an Error keeps, so a server cannot

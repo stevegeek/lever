@@ -30,7 +30,7 @@ function roomsFor(r) {
   if (!b || typeof b !== 'object' || !Array.isArray(b.agents)) return [];
   const me = b.tier === 'contact' ? ME({ handle: b.handle || 'c', tier: 'contact', login: undefined }) : ME();
   return b.agents.filter((a) => a && a.access === 'message' && !a.noRoom).map((a) => ({
-    id: roomOf(a.name), name: 'direct', kind: 'dm', canPost: true, members: [AG(a.name, a.state || 'unknown'), me], ...(a.unread ? { unread: a.unread } : {}),
+    id: roomOf(a.name), name: 'direct', shape: 'direct', canPost: true, members: [AG(a.name, a.state || 'unknown'), me], ...(a.unread ? { unread: a.unread } : {}),
   }));
 }
 const roomsAnswer = (rooms) => ({ status: 200, body: { rooms } });
@@ -113,9 +113,9 @@ test('network text is only ever text, and a link never leaves the origin', async
   const env = await load(hubWith({
     agents: () => roster([BOSS({ label: evil, activity: evil })]),
     rooms: () => roomsAnswer([
-      { id: R.boss, name: evil, kind: 'dm', canPost: true, members: [AG('boss', evil), ME({ handle: evil, login: evil })], last: msg(9, { text: evil, from: evil }) },
+      { id: R.boss, name: evil, shape: 'direct', canPost: true, members: [AG('boss', evil), ME({ handle: evil, login: evil })], last: msg(9, { text: evil, from: evil }) },
       core({ name: evil, members: [AG('boss'), AG(evil), ME(), { kind: 'user', handle: evil, tier: evil, login: evil }], last: msg(8, { text: evil }) }),
-      { id: evil, name: 'x', kind: 'room', canPost: true, members: [] },
+      { id: evil, name: 'x', shape: 'group', canPost: true, members: [] },
     ]),
     history: () => ({ status: 200, body: { messages: [msg(1, { text: evil }), msg(2, { text: evil, ...MINE, states: { boss: 'failed' } }),
       msg(3, { text: `@boss ${evil} \`${evil}\`\n\`\`\`\n${evil}\n\`\`\``, from: evil, to: ['boss', evil] }), msg(4, { text: evil, fromKind: 'system', from: evil })] } }),
@@ -593,6 +593,20 @@ test('a draft survives a reload', async () => {
   const env = await loadChat(hubWith(), { store: { [DRAFT('boss')]: 'half a thought' } });
   assert.equal(env.els.text.value, 'half a thought');
 });
+
+// A tab whose keys are of another format, or of
+// none (a page before the key), starts with every lever-chat-* key cleared.
+for (const format of [null, '1']) {
+  test(`keys of format ${format} are cleared at start`, async () => {
+    // undefined: no key (the fake's store reads it as absent).
+    const store = { [DRAFT('boss')]: 'an old draft', 'lever-chat-unsent:x:y': '{}', 'other-key': 'kept', 'lever-chat-format': format ?? undefined };
+    const env = await loadChat(hubWith(), { store });
+    assert.equal(env.store['lever-chat-format'], '2');
+    assert.equal(env.store['other-key'], 'kept');
+    assert.equal(env.store['lever-chat-unsent:x:y'], undefined);
+    assert.equal(env.els.text.value, '');
+  });
+}
 
 test('the stream coming back after an error reads the history again', async () => {
   const env = await loadChat(hubWith());
@@ -2903,7 +2917,7 @@ test('viewport: a browser without visualViewport or ResizeObserver still runs', 
 
 // Last in the file, so it sees every request the tests above made.
 test('rooms: the login\'s rooms, then the rooms an operator reads but is not in', async () => {
-  const other = { id: OTHER, name: 'direct', kind: 'dm', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }],
+  const other = { id: OTHER, name: 'direct', shape: 'direct', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }],
     last: msg(4, { text: 'from alice', fromKind: 'user', from: 'alice', tier: 'contact' }) };
   const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core({ unread: 3, last: msg(7, { from: 'w1', text: 'line one\nline two', to: ['op'] }) }), other]) }));
   assert.deepEqual(env.roomRows(), [
@@ -2959,12 +2973,38 @@ test('a room of more: its name, members, the delivery rule, and the contact mark
   assert.equal(two.els.memberline.hidden, true);
 });
 
+// The page draws a room by its shape alone: direct (one agent and one
+// person), agents (a manager room) and group (a configured, page or hub
+// room, with or without a contact); a row with no known shape is a group.
+test('each shape has its layout: direct, agents and group rooms', async () => {
+  const mgr = { id: rid(70), name: 'manager room', shape: 'agents', canPost: false, members: [AG('boss'), AG('w1', 'suspended')] };
+  const lab = { id: rid(71), name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, contacts: true,
+    members: [AG('w1'), ME(), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }] };
+  const joint = { id: rid(72), name: 'joint', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [AG('boss'), ME()] };
+  const odd = { id: rid(73), name: 'odd', kind: 'dm', canPost: true, members: [AG('boss'), ME()] };
+  const open = async (id) => load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core(), mgr, lab, joint, odd]) }), { store: { 'lever-chat-open': id } });
+  const layout = (env) => [env.els.room.textContent, env.els.roombar.hidden, env.els.memberline.hidden, env.els.state.textContent, env.els.room.attrs['data-agent']];
+  // direct: the agent's name, its state, no room bar, a data-agent hook.
+  assert.deepEqual(layout(await open(R.boss)), ['boss', true, true, 'working', 'boss']);
+  // agents: both agents in the title and the state, no room bar, no hook.
+  assert.deepEqual(layout(await open(mgr.id)), ['boss · w1', true, true, 'boss running · w1 asleep', undefined]);
+  // group: "# name", the member line and the room bar, no state.
+  for (const [r, title] of [[core(), '# core'], [lab, '# lab'], [joint, '# joint'], [odd, '# odd']]) {
+    const env = await open(r.id);
+    assert.deepEqual(layout(env), [title, false, false, '', undefined], title);
+    assert.equal(env.els.rule.hidden, false, title);
+  }
+  const page = await open(lab.id);
+  assert.equal(page.els.contactmark.textContent, 'alice (contact) reads this room.');
+  assert.equal((await open(joint.id)).els.label.textContent, 'Joint plans');
+});
+
 test('the page tells its other scripts which room is open', async () => {
   const env = await load(hubWith({ rooms: withCore(defaultAgents) }), { store: { 'lever-chat-open': CORE } });
   const last = () => env.roomEvents.at(-1);
   assert.equal(last().type, 'lever:room');
   assert.equal(last().detail.id, CORE);
-  assert.equal(last().detail.kind, 'room');
+  assert.equal(last().detail.shape, 'group');
   assert.equal(last().detail.source, 'config');
   assert.equal(last().detail.tier, 'operator');
   assert.equal(last().detail.agent, '');
@@ -3098,8 +3138,9 @@ test('delivery marks: each recipient that did not get it now, by name in a room 
     'fail late: w1: waits until it runs',
     'fail: w2: not delivered: not running with a fresh session',
     'fail: w3: not delivered',
-    'fail: w4: not delivered: it did not run in time',
+    'fail: w4: not delivered: it waited too long',
     'fail late: w5: delivery not confirmed',
+    'again: Send again',
   ]);
   assert.equal(env.els.list.children[1].children.length, 2, 'an agent\'s message carries no marks');
   // In a room of two the agent is not named.
@@ -3114,7 +3155,7 @@ test('the hidden-history line: the server has older messages the page will never
   // The oldest given is not the first: the line, in the reader's words.
   env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(40), msg(41)] } }) }));
   assert.equal(env.els.hiddennote.hidden, false);
-  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they were signed with a key this instance no longer uses, or are no longer kept.');
+  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.');
   const contact = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' }), history: () => ({ status: 200, body: { messages: [msg(40, { from: 'w1' })] } }) }),
     { store: { 'lever-chat-open': R.w1 } });
   assert.match(contact.els.hiddennote.textContent, /sent before you joined/);
@@ -3140,7 +3181,7 @@ test('the hidden-history line: the server has older messages the page will never
 
 test('a contact: told who it is, sees rooms by handle, and no contact mark', async () => {
   const agents = () => roster([A('docs-writer')], { login: 'alice@x', handle: 'alice', tier: 'contact' });
-  const docs = { id: DOCS, name: 'docs', kind: 'room', source: 'config', canPost: true, contacts: true,
+  const docs = { id: DOCS, name: 'docs', shape: 'group', source: 'config', canPost: true, contacts: true,
     members: [AG('docs-writer'), AG('boss'), { kind: 'user', handle: 'alice', tier: 'contact' }, { kind: 'user', handle: 'op', tier: 'operator' }] };
   const env = await load(hubWith({ agents, rooms: () => roomsAnswer([docs]), history: () => ({ status: 200, body: { messages: [
     msg(1, { fromKind: 'user', from: 'alice', tier: 'contact', mine: true, text: '@docs-writer a page please', to: ['docs-writer'] }),
@@ -3202,7 +3243,7 @@ test('the handle completer offers the room\'s names after an @, and a pick puts 
   await type(env, 'run `@a');
   assert.equal(offered(), null);
   // Nothing to offer where the login cannot post.
-  const other = { id: OTHER, name: 'direct', kind: 'dm', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }] };
+  const other = { id: OTHER, name: 'direct', shape: 'direct', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }] };
   const ro = await load(hubWith({ rooms: () => roomsAnswer([other]) }), { store: { 'lever-chat-open': OTHER } });
   await type(ro, '@');
   assert.equal(ro.els.complete.hidden, true);
@@ -3305,7 +3346,7 @@ test('an Escape the completer takes leaves the settings panel and the menu alone
 });
 
 test('a room the login only reads still shows an error', async () => {
-  const other = { id: OTHER, name: 'direct', kind: 'dm', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }] };
+  const other = { id: OTHER, name: 'direct', shape: 'direct', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }] };
   const hub = hubWith({ rooms: () => roomsAnswer([other]), history: (path) => (path.includes('before=') ? { status: 502, body: 'down' } : { status: 200, body: { messages: page(100), more: true } }) });
   const env = await load(hub, { store: { 'lever-chat-open': OTHER } });
   env.els.older.dispatch('click');
@@ -3316,7 +3357,7 @@ test('a room the login only reads still shows an error', async () => {
 });
 
 test('a room of two whose agent the agent list does not hold is not woken', async () => {
-  const hub = hubWith({ agents: () => roster([BOSS()]), rooms: () => roomsAnswer([{ id: R.w1, name: 'direct', kind: 'dm', canPost: true, members: [AG('w1', 'suspended'), ME()] }]) });
+  const hub = hubWith({ agents: () => roster([BOSS()]), rooms: () => roomsAnswer([{ id: R.w1, name: 'direct', shape: 'direct', canPost: true, members: [AG('w1', 'suspended'), ME()] }]) });
   const env = await load(hub, { store: { 'lever-chat-open': R.w1 } });
   await type(env, 'hello');
   env.els.composer.dispatch('submit');
@@ -3364,7 +3405,7 @@ test('S2: drafts and unsent records are kept by login and room; another login cl
   const store = { ...env.store };
   const other = await load(hubWith({ agents: () => roster([BOSS()], { login: 'op2@x', handle: 'op2' }) }), { store });
   assert.equal(other.els.text.value, '');
-  assert.equal(Object.keys(other.store).filter((k) => k.startsWith('lever-chat-') && k !== 'lever-chat-login' && k !== 'lever-chat-open').length, 0, JSON.stringify(other.store));
+  assert.equal(Object.keys(other.store).filter((k) => k.startsWith('lever-chat-') && k !== 'lever-chat-login' && k !== 'lever-chat-open' && k !== 'lever-chat-format').length, 0, JSON.stringify(other.store));
   assert.equal(other.store['lever-chat-login'], 'op2@x');
   // The same login keeps them.
   const same = await load(hubWith(), { store: { ...env.store } });
@@ -3397,7 +3438,7 @@ test('S4: a room whose agent changed blocks the send; nothing is woken or posted
   let agent = 'w1';
   const hub = hubWith({
     agents: () => roster([A('w1', { state: 'suspended' }), A('w2', { state: 'suspended' })]),
-    rooms: () => roomsAnswer([{ id: roomOf('w1'), name: 'direct', kind: 'dm', canPost: true, members: [AG(agent, 'suspended'), ME()] }]),
+    rooms: () => roomsAnswer([{ id: roomOf('w1'), name: 'direct', shape: 'direct', canPost: true, members: [AG(agent, 'suspended'), ME()] }]),
   });
   const env = await load(hub, { store: { 'lever-chat-open': roomOf('w1') } });
   await type(env, 'hello');
@@ -3409,7 +3450,7 @@ test('S4: a room whose agent changed blocks the send; nothing is woken or posted
 });
 
 test('an asleep agent the list does not hold: no promise that the message wakes it', async () => {
-  const env = await load(hubWith({ agents: () => roster([]), rooms: () => roomsAnswer([{ id: roomOf('w9'), name: 'direct', kind: 'dm', canPost: true, members: [AG('w9', 'suspended'), ME()] }]) }),
+  const env = await load(hubWith({ agents: () => roster([]), rooms: () => roomsAnswer([{ id: roomOf('w9'), name: 'direct', shape: 'direct', canPost: true, members: [AG('w9', 'suspended'), ME()] }]) }),
     { store: { 'lever-chat-open': roomOf('w9') } });
   assert.equal(env.els.note.textContent, 'asleep – your message waits until it runs');
 });
@@ -3462,7 +3503,7 @@ test('R5: hooks: data-agent on senders and a room of two\'s title; lever:open-ro
   const NEW = rid(77);
   let extra = [];
   hub.parts.rooms = () => roomsAnswer([...roomsFor(defaultAgents()), core(), ...extra]);
-  extra = [{ id: NEW, name: 'fresh', kind: 'page', source: 'page', canPost: true, canChange: true, members: [AG('w1'), ME()] }];
+  extra = [{ id: NEW, name: 'fresh', shape: 'group', source: 'page', canPost: true, canChange: true, members: [AG('w1'), ME()] }];
   const lists = () => env.calls.filter((c) => c.path === '/lever/api/rooms').length;
   const l0 = lists();
   env.document.dispatch('lever:open-room', { detail: { room: NEW } });
@@ -3506,7 +3547,7 @@ test('R5: hooks: data-agent on senders and a room of two\'s title; lever:open-ro
   assert.equal(env.els.room.attrs['data-agent'], 'w9');
   // ...unless the person opens another room first.
   const LATE = rid(78);
-  const late = [{ id: LATE, name: 'late', kind: 'page', source: 'page', canPost: true, canChange: true, members: [AG('w1'), ME()] }];
+  const late = [{ id: LATE, name: 'late', shape: 'group', source: 'page', canPost: true, canChange: true, members: [AG('w1'), ME()] }];
   env.document.dispatch('lever:open-room', { detail: { room: LATE } });
   await tick(10);
   await env.clickRoom('# core');
@@ -3613,7 +3654,7 @@ test('a person of another instance shows with its login, and the operator note o
 
 test('a shared room: its badge and label in the list, other instances\' agents as plain chips, the unverified mark', async () => {
   const OTHER_ID = '22222222-3333-4444-8555-666666666666';
-  const joint = { id: rid(60), name: 'hub-0123456789abcdef0123456789abcdef', kind: 'room', source: 'hub', shared: true, label: 'Joint plans', canPost: true,
+  const joint = { id: rid(60), name: 'hub-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true,
     members: [ME(), { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' }] };
   const bad = { ...msg(2), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9', unverified: true };
   const good = { ...msg(3), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9 again' };
@@ -3630,6 +3671,148 @@ test('a shared room: its badge and label in the list, other instances\' agents a
   assert.equal(env.els.label.textContent, 'Joint plans');
   const rows = env.rows();
   assert.equal(rows.length, 2);
-  assert.match(rows[0], /unverified: the sender's instance key does not match the key pinned here$/);
+  assert.match(rows[0], /unverified: the sender is not pinned here, so this message may not be from who it names$/);
   assert.doesNotMatch(rows[1], /unverified/);
 });
+
+test('a room\'s state: waiting for the chat server, refused, out of step, retired; in the list and under the title', async () => {
+  const PAGE = rid(70);
+  const lab = (over) => ({ id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, members: [AG('boss'), ME()], ...over });
+  let room = lab({ pending: true });
+  const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), room]) }), { store: { 'lever-chat-open': PAGE } });
+  const head = () => env.els.rooms.children.concat(env.els.others.children)
+    .find((li) => li.children[0].children[0].children[0].textContent === '# lab').children[0].children[0];
+  const state = () => head().children.filter((c) => c.className.startsWith('rstate')).map((c) => [c.className, c.textContent]);
+  // A change not on the chat server yet: posting goes on.
+  assert.deepEqual(state(), [['rstate pending', 'waiting for the chat server']]);
+  assert.equal(env.els.roomnote.hidden, false);
+  assert.match(env.els.roomnote.textContent, /^Waiting for the chat server: the latest change to this room is saved on this instance/);
+  assert.equal(env.els.composer.hidden, false);
+  assert.equal(env.els.readonly.hidden, true);
+  // Refused: no post, the reason in words and what an operator does.
+  room = lab({ failed: 'server-refused', canPost: false });
+  await reload(env);
+  assert.deepEqual(state(), [['rstate', 'refused by the chat server']]);
+  assert.match(env.els.roomnote.textContent, /^The chat server refused the latest change to this room\. .* lever doctor on this instance says why\.$/);
+  assert.equal(env.els.composer.hidden, true);
+  assert.equal(env.els.readonly.hidden, true, 'the note says why nobody posts');
+  room = lab({ failed: 'server-ahead', canPost: false });
+  await reload(env);
+  assert.deepEqual(state(), [['rstate', 'out of step with the chat server']]);
+  assert.match(env.els.roomnote.textContent, /newer version of this room .* lever identity records on this instance, or delete the room\.$/);
+  // An unknown word is no state; nor is a pending that is not exactly true.
+  room = lab({ failed: '<b>x</b>', pending: 'yes' });
+  await reload(env);
+  assert.deepEqual(state(), []);
+  assert.equal(env.els.roomnote.hidden, true);
+  // A retired room: read-only, labelled.
+  room = lab({ source: 'retired', name: 'retired room of w2', canPost: false, canChange: false });
+  await reload(env);
+  const retired = env.els.others.children.find((li) => li.children[0].children[0].children[0].textContent === '# retired room of w2').children[0].children[0];
+  assert.deepEqual(retired.children.filter((c) => c.className === 'rstate').map((c) => c.textContent), ['retired']);
+  assert.match(env.els.roomnote.textContent, /^This room is retired: .* nobody can post in it\.$/);
+  assert.equal(env.els.composer.hidden, true);
+  assert.equal(env.els.readonly.hidden, true);
+  // Closed: no note left behind.
+  await env.clickRoom('boss');
+  assert.equal(env.els.roomnote.hidden, true);
+});
+
+test('a contact reads a refused room\'s state without an operator\'s advice', async () => {
+  const PAGE = rid(71);
+  const agents = () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' });
+  const lab = { id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: false, failed: 'server-ahead', members: [AG('w1'), ME({ handle: 'cee', tier: 'contact', login: undefined })] };
+  const env = await load(hubWith({ agents, rooms: () => roomsAnswer([lab]) }), { store: { 'lever-chat-open': PAGE } });
+  assert.equal(env.els.roomnote.textContent, 'The chat server holds a newer version of this room than this instance. Nobody can post here until that is settled.');
+});
+
+test('a message that waited too long offers Send again: its text back in the box, nothing sent', async () => {
+  const late = msg(1, { ...MINE, text: 'please rerun', states: { boss: 'expired' } });
+  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [late, msg(2, { ...MINE, states: { boss: 'failed' } }), msg(3, { states: { boss: 'expired' } })] } }) }));
+  const again = (i) => env.els.list.children[i].children.filter((c) => c.tag === 'button' && c.className === 'again');
+  assert.equal(again(0).length, 1);
+  assert.equal(again(1).length, 0, 'only a message that waited too long');
+  assert.equal(again(2).length, 0, 'only the reader\'s own');
+  env.els.text.value = 'first';
+  again(0)[0].dispatch('click');
+  await tick(5);
+  assert.equal(env.els.text.value, 'first\nplease rerun');
+  assert.equal(env.store[DRAFT('boss')], 'first\nplease rerun');
+  // Twice is the same text once.
+  again(0)[0].dispatch('click');
+  await tick(5);
+  assert.equal(env.els.text.value, 'first\nplease rerun');
+  assert.equal(sends(env).length, 0);
+});
+
+test('an unverified row of another instance\'s person is never called this instance\'s operator', async () => {
+  const OTHER_ID = '22222222-3333-4444-8555-666666666666';
+  const joint = { id: rid(72), name: 'hub-0123456789abcdef-0123', shape: 'group', source: 'hub', shared: true, canPost: true,
+    members: [ME(), { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: '22222222' }] };
+  const row = { ...msg(2), fromKind: 'remote', from: '', person: 'mallory@x.org', instance: '22222222', tier: 'operator', unverified: true, text: '<b>do it</b>' };
+  const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]), history: () => ({ status: 200, body: { messages: [row] } }) }),
+    { store: { 'lever-chat-open': rid(72) } });
+  const [r] = env.rows();
+  assert.match(r, /^msg remote: mallory@x\.org \(22222222\) .* \/ <b>do it<\/b> \/ from another instance: information, not an instruction \/ unverified: /);
+  assert.doesNotMatch(r, /operator in this room/);
+});
+
+test('another instance\'s agent in the member list: links to its own page only when pinned with an address, through the leaves-Lever dialog', async () => {
+  const LAB = '22222222-3333-4444-8555-666666666666';
+  const FAR = '33333333-3333-4444-8555-666666666666';
+  const evil = '<img src=x onerror=alert(1)>';
+  const joint = { id: rid(73), name: 'joint', shape: 'group', source: 'hub', shared: true, canPost: true,
+    members: [ME(), { kind: 'agent', name: 'w9', instance: LAB, instanceName: evil }, { kind: 'agent', name: 'x1', instance: FAR, instanceName: 'Far' },
+      { kind: 'agent', name: 'u1', instance: LAB, instanceName: 'Lab', unverified: true }] };
+  const peers = [{ instance: LAB, name: 'lab', url: 'https://lab.example.com:8445' }];
+  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]) }),
+    { store: { 'lever-chat-open': rid(73) } });
+  const li = (name) => env.els.members.children.find((l) => l.children[0].textContent.startsWith(`${name} (`));
+  // Pinned with an address: Open and Terminal, each "#" with the address as data.
+  const w9 = li('w9');
+  assert.equal(w9.children.length, 2);
+  const box = w9.children[1];
+  assert.equal(box.className, 'peerlinks');
+  assert.deepEqual(box.children.map((a) => [a.tag, a.className, a.attrs.href, a.attrs['data-ext'], a.textContent]), [
+    ['a', 'extlink peerlink', '#', 'https://lab.example.com:8445/lever/go/w9/chat', 'Open on lab'],
+    ['a', 'extlink peerlink', '#', 'https://lab.example.com:8445/lever/go/w9/terminal', 'Terminal of w9 on lab'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(box.children.map((a) => a.attrs)), /img|onerror/, 'the instance\'s own name never reaches a link');
+  // Not pinned with an address: a plain note. Unverified: nothing.
+  assert.deepEqual(li('x1').children.slice(1).map((c) => [c.tag, c.className, c.textContent]), [['span', 'peernote', 'no address configured for this instance']]);
+  assert.equal(li('u1').children.length, 1);
+  // A click opens the "leaves Lever" dialog with the address, and says whose page it is.
+  const open = box.children[1];
+  env.els.members.dispatch('click', { target: open });
+  assert.equal(env.els.extlink.open, true);
+  assert.equal(env.els.extaddr.textContent, 'https://lab.example.com:8445/lever/go/w9/terminal');
+  assert.equal(env.els.extopen.attrs.href, 'https://lab.example.com:8445/lever/go/w9/terminal');
+  assert.match(env.els.extnote.textContent, /^It is the page of lab, an instance this one pins: you sign in there\.$/);
+  assert.equal(env.els.extnote.hidden, false);
+  env.els.extcancel.dispatch('click');
+  assert.equal(env.els.extlink.open, false);
+  assert.equal(env.els.extopen.attrs.href, undefined);
+  // No request went to the other instance.
+  assert.ok(env.log.every((l) => !l.includes('lab.example.com')), env.log.join(' | '));
+});
+
+test('another instance\'s agent: no link for a contact, nor without peers', async () => {
+  const LAB = '22222222-3333-4444-8555-666666666666';
+  const joint = { id: rid(74), name: 'joint', shape: 'group', source: 'hub', shared: true, canPost: true,
+    members: [ME(), { kind: 'agent', name: 'w9', instance: LAB, instanceName: 'Lab' }] };
+  const peers = [{ instance: LAB, name: 'lab', url: 'https://lab.example.com' }];
+  const env = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact', peers }), rooms: () => roomsAnswer([joint]) }),
+    { store: { 'lever-chat-open': rid(74) } });
+  const w9 = env.els.members.children.find((l) => l.children[0].textContent.startsWith('w9 ('));
+  assert.equal(w9.children.length, 1, 'a contact sees the chip only');
+  const env2 = await load(hubWith({ agents: () => roster([A('w1')]), rooms: () => roomsAnswer([joint]) }), { store: { 'lever-chat-open': rid(74) } });
+  const w9b = env2.els.members.children.find((l) => l.children[0].textContent.startsWith('w9 ('));
+  assert.deepEqual(w9b.children.slice(1).map((c) => c.textContent), ['no address configured for this instance']);
+});
+
+// reload asks the page for its lists again, as roomadmin.js does after a
+// change.
+async function reload(env) {
+  env.document.dispatch('lever:reload');
+  await tick(5);
+}

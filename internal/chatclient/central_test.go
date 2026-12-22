@@ -2,13 +2,14 @@ package chatclient
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
@@ -36,11 +37,26 @@ func newIdentity(t *testing.T) *identity.Identity {
 	return id
 }
 
-// central starts a real central server on loopback for pins and answers
-// its URL.
+// central starts a real central server on loopback for pins, supervised
+// by a key of its own, and answers its URL.
 func central(t *testing.T, self *identity.Identity, pins ...identity.Pin) string {
 	t.Helper()
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: self, Pins: pins})
+	d := shortDir(t)
+	sock, err := chatserver.BindSocket(filepath.Join(d, "chat.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sock.Close() })
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup, err := identity.NewServerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := chatserver.New(chatserver.Config{Server: self, Local: sup.ID(), SupervisorKey: sup.PublicKey(),
+		Store: filepath.Join(d, "store"), Pins: pins}, chatserver.Listeners{Unix: sock.Listener(), TCP: tcp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +94,11 @@ func TestCentralRoundTrip(t *testing.T) {
 		t.Fatalf("hello %+v %v", h, err)
 	}
 	m := signed(a)
+	since := t0.Add(-time.Hour)
+	rec := signRoom(t, a, m.Room, 1, since, member(a, since, "alpha", "op@example.com"))
+	if _, err := c.PutRecord(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
 	if seq, err := c.Post(ctx, m); err != nil || seq != 1 {
 		t.Fatalf("post %d %v", seq, err)
 	}
@@ -94,10 +115,10 @@ func TestCentralRoundTrip(t *testing.T) {
 	if st := c.Stats(); st.LastContact.IsZero() || st.Breaches != 0 {
 		t.Fatalf("stats %+v", st)
 	}
-	// Another instance's room is refused.
+	// Another instance's room is not found.
 	other := newIdentity(t)
 	var e *Error
-	if _, _, err := c.History(ctx, ids.Room(other.ID(), "room:plans"), 0, 0, 0); !errors.As(err, &e) || e.Status != 403 {
+	if _, _, err := c.History(ctx, ids.Room(other.ID(), "room:plans"), 0, 0, 0); !errors.As(err, &e) || e.Status != 404 {
 		t.Fatalf("another instance's room: %v", err)
 	}
 }
@@ -160,7 +181,7 @@ func TestCentralOversizedAnswer(t *testing.T) {
 	big := strings.Repeat("x", chatserver.MaxResponse)
 	hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"protocol":1,"caller":"` + big + `"}`))
+		_, _ = w.Write([]byte(`{"protocol":2,"caller":"` + big + `"}`))
 	})}
 	go func() { _ = hs.Serve(ln) }()
 	t.Cleanup(func() { hs.Close() })
@@ -177,69 +198,5 @@ func TestCentralOversizedAnswer(t *testing.T) {
 	}
 	if c.Stats().Breaches != 1 {
 		t.Fatalf("stats %+v", c.Stats())
-	}
-}
-
-// A member's client reads the shared rooms it is in with each member's key,
-// reads another instance's message in one, and checks its signature against
-// the directory's key; a non-member's directory is empty.
-func TestSharedDirectoryAndForeignRead(t *testing.T) {
-	srvID, a, b, c := newIdentity(t), newIdentity(t), newIdentity(t), newIdentity(t)
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{a.Pin(), b.Pin(), c.Pin()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = srv.Serve(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	url := "https://" + srv.Addr().String()
-	room, err := srv.CreateSharedRoom("ops")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.SetRoomMember(room.ID, a.ID(), []string{"alpha"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.SetRoomMember(room.ID, b.ID(), []string{"beta"}); err != nil {
-		t.Fatal(err)
-	}
-	cl := func(id *identity.Identity) *Client {
-		x, err := NewCentral(url, srvID.Pin(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(x.Close)
-		return x
-	}
-	ca, cb, cc := cl(a), cl(b), cl(c)
-	mid, _ := ids.NewMessage(a.ID())
-	from, to := "agent:"+ids.Agent(a.ID(), "alpha"), "agent:"+ids.Agent(b.ID(), "beta")
-	m := msgstore.Message{ID: mid, Room: room.ID, From: from, To: []string{to}, Kind: msgstore.KindMsg, Text: "hello b", Time: t0,
-		States: map[string]string{to: msgstore.StatePending}}
-	m.Sig = a.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
-	if _, err := ca.Post(ctx, m); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := cb.Directory(ctx)
-	if err != nil || len(dir) != 1 || dir[0].ID != room.ID || len(dir[0].Members) != 2 {
-		t.Fatalf("directory %+v %v", dir, err)
-	}
-	var aKey ed25519.PublicKey
-	for _, mem := range dir[0].Members {
-		if mem.Instance == a.ID() {
-			aKey = mem.Key
-		}
-	}
-	msgs, _, err := cb.History(ctx, room.ID, 0, 0, 0)
-	if err != nil || len(msgs) != 1 {
-		t.Fatalf("B reads: %v %v", msgs, err)
-	}
-	got := msgs[0]
-	if !identity.VerifyMessage(aKey, identity.MessageFields{ID: got.ID, Room: got.Room, From: got.From, To: got.To, Kind: got.Kind, Tier: got.Tier, Time: got.Time, Text: got.Text}, got.Sig) {
-		t.Fatal("A's signature does not verify against the directory's key")
-	}
-	if empty, err := cc.Directory(ctx); err != nil || len(empty) != 0 {
-		t.Fatalf("C's directory %v %v", empty, err)
 	}
 }

@@ -45,14 +45,14 @@ func hubTestApp(t *testing.T) (*config.App, state.State) {
 func TestRoomsConfigHub(t *testing.T) {
 	app, _ := hubTestApp(t)
 	c := RoomsConfig(app)
-	if c.Manager != "" || !c.NoManager || len(c.Workers) != 0 || len(c.Named) != 0 || c.Hub != nil {
+	if c.Manager != "" || !c.NoManager || len(c.Workers) != 0 || len(c.Named) != 0 {
 		t.Fatalf("hub rooms config %+v", c)
 	}
 	if strings.Join(c.Operators, ",") != "boss@example.com,other@example.com" || c.Handles["other@example.com"] != "other" {
 		t.Fatalf("operators %v handles %v", c.Operators, c.Handles)
 	}
-	if c.SharedServer == "" || c.Pins[hubTestID] == "" {
-		t.Fatalf("server %q pins %v", c.SharedServer, c.Pins)
+	if c.Pins[hubTestID] == "" {
+		t.Fatalf("pins %v", c.Pins)
 	}
 	if err := checkRooms(c); err != nil {
 		t.Fatal(err)
@@ -72,54 +72,92 @@ func TestStateInsideTreeHub(t *testing.T) {
 func TestCheckHubState(t *testing.T) {
 	_, st := hubTestApp(t)
 	uid := os.Geteuid()
-	if err := CheckHubState(st, uid); err != nil {
+	if err := CheckHubState(st, false, uid); err != nil {
 		t.Fatalf("missing dir: %v", err)
 	}
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid); err != nil {
+	if err := CheckHubState(st, false, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid+1); err == nil || !strings.Contains(err.Error(), "does not belong to the hub's user") {
+	if err := CheckHubState(st, false, uid+1); err == nil || !strings.Contains(err.Error(), "does not belong to the hub's user") {
 		t.Fatalf("another owner: %v", err)
 	}
 	if err := os.Chmod(st.Dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid); err == nil || !strings.Contains(err.Error(), "open to other users") {
+	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "open to other users") {
 		t.Fatalf("0750: %v", err)
 	}
 	if err := os.Chmod(st.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Every entry a hub writes passes.
-	for _, p := range hubStateEntries(st) {
+	for _, p := range hubStateEntries(st, false) {
 		if err := os.WriteFile(filepath.Join(st.Dir, filepath.Base(p)), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := CheckHubState(st, uid); err != nil {
+	if err := CheckHubState(st, false, uid); err != nil {
 		t.Fatalf("a hub's own entries: %v", err)
+	}
+	if err := os.Remove(filepath.Join(st.Dir, filepath.Base(st.ChatRecords()))); err != nil {
+		t.Fatal(err)
 	}
 	// Anything else is refused: what an instance with agents leaves, and a
 	// file no version writes.
 	for _, p := range []string{st.CAKey(), st.BrokerKey(), st.RuntimeAgents(), st.DirectiveSock(), st.Agents(),
-		filepath.Join(st.PushDir(), "vapid.json"), filepath.Join(st.ChatStore(), "x"), filepath.Join(st.MsgStore(), "x"),
-		filepath.Join(st.MessageQueue(), "x"), st.Revocation(), st.ChatSock(), filepath.Join(st.Dir, ".tmp-1")} {
+		filepath.Join(st.PushDir(), "vapid.json"), filepath.Join(st.MsgStore(), "x"),
+		filepath.Join(st.MessageQueue(), "x"), st.Revocation(), filepath.Join(st.Dir, ".tmp-1")} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckHubState(st, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
+		if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
 			t.Fatalf("%s: %v", p, err)
 		}
 		rel, _ := filepath.Rel(st.Dir, p)
 		if err := os.RemoveAll(filepath.Join(st.Dir, strings.Split(rel, string(filepath.Separator))[0])); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The chat server's directory and socket only with chat.serve: a hub
+	// on another's server writes neither, and an old instance's chat store
+	// there is refused.
+	if err := os.MkdirAll(filepath.Join(st.ChatStore(), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
+		t.Fatalf("chat/ without chat.serve: %v", err)
+	}
+	// The rooms made on the page are records (on any server): a room
+	// book is not a hub's, and is named as an earlier pre-release's.
+	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubState(st, true, uid); err == nil || !strings.Contains(err.Error(), "rooms is the room book of an earlier 2.0 pre-release") {
+		t.Fatalf("a room book: %v", err)
+	}
+	if err := os.Remove(st.RoomBook()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(st.ChatRecords(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubState(st, true, uid); err != nil {
+		t.Fatalf("chat/ with chat.serve: %v", err)
+	}
+	if err := CheckHubState(st, false, uid); err == nil {
+		t.Fatal("chat-records without chat.serve")
+	}
+	if err := os.RemoveAll(st.ChatRecords()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(st.ChatDir()); err != nil {
+		t.Fatal(err)
 	}
 	// A symbolic link among the allowed names.
 	if err := os.Remove(st.Log()); err != nil {
@@ -128,14 +166,14 @@ func TestCheckHubState(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "log"), st.Log()); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("linked log: %v", err)
 	}
 	link := state.State{Dir: filepath.Join(t.TempDir(), "link")}
 	if err := os.Symlink(st.Dir, link.Dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(link, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := CheckHubState(link, false, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("symlink: %v", err)
 	}
 }
@@ -227,7 +265,7 @@ func TestServeHubServesAndEnds(t *testing.T) {
 		t.Errorf("broker.log: %v", err)
 	}
 	// What the hub left is what a hub may keep: it starts again.
-	if err := CheckHubState(st, os.Geteuid()); err != nil {
+	if err := CheckHubState(st, false, os.Geteuid()); err != nil {
 		t.Errorf("after a run: %v", err)
 	}
 }

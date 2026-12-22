@@ -33,7 +33,7 @@ type msgTarget struct {
 	recipientCN string
 	// relayFrom is the sending worker's slug, "" for the manager.
 	relayFrom string
-	// room is the room that permits the message (rooms.Table.Between),
+	// room is the room that permits the message (b.roomq().Between),
 	// "" for a note to oneself. The message is a post in it.
 	room string
 }
@@ -161,7 +161,7 @@ const msgRecipientCap = 16
 
 // msgRecipients is resolveMsgTarget's policy read the other way: the
 // caller itself when it may write a note to itself, and the agents it
-// shares a room with (rooms.Table.Peers) that the broker can route to. It
+// shares a room with (b.roomq().Peers) that the broker can route to. It
 // lists only names the caller can already reach, never request text. nil
 // for a caller that is not an identity.
 func (b *Broker) msgRecipients(caller string) []string {
@@ -174,7 +174,7 @@ func (b *Broker) msgRecipients(caller string) []string {
 	if _, err := b.roomBetween(self.Name, self.Name); err == nil && self.Name != b.managerSlug {
 		agents = append(agents, self.Name)
 	}
-	for _, p := range b.rooms.Peers(self) {
+	for _, p := range b.roomq().Peers(self) {
 		switch {
 		case p.Kind != rooms.KindAgent:
 		case p.Name == b.managerSlug:
@@ -215,7 +215,7 @@ func recipientsHint(addrs []string) string {
 
 // resolveListSubject resolves whose inbox caller may read, as an agent slug:
 // the manager its own or that of an agent it shares a room with, a worker
-// its own only, and either only while the rooms table lets it write there
+// its own only, and either only while the rooms let it write there
 // (roomBetween). The broker's event log holds every agent's events, so the
 // subject is what scopes the feed.
 func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
@@ -324,19 +324,19 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	}
 	var req wire.MsgSendRequest
 	if err := decodeBody(w, r, jailBodyLimit, &req); err != nil {
-		b.audit("msg", caller, "deny", "bad body")
+		b.msgDenyAudit(caller, "body", "bad body")
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	// Agent-chosen: bound it before it is echoed or audited.
 	if len(req.To) > maxMsgRecipientLen {
-		b.audit("msg", caller, "deny", "send: recipient longer than the limit")
+		b.msgDenyAudit(caller, "to", "send: recipient longer than the limit")
 		http.Error(w, "recipient is too long", http.StatusBadRequest)
 		return
 	}
 	tgt, rerr := b.resolveMsgTarget(caller, req.To)
 	if rerr != nil {
-		b.audit("msg", caller, "deny", "send->"+req.To+": "+rerr.Error())
+		b.msgDenyAudit(caller, "resolve", "send->"+req.To+": "+rerr.Error())
 		http.Error(w, rerr.Error()+recipientsHint(b.msgRecipients(caller)), http.StatusForbidden)
 		return
 	}
@@ -347,7 +347,9 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	if req.Interrupt && !b.mayInterrupt(caller, slug) {
 		// An agent-chosen flag: honoured only where the wake rule lets the
 		// caller act on the recipient's turn, dropped otherwise.
-		b.audit("msg", caller, "deny", "interrupt agent:"+slug+": only the manager may interrupt, and only a worker it reaches (sent without it)")
+		// Audited once per caller each 10 minutes, as the other refusals
+		// of a send: the flag is the caller's to repeat.
+		b.msgDenyAudit(caller, "interrupt", "interrupt agent:"+slug+": only the manager may interrupt, and only a worker it reaches (sent without it)")
 		req.Interrupt = false
 	}
 	if tgt.room != "" {
@@ -355,7 +357,12 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A note to oneself is in no room: it goes straight to the caller's own
-	// pane, which runs.
+	// pane, which runs, after the text check and the budgets of a post.
+	if rf := b.selfNoteBudget(caller, req.Body); rf != nil {
+		b.msgDenyAudit(caller, rf.word, "send->"+tgt.to+" (a note to itself): "+rf.word)
+		refuse(w, rf.word, rf.note, rf.status)
+		return
+	}
 	kind, compose := sentledger.KindManager, func(ref string) string { return markedBody(managerMarker, ref, req.Body) }
 	if tgt.relayFrom != "" {
 		kind = sentledger.WorkerKind(tgt.relayFrom)
@@ -379,6 +386,44 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, wire.MsgSendResponse{OK: true})
 }
 
+// selfNoteBudget checks a note to oneself as a post is checked: its text
+// (msgstore.TextReason) and the sender's hourly budgets of an addressed
+// post with one delivery, counted under the sender's lock (room "" keys
+// its bytes apart from every room's). nil when it may be sent; the counts
+// are taken then, whether or not the pane takes the note.
+func (b *Broker) selfNoteBudget(caller, text string) *refusal {
+	self, ok := b.party(caller)
+	if !ok {
+		return refuseChat(http.StatusForbidden, ReasonChatNotAllowed, "not a party")
+	}
+	if word := msgstore.TextReason(text, msgstore.MaxText); word != "" {
+		return refuseChat(http.StatusBadRequest, word, "the text is refused: "+word)
+	}
+	sl := b.lockFor("sender\x00" + self.String())
+	sl.Lock()
+	defer sl.Unlock()
+	now := b.now()
+	a := rooms.Addressing{To: []rooms.Party{self}, Deliver: []rooms.Party{self}}
+	takes, rf := b.postBudget(self, "", "", a, false, jsonSize(text), now)
+	if rf != nil {
+		return rf
+	}
+	for _, t := range takes {
+		t.take(now)
+	}
+	return nil
+}
+
+// msgDenyAudit writes the audit line of a refused msg send at most once
+// each dropAuditEvery for one caller and cause, with the count of such
+// refusals since the start: an agent that sends in a loop must not flood
+// the audit log.
+func (b *Broker) msgDenyAudit(caller, cause, detail string) {
+	if n, ok := b.msgDenials.add(caller+"\x00"+cause, b.now()); ok {
+		b.audit("msg", caller, "deny", detail, "count", n)
+	}
+}
+
 // msgSendRoom is msg send between two agents: a post in the room Between
 // gave, addressed to the target by the broker (never parsed from the text),
 // on the one post path. Others in that room can read it. The answer comes
@@ -400,7 +445,7 @@ func (b *Broker) msgSendRoom(w http.ResponseWriter, r *http.Request, caller stri
 			"chat is unavailable, and messages between agents travel through chat: nothing was sent; try again later, or tell the operator (`lever doctor` names why)")
 	}
 	if rf != nil {
-		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+rf.word)
+		b.msgDenyAudit(caller, rf.word, "send->"+tgt.to+": "+rf.word)
 		refuse(w, rf.word, rf.note, rf.status)
 		return
 	}

@@ -2,8 +2,8 @@ package broker
 
 // The one path of every party message (plan 1.5): a person's post on the
 // page, an agent's chat_send, and msg send between agents. The broker
-// decides who may post (rooms.Table.May), picks the recipients
-// (rooms.Table.Address), applies the hourly budgets, signs the message,
+// decides who may post (b.roomq().May), picks the recipients
+// (b.roomq().Address), applies the hourly budgets, signs the message,
 // stores it on the chat server with every recipient pending, and only then
 // delivers it: into the in-memory queue for an agent that runs, into the
 // disk queue for one that does not. Nothing is delivered that is not stored,
@@ -41,13 +41,10 @@ type ChatServer interface {
 	History(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, error)
 	Mark(ctx context.Context, room string, mark chatclient.Mark) error
 	Summary(ctx context.Context, reader string, rooms []string) (map[string]chatclient.Summary, error)
-	// Directory is the shared rooms this instance is a member of, with each
-	// member's key (a central server; a local one has none).
-	Directory(ctx context.Context) ([]chatclient.SharedRoom, error)
 }
 
-// roomJoins is when a party joined a room (the room book). nil:
-// every member joined at the start of time.
+// roomJoins is when a party joined a room (recordJoins). nil: every
+// member joined at the start of time.
 type roomJoins interface {
 	joined(room string, p rooms.Party) (time.Time, bool)
 }
@@ -120,11 +117,16 @@ func parseLocal(s string) (rooms.Party, bool) {
 	return rooms.Party{}, false
 }
 
-// roomID is the chat server's id of the local room key.
-// A shared room's id is the central server's, not this instance's.
+// roomID is the chat server's id of the local room key: a standing key's
+// id is the new slot's (ids.DirectSlot, AgentsSlot, NamedSlot), a page or
+// retired key names its id (roomspage.go), and a room of another owner's
+// key holds its id, so no id equals one of alpha.6.
 func (b *Broker) roomID(key string) string {
-	if b.rooms != nil {
-		if id, ok := b.rooms.SharedID(key); ok {
+	if b.recRooms != nil {
+		if id, ok := b.recRooms.keyID(key); ok {
+			return id
+		}
+		if id, ok := strings.CutPrefix(key, keyJoined); ok && ids.ValidRoom(id) {
 			return id
 		}
 	}
@@ -145,29 +147,27 @@ func (b *Broker) roomKey(id string, keys []string) (string, bool) {
 }
 
 // roomName is how the envelope, message_verify and the room list name a
-// room: a page room by its name in the book, a hub room by the name derived
-// from its id (never the server's).
+// room: a room made on the page by its record's name, a room of another
+// owner by the name derived from its id (never the owner's words).
 func (b *Broker) roomName(key string) string {
+	if b.recRooms != nil {
+		if name, ok := b.recRooms.roomName(key); ok {
+			return name
+		}
+	}
 	switch {
 	case strings.HasPrefix(key, "room:"):
 		return strings.TrimPrefix(key, "room:")
 	case strings.HasPrefix(key, "page:"):
-		if b.book != nil {
-			if name, ok := b.book.name(key); ok {
-				return name
-			}
-		}
 		return "page room " + strings.TrimPrefix(key, "page:")[:8]
 	case strings.HasPrefix(key, "agent:"):
 		return "manager room"
-	case strings.HasPrefix(key, rooms.HubPrefix):
-		return rooms.HubName(key)
 	}
 	return "direct"
 }
 
-// roomKind is a key's kind: dm, agent, room or page.
-func roomKind(key string) string {
+// keyKind is a key's kind: dm, agent, room, page, or rec (a retired room).
+func keyKind(key string) string {
 	kind, _, _ := strings.Cut(key, ":")
 	return kind
 }
@@ -274,12 +274,12 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	if b.chatOn() != nil {
 		return postResult{}, refusedOff
 	}
-	if !b.rooms.May(sender, rooms.Post, room) {
+	if !b.roomq().May(sender, rooms.Post, room) {
 		return postResult{}, refusedNoRoom
 	}
 	tier := ""
 	if sender.Kind == rooms.KindUser {
-		tier = b.rooms.Tier(sender.Name)
+		tier = b.roomq().Tier(sender.Name)
 		if !msgstore.ValidKey(key) {
 			return postResult{}, refusedBadKey
 		}
@@ -295,9 +295,8 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	var a rooms.Addressing
 	var foreign []string // the other instances' agents named with @agent@instance
-	var named []mention.Foreign
 	if opt.to != nil {
-		if !b.rooms.May(*opt.to, rooms.Post, room) {
+		if !b.roomq().May(*opt.to, rooms.Post, room) {
 			return postResult{}, refusedNoRoom
 		}
 		a = rooms.Addressing{To: []rooms.Party{*opt.to}}
@@ -306,17 +305,18 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 	} else {
 		names, first := mention.Names(text)
-		// In a shared room an agent may name one agent of another instance,
-		// @agent@instance. It is resolved against the chat server's directory
-		// by the instance's name (refused when no member, or two, have it);
-		// a text that starts with it is no unknown first mention.
-		if sid, shared := b.rooms.SharedID(room); shared {
-			if named = mention.Qualified(text); len(named) > 0 {
+		// In a room with other instances an agent may name one agent of
+		// another instance, @agent@instance. It is resolved against the
+		// room's record by the local name of the instance (refused when no
+		// member, or two, have it); a text that starts with it is no
+		// unknown first mention.
+		if sid, shared := b.multiRoom(room); shared {
+			if named := mention.Qualified(text); len(named) > 0 {
 				var refusal string
 				var known bool
-				if foreign, refusal, known = b.sharedForeign(sid, named); !known {
+				if foreign, refusal, known = b.recRooms.recordForeign(sid, named); !known {
 					return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
-						"the shared room's members are not known now (the chat server's directory); send again in a moment")
+						"the room's members are not known now (its record is not here); send again in a moment")
 				} else if refusal != "" {
 					r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, refusal)
 					r.handles = b.roomHandles(room, sender)
@@ -331,12 +331,12 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			}
 		}
 		var ok bool
-		if a, ok = b.rooms.Address(sender, room, names, first); !ok {
+		if a, ok = b.roomq().Address(sender, room, names, first); !ok {
 			return postResult{}, refusedNoRoom
 		}
 		if a.UnknownFirst != "" && !(opt.wholeRoom && sender.Kind == rooms.KindUser) {
 			note := "no member of this room is called " + boundedLogin(a.UnknownFirst) + "; mention a member, or escape the @"
-			if _, shared := b.rooms.SharedID(room); shared {
+			if _, shared := b.multiRoom(room); shared {
 				note += "; an agent of another instance is named @agent@instance"
 			}
 			r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, note)
@@ -344,7 +344,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			return postResult{}, r
 		}
 	}
-	contacts := b.rooms.HoldsContact(room)
+	contacts := b.roomq().HoldsContact(room)
 	if opt.to != nil && contacts {
 		// msg send never posts into a room that holds a contact: Between
 		// chose a room without one, and a contact may have been added since.
@@ -384,13 +384,27 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	sl := b.lockFor("sender\x00" + sender.String())
 	sl.Lock()
 	defer sl.Unlock()
-	if b.rooms.HoldsContact(room) != contacts {
+	if b.roomq().HoldsContact(room) != contacts {
 		// A contact was added or removed during the reads: the rules
 		// checked, or skipped, no longer apply. The sender sends again.
 		if opt.to != nil {
 			return postResult{}, refuseChat(http.StatusForbidden, ReasonChatNotAllowed, errContactOnlyRoom.Error())
 		}
 		return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room changed during the post; send again")
+	}
+	if b.recRooms != nil && isOwnKey(room) {
+		// A standing room's record holds its sender before its first row
+		// (lazy): written, brought in line and put on the
+		// server here, or the post is refused; a room made on the page has
+		// its record put here when the server lacks it. Before the post's
+		// time is taken, so the row is never before the record's cut.
+		if err := b.recRooms.ensure(b.background(), room, sender); err != nil {
+			b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: the room's record: "+err.Error())
+			if errors.Is(err, errRecordBudget) {
+				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record waits for the chat server's record writes of this hour; send again later")
+			}
+			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record cannot be written now; send again in a moment")
+		}
 	}
 	now := b.now()
 	takes, r := b.postBudget(sender, tier, room, a, contacts, size, now)
@@ -404,16 +418,13 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	m := msgstore.Message{ID: id, Room: b.roomID(room), From: b.fullParty(sender), Kind: msgstore.KindMsg,
 		Text: text, Time: now.UTC(), Tier: tier, Key: key, States: map[string]string{}}
-	if _, shared := b.rooms.SharedID(room); shared {
+	if _, shared := b.multiRoom(room); shared {
 		// A shared room takes no tier: the server refuses one, and what a
 		// person is to another instance is that instance's word, never this
 		// one's (T2080).
 		m.Tier = ""
 	}
-	sid, shared := b.rooms.SharedID(room)
-	// fromDir: the post's foreign addressees were read from the server's
-	// directory (sharedForeign, sharedRecipients).
-	fromDir := false
+	sid, shared := b.multiRoom(room)
 	address := func() *refusal {
 		m.To, m.States = nil, map[string]string{}
 		for _, p := range a.To {
@@ -425,7 +436,6 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		if len(foreign) > 0 {
 			// Naming foreign agents addresses those agents only: no whole-room
 			// delivery here or there, and the local mentions keep their own.
-			fromDir = true
 			if r := tooManyAddressees(m, len(foreign)); r != nil {
 				return r
 			}
@@ -444,11 +454,10 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			// A whole-room post in a shared room goes to the other instances'
 			// agents the room names, each starting pending: their own brokers
 			// move it. Naming a local agent keeps the post local.
-			fromDir = true
-			recipients, known := b.sharedRecipients(sid)
+			recipients, known := b.recRooms.recordRecipients(sid)
 			if !known {
 				return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
-					"the shared room's members are not known now (the chat server's directory); send again in a moment")
+					"the room's members are not known now (its record is not here); send again in a moment")
 			}
 			if r := tooManyAddressees(m, len(recipients)); r != nil {
 				return r
@@ -471,18 +480,6 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	pctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	seq, err := b.chat.Post(pctx, m)
 	cancel()
-	if err != nil && fromDir && b.bookShared(sid) && forbidden(err) {
-		// A shared page room whose directory was stale: the server refuses
-		// an addressee it no longer lets in. Read the directory again and
-		// post once more with the addressees it gives now (the server
-		// stored nothing), so a stale directory does not strand a person.
-		if r := b.readdress(sid, named, &foreign, address); r != nil {
-			return postResult{}, r
-		}
-		pctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
-		seq, err = b.chat.Post(pctx, m)
-		cancel()
-	}
 	if err != nil {
 		var ce *chatclient.Error
 		if errors.As(err, &ce) && ce.Word == chatserver.WordKeyReused && ce.Message != nil {
@@ -491,7 +488,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// The server may have stored it anyway; a replay of its key then
 		// answers it failed (replay), never on its way.
 		b.lostPosts.add(m.ID, now)
-		b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: "+err.Error())
+		b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: "+err.Error())
 		return postResult{}, refusedNoStore
 	}
 	m.Seq = seq
@@ -517,7 +514,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		marker: b.roomMarker(room, sender, tier, contacts),
 		post:   sentledger.Post{MsgID: m.ID, Room: b.roomName(room), RoomID: m.Room, Contacts: contacts}}
 	for _, q := range a.To {
-		if h := b.rooms.Handle(q); h != "" {
+		if h := b.roomq().Handle(q); h != "" {
 			p.post.To = append(p.post.To, h)
 		}
 	}
@@ -526,7 +523,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		p.notice = &postNotice{left: 1, sender: scn, gen: b.senderGeneration(scn), msgID: m.ID}
 		notice = p.notice // postRoom's hold, released once every delivery is queued
 	}
-	b.audit("chat", sender.String(), "allow", "post in "+roomKind(room)+" room", "id", m.ID, "tier", tier,
+	b.audit("chat", sender.String(), "allow", "post in "+keyKind(room)+" room", "id", m.ID, "tier", tier,
 		"chars", utf8.RuneCountInString(text), "to", len(a.To), "deliver", len(a.Deliver))
 	for _, to := range a.Deliver {
 		state, qa := b.deliverRoom(p, to, phases[to.Name])
@@ -540,45 +537,6 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		res.Msg.States[rooms.Agent(slug).String()] = st
 	}
 	return res, nil
-}
-
-// forbidden is the server's 403 forbidden answer to a post: a party it
-// does not let into the room.
-func forbidden(err error) bool {
-	var ce *chatclient.Error
-	return errors.As(err, &ce) && ce.Status == http.StatusForbidden && ce.Word == chatserver.WordForbidden
-}
-
-// bookShared reports whether sid is a shared page room of this hub's book.
-func (b *Broker) bookShared(sid string) bool {
-	return b.book != nil && sid != "" && b.book.holdsSharedID(sid)
-}
-
-// readdress reads the directory from the server again and addresses the
-// post anew (address): the foreign mentions named are resolved again into
-// *foreign first. A directory that cannot be read, or a mention that names
-// no one now, refuses the post.
-func (b *Broker) readdress(sid string, named []mention.Foreign, foreign *[]string, address func() *refusal) *refusal {
-	b.shared.refresh()
-	dctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
-	_, err := b.sharedDirectory(dctx)
-	cancel()
-	if err != nil {
-		return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
-			"the shared room's members are not known now (the chat server's directory); send again in a moment")
-	}
-	if len(*foreign) > 0 {
-		parties, refusal, known := b.sharedForeign(sid, named)
-		switch {
-		case !known:
-			return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
-				"the shared room's members are not known now (the chat server's directory); send again in a moment")
-		case refusal != "":
-			return refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, refusal)
-		}
-		*foreign = parties
-	}
-	return address()
 }
 
 // replay answers a key the server says another stored message holds. That
@@ -623,10 +581,10 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 // unknown_mention refusal: the sender is in the room, so it reads them
 // anyway (chat_rooms lists them).
 func (b *Broker) roomHandles(room string, sender rooms.Party) []string {
-	members, _ := b.rooms.Members(room)
+	members, _ := b.roomq().Members(room)
 	var out []string
 	for _, m := range members {
-		if h := b.rooms.Handle(m); h != "" && m != sender {
+		if h := b.roomq().Handle(m); h != "" && m != sender {
 			out = append(out, h)
 		}
 	}
@@ -640,7 +598,7 @@ func (b *Broker) senderWords(p rooms.Party, tier string) string {
 	if p.Kind == rooms.KindAgent {
 		return p.Name
 	}
-	if h := b.rooms.Handle(p); h != "" {
+	if h := b.roomq().Handle(p); h != "" {
 		return h
 	}
 	return tier
@@ -653,7 +611,7 @@ func (b *Broker) roomMarker(room string, sender rooms.Party, tier string, contac
 		who = "agent"
 	}
 	from := b.senderWords(sender, tier) + " (" + who + ")"
-	switch roomKind(room) {
+	switch keyKind(room) {
 	case "dm":
 		if sender.Kind == rooms.KindUser {
 			// A person's message in the web chat says so: the agent must not
@@ -850,6 +808,12 @@ func (b *Broker) setState(roomID, msgID string, from, to rooms.Party, state stri
 }
 
 func (b *Broker) markState(w stateWrite) error {
+	if b.recRooms != nil && b.recRooms.closedFor(w.room, w.to) {
+		// The agent's span closed (it left the room) or the room is gone:
+		// the server takes no state for it, so it is not kept to retry.
+		b.audit("chat", "lever", "allow", "deliver "+w.id+": recording "+w.state+": dropped, the recipient is no longer in the room")
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
 	err := b.chat.Mark(ctx, w.room, chatclient.Mark{Kind: chatserver.MarkDelivery, ID: w.id, Party: b.fullParty(w.to), State: w.state})
@@ -1023,8 +987,22 @@ func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 	if err := b.chatOn(); err != nil {
 		return err
 	}
-	if _, shared := b.rooms.SharedID(room); shared {
+	if _, shared := b.multiRoom(room); shared {
 		return nil // a shared room takes messages only: the server refuses a system line
+	}
+	if b.recRooms != nil && isOwnKey(room) {
+		if !b.recRooms.systemOK(room) {
+			// A system line goes only where a record exists and allows it;
+			// it never makes one.
+			return nil
+		}
+		if isPageKey(room) {
+			// The record of a room made on the page is on the server before
+			// its line (a change whose put failed is put here).
+			if err := b.recRooms.ensurePage(ctx, room); err != nil {
+				return err
+			}
+		}
 	}
 	if err := msgstore.CheckText(text, msgstore.MaxText); err != nil {
 		return err
@@ -1056,10 +1034,11 @@ func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, 
 	return pg.msgs, pg.more, err
 }
 
-// readRoomShown is readRoom for the chat page: in a shared room it also
-// returns the other instances' messages that pass the feed's checks
-// (shownForeign), whose sender is "remote:<instance>/<agent>". An agent's
-// read never takes this: what it is told is what the feed delivered.
+// readRoomShown is readRoom for the chat page: in a room with other
+// instances it also returns their rows a person may see (of class past or
+// unverified too), whose sender is "remote:<instance>/<agent>". An
+// agent's read never takes this: what it is told is what the feed
+// delivered.
 func (b *Broker) readRoomShown(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) ([]msgstore.Message, bool, error) {
 	pg, err := b.readRoomPageWith(ctx, reader, room, before, limit, true)
 	return pg.msgs, pg.more, err
@@ -1082,16 +1061,21 @@ func (b *Broker) readRoomPage(ctx context.Context, reader rooms.Party, room stri
 	return b.readRoomPageWith(ctx, reader, room, before, limit, false)
 }
 
-// readRoomPageWith is readRoomPage that, with foreign, also returns the other
-// instances' checked messages of a shared room.
+// readRoomPageWith is readRoomPage that, with foreign, also returns the
+// rows of other instances that only a person may see.
 func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room string, before uint64, limit int, foreign bool) (roomPage, error) {
 	if err := b.chatOn(); err != nil {
 		return roomPage{}, err
 	}
-	if !b.rooms.May(reader, rooms.Read, room) {
+	if !b.roomq().May(reader, rooms.Read, room) {
 		return roomPage{}, errNotAllowed
 	}
 	id := b.roomID(room)
+	if b.recRooms != nil && b.recRooms.noRecord(id) {
+		// A standing room with no record has no row (4.3): it is answered
+		// here, and the server is not asked about an id it does not hold.
+		return roomPage{}, nil
+	}
 	msgs, more, err := b.chat.History(ctx, id, before, 0, limit)
 	if err != nil {
 		return roomPage{}, err
@@ -1115,19 +1099,32 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		if seen[m.ID] {
 			continue
 		}
-		am, ok := b.acceptMessage(id, m)
-		if !ok && foreign {
-			am, ok = b.shownForeign(id, m)
+		am, forAgents, ok := b.acceptRow(id, m)
+		if ok && !forAgents && reader.Kind == rooms.KindAgent {
+			// A row of another instance reaches an agent's reads only as
+			// the feed delivered it to that agent.
+			am, forAgents = b.deliveredForeign(reader, am)
 		}
-		if !ok {
+		if !ok || !forAgents && (reader.Kind != rooms.KindUser || !foreign) {
+			// A row of class past or unverified, whatever tier
+			// it carries, is shown to a person on the page (readRoomShown)
+			// and to no one else: never to an agent, whichever path reads.
 			continue
 		}
 		if bound && am.Time.Before(joined) {
+			if mi, _ := ids.MessageInstance(m.ID); mi != b.chatID.ID() {
+				// Another instance's time is its own word: a member may
+				// date a row back as far as it likes. Such
+				// a row is not shown and ends nothing.
+				continue
+			}
 			// What is older still was said before the reader joined too:
 			// there is no page before this one for it. This takes sequence
-			// order for time order; an imported row (an old time, a new
-			// number) breaks it, but rows are imported only into rooms of
-			// two, which have no join bound.
+			// order for time order, which holds for this instance's own
+			// rows only (this broker signs a post just before the server
+			// numbers it); an imported row (an old time, a new number)
+			// breaks it, but rows are imported only into rooms of two,
+			// which have no join bound.
 			cut, more = true, false
 			continue
 		}
@@ -1151,7 +1148,7 @@ func (b *Broker) sweepOldPending(started time.Time) {
 	for {
 		if b.chatOn() == nil {
 			if first {
-				left, first = b.rooms.AllRooms(), false
+				left, first = b.roomq().AllRooms(), false
 			}
 			left = b.sweepRooms(left, started)
 			if len(left) == 0 {
@@ -1248,6 +1245,9 @@ func (b *Broker) sweepRooms(keys []string, started time.Time) (failed []string) 
 const sweepPages = 256
 
 func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
+	if b.recRooms != nil && b.recRooms.noRecord(id) {
+		return 0, nil // no record, no row
+	}
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
 	var before uint64

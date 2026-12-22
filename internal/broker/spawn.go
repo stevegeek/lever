@@ -749,6 +749,14 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		// reconcile marks it active once it sees the record.
 		b.audit("agent", actor, "error", verb+": "+name+": recording it active: "+err.Error())
 	}
+	if err := b.roomsAfterSpawn(ctx, name); err != nil {
+		// Its rooms' records could not take it: fail closed, so it never
+		// reads under a span that is not its own.
+		b.audit("agent", actor, "error", verb+": "+name+": "+err.Error()+"; undoing the spawn")
+		b.rollbackSpawn(ctx, rec, actor)
+		refuse(w, ReasonChatUnavailable, "the new agent's rooms could not be recorded; the spawn was undone", http.StatusServiceUnavailable)
+		return
+	}
 	b.audit("agent", actor, "allow", verb+": "+name+" running")
 	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Egress: egressName(spec.EgressClosed || b.jailClosed), Input: req.Input, Restored: restored})
 }
@@ -1134,12 +1142,6 @@ func (b *Broker) pruneAgentState(name string) {
 	// Its queue goes with it, not into its archive: its senders are told,
 	// in the background, so this holds the worker lock for file changes only.
 	b.dropQueue(name, "the recipient was destroyed")
-	// And its page rooms: the table already refuses a destroyed record.
-	if b.book != nil {
-		if err := b.book.dropAgent(name); err != nil {
-			b.log.Error("room book: a destroyed agent was not removed; the table refuses it anyway", "agent", name, "err", err)
-		}
-	}
 }
 
 // ReconcileAgents settles what a broker that stopped mid-spawn or

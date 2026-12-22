@@ -26,10 +26,10 @@ const identityRestartMsg = "A running broker still uses the identity it loaded a
 func newIdentityCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "identity",
-		Short: "The instance's identity card: show, card, check, rotate, new, keep",
+		Short: "The instance's identity card: show, card, check, rotate, new, keep, records, pins",
 	}
 	c.AddCommand(newIdentityShowCmd(), newIdentityCardCmd(), newIdentityCheckCmd(),
-		newIdentityRotateCmd(), newIdentityNewCmd(), newIdentityKeepCmd())
+		newIdentityRotateCmd(), newIdentityNewCmd(), newIdentityKeepCmd(), newIdentityRecordsCmd(), newIdentityPinsCmd())
 	return c
 }
 
@@ -128,38 +128,50 @@ func instanceCard(id *identity.Identity, app *config.App) identity.Card {
 	return id.Card(identity.KindInstance, app.Name, app.Description)
 }
 
-// printHubBlock writes the chat.instances entry and the chat.hub block that
-// another instance pastes into its lever.yaml to join the rooms this one
-// makes: this instance's id and fingerprint, with operators and agents for
-// that instance's operator to fill in. Every line but the comments is
-// indented, so no column-0 "fingerprint:" line is printed.
+// printHubBlock writes the chat.instances entry, with its join block, that
+// another instance pastes into its lever.yaml to take part in the rooms
+// this one makes: this instance's id and fingerprint, and the join keys for
+// that instance's operator to fill in (agents is required). Every line but
+// the comments is indented, so no column-0 "fingerprint:" line is printed.
 func printHubBlock(w io.Writer, c identity.Card) {
-	fmt.Fprintf(w, "# For the lever.yaml of an instance of the same chat server whose agents\n"+
-		"# join the rooms this instance makes; merge it into that file's chat: block.\n"+
+	fmt.Fprintf(w, "# For the lever.yaml of an instance whose agents take part in the rooms\n"+
+		"# this instance makes; merge it into that file's chat: block, and list\n"+
+		"# in join.agents the agents there that may take part (required).\n"+
 		"chat:\n"+
 		"  instances:\n"+
 		"    - instance: %s\n"+
 		"      fingerprint: \"%s\"\n"+
-		"  hub:\n"+
-		"    instance: %s\n"+
-		"    operators: []  # logins of this instance whose word counts there as an operator's\n"+
-		"    agents: []     # that instance's agents that may join these rooms\n",
-		c.ID, c.Fingerprint(), c.ID)
+		"      join:\n"+
+		"        agents: []      # required: the agents of that instance that may take part\n"+
+		"        operators: []   # logins of this instance whose word counts there as an operator's\n"+
+		"        max_rooms: %d\n"+
+		"        wake: false     # true lets those operators start a stopped agent\n",
+		c.ID, c.Fingerprint(), config.DefaultJoinRooms)
 }
 
 func newIdentityShowCmd() *cobra.Command {
-	var hub bool
+	var hub, server bool
 	c := &cobra.Command{
 		Use:   "show [config]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Print the instance's identity card and its fingerprint",
 		Long: "Print the instance's identity card and its fingerprint.\n\n" +
-			"With --hub, print instead the chat.instances entry and the chat.hub block that another\n" +
-			"instance of the same chat server pastes into its lever.yaml to join the rooms this one makes.",
+			"With --hub, print instead the chat.instances entry, with its join block, that another instance\n" +
+			"of the same chat server pastes into its lever.yaml to take part in the rooms this one makes.\n\n" +
+			"With --server, on a hub with chat.serve, print the hub's chat server card and its fingerprint: the card\n" +
+			"each instance it serves pins as chat.server.card.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("show", args)
 			if err != nil {
 				return err
+			}
+			if server {
+				key, err := loadServerKey("show", app, st, dir)
+				if err != nil {
+					return err
+				}
+				printCard(cmd.OutOrStdout(), serverCard(key, app), true)
+				return nil
 			}
 			id, err := loadIdentity("show", st, dir)
 			if err != nil {
@@ -173,22 +185,34 @@ func newIdentityShowCmd() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().BoolVar(&hub, "hub", false, "print the chat.instances and chat.hub block for another instance's lever.yaml")
+	c.Flags().BoolVar(&hub, "hub", false, "print the chat.instances entry with join for another instance's lever.yaml")
+	c.Flags().BoolVar(&server, "server", false, "print the chat server card of a hub with chat.serve")
+	c.MarkFlagsMutuallyExclusive("hub", "server")
 	return c
 }
 
 func newIdentityCardCmd() *cobra.Command {
-	return &cobra.Command{
+	var server bool
+	c := &cobra.Command{
 		Use:   "card [config]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Write the instance's identity card to standard output",
 		Long: "Write the instance's identity card to standard output, for example:\n\n" +
 			"  lever identity card > home-lab.card.json\n\n" +
-			"The card holds no secret. Send its fingerprint (lever identity show) by another channel.",
+			"The card holds no secret. Send its fingerprint (lever identity show) by another channel.\n\n" +
+			"With --server, on a hub with chat.serve, write the hub's chat server card instead.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("card", args)
 			if err != nil {
 				return err
+			}
+			if server {
+				key, err := loadServerKey("card", app, st, dir)
+				if err != nil {
+					return err
+				}
+				printCard(cmd.OutOrStdout(), serverCard(key, app), false)
+				return nil
 			}
 			id, err := loadIdentity("card", st, dir)
 			if err != nil {
@@ -198,6 +222,8 @@ func newIdentityCardCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().BoolVar(&server, "server", false, "write the chat server card of a hub with chat.serve")
+	return c
 }
 
 func newIdentityCheckCmd() *cobra.Command {
@@ -250,13 +276,21 @@ func readCheckedCard(p string) ([]byte, error) {
 }
 
 func newIdentityRotateCmd() *cobra.Command {
-	return &cobra.Command{
+	var forget, server bool
+	c := &cobra.Command{
 		Use:   "rotate [config]",
 		Args:  cobra.MaximumNArgs(1),
-		Short: "Give the instance a new key; the old key is not kept",
+		Short: "Give the instance a new key; the old private key is not kept",
 		Long: "Give the instance a new key under the same id, and print the new card and fingerprint.\n\n" +
-			"The old key is not kept anywhere. Messages it signed no longer verify and are hidden.\n" +
-			"A central chat server must pin the new card by hand before this instance can connect again.",
+			"The old private key is not kept anywhere. Its public key is recorded in .lever-state/identity/retired.json,\n" +
+			"so messages it signed stay readable on the page as past messages; no agent ever reads them. With --forget\n" +
+			"(a leaked key) they are dropped as well. --forget applies to the key this rotation retires: choose it at the\n" +
+			"rotation, since a key already retired cannot be marked later. Every instance that pins this one must pin the new\n" +
+			"fingerprint; until it does, it still trusts the old key as this instance's current one.\n\n" +
+			"A rotation that stopped midway leaves the current key listed in retired.json (doctor row chat keys says so):\n" +
+			"run it again.\n\n" +
+			"With --server, on a hub with chat.serve, replace the hub's chat server key instead: every instance it serves\n" +
+			"must then pin the new server card (lever identity show --server).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("rotate", args)
 			if err != nil {
@@ -266,16 +300,85 @@ func newIdentityRotateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id, err := identity.Rotate(dir, instanceID)
+			w := cmd.OutOrStdout()
+			if server {
+				if forget {
+					return cli.WithExitCode(errors.New("identity rotate: --forget is for the instance key; a chat server key signs nothing an instance keeps"), 2)
+				}
+				key, err := rotateServerKey(app, dir, instanceID)
+				if err != nil {
+					return err
+				}
+				printCard(w, serverCard(key, app), true)
+				fmt.Fprintln(w, identityRestartFor(app))
+				return nil
+			}
+			rotate := identity.Rotate
+			if forget {
+				rotate = identity.RotateForget
+			}
+			id, err := rotate(dir, instanceID)
 			if err != nil {
 				return identityErrFor(app, "rotate", err)
 			}
-			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
 			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},
 	}
+	c.Flags().BoolVar(&forget, "forget", false, "record the old key as forgotten: the messages it signed are dropped (a leaked key)")
+	c.Flags().BoolVar(&server, "server", false, "replace the chat server key of a hub with chat.serve")
+	return c
+}
+
+// errNoServerKey: the config is not a hub with chat.serve.
+var errNoServerKey = errors.New("only a hub with chat.serve has a chat server key")
+
+// rotateServerKey replaces a hub's chat server key, under the identity
+// lock, which the running hub holds: it refuses while the hub runs.
+func rotateServerKey(app *config.App, dir, instanceID string) (*identity.Identity, error) {
+	if !app.ServesChat() {
+		return nil, cli.WithExitCode(fmt.Errorf("identity rotate --server: %w", errNoServerKey), 1)
+	}
+	held, err := identity.Lock(dir)
+	if err != nil {
+		return nil, identityErrFor(app, "rotate", err)
+	}
+	defer held.Unlock()
+	if _, err := identity.Load(dir, instanceID); err != nil {
+		return nil, identityErrFor(app, "rotate", err)
+	}
+	key, err := identity.Replace(identity.ServerDir(dir), instanceID, true)
+	if err != nil {
+		return nil, identityErrFor(app, "rotate", err)
+	}
+	return key, nil
+}
+
+// loadServerKey is a hub's chat server key, which the hub makes at its
+// first start.
+func loadServerKey(verb string, app *config.App, st state.State, dir string) (*identity.Identity, error) {
+	if !app.ServesChat() {
+		return nil, cli.WithExitCode(fmt.Errorf("identity %s --server: %w", verb, errNoServerKey), 1)
+	}
+	instanceID, err := identityInstanceID(verb, st, dir)
+	if err != nil {
+		return nil, err
+	}
+	key, err := identity.Load(identity.ServerDir(dir), instanceID)
+	if errors.Is(err, identity.ErrNone) {
+		return nil, cli.WithExitCode(fmt.Errorf("identity %s --server: the hub has no chat server key yet; it makes one at its first start (lever hub serve)", verb), 1)
+	}
+	if err != nil {
+		return nil, identityErr(verb, err)
+	}
+	return key, nil
+}
+
+// serverCard is a hub's chat server card: what an instance it serves pins
+// as chat.server.card.
+func serverCard(key *identity.Identity, app *config.App) identity.Card {
+	return key.Card(identity.KindServer, app.Name, app.Description)
 }
 
 func newIdentityNewCmd() *cobra.Command {
@@ -286,6 +389,8 @@ func newIdentityNewCmd() *cobra.Command {
 		Short: "Make a new identity for a copied state directory",
 		Long: "Make a new identity (a new id and key) for this state directory, for a copy of another instance.\n\n" +
 			"The old identity is gone: its messages no longer verify, and a central server must pin the new card.\n" +
+			"On a hub with chat.serve the chat server key is replaced too, and every instance it serves must pin the\n" +
+			"new server card (lever identity show --server).\n" +
 			"An identity that is already this directory's own is replaced only with --force.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("new", args)
@@ -296,6 +401,7 @@ func newIdentityNewCmd() *cobra.Command {
 			if err != nil {
 				return cli.WithExitCode(fmt.Errorf("identity new: %w", err), 1)
 			}
+			hadServer := identity.HasServerKey(dir)
 			id, err := identity.Replace(dir, instanceID, force)
 			if errors.Is(err, identity.ErrOwn) {
 				return cli.WithExitCode(errors.New("identity new: this identity is already this state directory's own; "+
@@ -306,6 +412,10 @@ func newIdentityNewCmd() *cobra.Command {
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
+			if hadServer {
+				fmt.Fprintln(w, "The hub's chat server key was replaced too: every instance it serves must pin the new server card "+
+					"(lever identity show --server) before it can reach this hub's chat again.")
+			}
 			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},
@@ -319,7 +429,8 @@ func newIdentityKeepCmd() *cobra.Command {
 		Use:   "keep [config]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Keep the identity of a moved or restored state directory",
-		Long: "Bind the identity to this state directory after a move or a restore, so chat comes back on.\n\n" +
+		Long: "Bind the identity to this state directory after a move or a restore, so chat comes back on. A hub's chat server\n" +
+			"key is kept with it: the instances it serves pin nothing new.\n\n" +
 			"Do not use it on a copy: two instances would then sign as one. Use `lever identity new` for a copy.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("keep", args)
@@ -339,6 +450,9 @@ func newIdentityKeepCmd() *cobra.Command {
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
+			if identity.HasServerKey(dir) {
+				fmt.Fprintln(w, "The hub's chat server key is kept as well.")
+			}
 			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},

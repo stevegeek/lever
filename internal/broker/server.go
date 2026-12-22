@@ -180,7 +180,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("GET "+PathOperatorAgentsState, b.handleOperatorAgentsState)
 	mux.HandleFunc("GET "+PathOperatorAgentsLive, b.handleOperatorLive)
 	// Web chat (chatroutes.go): the proxy passes the login it verified, and
-	// the broker's rooms table decides each request.
+	// the broker's rooms decide each request.
 	mux.HandleFunc("GET "+PathOperatorChatRooms, b.handleOperatorChatRooms)
 	mux.HandleFunc("POST "+PathOperatorChatSend, b.handleOperatorChatSend)
 	mux.HandleFunc("GET "+PathOperatorChatHistory, b.handleOperatorChatHistory)
@@ -200,6 +200,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorRoomsAdd, b.handleOperatorRoomsAdd)
 	mux.HandleFunc("POST "+PathOperatorRoomsRemove, b.handleOperatorRoomsRemove)
 	mux.HandleFunc("POST "+PathOperatorRoomsDelete, b.handleOperatorRoomsDelete)
+	mux.HandleFunc("POST "+PathOperatorRoomsRename, b.handleOperatorRoomsRename)
 	mux.HandleFunc("GET "+PathOperatorRoomsCands, b.handleOperatorRoomsCandidates)
 	mux.HandleFunc("GET "+PathOperatorRoomsInstances, b.handleOperatorRoomsInstances)
 	return mux
@@ -255,14 +256,9 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	b.bgMu.Lock()
 	b.bgCtx = ctx
 	b.bgMu.Unlock()
+	b.Start()
 	if b.queueLoopEnabled() {
 		go b.runQueueLoop(ctx)
-	}
-	if b.runsSharedFeed() {
-		go b.runSharedFeed(ctx)
-	}
-	if b.roomsAdmin != nil && b.book != nil {
-		go b.runSharedReconcile(ctx)
 	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)
 	adminSrv := &http.Server{

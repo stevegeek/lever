@@ -35,7 +35,7 @@ const (
 	// operatorSeenMax bounds the record. An id is kept at most
 	// sharedMaxSkew + operatorSeenKeep (30 minutes) after its delivery, and
 	// each pinned operator has its own window of sharedPeerPerMin messages
-	// a minute (operatorOK): the 32 operators chat.hub may list, each at its
+	// a minute (operatorOK): the 32 operators one join block may list, each at its
 	// full rate, keep 32 * 30 * 30 = 28,800 ids. Past this the record is
 	// full and further messages arrive as information.
 	operatorSeenMax = 32768

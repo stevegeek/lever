@@ -83,7 +83,9 @@ func (c *roomAdminClient) do(ctx context.Context, method, path string, in, out a
 	if len(raw) > chatSmallMax {
 		return errors.New("broker: the answer is too large")
 	}
-	if resp.StatusCode != ok {
+	// 202: a change written on the instance that the chat server has yet
+	// to take (the room says pending); it stands, as ok does.
+	if resp.StatusCode != ok && !(resp.StatusCode == http.StatusAccepted && ok >= 200 && ok < 300) {
 		ae := &remoteproxy.AdminError{Status: resp.StatusCode, Word: resp.Header.Get(broker.ReasonHeader)}
 		if ae.Word == broker.ReasonRoomConfirm {
 			var rf broker.ChatRefusal
@@ -93,7 +95,7 @@ func (c *roomAdminClient) do(ctx context.Context, method, path string, in, out a
 		}
 		return ae
 	}
-	if out == nil {
+	if out == nil || len(raw) == 0 {
 		return nil
 	}
 	return json.Unmarshal(raw, out)
@@ -110,17 +112,49 @@ func pageCandidates(in []broker.RoomCandidate) []remoteproxy.RoomCandidate {
 // adminRoom is the broker's room as the page's AdminRoom. An agent of
 // another instance keeps its instance's id and its name made safe to show
 // (foreignMember).
+//
+// The fields pass the same checks as the room list's (pageRoom): a name,
+// source, handle or tier the page could not show is left out, and a
+// member that is neither is dropped.
 func adminRoom(r broker.ChatRoom) remoteproxy.AdminRoom {
-	out := remoteproxy.AdminRoom{ID: r.ID, Name: r.Name, Kind: r.Kind, Source: r.Source, Shared: r.Shared, CanPost: r.CanPost, CanChange: r.CanChange,
-		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members))}
+	out := remoteproxy.AdminRoom{ID: r.ID, Shared: r.Shared, CanPost: r.CanPost, CanChange: r.CanChange,
+		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members)), Pending: r.Pending}
+	if roomName.MatchString(r.Name) {
+		out.Name = r.Name
+	}
+	switch r.Source {
+	case "config", "page", "hub", "retired":
+		out.Source = r.Source
+	}
+	switch r.Failed {
+	case broker.FailureRefused, broker.FailureAhead:
+		out.Failed = r.Failed
+	}
 	for _, m := range r.Members {
-		if m.Instance != "" {
+		if len(out.Members) >= maxPageNames {
+			break
+		}
+		switch {
+		case m.Instance != "":
 			if inst, name, ok := foreignMember(m); ok {
 				out.Members = append(out.Members, remoteproxy.AdminMember{Kind: "agent", Name: m.Name, Instance: inst, InstanceName: name})
 			}
-			continue
+		case m.Kind == "agent" && pageName.MatchString(m.Name):
+			out.Members = append(out.Members, remoteproxy.AdminMember{Kind: "agent", Name: m.Name})
+		case m.Kind == "user":
+			am := remoteproxy.AdminMember{Kind: "user"}
+			if ids.ValidLogin(m.Login) {
+				am.Login = m.Login
+			}
+			if pageName.MatchString(m.Handle) {
+				am.Handle = m.Handle
+			}
+			switch m.Tier {
+			case config.TierOperator, config.TierContact:
+				am.Tier = m.Tier
+			}
+			out.Members = append(out.Members, am)
 		}
-		out.Members = append(out.Members, remoteproxy.AdminMember{Kind: m.Kind, Name: m.Name, Handle: m.Handle, Tier: m.Tier, Login: m.Login})
 	}
 	return out
 }
@@ -174,7 +208,7 @@ func (c *roomAdminClient) Instances(ctx context.Context, login string) (remotepr
 	err := c.do(ctx, http.MethodGet, broker.PathOperatorRoomsInstances+"?login="+url.QueryEscape(login), nil, &in, http.StatusOK)
 	out := remoteproxy.RoomInstances{Instances: []remoteproxy.RoomInstanceInfo{}}
 	for _, x := range in.Instances {
-		if !ids.ValidInstance(x.ID) || !hexFingerprint.MatchString(x.Fingerprint) || len(out.Instances) >= maxPageRooms {
+		if !ids.ValidInstance(x.ID) || !hexFingerprint.MatchString(x.Fingerprint) || len(out.Instances) >= maxRoomList {
 			continue
 		}
 		ri := remoteproxy.RoomInstanceInfo{ID: x.ID, Fingerprint: x.Fingerprint, Pinned: x.Pinned, Agents: []string{}}
@@ -194,8 +228,14 @@ func (c *roomAdminClient) Instances(ctx context.Context, login string) (remotepr
 // hexFingerprint is a key's fingerprint as the broker answers it.
 var hexFingerprint = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func (c *roomAdminClient) Delete(ctx context.Context, login, room string) error {
-	return c.do(ctx, http.MethodPost, broker.PathOperatorRoomsDelete, broker.RoomDeleteRequest{Login: login, Room: room}, nil, http.StatusNoContent)
+func (c *roomAdminClient) Delete(ctx context.Context, login, room string, force bool) error {
+	return c.do(ctx, http.MethodPost, broker.PathOperatorRoomsDelete, broker.RoomDeleteRequest{Login: login, Room: room, Force: force}, nil, http.StatusNoContent)
+}
+
+func (c *roomAdminClient) Rename(ctx context.Context, login, room, name string) (remoteproxy.AdminRoom, error) {
+	var in broker.ChatRoom
+	err := c.do(ctx, http.MethodPost, broker.PathOperatorRoomsRename, broker.RoomRenameRequest{Login: login, Room: room, Name: name}, &in, http.StatusOK)
+	return adminRoom(in), err
 }
 
 func (c *roomAdminClient) Templates(ctx context.Context, login string) ([]remoteproxy.TemplateInfo, error) {

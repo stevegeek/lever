@@ -67,7 +67,7 @@ func splitShow(t *testing.T, out string) (identity.Card, string) {
 }
 
 // show --hub prints a block another instance pastes into its lever.yaml:
-// it reads as chat.instances and chat.hub with this instance's id and
+// it reads as a chat.instances entry with join, this instance's id and
 // fingerprint, and has no column-0 fingerprint line (the e2e scripts cut
 // show's card at one). show without the flag is unchanged.
 func TestIdentityShowPrintsHubBlock(t *testing.T) {
@@ -79,7 +79,6 @@ func TestIdentityShowPrintsHubBlock(t *testing.T) {
 	var got struct {
 		Chat struct {
 			Instances []config.ChatInstancePin `yaml:"instances"`
-			Hub       config.ChatHub           `yaml:"hub"`
 		} `yaml:"chat"`
 	}
 	dec := yaml.NewDecoder(strings.NewReader(out))
@@ -88,9 +87,25 @@ func TestIdentityShowPrintsHubBlock(t *testing.T) {
 		t.Fatalf("the block is not YAML: %v\n%s", err, out)
 	}
 	fp := id.Card(identity.KindInstance, "demo", "").Fingerprint()
-	if len(got.Chat.Instances) != 1 || got.Chat.Instances[0] != (config.ChatInstancePin{Instance: id.ID(), Fingerprint: fp}) ||
-		got.Chat.Hub.Instance != id.ID() || len(got.Chat.Hub.Operators) != 0 || len(got.Chat.Hub.Agents) != 0 {
+	if len(got.Chat.Instances) != 1 || got.Chat.Instances[0].Instance != id.ID() || got.Chat.Instances[0].Fingerprint != fp ||
+		got.Chat.Instances[0].Join == nil || got.Chat.Instances[0].Join.MaxRooms != config.DefaultJoinRooms ||
+		len(got.Chat.Instances[0].Join.Agents) != 0 || got.Chat.Instances[0].Join.Wake {
 		t.Fatalf("block %+v\n%s", got, out)
+	}
+	// With its agents filled in, the loader takes it.
+	srv := newTestIdentity(t)
+	card := srv.Card(identity.KindServer, "relay", "")
+	server := "chat:\n  server:\n    url: https://relay.example.com:7443\n    card: relay.card.json\n    fingerprint: \"" + card.Fingerprint() + "\"\n"
+	cdir := writeInstance(t, strings.Replace(strings.Replace(out, "agents: []", "agents: [demo]", 1), "chat:\n", server, 1))
+	if err := os.WriteFile(filepath.Join(cdir, "relay.card.json"), card.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app, err := config.LoadNoHostChecks(filepath.Join(cdir, config.CanonicalName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(app.Chat.Instances) != 1 || app.Chat.Instances[0].Join == nil || app.Chat.Instances[0].Join.Agents[0] != "demo" {
+		t.Fatalf("loaded %+v", app.Chat.Instances)
 	}
 	for _, l := range strings.Split(out, "\n") {
 		if strings.HasPrefix(l, "fingerprint:") || strings.HasPrefix(l, "{") {
@@ -109,7 +124,7 @@ func TestIdentityShowPrintsHubBlock(t *testing.T) {
 }
 
 func TestIdentitySubcommands(t *testing.T) {
-	wantSubcommands(t, "identity", "show", "card", "check", "rotate", "new", "keep")
+	wantSubcommands(t, "identity", "show", "card", "check", "rotate", "new", "keep", "records", "pins")
 }
 
 func TestIdentityShowAndCard(t *testing.T) {

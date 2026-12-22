@@ -1,26 +1,36 @@
 #!/usr/bin/env bash
-# No-VM e2e of a hub with no jail (lever hub serve, config hub: {}). Runs on
-# the host alone: no Lima, no podman, no image. A central chat server
-# (requests: true) in a temporary directory, a hub beside it that reaches
-# the server's admin socket, and a stand-in member instance played by
-# tools/test/sharedpost (an identity of its own, no lever.yaml).
+# No-VM e2e of a hub with no jail (lever hub serve, config hub: {}) that runs
+# the central chat server (chat.serve). Runs on the host alone: no Lima, no
+# podman, no image. The hub in a temporary directory, its chat server the
+# child it supervises (lever broker chat), and a stand-in member instance
+# played by tools/test/sharedpost (an identity of its own, no lever.yaml),
+# pinned by its card in chat.serve.instances.
 #
-# Covers: the hub and the member ask to connect and are approved by their
-# fingerprints; lever doctor passes with no limactl or podman (stubs on PATH
-# that record a call); the page admits only a listed login, once, from the
-# front's header (no header, an unlisted login, two headers, a comma-joined
-# value and another Host are refused); no agent route exists; a shared room
-# made through the page is on the server with the hub (no agents) and the
-# member; a person's post is read back on the page and by the member, signed
-# by the hub's key; the member's post shows on the hub's page (the shared
-# feed); the process holds one TCP listener, on loopback, and its state has
-# no CA, broker key or agent state; the hub's peak resident memory under 200
-# messages with 3 event streams open (VmHWM, printed; over 64 MiB fails);
-# a second hub serve on the directory exits and leaves the first serving;
-# lever up and lever stop refuse in one line and touch no backend; a hub
-# config with a manager: key, chat off (a held identity lock) and a ca.key
-# in the state directory each make hub serve exit non-zero; a restart keeps
-# the rooms; deleting the room deletes it on the server.
+# Covers: the hub's identity, its chat.instances entry (identity show --hub)
+# and its chat server card (identity show --server); lever doctor passes with
+# no limactl or podman (stubs on PATH that record a call); the page admits
+# only a listed login, once, from the front's header (no header, an unlisted
+# login, two headers, a comma-joined value and another Host are refused); no
+# agent route exists; a room made through the page is a record the hub signs
+# (0600 on disk) and the server serves the member, listing the member's
+# agent; a person's post is read back on the page and by the member, signed
+# by the hub's key; the member's post shows on the hub's page, verified; an
+# unlisted agent of the member and a forged signature are refused by the
+# server; a room the member owns with the hub's login is shown on the hub's
+# page and takes the login's post; the server refuses a member's record with
+# another key for the hub or at an equal rev with other content; the hub
+# adds two TCP listeners (page and chat), on loopback, and no admin
+# directory; the hub's peak resident memory under 200 messages with 3 event
+# streams open (VmHWM, printed; over 64 MiB fails); the chat child killed
+# with the member connected is started again on the same listener and key,
+# and a post after it shows once; a second hub serve on the directory exits
+# and leaves the first serving; lever up and lever stop refuse in one line
+# and touch no backend; a hub config with a manager: key, chat off (a held
+# identity lock) and a ca.key in the state directory each make hub serve
+# exit non-zero; the child dies with its parent (SIGTERM and SIGKILL); an
+# instance removed from chat.serve.instances has no connection after the
+# restart; a restart keeps the rooms; deleting the room leaves the member a
+# tombstone and no messages.
 #
 # Needs: Linux (/proc), Go, python3, curl, ss, flock. Takes a few minutes.
 # Env: LEVER and SHAREDPOST (binaries to use; default: built into the work
@@ -67,12 +77,12 @@ trap cleanup EXIT
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 USED=" "
 pick() { local p; while :; do p=$((21000 + RANDOM % 8000)); port_busy $p || [[ "$USED" == *" $p "* ]] || break; done; USED="$USED$p "; echo $p; }
-CP=$(pick); WP_=$(pick); RP=$(pick)
+CP=$(pick); RP=$(pick)
 
 say "binaries"
 mkdir -p "$WORK/bin"
 if [ -z "${LEVER:-}" ] || [ -z "${SHAREDPOST:-}" ]; then
-	(cd "$REPO_ROOT" && GOMEMLIMIT=2GiB go build -p 2 -o "$WORK/bin/" ./cmd/lever ./tools/test/sharedpost) || { bad "building lever and sharedpost"; exit 1; }
+	(cd "$REPO_ROOT" && CGO_ENABLED=0 GOMEMLIMIT=2GiB go build -p 2 -o "$WORK/bin/" ./cmd/lever ./tools/test/sharedpost) || { bad "building lever and sharedpost"; exit 1; }
 	LEVER="$WORK/bin/lever"
 	SHAREDPOST="$WORK/bin/sharedpost"
 fi
@@ -88,74 +98,42 @@ done
 export PATH="$STUB:$PATH" LEVER_PROGRESS=plain
 checkx "limactl and podman on PATH are the recording stubs" '[ "$(command -v limactl)" = "$STUB/limactl" ] && [ "$(command -v podman)" = "$STUB/podman" ]'
 
-# server_up: the central chat server (requests: true, admin page on), its
-# card and fingerprint (FPR_S), its admin web token (TOKEN).
-SRV="$WORK/srv"
-CFG="$SRV/chat-server.yaml"
-server_up() {
-	mkdir -p "$SRV/state" "$WORK/pins"
-	chmod 700 "$SRV" "$SRV/state"
-	cat > "$CFG" <<EOF
-listen: 127.0.0.1:$CP
-state: $SRV/state
-name: relay
-requests: true
-admin_listen: 127.0.0.1:$WP_
-EOF
-	chmod 600 "$CFG"
-	"$LEVER" chat serve --config "$CFG" > "$SRV/serve.log" 2>&1 &
-	PIDS+=($!)
-	waitfor 30 '[ -S "$SRV/state/admin/admin.sock" ]'
-	"$LEVER" chat card --config "$CFG" > "$WORK/pins/relay.card.json" 2> "$SRV/card.err"
-	FPR_S=$(grep -oE '([0-9a-f]{4} ){7}[0-9a-f]{4}' "$SRV/card.err" | head -1)
-	TOKEN=$(cat "$SRV/state/admin-token" 2>/dev/null)
-}
-adm() { "$LEVER" chat admin "$@" --config "$CFG" 2>&1; }
-API="http://127.0.0.1:$WP_/admin/v1/state"
-# srvroom <python expression over r>: room RID in the server's state (r is
-# None when the server does not hold it).
-srvroom() {
-	curl -s -H "Authorization: Bearer $TOKEN" "$API" | python3 -c 'import json, sys
-try:
-    rs = json.load(sys.stdin).get("rooms") or []
-except (ValueError, AttributeError):
-    sys.exit(2)
-r = next((x for x in rs if x.get("id") == sys.argv[2]), None)
-sys.exit(0 if eval(sys.argv[1], {}, {"r": r}) else 1)' "$1" "$RID"
-}
-
-say "the central chat server (requests: true)"
-server_up
-echo "      | server fingerprint: $FPR_S"
-checkx "the server runs, its card and fingerprint are printed" '[ -S "$SRV/state/admin/admin.sock" ] && [ -s "$WORK/pins/relay.card.json" ] && [ -n "$FPR_S" ]'
-
-say "the stand-in member asks to connect"
+say "the stand-in member's identity and card"
 MEM="$WORK/member"
-mkdir -p "$MEM" && chmod 700 "$MEM"
-sp() { "$SHAREDPOST" -state "$MEM" -url "https://127.0.0.1:$CP" -server-card "$WORK/pins/relay.card.json" "$@" 2>&1; }
-out=$(sp -connect); show "$out"
+mkdir -p "$MEM" "$WORK/pins" && chmod 700 "$MEM"
+out=$("$SHAREDPOST" -state "$MEM" -init -card-out "$WORK/pins/member.card.json" 2>&1); show "$out"
 ID_M=$(printf '%s\n' "$out" | sed -n 's/^id //p')
 FP_M=$(printf '%s\n' "$out" | sed -n 's/^fingerprint //p')
-checkx "the member has an id and a fingerprint, and its request waits" '[ -n "$ID_M" ] && [ -n "$FP_M" ] && [[ "$out" == *"state pending"* ]]'
+checkx "the member has an id, a fingerprint and a card" '[ -n "$ID_M" ] && [ -n "$FP_M" ] && [ -s "$WORK/pins/member.card.json" ]'
+# A second stand-in the hub serves instead when the member is removed: a hub
+# must serve at least one instance.
+OTH="$WORK/other"
+mkdir -p "$OTH" && chmod 700 "$OTH"
+out=$("$SHAREDPOST" -state "$OTH" -init -card-out "$WORK/pins/other.card.json" 2>&1); show "$out"
+ID_O=$(printf '%s\n' "$out" | sed -n 's/^id //p')
+FP_O=$(printf '%s\n' "$out" | sed -n 's/^fingerprint //p')
+checkx "a second stand-in has an id, a fingerprint and a card" '[ -n "$ID_O" ] && [ -n "$FP_O" ] && [ -s "$WORK/pins/other.card.json" ]'
+# sp <args...>: the member on the hub's chat server, pinned to its server card.
+sp() { "$SHAREDPOST" -state "$MEM" -url "https://127.0.0.1:$CP" -server-card "$WORK/pins/relay.card.json" "$@" 2>&1; }
 
 say "the hub's directory: lever.yaml read-only to the hub, no backend, no tree"
 HUB="$WORK/hub"
 HST="$HUB/.lever-state"
 SERVE_HOST=hub.example.com
 mkdir -p "$HUB"
-# hubconf <dir> [extra top-level yaml]: a hub's lever.yaml.
+# hubconf <dir> [extra top-level yaml] [served]: a hub's lever.yaml that runs
+# the chat server for the member (served=none: for the second stand-in only).
 hubconf() {
+	local served="    - { instance: \"$ID_M\", fingerprint: \"$FP_M\", card: $WORK/pins/member.card.json, name: lab }"
+	[ "${3:-}" = none ] && served="    - { instance: \"$ID_O\", fingerprint: \"$FP_O\", card: $WORK/pins/other.card.json, name: other }"
 	cat > "$1/lever.yaml" <<EOF
 name: hube2e
 hub: {}
 chat:
-  server:
-    url: https://127.0.0.1:$CP
-    card: $WORK/pins/relay.card.json
-    fingerprint: "$FPR_S"
-    admin_socket: $SRV/state/admin/admin.sock
-  instances:
-    - { instance: "$ID_M", fingerprint: "$FP_M" }
+  serve:
+    listen: 127.0.0.1:$CP
+    instances:
+$served
 remote:
   enabled: true
   base_url: https://$SERVE_HOST
@@ -184,8 +162,15 @@ hub_stop() {
 }
 # hub_once [timeout]: one hub serve in the foreground (OUT, RC).
 hub_once() { OUT=$(cd / && timeout "${1:-30}" "$LEVER" hub serve "$HUB/lever.yaml" 2>&1); RC=$?; }
+# child_pid: the hub's chat server, the child it supervises
+# (lever broker chat --instance <id>); "" when there is none.
+child_pid() { [ -n "$HUBPID" ] && pgrep -P "$HUBPID" -f 'broker chat --instance' | head -1; }
 
-say "the hub starts and asks to connect"
+say "the hub starts: its identity, its chat.instances entry and its chat server card"
+# The TCP listeners on this host before the hub starts: the hub sets itself
+# not dumpable, so ss cannot name its process; what it adds is compared.
+listeners() { ss -Hltn 2>/dev/null | awk '{print $4}' | sort -u; }
+listeners > "$WORK/listen.before"
 hub_start
 opsock_up() { [ -S "$HST/operator.sock" ]; }
 checkx "the hub makes its identity and its operator socket" 'waitfor 30 opsock_up'
@@ -196,18 +181,15 @@ FP_H=$(printf '%s\n' "$idshow" | sed -n 's/^fingerprint: //p')
 echo "      | hub $ID_H, fingerprint $FP_H"
 checkx "lever identity show and card work on a hub" '[ -n "$ID_H" ] && [ -n "$FP_H" ] && [ -s "$WORK/pins/hub.card.json" ]'
 hubshow=$(cd "$HUB" && "$LEVER" identity show --hub 2>&1)
-checkx "lever identity show --hub prints the chat.hub block for agent instances" '[[ "$hubshow" == *"$ID_H"* && "$hubshow" == *"hub:"* ]]'
-lst=""
-for _ in $(seq 30); do lst=$(adm list); [[ "$lst" == *"$ID_H"* ]] && break; sleep 1; done
-checkx "the server lists the hub's request" '[[ "$lst" == *"$ID_H"* && "$lst" == *"$ID_M"* ]]'
-
-say "approval by fingerprint"
-out=$(adm approve "$ID_H" "0000 0000 0000 0000 0000 0000 0000 0000"); rc=$?
-checkx "a wrong fingerprint is refused" '[ "$rc" != 0 ]'
-out=$(adm approve "$ID_H" "$FP_H"); show "$out"
-checkx "the hub is approved by its fingerprint" '[[ "$out" == *approved* ]]'
-out=$(adm approve "$ID_M" "$FP_M"); show "$out"
-checkx "the member is approved by its fingerprint" '[[ "$out" == *approved* ]]'
+show "$hubshow"
+checkx "lever identity show --hub prints the chat.instances entry with a join block" \
+	'[[ "$hubshow" == *"instances:"* && "$hubshow" == *"instance: $ID_H"* && "$hubshow" == *"$FP_H"* && "$hubshow" == *"join:"* && "$hubshow" == *"agents:"* ]]'
+server_card() { (cd "$HUB" && "$LEVER" identity card --server > "$WORK/pins/relay.card.json" 2>/dev/null) && [ -s "$WORK/pins/relay.card.json" ]; }
+checkx "the hub's chat server card is written (identity card --server)" 'waitfor 30 server_card'
+FPR_S=$(cd "$HUB" && "$LEVER" identity show --server 2>&1 | sed -n 's/^fingerprint: //p')
+echo "      | chat server fingerprint $FPR_S"
+checkx "the chat server has a fingerprint of its own, not the hub's" '[ -n "$FPR_S" ] && [ "$FPR_S" != "$FP_H" ]'
+checkx "the server key is 0600 in identity/server/" '[ -n "$(find "$HST/identity/server" -maxdepth 1 -type f -perm 600 2>/dev/null | head -1)" ]'
 
 # H <login|-> <method> <path> [curl args...]: a request to the hub's page as
 # the front sends it (Host and Origin of base_url, the login header).
@@ -241,27 +223,44 @@ checkx "the hub's chat is up (doctor's chat row passes)" 'waitfor 60 chat_up'
 (cd "$HUB" && "$LEVER" doctor > "$WORK/doctor.txt" 2>&1); drc=$?
 sed 's/^/      | /' "$WORK/doctor.txt" | cut -c1-220
 checkx "lever doctor passes ($drc)" '[ "$drc" = 0 ]'
-checkx "it has the hub's rows and no jail row" 'grep -q "^✓ hub —" "$WORK/doctor.txt" && grep -q "^✓ room admin —" "$WORK/doctor.txt" && ! grep -qiE "^. (vm|jail|image|podman|lima|manager)" "$WORK/doctor.txt"'
+checkx "it has the hub's rows, the chat server child up, and no jail row" \
+	'grep -q "^✓ hub —" "$WORK/doctor.txt" && grep -q "^✓ chat server child — up" "$WORK/doctor.txt" && ! grep -qiE "^. (vm|jail|image|podman|lima|manager)" "$WORK/doctor.txt"'
+checkx "the chat server row says the hub runs it on a loopback address (a warning)" 'grep -q "^! chat server — central, run by this hub" "$WORK/doctor.txt"'
+checkx "no room admin or room book row (both removed)" '! grep -qE "^. room (admin|book) —" "$WORK/doctor.txt"'
 checkx "nothing called limactl or podman" '[ ! -e "$TOUCHED" ]'
 
-say "a shared room made on the page, with the member's agent"
-# roombody <name> <other login>: a shared room with the member's planner and
-# both people of the hub.
+say "a room made on the page, with the member's agent"
+# roombody <name> <other login>: a room with the member's planner and both
+# people of the hub.
 roombody() { python3 -c 'import json, sys; print(json.dumps({"name": sys.argv[1], "people": [sys.argv[2]], "shared": [{"instance": sys.argv[3], "agents": ["planner"]}]}))' "$1" "$2" "$ID_M"; }
 out=$(J alice@example.com POST /lever/api/rooms "$(roombody e2e-room bob@example.com)")
 c=${out##*$'\n'}; out=${out%$'\n'*}; show "$c $out"
 RID=$(printf '%s' "$out" | jf 'd.get("id", "")')
-checkx "201, a room with a server room id" '[ "$c" = 201 ] && [[ "$RID" =~ ^[0-9a-f-]{36}\.r[0-9a-f]{32}$ ]]'
-checkx "the server holds it, made by the hub, the hub (no agents) and the member (planner) its members" \
-	'srvroom "r is not None and r.get(\"hub\") == \"$ID_H\" and sorted((m[\"instance\"], tuple(m.get(\"agents\") or ())) for m in r[\"members\"]) == sorted([(\"$ID_H\", ()), (\"$ID_M\", (\"planner\",))])"'
-checkx "the hub's room book holds it" 'grep -rqF "$RID" "$HST/rooms"'
+checkx "201, a room id the hub owns" '[ "$c" = 201 ] && [[ "$RID" =~ ^[0-9a-f-]{36}\.r[0-9a-f]{32}$ ]] && [ "${RID%%.*}" = "$ID_H" ]'
+REC="$HST/chat-records/own/$RID.json"
+echo "      | the hub's record: mode $(stat -c %a "$REC" 2>/dev/null), $(stat -c %s "$REC" 2>/dev/null) bytes"
+checkx "the hub's own record of it is on disk, 0600" '[ -s "$REC" ] && [ "$(stat -c %a "$REC")" = 600 ]'
+# srvrec <python expression over r>: the record of room RID the server
+# serves the member (r is {} when it serves none).
+srvrec() { sp -record -room "$RID" | head -1 | python3 -c 'import json, sys
+try:
+    r = json.load(sys.stdin)
+except ValueError:
+    r = {}
+sys.exit(0 if eval(sys.argv[1], {}, {"r": r}) else 1)' "$1"; }
+srv_made() {
+	srvrec "(not r.get('deleted') and
+[[a['name'] for a in m.get('agents', [])] for m in r.get('members', []) if m['instance'] == '$ID_M'] == [['planner']] and
+[sorted(p['login'] for p in m.get('people', [])) for m in r.get('members', []) if m['instance'] == '$ID_H'] == [['alice@example.com', 'bob@example.com']])"
+}
+checkx "the server serves the member the record: the hub with alice and bob, the member with planner" 'srv_made'
 rooms=$(H bob@example.com GET /lever/api/rooms)
 checkx "another login of the hub sees it (every login is an operator)" '[[ "$rooms" == *"$RID"* ]]'
 
 say "a person posts through the page; the page and the member read it"
 # post <login> <room> <text> <key>: a person's post through the page; a
-# whole-room post waits (503) until the hub has read the room's members from
-# the server, a few seconds after the room is made. Answers the last status.
+# whole-room post waits (503) while the room is not ready. Answers the last
+# status.
 post() {
 	local c
 	for _ in $(seq 20); do
@@ -284,9 +283,17 @@ except (ValueError, KeyError):
     sys.exit(2)
 sys.exit(0 if any(eval(sys.argv[1], {}, {"m": m}) for m in ms) else 1)' "$2"
 }
+# countmsg <room> <text>: how many rows of the page's history hold text.
+countmsg() {
+	hist "$1" | python3 -c 'import json, sys
+try:
+    ms = json.load(sys.stdin)["messages"]
+except (ValueError, KeyError):
+    ms = []
+print(sum(1 for m in ms if sys.argv[1] in m.get("text", "")))' "$2"
+}
 checkx "the page's history shows it as alice's" 'hasmsg "$RID" "\"$P1\" in m.get(\"text\", \"\") and m.get(\"fromKind\") == \"user\""'
-memread() { sp -read -room "$RID" -verify-card "$WORK/pins/hub.card.json"; }
-chk_member_reads() { memread | python3 -c 'import json, sys
+memread() { sp -read -room "${2:-$RID}" -verify-card "$WORK/pins/hub.card.json" | python3 -c 'import json, sys
 ok = False
 for line in sys.stdin:
     try:
@@ -295,10 +302,10 @@ for line in sys.stdin:
         continue
     if sys.argv[1] in m.get("text", "") and m.get("verified") is True and m.get("from", "").startswith("user:"):
         ok = True
-sys.exit(0 if ok else 1)' "$P1"; }
-checkx "the member reads it from the server, signed by the hub's key" 'chk_member_reads'
+sys.exit(0 if ok else 1)' "$1"; }
+checkx "the member reads it from the server, signed by the hub's key" 'memread "$P1"'
 
-say "the member's agent posts; the hub's page shows it (the shared feed)"
+say "the member's agent posts; the hub's page shows it, verified"
 M1="hub-e2e-member-$$"
 out=$(sp -room "$RID" -from-agent planner -text "$M1 an answer from the member"); show "$out"
 checkx "the server takes the member's post" '[[ "$out" == posted* ]]'
@@ -306,16 +313,41 @@ chk_page_member() { hasmsg "$RID" "\"$M1\" in m.get(\"text\", \"\") and m.get(\"
 checkx "the hub's page shows it, from the member's agent, verified (the hub pins the member)" 'waitfor 30 chk_page_member'
 M2="hub-e2e-unlisted-$$"
 out=$(sp -room "$RID" -from-agent rogue -text "$M2"); show "$out"
-checkx "an agent of the member the room does not list is refused by the server" '[[ "$out" == *"not allowed in this room"* ]]'
+checkx "an agent of the member the record does not list is refused by the server" '[[ "$out" == *"no open span in the room"* ]]'
 M3="hub-e2e-forged-$$"
 out=$(sp -room "$RID" -from-agent planner -signer stranger -text "$M3"); show "$out"
 checkx "a post signed with another key is refused by the server" '[[ "$out" == *"does not verify"* ]]'
 checkx "neither shows on the page" '! hasmsg "$RID" "\"$M2\" in m.get(\"text\", \"\") or \"$M3\" in m.get(\"text\", \"\")"'
 
-say "one process, one TCP listener on loopback, no agent state"
-lst=$(ss -Hltnp 2>/dev/null | grep "pid=$HUBPID,")
+say "a room the member owns, with the hub's login: shown on the hub's page"
+out=$(sp -put-room -agents planner -with-card "$WORK/pins/hub.card.json" -with-people alice@example.com); show "$out"
+MRID=$(printf '%s\n' "$out" | sed -n 's/^put \([^ ]*\) rev 1$/\1/p')
+checkx "the server takes the member's record (rev 1) of a room it owns" '[ -n "$MRID" ] && [ "${MRID%%.*}" = "$ID_M" ]'
+chk_shown() { [[ "$(H alice@example.com GET /lever/api/rooms)" == *"$MRID"* ]]; }
+checkx "within a join pass the hub's page lists it to alice" 'waitfor 90 chk_shown'
+checkx "and not to bob, whom it does not list" '[[ "$(H bob@example.com GET /lever/api/rooms)" != *"$MRID"* ]]'
+M4="hub-e2e-member-room-$$"
+out=$(sp -room "$MRID" -from-agent planner -text "$M4 in the member's room"); show "$out"
+chk_member_room() { hasmsg "$MRID" "\"$M4\" in m.get(\"text\", \"\") and m.get(\"fromKind\") == \"remote\" and not m.get(\"unverified\")"; }
+checkx "the member's post there shows on alice's page, verified" 'waitfor 30 chk_member_room'
+P2="hub-e2e-person-in-member-room-$$"
+c=$(post alice@example.com "$MRID" "$P2 alice answers" k-p2); show "$c"
+checkx "alice posts in the member's room ($c)" '[ "$c" = 200 ] || [ "$c" = 201 ]'
+checkx "and the member reads it, signed by the hub's key" 'memread "$P2" "$MRID"'
+out=$(sp -put-room -room "$MRID" -rev 1 -name renamed); show "$out"
+checkx "the server refuses the member's record at an equal rev with other content (409)" '[[ "$out" == *"409"* ]]'
+out=$(sp -put-room -agents planner -with-card "$WORK/pins/hub.card.json" -with-key-card "$WORK/pins/member.card.json" -with-people alice@example.com); show "$out"
+checkx "and a record that lists the hub under another key (403)" '[[ "$out" == *"403"* ]]'
+
+say "two TCP listeners on loopback, no admin directory, no agent state"
+lst=$(listeners | comm -13 "$WORK/listen.before" -)
 show "$lst"
-checkx "the hub holds exactly one TCP listener, 127.0.0.1:$RP" '[ "$(printf "%s\n" "$lst" | grep -c .)" = 1 ] && [[ "$lst" == *"127.0.0.1:$RP "* ]]'
+checkx "the hub added exactly two TCP listeners: the page, 127.0.0.1:$RP, and chat, 127.0.0.1:$CP" \
+	'[ "$(printf "%s\n" "$lst" | grep -c .)" = 2 ] && printf "%s\n" "$lst" | grep -qx "127.0.0.1:$RP" && printf "%s\n" "$lst" | grep -qx "127.0.0.1:$CP"'
+CPID=$(child_pid)
+echo "      | chat child: process ${CPID:-none}: $(tr '\0' ' ' < "/proc/$CPID/cmdline" 2>/dev/null | cut -c1-200)"
+checkx "the chat server is a child of the hub, lever broker chat --instance <hub id>" '[ -n "$CPID" ] && tr "\0" " " < "/proc/$CPID/cmdline" | grep -q "broker chat --instance $ID_H"'
+checkx "no admin directory and no admin socket anywhere in the state" '[ -z "$(find "$HST" -name "admin*" 2>/dev/null)" ]'
 checkx "the state directory is 0700, the operator socket 0600" '[ "$(stat -c %a "$HST")" = 700 ] && [ "$(stat -c %a "$HST/operator.sock")" = 600 ]'
 checkx "no ca.key, broker.key, runtime/, usage-ledger/, message-queue/, tools/ or directive.sock" \
 	'(for f in ca.key broker.key runtime usage-ledger message-queue tools directive.sock; do [ ! -e "$HST/$f" ] || exit 1; done)'
@@ -324,8 +356,9 @@ checkx "the pid file names this process" '[ "$(cat "$HST/broker.pid" 2>/dev/null
 say "footprint: 200 messages in 3 rooms with 3 event streams open"
 R2=$(J alice@example.com POST /lever/api/rooms "$(roombody e2e-two bob@example.com)" | head -1 | jf 'd.get("id", "")')
 R3=$(J bob@example.com POST /lever/api/rooms "$(roombody e2e-three alice@example.com)" | head -1 | jf 'd.get("id", "")')
-checkx "two more shared rooms" '[ -n "$R2" ] && [ -n "$R3" ]'
-checkx "each takes a post once the hub has read its members" '[[ "$(post bob@example.com "$R2" warm-2 k-warm-2)" == 20[01] && "$(post alice@example.com "$R3" warm-3 k-warm-3)" == 20[01] ]]'
+checkx "two more rooms" '[ -n "$R2" ] && [ -n "$R3" ]'
+checkx "each takes a post" '[[ "$(post bob@example.com "$R2" warm-2 k-warm-2)" == 20[01] && "$(post alice@example.com "$R3" warm-3 k-warm-3)" == 20[01] ]]'
+NP=${#PIDS[@]}
 for i in 1 2 3; do
 	who=alice@example.com; [ $i = 2 ] && who=bob@example.com
 	H "$who" GET /lever/api/rooms > /dev/null
@@ -352,17 +385,33 @@ checkx "every event stream got an event for each message" '(for i in 1 2 3; do [
 HWM=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p' "/proc/$HUBPID/status")
 RSS=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB/\1/p' "/proc/$HUBPID/status")
 FDS=$(ls "/proc/$HUBPID/fd" 2>/dev/null | wc -l)
+[ "$FDS" = 0 ] && FDS="?" # not dumpable: its fd directory is not readable
 THR=$(sed -n 's/^Threads:[[:space:]]*//p' "/proc/$HUBPID/status")
+CHWM=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p' "/proc/$(child_pid)/status" 2>/dev/null)
 echo "      | hub pid $HUBPID: peak resident (VmHWM) $HWM kB = $((HWM / 1024)) MiB; resident now (VmRSS) $RSS kB; $FDS open fds; $THR threads"
-echo "HUB_FOOTPRINT vmhwm_kib=$HWM vmrss_kib=$RSS fds=$FDS"
+echo "      | chat child: peak resident (VmHWM) ${CHWM:-?} kB"
+echo "HUB_FOOTPRINT vmhwm_kib=$HWM vmrss_kib=$RSS fds=$FDS child_vmhwm_kib=${CHWM:-}"
 checkx "the hub's peak resident memory is under 64 MiB ($HWM kB)" '[ -n "$HWM" ] && [ "$HWM" -le "$HUB_RSS_LIMIT_KIB" ]'
-for p in "${PIDS[@]:1}"; do kill "$p" 2>/dev/null; done
-PIDS=("${PIDS[0]}")
+checkx "the chat child's peak resident memory is under 64 MiB (${CHWM:-?} kB)" '[ -n "$CHWM" ] && [ "$CHWM" -le "$HUB_RSS_LIMIT_KIB" ]'
+for p in "${PIDS[@]:$NP}"; do kill "$p" 2>/dev/null; done
+PIDS=("${PIDS[@]:0:$NP}")
 
-say "doctor counts the rooms the hub made on the server"
-ra=$(cd "$HUB" && "$LEVER" doctor 2>&1 | grep -E "^(✓|✗|!|-) room admin —")
-show "$ra"
-checkx "the room admin row: 3 rooms made by this hub, all in its room book" '[[ "$ra" == "✓ room admin —"* && "$ra" == *"3 rooms made by this instance, all in its room book"* ]]'
+say "the chat child killed with the member connected"
+CPID=$(child_pid)
+starts() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("starts", 0))' "$HST/chat/child.json" 2>/dev/null; }
+S0=$(starts)
+kill -KILL "$CPID" 2>/dev/null
+new_child() { local p; p=$(child_pid); [ -n "$p" ] && [ "$p" != "$CPID" ] && [ "$(starts)" -gt "${S0:-0}" ] 2>/dev/null; }
+checkx "the hub starts a new child (process $CPID killed, starts was ${S0:-?})" 'waitfor 60 new_child'
+checkx "the chat listener on 127.0.0.1:$CP is still bound" 'listeners | grep -qx "127.0.0.1:$CP"'
+FPR_S2=$(cd "$HUB" && "$LEVER" identity show --server 2>&1 | sed -n 's/^fingerprint: //p')
+checkx "the server key is the same (a hub's server key is stable)" '[ "$FPR_S2" = "$FPR_S" ]'
+M5="hub-e2e-after-child-$$"
+mem_post_again() { [[ "$(sp -room "$RID" -from-agent planner -text "$M5 after the restart")" == posted* ]]; }
+checkx "the member connects again and posts" 'waitfor 30 mem_post_again'
+chk_once() { [ "$(countmsg "$RID" "$M5")" = 1 ]; }
+checkx "the hub's page shows that post once" 'waitfor 30 chk_once'
+checkx "and the earlier history is all there" 'hasmsg "$RID" "\"$P1\" in m.get(\"text\", \"\")" && chk_page_member'
 
 say "a second hub serve on the directory"
 hub_once 20
@@ -388,10 +437,13 @@ show "$OUT"
 checkx "hub serve exits non-zero and names the key" '[ "$RC" != 0 ] && [ "$RC" != 124 ] && [[ "$OUT" == *manager* ]]'
 checkx "and makes no state" '[ ! -e "$WORK/badhub/.lever-state" ]'
 
-say "SIGTERM stops the hub"
+say "SIGTERM stops the hub and its chat child"
+CPID=$(child_pid)
 hub_stop
 checkx "it exits ($HUBRC) and removes its socket and pid file" '[ ! -e "$HST/operator.sock" ] && [ ! -e "$HST/broker.pid" ]'
-checkx "nothing listens on its port" '! port_busy "$RP"'
+child_gone() { [ -z "$CPID" ] || ! kill -0 "$CPID" 2>/dev/null; }
+checkx "the chat child ($CPID) is gone with it" 'waitfor 10 child_gone'
+checkx "nothing listens on its ports" '! port_busy "$RP" && ! port_busy "$CP"'
 
 say "chat off: a held identity lock makes hub serve exit non-zero"
 flock -o "$HST/identity/lock" sleep 60 &
@@ -411,6 +463,25 @@ show "$OUT"
 checkx "it exits non-zero naming ca.key" '[ "$RC" != 0 ] && [ "$RC" != 124 ] && [[ "$OUT" == *ca.key* ]]'
 rm -f "$HST/ca.key"
 
+say "SIGKILL of the hub: the chat child dies with its parent"
+hub_start
+checkx "the hub serves again" 'waitfor 30 page_up'
+have_child() { CPID=$(child_pid); [ -n "$CPID" ]; }
+checkx "with a chat child" 'waitfor 30 have_child'
+kill -KILL "$HUBPID" 2>/dev/null; wait "$HUBPID" 2>/dev/null; HUBPID=""
+checkx "the chat child ($CPID) ends when its parent is killed" 'waitfor 15 child_gone'
+
+say "an instance removed from chat.serve.instances has no connection after the restart"
+hubconf "$HUB" "" none
+hub_start
+checkx "the hub serves (it cleared what the killed one left)" 'waitfor 30 page_up'
+checkx "its chat is up" 'waitfor 60 chat_up'
+out=$(sp -read -room "$RID"); rc=$?
+show "$out"
+checkx "the member's call fails before any answer ($rc)" '[ "$rc" != 0 ] && [[ "$out" != *"$P1"* ]]'
+hub_stop
+hubconf "$HUB"
+
 say "a restart keeps the rooms"
 hub_start
 checkx "the hub serves again" 'waitfor 30 page_up'
@@ -418,12 +489,19 @@ chk_rooms_kept() { local r; r=$(H alice@example.com GET /lever/api/rooms); [[ "$
 checkx "the three rooms are listed" 'waitfor 30 chk_rooms_kept'
 chk_page_person() { hasmsg "$RID" "\"$P1\" in m.get(\"text\", \"\")"; }
 checkx "and the first room's history holds the person's and the member's posts" 'waitfor 30 "chk_page_person && chk_page_member"'
+mem_reads_again() { memread "$P1"; }
+checkx "the member, served again, reads it" 'waitfor 30 mem_reads_again'
 
-say "deleting the room on the page deletes it on the server"
+say "deleting the room on the page leaves the member a tombstone"
 c=$(code alice@example.com DELETE "/lever/api/rooms/$RID")
 show "$c"
 checkx "the page answers 200" '[ "$c" = 200 ]'
-checkx "the server no longer holds it" 'srvroom "r is None"'
+srv_deleted() { srvrec "r.get('deleted') is True"; }
+checkx "the server serves the member the tombstone" 'waitfor 15 srv_deleted'
+out=$(sp -read -room "$RID"); rc=$?
+show "$out"
+checkx "and no messages: the read is refused or empty ($rc)" '[[ "$out" != *"$P1"* && "$out" != *"$M1"* ]] && { [ "$rc" != 0 ] || [ -z "$(printf "%s" "$out" | grep "\"id\"")" ]; }'
+checkx "the hub's own record of it is the tombstone" 'python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get(\"deleted\") is True else 1)" "$REC"'
 checkx "nothing called limactl or podman, the whole run" '[ ! -e "$TOUCHED" ]'
 
 echo

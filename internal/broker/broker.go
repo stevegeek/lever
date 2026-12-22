@@ -7,6 +7,7 @@ package broker
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"maps"
@@ -215,7 +216,7 @@ type DispatchConfig struct {
 	// InstanceProject is the instance's project (the tree's jail mount),
 	// shared by the manager and all workers.
 	InstanceProject string
-	// Rooms is the host config the rooms table is built from
+	// Rooms is the host config the rooms are built from
 	// (brokerctl.RoomsConfig). Two agents may message each other only if
 	// they share a room. Its Manager must be the manager's slug: a broker
 	// whose table cannot be built refuses every message between agents.
@@ -410,9 +411,9 @@ type Broker struct {
 	managerSlug     string // the manager's agent name (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
 	managerModel    string // the manager's resolved model, for the page's info
-	// rooms decides who may message whom (roomsreg.go); nil refuses every
-	// message between agents.
-	rooms *rooms.Table
+	// rooms decides who may message whom (roomsreg.go), through the seam
+	// of roomsiface.go; nil refuses every message between agents.
+	rooms brokerRooms
 
 	// workerLocks serialises the read-phase-then-act paths of one worker:
 	// two at once would both read "suspended" and both resume, or a bounce
@@ -478,27 +479,24 @@ type Broker struct {
 	// message (roompost.go); nil: no chat. chatReady says the server is up
 	// (nil: always). contactSession checks a contact's recipient's session.
 	chat           ChatServer
-	shared         sharedFeed // the shared rooms' feed (sharedfeed.go)
+	shared         sharedFeed // the feed of rooms with other instances (roomsfeed.go)
 	chatID         *identity.Identity
 	chatReady      func() bool
 	chatWhy        func() string
 	contactSession func(agent string) error
-	// central, roomsAdmin and operatorSeenPath are ChatConfig's.
+	// central and operatorSeenPath are ChatConfig's.
 	central          bool
-	roomsAdmin       RoomsAdmin
 	operatorSeenPath string
-	// hubRooms is the hub rooms joined, as the shared feed last decided
-	// (hubrooms.go); the rooms table reads it through hubSource.
-	hubRooms hubSnapshot
-	// joins is the join times of the room book and of hub rooms
-	// (hubJoins), always set by New; nil only in a broker built without it.
+	// joins is each reader's bound in a room: the record's spans and the
+	// first sight of a room of another owner (recordJoins); nil with no
+	// rooms on records, when no room is read.
 	joins roomJoins
-	// book is the room book (roombook.go); nil: no page rooms, and every
-	// join is bounded at bookSince, this broker's start.
-	book      *roomBook
-	bookSince time.Time
-	// roomsCfg is the config the rooms table was built from.
+	// roomsCfg is the config the rooms were built from.
 	roomsCfg rooms.Config
+	// policy is config's policy beside the rooms (Tier, Handle, Pin):
+	// kept with no rooms too (noRooms). nil when config's policy was
+	// refused: then no login has a tier.
+	policy *rooms.Policy
 	// roomChanges counts each operator's room changes, and pageSpawns its
 	// agents started from the page, over the last hour.
 	roomChanges hourBudget
@@ -510,6 +508,12 @@ type Broker struct {
 	drawID func() (string, error)
 	// dropped counts the messages acceptMessage refused, by room.
 	dropped dropCounts
+	// feedDrops throttles the feed's audit lines, by room and reason
+	// (feedAudit).
+	feedDrops dropCounts
+	// msgDenials throttles the audit lines of refused msg sends, by
+	// caller and cause (msgDenyAudit).
+	msgDenials dropCounts
 	// chatEvents fans the broker's own chat events out to the streams.
 	chatEvents chatFanout
 	// lostPosts holds the ids of posts whose store failed as far as this
@@ -521,12 +525,24 @@ type Broker struct {
 	ownPosts ownPosts
 	// states is the delivery states waiting to be written back (setState).
 	states stateRetry
-	// sweepJob is the sweep of old pending states New starts
+	// sweepJob is the sweep of old pending states Start starts
 	// (sweepOldPending), and sweepStop ends one that is waiting to retry,
 	// for tests; sweepEvery is its retry (sweepRetry when zero).
 	sweepJob   sync.WaitGroup
 	sweepStop  chan struct{}
 	sweepEvery time.Duration
+	// recRooms is b.rooms when the standing rooms are on records
+	// (roomsnew.go), else nil; recJob is its loop (runRecords), recStop
+	// ends it, recordEvery is its repair period (0: each minute) and
+	// recordRetry its first wait before failed rooms are tried again (0:
+	// recordRetryFirst). roomsOff is why the rooms could not be built at
+	// start ("" when they were): every room is then refused.
+	recRooms    *recordRooms
+	recJob      sync.WaitGroup
+	recStop     chan struct{}
+	recordEvery time.Duration
+	recordRetry time.Duration
+	roomsOff    string
 	// webQueue is the in-memory delivery queue (chatdeliver.go), and
 	// chatLocks one mutex per room and per sender (lockFor).
 	webQueue  webQueues
@@ -608,11 +624,38 @@ type Broker struct {
 	// bgCtx is the serving context, for background work (background).
 	bgMu  sync.Mutex
 	bgCtx context.Context
+	// started runs Start once.
+	started sync.Once
 	// term is the web terminal's sessions and keyboards (terminal.go).
 	term *terminals
 }
 
-// New builds a Broker from c.
+// Start starts the background work of the chat: the sweep of old pending
+// delivery states, the records loop, and with pinned instances the joins
+// and the feed. ServeListeners and ServeHub call it once the broker serves,
+// so nothing runs before its fields are set; it runs once.
+func (b *Broker) Start() {
+	b.started.Do(func() {
+		if b.chat != nil && b.chatID != nil && b.rooms != nil {
+			b.sweepJob.Add(1)
+			go b.sweepOldPending(time.Now())
+		}
+		if b.recRooms != nil {
+			b.recJob.Add(1)
+			go b.runRecords()
+			if len(b.recRooms.pins.all()) > 0 {
+				// The rooms of the instances this one pins (roomsjoin.go)
+				// and the feed of every room with another member instance
+				// (roomsfeed.go).
+				b.recJob.Add(2)
+				go b.runJoins()
+				go b.runRoomsFeed()
+			}
+		}
+	})
+}
+
+// New builds a Broker from c. Its background work starts with Start.
 func New(c Config) *Broker {
 	id, pe, llm, d, dir := c.Identity, c.Persistence, c.LLM, c.Dispatch, c.Directives
 	if id.GrantTTL <= 0 {
@@ -719,8 +762,9 @@ func New(c Config) *Broker {
 		chatUses: newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:     &sentRecord{dir: c.Chat.SentLedgerDir},
 		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, chatWhy: c.Chat.Why, contactSession: c.Chat.ContactSession,
-		central: c.Chat.Central, roomsAdmin: c.Chat.RoomsAdmin, operatorSeenPath: c.Chat.OperatorSeenPath,
+		central: c.Chat.Central, operatorSeenPath: c.Chat.OperatorSeenPath,
 		sweepStop:   make(chan struct{}),
+		recStop:     make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
@@ -731,22 +775,25 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.roomsCfg = d.Rooms
-	b.openRoomBook(c.Chat.RoomBookDir)
-	b.rooms = b.newRooms(d.Rooms)
-	// Always set: with no book (no directory, or one that did not open)
-	// the bound is this start, so it fails closed.
-	b.joins = hubJoins{book: bookJoins{b}, b: b}
-	b.startRoomBook()
+	// crypto/rand.Read never fails (it crashes the program instead).
+	_, _ = rand.Read(b.confirmKey[:])
+	b.policy = b.newPolicy(d.Rooms)
+	if c.Chat.Records != nil && b.chat != nil && b.chatID != nil {
+		// The standing rooms on records (roomsnew.go): brokerctl asks for
+		// them where the keyed chat child runs.
+		b.rooms = b.newRoomsOnRecords(d.Rooms, c.Chat.Records)
+	}
+	// Otherwise chat is off and the broker has no rooms: every room
+	// question gets noRooms' answer (roomsiface.go).
+	if b.recRooms != nil {
+		b.joins = recordJoins{r: b.recRooms}
+	}
 	b.term = newTerminals(d.Terminal)
 	b.activity = d.Activity
 	if d.EventDir != "" {
 		b.events = newEventLog(d.EventDir)
 	}
 	b.webQueue.b = b
-	if b.chat != nil && b.chatID != nil && b.rooms != nil {
-		b.sweepJob.Add(1)
-		go b.sweepOldPending(time.Now())
-	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions
 		b.sessions = &sc

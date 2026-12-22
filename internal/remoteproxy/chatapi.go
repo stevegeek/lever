@@ -33,7 +33,7 @@ import (
 // The answers' JSON fields, for the page:
 //
 //	{rooms}:     rooms: [ChatRoom]
-//	ChatRoom:    id, name, kind, source, canPost (membership), canChange,
+//	ChatRoom:    id, name, shape, source, canPost (membership), canChange,
 //	             contacts, members: [ChatMember], unread, last: ChatMessage
 //	ChatMember:  kind, name, handle, tier, login (an operator's reading
 //	             only), state
@@ -117,14 +117,18 @@ type ChatMessage struct {
 	// Unverified: a remote message whose instance chat.instances pins, sent
 	// with a key the server gives that is not the pinned one.
 	Unverified bool `json:"unverified,omitempty"`
+	// Past: a remote message signed by a key that is no longer its
+	// instance's (pin history): shown, never pushed. The page
+	// is not told.
+	Past bool `json:"-"`
 }
 
 // ChatRoom is one room a login may read.
 type ChatRoom struct {
 	ID        string       `json:"id"`
 	Name      string       `json:"name"`
-	Kind      string       `json:"kind"`             // dm | agent | room | page
-	Source    string       `json:"source,omitempty"` // config | page | hub; "" for a room of two
+	Shape     string       `json:"shape"`            // direct | agents | group: a display hint, read by no access rule
+	Source    string       `json:"source,omitempty"` // config | page | hub | retired; "" for a room of two
 	Shared    bool         `json:"shared,omitempty"` // the room is on the central server
 	Label     string       `json:"label,omitempty"`  // the name the server or the hub gives it
 	CanPost   bool         `json:"canPost"`
@@ -133,6 +137,11 @@ type ChatRoom struct {
 	Members   []ChatMember `json:"members"`
 	Unread    int          `json:"unread,omitempty"`
 	Last      *ChatMessage `json:"last,omitempty"`
+	// Pending: a change of the room is not on the chat server yet; it
+	// heals. Failed: the server refused the room's record
+	// ("server-refused"), or holds a newer one ("server-ahead").
+	Pending bool   `json:"pending,omitempty"`
+	Failed  string `json:"failed,omitempty"`
 }
 
 // ChatPage is one page of a room, oldest first. Read and Unread are the
@@ -480,6 +489,9 @@ func (g *gate) serveRoomRead(c *call) {
 	if err := g.cfg.Chat.MarkRead(ctx, c.login, room, in.ID); err != nil {
 		g.refuseBackend(c, err)
 		return
+	}
+	if g.push != nil {
+		g.push.opened(c.login, room)
 	}
 	g.answerChatJSON(c.w, c.r, c.line, DecisionChat, http.StatusNoContent, nil)
 }

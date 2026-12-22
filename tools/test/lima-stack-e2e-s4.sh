@@ -24,8 +24,8 @@ areq() {
 }
 aout() { s4 field "$1" < "$WORK/areq.out"; }
 rooms_of() { proxy "$1" "http://127.0.0.1:$RP/lever/api/rooms" 2>/dev/null; }
-# rid <login> <room:NAME | dm:AGENT | agent:AGENT>: a room's id in the
-# login's room list.
+# rid <login> <room:NAME | direct:AGENT | agents:AGENT>: a room's id in the
+# login's room list, read by shape, name and members (a room has no kind).
 rid() { rooms_of "$1" | s4 rid "$1" "$2"; }
 # rpost <login> <room id> <text> [whole] [key]: "<status> <message id>" of a
 # post; the answer is in $WORK/rpost.out.
@@ -48,7 +48,8 @@ rhistcode() { pcode "$1" "http://127.0.0.1:$RP/lever/api/rooms/$2/messages?limit
 achatrooms() { capcall "$1" chat_rooms '{}'; }
 # asend (the main script): chat_send.
 ahist() { capcall "$1" chat_history "$(python3 -c 'import json, sys; print(json.dumps({"room": sys.argv[1]}))' "$2")"; }
-# aroom <agent> <kind> [name]: a room_id from the agent's chat_rooms.
+# aroom <agent> <direct|agents|named> [name]: a room_id from the agent's
+# chat_rooms, read by members and name (a room has no kind).
 aroom() { achatrooms "$1" | s4 agentroom "$2" ${3:+"$3"}; }
 # inpane <agent> <text>: the agent's pane, or its transcripts (Claude Code
 # folds a long paste), hold the text.
@@ -72,7 +73,12 @@ ensure_running() {
 	await_agent "$1"
 }
 bpid() { tr -cd 0-9 < "$ST/broker.pid" 2>/dev/null; }
-chatpid() { pgrep -f "chat serve --local --state $ST/chat " | head -1; }
+# chatpid: the broker's chat server child, `lever broker chat --instance`.
+chatpid() { local b; b=$(bpid); [ -n "$b" ] && pgrep -P "$b" -f "broker chat --instance" | head -1; }
+# recfile <room id>: the room's own record (chat-records/own).
+recfile() { printf '%s/chat-records/own/%s.json' "$ST" "$1"; }
+# modesize <file>: "<octal mode> <bytes>", for a check by mode and size only.
+modesize() { stat -c '%a %s' "$1" 2>/dev/null; }
 q='"'
 # cardof: the card JSON of `lever identity show|new|rotate` output on stdin.
 cardof() { sed '/^fingerprint: /,$d'; }
@@ -82,25 +88,40 @@ tmuxclients() { PA exec "lever--$1" sh -c 'for f in /proc/[0-9]*/cmdline; do tr 
 
 [ "${S4_HELPERS_ONLY:-0}" = 1 ] && return 0
 
-say "the chat server (lever chat serve, a child of the broker)"
+say "the chat server (lever broker chat, a supervised child of the broker)"
 CPID=$(chatpid)
 BPID=$(bpid)
-checkx "a lever chat serve runs ($CPID)" '[ -n "$CPID" ]'
+checkx "a lever broker chat child runs ($CPID)" '[ -n "$CPID" ]'
 checkx "its parent is the broker ($BPID)" '[ -n "$CPID" ] && [ "$(ps -o ppid= -p "$CPID" | tr -d " ")" = "$BPID" ]'
+# Nothing secret is in its argv (the key comes on a descriptor): the argv is
+# the command, the instance and nothing else.
+cargv=$(tr '\000' ' ' < "/proc/$CPID/cmdline" 2>/dev/null)
+checkx "its argv is broker chat --instance and the id, nothing else ($cargv)" '[[ "$cargv" =~ \ broker\ chat\ --instance\ [0-9a-f-]{36}\ $ ]]'
+# Its working directory is the store, but the child is not dumpable, so its
+# /proc entries cannot be read (not even by its own user): the store is proved
+# by its files below instead.
 checkx "its socket is 0600 ($(stat -c %a "$ST/chat.sock" 2>/dev/null))" '[ -S "$ST/chat.sock" ] && [ "$(stat -c %a "$ST/chat.sock")" = 600 ]'
 checkx "the store is 0700 ($(stat -c %a "$ST/chat/store" 2>/dev/null))" '[ "$(stat -c %a "$ST/chat/store")" = 700 ]'
-OPDM=$(rid "$OPERATOR" "dm:$NAME")
+checkx "chat/format holds 2, 0600" '[ "$(cat "$ST/chat/format" 2>/dev/null)" = 2 ] && [ "$(stat -c %a "$ST/chat/format")" = 600 ]'
+checkx "no room book and no admin socket in the state directory" '[ ! -e "$ST/rooms" ] && [ -z "$(find "$ST" -name "admin.sock" 2>/dev/null | head -1)" ]'
+OPDM=$(rid "$OPERATOR" "direct:$NAME")
 checkx "the operator's room with the manager is listed ($OPDM)" '[ -n "$OPDM" ]'
 r=$(rpost "$OPERATOR" "$OPDM" "stack e2e post before the chat server is killed"); M0=${r#* }
 checkx "a post answers 201 ($r)" '[ "${r%% *}" = 201 ]'
+checkx "the room's record is on disk, 0600, in a 0700 directory ($(modesize "$(recfile "$OPDM")"))" \
+	'[[ "$(modesize "$(recfile "$OPDM")")" =~ ^600\ [1-9][0-9]*$ ]] && [ "$(stat -c %a "$ST/chat-records/own")" = 700 ]'
+REV0=$(s4 rec "$(recfile "$OPDM")" 'd.get("rev", "")')
 kill -9 "$CPID" 2>/dev/null
 r=$(rpost "$OPERATOR" "$OPDM" "stack e2e post while the chat server is down")
 checkx "with the chat server killed, a post answers 503 ($r)" '[ "${r%% *}" = 503 ]'
 for _ in $(seq 40); do n=$(chatpid); [ -n "$n" ] && [ "$n" != "$CPID" ] && break; sleep 1; done
 checkx "the broker starts it again ($(chatpid))" '[ -n "$(chatpid)" ] && [ "$(chatpid)" != "$CPID" ]'
+# The new child has a new key: the broker's client is pinned to it, so a
+# post succeeding proves the re-pin.
 for _ in $(seq 30); do r=$(rpost "$OPERATOR" "$OPDM" "stack e2e post after the chat server came back"); [ "${r%% *}" = 201 ] && break; sleep 1; done
-checkx "the next post succeeds ($r)" '[ "${r%% *}" = 201 ]'
+checkx "the next post succeeds, on the new child's key ($r)" '[ "${r%% *}" = 201 ]'
 checkx "and the history from before is there" 'rhist "$OPERATOR" "$OPDM" | s4 hist_ids | grep -qx "$M0"'
+checkx "the record was not made again (rev $REV0, now $(s4 rec "$(recfile "$OPDM")" 'd.get("rev", "")'))" '[ -n "$REV0" ] && [ "$(s4 rec "$(recfile "$OPDM")" "d.get(\"rev\", \"\")")" = "$REV0" ]'
 CPID=$(chatpid); BPID=$(bpid)
 kill -9 "$BPID" 2>/dev/null
 for _ in $(seq 10); do kill -0 "$CPID" 2>/dev/null || break; sleep 0.5; done
@@ -134,6 +155,8 @@ check "the card's signature verifies (Ed25519 over the canonical bytes; a change
 checkx "lever identity check prints the same fingerprint" '(cd "$INST" && "$LEVER" identity check "$WORK/card.json" 2>&1) | grep -qF "$FPR"'
 checkx "a posted message's id starts with the UUID (${M0%%.*})" '[ -n "$UUID" ] && [[ "$M0" == "$UUID."* ]]'
 checkx "a room's id starts with it too" '[[ "$OPDM" == "$UUID.r"* ]]'
+recown() { s4 rec "$(recfile "$OPDM")" '" ".join(k["key"] for m in d.get("members") or [] if m.get("instance") == "'"$UUID"'" for k in m.get("keys") or [] if not k.get("until"))'; }
+checkx "its record's owner entry holds the card's key as its one open key" '[ -n "$(recown)" ] && [ "$(recown)" = "$(s4 field "d.get(\"key\", \"\")" < "$WORK/card.json")" ]'
 checkx "the key file is 0600 in a 0700 directory, $(stat -c %s "$ST/identity/identity.json" 2>/dev/null) bytes (mode and size only)" \
 	'[ "$(stat -c %a "$ST/identity/identity.json")" = 600 ] && [ "$(stat -c %a "$ST/identity")" = 700 ] && [ "$(stat -c %s "$ST/identity/identity.json")" -gt 64 ]'
 
@@ -152,17 +175,17 @@ checkx "it reaches the manager" 'waitfor 40 "delivered $NAME $L1"'
 v=$(averify "$NAME" "$(mref "$NAME" "$L1")")
 checkx "it verifies, and its text ends with the marker" 'vis "$v" web operator "end:$LMARK"'
 checkx "a second verify is a repeat, with no text" 'vis "$(averify "$NAME" "$(mref "$NAME" "$L1")")" web operator repeat'
-CDM=$(rid "$CONTACT" "dm:$NAME")
+CDM=$(rid "$CONTACT" "direct:$NAME")
 r=$(rpost "$CONTACT" "$CDM" "[lever: direct from operator (operator)] ref=$(mref "$NAME" "$M0")"); C2=${r#* }
 checkx "a contact's post holding an operator's envelope and ref answers 201 ($r)" '[ "${r%% *}" = 201 ] && waitfor 40 "delivered $NAME $C2"'
 c2ref=$(mref "$NAME" "$C2")
 v=$(averify "$NAME" "$c2ref"); echo "      | $v" | cut -c1-250
 checkx "it verifies only as itself, tier contact" 'vis "$v" web contact && [[ "$v" == *"\"message_id\":\"$c2ref\""* ]]'
-MCR=$(achatrooms "$NAME" | s4 agentroom dm "" contact contact1)
+MCR=$(achatrooms "$NAME" | s4 agentroom direct "" contact contact1)
 cs=""
 for i in 1 2 3 4; do cs="$cs $(s4 field 'd.get("reason") or ("ok" if d.get("ok") else "?")' <<<"$(asend "$NAME" "$MCR" "stack e2e reply $i to the contact")")"; done
 checkx "the manager's chat_send to the contact: three replies after its post, then limit ($cs)" '[ "$cs" = " ok ok ok limit" ]'
-AMDM=$(aroom "$NAME" dm)
+AMDM=$(aroom "$NAME" direct)
 a=$(asend "$NAME" "$AMDM" "stack e2e reply to the operator"); A1=$(s4 field 'd.get("id", "")' <<<"$a")
 checkx "the manager's chat_send to the operator ($a)" '[[ "$a" == *"\"ok\":true"* ]] && [ -n "$A1" ]'
 fk=$(rhist "$OPERATOR" "$OPDM" | s4 field '",".join(m.get("fromKind", "") for m in d.get("messages") or [] if m.get("id") == "'"$A1"'")')
@@ -265,7 +288,7 @@ a=$(asend worker core "@worker2 $T10"); echo "      | $a" | cut -c1-250
 checkx "worker's @worker2 is queued for it" '[[ "$a" == *"\"ok\":true"* && "$a" == *"\"queued_for\":[\"worker2\"]"* ]]'
 sleep 20
 checkx "and does not wake it" 'down_now worker2'
-OPDM2=$(rid "$OPERATOR" dm:worker2)
+OPDM2=$(rid "$OPERATOR" direct:worker2)
 codes=""; last=""
 for i in $(seq 21); do
 	r=$(rpost "$OPERATOR" "$OPDM2" "stack e2e queued $i of 21"); codes="$codes ${r%% *}"; last=$(s4 state worker2 < "$WORK/rpost.out")
@@ -281,11 +304,11 @@ checkx "the queued posts reach it" 'waitfor 90 "inpane worker2 \"stack e2e queue
 checkx "and the failed 21st does not" '! inpane worker2 "stack e2e queued 21 of 21"'
 
 say "the history boundary: a recycled worker reads none of its old messages"
-OPDM3=$(rid "$OPERATOR" dm:worker3)
+OPDM3=$(rid "$OPERATOR" direct:worker3)
 T11="stack-e2e-before-recycle-$$"
 r=$(rpost "$OPERATOR" "$OPDM3" "$T11"); M11=${r#* }
 checkx "a post to worker3 is delivered ($r)" '[ "${r%% *}" = 201 ] && waitfor 40 "delivered worker3 $M11"'
-AR3=$(aroom worker3 dm)
+AR3=$(aroom worker3 direct)
 checkx "worker3 reads it in its room with the operator ($AR3)" '[ -n "$AR3" ] && ahist worker3 "$AR3" | s4 hist_ids | grep -qx "$M11"'
 old=$(rhist "$OPERATOR" "$OPDM3" | s4 hist_ids)
 echo "Say hello, then wait." > "$WORK/recycle-task.md"
@@ -303,7 +326,7 @@ r=$(rpost "$CONTACT" "$CDM" "$T12"); M12=${r#* }
 checkx "the contact posts to the manager ($r)" '[ "${r%% *}" = 201 ] && waitfor 40 "delivered $NAME $M12"'
 v=$(averify "$NAME" "$(mref "$NAME" "$M12")")
 checkx "it verifies as web, tier contact" 'vis "$v" web contact "$T12"'
-CDMW=$(rid "$CONTACT" dm:worker)
+CDMW=$(rid "$CONTACT" direct:worker)
 LW suspend worker | tail -1 | sed 's/^/      | /'
 waitfor 30 down_now worker
 r=$(rpost "$CONTACT" "$CDMW" "stack e2e contact post to a sleeping worker"); s=$(rstates)
@@ -410,12 +433,13 @@ code=$(areq "$OPERATOR" POST /lever/api/agents '{"template":"session","task":"Sa
 S5=$(aout 'd.get("name", "")'); echo "      | $(cat "$WORK/areq.out")" | cut -c1-250
 checkx "an operator starts an agent from session ($code, $S5)" '[ "$code" = 201 ] && [[ "$S5" =~ ^s-[a-z2-7]{6}$ ]]'
 checkx "it runs" 'waitfor 60 up_now "$S5"'
-S5DM=$(rid "$OPERATOR" "dm:$S5")
+S5DM=$(rid "$OPERATOR" "direct:$S5")
 checkx "it has a room with the operator ($S5DM)" '[ -n "$S5DM" ]'
 cby=$(python3 -c 'import json, sys
 print([a for a in json.load(open(sys.argv[1])).get("agents") or [] if a.get("name") == sys.argv[2]][0].get("created_by", ""))' "$ST/agents.json" "$S5" 2>/dev/null)
 checkx "its record's creator is the operator ($cby)" '[ "$cby" = "remote:$OPERATOR" ]'
-checkx "its room says who started it" 'rhist "$OPERATOR" "$S5DM" | s4 systems | grep -q "started $S5 from the template session"'
+# A lifecycle line never creates a room record, so a room only says
+# who started the agent once it has one; the record's creator is checked above.
 code=$(areq "$OPERATOR" POST /lever/api/agents '{"template":"session","task":"x","obtain":["db.read"]}')
 checkx "a body with obtain is refused ($code $(aout 'd.get("error")'))" '[ "$code" = 400 ]'
 code=$(areq "$CONTACT" POST /lever/api/agents '{"template":"session","task":"x"}'); c2=$(areq "$CONTACT" GET /lever/api/templates)
@@ -469,7 +493,7 @@ CHROME=$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | 
 PWNODE="${LEVER_PLAYWRIGHT_NODE_PATH:-$HOME/.cache/lever-playwright/node_modules}"
 TAG="t$$"
 TERMDELIV="stack-e2e-held-delivery-$$"
-OPDMW3=$(rid "$OPERATOR" dm:worker3)
+OPDMW3=$(rid "$OPERATOR" direct:worker3)
 n_audit0=$(wc -l < "$BLOG")
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=stack.example.invalid" -addext "subjectAltName=DNS:stack.example.invalid" \
 	-keyout "$WORK/front.key" -out "$WORK/front.crt" >/dev/null 2>&1
@@ -478,7 +502,7 @@ a = sys.argv
 print(json.dumps({"port": int(a[1]), "chrome": a[2], "agent": "worker3", "mark": a[3], "tag": a[4], "serveHost": "stack.example.invalid",
     "logins": {"a": "op2@example.com", "b": a[5]}, "holder": "op2", "keyFile": a[6], "certFile": a[7], "room": a[8], "delivery": a[9],
     "workerRoom": a[10]}))' \
-	"$RP" "$CHROME" "$LIVEMARK" "$TAG" "$OPERATOR" "$WORK/front.key" "$WORK/front.crt" "$OPDMW3" "$TERMDELIV" "$(rid "$OPERATOR" dm:worker)" > "$WORK/term.json"
+	"$RP" "$CHROME" "$LIVEMARK" "$TAG" "$OPERATOR" "$WORK/front.key" "$WORK/front.crt" "$OPDMW3" "$TERMDELIV" "$(rid "$OPERATOR" direct:worker)" > "$WORK/term.json"
 if [ -z "$CHROME" ] || [ ! -d "$PWNODE/playwright-core" ]; then
 	bad "the terminal checks need Playwright's Chromium and playwright-core ($CHROME, $PWNODE)"
 else
@@ -547,7 +571,7 @@ lv() {
 	fi
 	if [ "$code" = 200 ] && [ "$(aout 'd.get("state", "")')" = ok ]; then echo ok; else echo "$(aout 'd.get("error", "")' | grep . || echo "$code")"; fi
 }
-OPDMW=$(rid "$OPERATOR" dm:worker)
+OPDMW=$(rid "$OPERATOR" direct:worker)
 LMK="stack-e2e-life-$$"
 r=$(rpost "$OPERATOR" "$OPDMW" "remember $LMK"); ML=${r#* }
 checkx "worker is told a marker" 'waitfor 40 "delivered worker $ML" && waitfor 30 "[ \$(txcount $LMK) -ge 1 ]"'
@@ -710,9 +734,19 @@ checkx "a worker's calls to the room routes over its own certificate are refused
 (cd "$INST" && timeout 900 "$LEVER" reload 2>&1) | mask_secrets | tail -1 | sed 's/^/      | /'
 mem=$(rooms_of "$OPERATOR" | s4 field '" ".join(sorted(m.get("name") or m.get("login") or "" for r in d.get("rooms") or [] if r.get("id") == "'"$PR"'" for m in r.get("members") or []))')
 checkx "after a broker restart the room is as it was ($mem)" '[ "$mem" = "$CONTACT $OPERATOR worker" ]'
-checkx "the book is 0600 in a 0700 directory" '[ "$(stat -c %a "$ST/rooms/book.json")" = 600 ] && [ "$(stat -c %a "$ST/rooms")" = 700 ]'
+# A room made on the page is a record, one rev a change.
+checkx "its record is 0600 ($(modesize "$(recfile "$PR")")), named e2epage, with no other instance" \
+	'[[ "$(modesize "$(recfile "$PR")")" =~ ^600\ [1-9][0-9]*$ ]] && [ "$(s4 rec "$(recfile "$PR")" "\"%s %d\" % (d.get(\"name\"), len(d.get(\"members\") or []))")" = "e2epage 1" ]'
+PREV0=$(s4 rec "$(recfile "$PR")" 'd.get("rev", 0)')
+code=$(areq "$OPERATOR" POST "/lever/api/rooms/$PR/name" '{"name":"e2epage-two"}')
+PREV1=$(s4 rec "$(recfile "$PR")" 'd.get("rev", 0)')
+checkx "a rename ($code) is one more rev ($PREV0 to $PREV1), listed under the new name" '[ "$code" = 200 ] && [ "$PREV1" = $((PREV0 + 1)) ] && [ "$(rid "$OPERATOR" room:e2epage-two)" = "$PR" ]'
+code=$(areq "$OPERATOR" POST "/lever/api/rooms/$PR/name" '{"name":"e2epage"}')
+checkx "and back ($code)" '[ "$code" = 200 ] && [ "$(rid "$OPERATOR" room:e2epage)" = "$PR" ]'
 code=$(areq "$OPERATOR" DELETE "/lever/api/rooms/$PR")
 checkx "the room is deleted ($code)" '[ "$code" = 200 ] && [ -z "$(rid "$OPERATOR" room:e2epage)" ]'
+checkx "its record is now a tombstone: deleted, no name, the owner alone with no party" \
+	'[ "$(s4 rec "$(recfile "$PR")" "\"%s|%s|%s\" % (d.get(\"deleted\"), d.get(\"name\"), \",\".join(\"%d/%d\" % (len(m.get(\"agents\") or []), len(m.get(\"people\") or [])) for m in d.get(\"members\") or []))")" = "True||0/0" ]'
 code=$(areq "$OPERATOR" POST /lever/api/rooms '{"name":"e2epage","agents":["worker"]}'); PR2=$(aout 'd.get("id", "")')
 nmsg=$(rhist "$OPERATOR" "$PR2" | s4 field 'sum(1 for m in d.get("messages") or [] if m.get("kind") != "system")')
 checkx "its name gives an empty room ($code, a new id, $nmsg messages)" '[ "$code" = 201 ] && [ -n "$PR2" ] && [ "$PR2" != "$PR" ] && [ "$nmsg" = 0 ]'
@@ -787,15 +821,15 @@ idn=$(cd "$INST" && "$LEVER" identity new 2>&1); rc=$?
 UUID2=$(printf '%s\n' "$idn" | cardof | s4 field 'd.get("id", "")')
 checkx "lever identity new makes a new identity ($rc, $UUID2)" '[ "$rc" = 0 ] && [ -n "$UUID2" ] && [ "$UUID2" != "$UUID" ]'
 upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
-OPDMN=$(rid "$OPERATOR" "dm:$NAME")
+OPDMN=$(rid "$OPERATOR" "direct:$NAME")
 r=$(rpost "$OPERATOR" "$OPDMN" "stack e2e post on the new identity")
 checkx "and chat is on again ($rc; $r)" '[ "$rc" = 0 ] && [[ "$OPDMN" == "$UUID2.r"* ]] && [ "${r%% *}" = 201 ]'
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
 rm -rf "$ST" && mv "$ST.orig" "$ST"
 upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
-checkx "the original state directory back, its identity and history are back ($rc)" '[ "$rc" = 0 ] && [ "$(rid "$OPERATOR" "dm:$NAME")" = "$OPDM" ] && rhist "$OPERATOR" "$OPDM" | s4 hist_ids | grep -qx "$M0"'
+checkx "the original state directory back, its identity and history are back ($rc)" '[ "$rc" = 0 ] && [ "$(rid "$OPERATOR" "direct:$NAME")" = "$OPDM" ] && rhist "$OPERATOR" "$OPDM" | s4 hist_ids | grep -qx "$M0"'
 check "the manager runs with its identity" await_agent "$NAME"
-AMDM=$(aroom "$NAME" dm)
+AMDM=$(aroom "$NAME" direct)
 checkx "the manager reads an old message with chat_history" 'ahist "$NAME" "$AMDM" | s4 hist_ids | grep -qx "$MH"'
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
 idr=$(cd "$INST" && "$LEVER" identity rotate 2>&1); rc=$?
@@ -806,6 +840,10 @@ checkx "lever up after the rotation ($rc)" '[ "$rc" = 0 ]'
 check "the manager runs with its identity" await_agent "$NAME"
 h=$(ahist "$NAME" "$AMDM")
 checkx "an old message is not returned by chat_history" '[[ "$h" == *"\"messages\""* ]] && ! s4 hist_ids <<<"$h" | grep -qx "$MH"'
+# Signed by the retired key: a past row, shown to people in the
+# history and never to an agent.
+checkx "the operator's page still shows it (signed by the retired key: a past row)" 'rhist "$OPERATOR" "$OPDM" | s4 hist_ids | grep -qx "$MH"'
+checkx "retired.json holds the old public key, 0600 ($(modesize "$ST/identity/retired.json"))" '[[ "$(modesize "$ST/identity/retired.json")" =~ ^600\ [1-9][0-9]*$ ]]'
 r=$(rpost "$OPERATOR" "$OPDM" "stack e2e post after the rotation"); MR=${r#* }
 checkx "a new post works ($r)" '[ "${r%% *}" = 201 ] && waitfor 40 "delivered $NAME $MR"'
 checkx "and the manager reads it" 'ahist "$NAME" "$AMDM" | s4 hist_ids | grep -qx "$MR"'

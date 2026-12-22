@@ -178,7 +178,7 @@ func (q *webQueues) add(d webDelivery) string {
 // drainWeb delivers slug's queue in order until it is empty. It is the
 // room delivery queue on the reviewed list of senders
 // (TestSendersAreOnlyTheListedOnes): every post it sends passed postRoom
-// (the rooms table) when it was stored, and passes stillDeliverable again
+// (the rooms) when it was stored, and passes stillDeliverable again
 // in the pane lock, just before the paste.
 func (b *Broker) drainWeb(slug string) {
 	q := &b.webQueue
@@ -247,10 +247,10 @@ func (b *Broker) stillDeliverable(d webDelivery) string {
 			return "its sender is revoked, or no longer the agent that sent it"
 		}
 	}
-	if !b.rooms.May(d.p.sender, rooms.Post, d.p.key) || !b.rooms.May(rooms.Agent(slug), rooms.Post, d.p.key) {
+	if !b.roomq().May(d.p.sender, rooms.Post, d.p.key) || !b.roomq().May(rooms.Agent(slug), rooms.Post, d.p.key) {
 		return "the sender or the recipient is no longer a member of the room"
 	}
-	if d.p.sender.Kind == rooms.KindUser && b.rooms.Tier(d.p.sender.Name) != d.p.tier {
+	if d.p.sender.Kind == rooms.KindUser && b.roomq().Tier(d.p.sender.Name) != d.p.tier {
 		return "the sender's tier changed"
 	}
 	if d.p.tier == rooms.TierContact {

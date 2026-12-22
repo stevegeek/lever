@@ -472,10 +472,10 @@ func TestOperatorNoteUnknownAgent(t *testing.T) {
 	}
 }
 
-// TestOperatorNoteIsNotOnTheAdminListener: the unauthenticated loopback admin
+// TestOperatorNoteIsNotAnAdminRoute: the unauthenticated loopback admin
 // routes (reachable by any local process and the hub's netns) never write an
 // operator note, and neither does the agent-facing jail listener.
-func TestOperatorNoteIsNotOnTheAdminListener(t *testing.T) {
+func TestOperatorNoteIsNotAnAdminRoute(t *testing.T) {
 	b, rt, _ := sentBroker(t, false)
 	for name, h := range map[string]http.Handler{"admin": b.AdminHandler(), "jail": b.JailHandler()} {
 		req := httptest.NewRequest(http.MethodPost, wire.PathOperatorNote, strings.NewReader(`{"to":"manager","body":"x"}`))

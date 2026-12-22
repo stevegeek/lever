@@ -22,7 +22,16 @@
 #     container removed, the broker killed during its start, the guest
 #     killed under it, and two races on its record. Each reads phase error
 #     (or a clean refusal), never two containers, and a resume continues its
-#     conversation; lever worker list must agree with podman ps.
+#     conversation; lever worker list must agree with podman ps;
+#   - faults the local chat server, the broker's supervised child (`lever
+#     broker chat --instance <id>`): frozen and killed during the first
+#     record write of a standing room, killed during a run of posts, killed
+#     with the broker, and its stored record of the room removed. The
+#     supervisor starts it again (a new key each start: a call succeeds only
+#     because the broker's client pinned the new one), standing rooms answer
+#     from config while it is down, no post is stored or delivered twice,
+#     history survives every fault, and the broker puts the room's record
+#     (its local file, chat-records/own, is the truth) back on the server.
 # Every run is bounded: scenarios that no longer fit CHAOS_BUDGET are
 # reported as SKIP, never run half.
 #
@@ -278,6 +287,9 @@ records_whole() { python3 -c 'import json,sys; sys.exit(0 if any(a["name"] == "w
 consistent() {
 	local what=$1 ph n up
 	ph=$(wphase)
+	# A stop that won a race leaves the broker down: lever worker list then
+	# says there is no operator socket, and no container may run.
+	if [ -z "$ph" ] && grep -q '"reason":"no-operator-socket"' "$WORK/wl.json" 2>/dev/null; then ph=stopped; fi
 	n=$(X ps -a --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
 	up=$(X ps --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
 	checkx "$what: at most one container of the worker ($n)" '[ "$n" -le 1 ]'
@@ -306,6 +318,204 @@ wresumed() {
 	check "$what: its old transcript is in its home" wold
 	checkx "$what: claude continues the conversation" 'waitfor 30 wcontinued'
 }
+
+# The local chat server. The broker supervises it as a
+# child and writes its state to chat/child.json (pid, parent, starts, up).
+ST="$INST/.lever-state"
+# cfield <field>: a field of the chat child's status file ("" with none;
+# true or false for a flag).
+cfield() {
+	python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    d = {}
+v = d.get(sys.argv[2], "")
+print(str(v).lower() if isinstance(v, bool) else v)' "$ST/chat/child.json" "$1"
+}
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+bpid() { tr -cd 0-9 < "$ST/broker.pid" 2>/dev/null; }
+# child_new <old pid>: the child is up again as another process.
+child_new() { local p; p=$(cfield pid); [ "$(cfield up)" = true ] && [ -n "$p" ] && [ "$p" != "$1" ] && alive "$p"; }
+# capcall <agent> <tool> <json arguments>: one tools/call to the agent's own
+# capability server (lever-agent serve-capability), as the agent's user.
+# Never claude. Prints the tool's answer (the broker's JSON).
+cat > "$WORK/capcall.py" <<'PY'
+import json, subprocess, sys
+req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": sys.argv[1], "arguments": json.loads(sys.argv[2])}}
+p = subprocess.run(["lever-agent", "serve-capability"], input=json.dumps(req) + "\n", capture_output=True, text=True, timeout=90)
+for line in p.stdout.splitlines():
+    try:
+        m = json.loads(line)
+    except ValueError:
+        continue
+    if m.get("id") != 1:
+        continue
+    if "error" in m:
+        print(json.dumps({"rpc_error": m["error"]}))
+    else:
+        r = m.get("result") or {}
+        t = "".join(c.get("text", "") for c in r.get("content", []))
+        print(json.dumps({"tool_error": t}) if r.get("isError") else t)
+    sys.exit(0)
+print(json.dumps({"no_answer": p.stderr[-300:]}))
+PY
+capcall() {
+	local a=$1; shift
+	G test -f /tmp/capcall.py 2>/dev/null || limactl copy "$WORK/capcall.py" "$VM:/tmp/capcall.py" >/dev/null
+	P exec "lever--$a" test -f /tmp/capcall.py 2>/dev/null || X cp /tmp/capcall.py "lever--$a:/tmp/capcall.py"
+	P exec --user lever -e HOME=/home/lever "lever--$a" python3 /tmp/capcall.py "$@" 2>&1 | tail -1
+}
+asend() { capcall "$1" chat_send "$(python3 -c 'import json, sys; print(json.dumps({"room": sys.argv[1], "text": sys.argv[2]}))' "$2" "$3")"; }
+ahist() { capcall "$1" chat_history "$(python3 -c 'import json, sys; print(json.dumps({"room": sys.argv[1]}))' "$2")"; }
+# jv <json> <python expression over d>: its value ("" on any error).
+jv() {
+	python3 -c 'import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except ValueError:
+    d = {}
+try:
+    print(eval(sys.argv[2]))
+except Exception:
+    print("")' "$1" "$2"
+}
+# sent_id <chat_send answer>: the stored message's id ("" when not stored).
+sent_id() { jv "$1" 'd["id"] if d.get("ok") else ""'; }
+# hist_count <history json> <python expression over m>: the rows it holds.
+hist_count() { jv "$1" 'len([m for m in d["messages"] if '"$2"'])'; }
+# delivered_count <message id>: the sent ledger's deliveries of it.
+delivered_count() {
+	python3 - "$ST/sent-ledger" "$1" <<'PY'
+import json, os, sys
+n = 0
+try:
+    names = sorted(os.listdir(sys.argv[1]))
+except OSError:
+    names = []
+for f in names:
+    if not f.endswith(".jsonl"):
+        continue
+    for line in open(os.path.join(sys.argv[1], f), encoding="utf-8", errors="replace"):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("op") == "send" and (d.get("post") or {}).get("msg_id") == sys.argv[2]:
+            n += 1
+print(n)
+PY
+}
+# rec_rev <file>: the rev of a room record file ("" when none).
+rec_rev() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rev"])' "$1" 2>/dev/null; }
+
+# chat_faults: the chat child under faults, on the worker's standing room
+# with the manager. It runs first, while that room has no record yet.
+chat_faults() {
+	local cpid rooms out mgr i r okids="" seen n p1 own_then srv_then
+	say "chat: the server child frozen and killed during the room's first record write"
+	cpid=$(cfield pid)
+	checkx "the chat server child is up (process ${cpid:-none})" '[ "$(cfield up)" = true ] && alive "$cpid"'
+	out=$(ps -o args= -p "$cpid" 2>/dev/null)
+	echo "      | $out" | cut -c1-200
+	checkx "it is lever broker chat --instance <id>, a child of the broker" \
+		'[[ "$out" == *"broker chat --instance "* ]] && [ "$(ps -o ppid= -p "$cpid" 2>/dev/null | tr -d " ")" = "$(bpid)" ]'
+	rooms=$(capcall worker chat_rooms '{}')
+	echo "      | worker's chat_rooms: $rooms" | cut -c1-300
+	mgr=$(jv "$rooms" '[m["handle"] for r in d["rooms"] for m in r["members"] if m["kind"] == "agent" and m["handle"] != "worker"][0]')
+	CROOM=$(jv "$rooms" '[r["room_id"] for r in d["rooms"] if {"handle": "'"$mgr"'", "kind": "agent"} in r["members"]][0]')
+	if [ -z "$CROOM" ]; then bad "chat_rooms lists no room of the worker with the manager: the chat checks cannot run"; return; fi
+	ok "the worker's room with the manager ($mgr) is $CROOM"
+	OWNREC="$ST/chat-records/own/$CROOM.json"
+	SRVREC="$ST/chat/store/records/$CROOM.json"
+	[ -e "$OWNREC" ] && skip "the room had a record before its first post: the first record write is not under test"
+
+	# Frozen, the child holds its socket and answers nothing: the post's
+	# record write is in flight when it is killed.
+	kill -STOP "$cpid"
+	out=$(X exec "lever--$NAME" lever-manager msg recipients 2>&1)
+	echo "      | the manager's recipients while chat is frozen: $out" | cut -c1-300
+	checkx "standing rooms answer from config while the chat server is down (the manager may reach the worker)" '[[ "$out" == *worker* ]]'
+	(asend worker "$CROOM" "@$mgr chaos-chat-first-$$" > "$WORK/chat-first.out") &
+	p1=$!
+	sleep 8
+	own_then=$(file_mode_size "$OWNREC"); srv_then=0; [ -e "$SRVREC" ] && srv_then=1
+	kill -9 "$cpid"; kill -CONT "$cpid" 2>/dev/null
+	echo "      | at the kill: local record ${own_then:-absent}; server record $([ "$srv_then" = 1 ] && echo present || echo absent)"
+	if [[ "$own_then" =~ ^600\ [1-9][0-9]*$ ]]; then ok "the broker wrote the room's record locally (0600) before the server took it"; fi
+	checkx "the supervisor starts the child again, as another process" 'waitfor 30 "child_new $cpid"'
+	reap "$p1" 120
+	out=$(cat "$WORK/chat-first.out" 2>/dev/null)
+	echo "      | the post in flight: $out" | cut -c1-300
+	r=$(sent_id "$out")
+	[ -n "$r" ] && okids="$okids $r"
+	out=$(asend worker "$CROOM" "@$mgr chaos-chat-after-$$")
+	r=$(sent_id "$out")
+	checkx "a post after the restart is stored: the broker's client pinned the new start's key" '[ -n "$r" ]'
+	[ -n "$r" ] && okids="$okids $r"
+	checkx "the room's record is on the server (within the repair period)" 'waitfor 75 "[ -s \"$SRVREC\" ]"'
+	checkx "and the local record is the server's: rev $(rec_rev "$OWNREC") and $(rec_rev "$SRVREC")" '[ -n "$(rec_rev "$OWNREC")" ] && [ "$(rec_rev "$OWNREC")" = "$(rec_rev "$SRVREC")" ]'
+
+	say "chat: the server child killed during a run of posts"
+	cpid=$(cfield pid)
+	: > "$WORK/chat-run.out"
+	(for i in 1 2 3 4 5 6; do echo "$i $(asend worker "$CROOM" "@$mgr chaos-chat-run-$i-$$")" >> "$WORK/chat-run.out"; done) &
+	p1=$!
+	for i in $(seq 120); do [ "$(grep -c . "$WORK/chat-run.out")" -ge 2 ] && break; kill -0 "$p1" 2>/dev/null || break; sleep 0.5; done
+	if kill -9 "$cpid" 2>/dev/null; then ok "killed the chat child (process $cpid) after $(grep -c . "$WORK/chat-run.out") post(s)"; else bad "found no chat child to kill"; fi
+	checkx "the supervisor starts it again" 'waitfor 30 "child_new $cpid"'
+	reap "$p1" 900
+	n=0
+	while read -r i out; do
+		r=$(sent_id "$out")
+		if [ -n "$r" ]; then okids="$okids $r"; n=$((n + 1)); else echo "      | post $i not stored: $out" | cut -c1-300; fi
+	done < "$WORK/chat-run.out"
+	echo "      | $n of 6 posts stored across the kill"
+	checkx "the posts before the kill were stored" '[ "$n" -ge 2 ]'
+	out=$(ahist worker "$CROOM")
+	for r in $okids; do
+		checkx "message $r is in the room's history exactly once" '[ "$(hist_count "$out" "m[\"id\"] == \"$r\"")" = 1 ]'
+	done
+	for i in first after run-1 run-2 run-3 run-4 run-5 run-6; do
+		seen=$(hist_count "$out" "\"chaos-chat-$i-$$\" in m.get(\"text\", \"\")")
+		checkx "post chaos-chat-$i is stored at most once ($seen)" '[ -n "$seen" ] && [ "$seen" -le 1 ]'
+	done
+	for r in $okids; do
+		n=$(delivered_count "$r")
+		checkx "message $r is delivered at most once ($n)" '[ "$n" -le 1 ]'
+	done
+
+	say "chat: the broker killed; the child dies with it, history survives"
+	cpid=$(cfield pid)
+	kill -9 "$(bpid)" 2>/dev/null || bad "found no broker to kill"
+	checkx "the chat child (process $cpid) ends with its broker" 'waitfor 15 "! alive $cpid"'
+	converged "chat broker-killed" "$WORK/chat-broker.up.log" "$ID"
+	[ "$(wphase)" = running ] || wresumed "chat broker-killed"
+	checkx "the new broker started a chat child" 'waitfor 30 "child_new $cpid"'
+	out=$(ahist worker "$CROOM")
+	for r in $okids; do
+		checkx "after the broker's restart message $r is still in the history" '[ "$(hist_count "$out" "m[\"id\"] == \"$r\"")" = 1 ]'
+	done
+
+	say "chat: a record the server lost is put back from the local file"
+	cpid=$(cfield pid)
+	lv "$WORK/chat-stop.log" 900 stop --keep-vm || bad "stop --keep-vm before removing the server's record"
+	checkx "the stop ends the chat child (process $cpid)" 'waitfor 15 "! alive $cpid"'
+	rm -f "$SRVREC"
+	checkx "the server's record of the room is removed, the local one kept" '[ ! -e "$SRVREC" ] && [ -s "$OWNREC" ]'
+	converged "chat record-lost" "$WORK/chat-heal.up.log" "$ID"
+	[ "$(wphase)" = running ] || wresumed "chat record-lost"
+	checkx "the broker's repair puts the record on the server again" 'waitfor 75 "[ -s \"$SRVREC\" ]"'
+	checkx "at the local file's rev ($(rec_rev "$OWNREC"), server $(rec_rev "$SRVREC"))" '[ -n "$(rec_rev "$OWNREC")" ] && [ "$(rec_rev "$OWNREC")" = "$(rec_rev "$SRVREC")" ]'
+	out=$(ahist worker "$CROOM")
+	for r in $okids; do
+		checkx "the room's message $r is read again" '[ "$(hist_count "$out" "m[\"id\"] == \"$r\"")" = 1 ]'
+	done
+	out=$(asend worker "$CROOM" "@$mgr chaos-chat-healed-$$")
+	checkx "and the room takes a post" '[ -n "$(sent_id "$out")" ]'
+}
+# file_mode_size <file>: "<octal mode> <bytes>" (GNU or BSD stat).
+file_mode_size() { stat -c '%a %s' "$1" 2>/dev/null || stat -f '%Lp %z' "$1" 2>/dev/null; }
 
 if fits 120 "held lock"; then
 	say "every command refuses at once under a held lock, and stages nothing"
@@ -558,7 +768,7 @@ wfault() {
 	fi
 	if [ "$kind" = broker-killed ]; then
 		ph=$(wphase)
-		checkx "$kind: the record reads running, starting or error ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ]'
+		checkx "$kind: the record reads running, starting, error or suspended (the kill came before the resume began) ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ] || [ "$ph" = suspended ]'
 		checkx "$kind: no env file is left" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
 	fi
 	consistent "$kind"
@@ -568,12 +778,15 @@ wfault() {
 
 # The scenarios in order of value: the first ones run even on a slow host.
 # Each estimate covers the scenario and the converging up after it.
+# The chat faults come first: the room's first record write is under test
+# only before anything was posted in it.
+if fits 900 "chat faults"; then chat_faults; fi
 for r in "up apply" "up conv" "stop up" "apply wresume" "conv wnew" "wresume wnew"; do
 	# shellcheck disable=SC2086
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
 done
-for f in "broker start-manager 1" "lever start-manager 3" "guest start-manager 2"; do
+for f in "broker start-manager 1" "lever start-manager 1" "guest start-manager 2"; do
 	# shellcheck disable=SC2086
 	set -- $f
 	if fits 420 "fault $1@$2"; then fault "$1" "$2" "$3"; fi

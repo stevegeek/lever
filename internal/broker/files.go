@@ -91,12 +91,12 @@ func (f *fileRecord) get() (*fileledger.Ledger, error) {
 }
 
 // fileTarget returns the configured spelling and tier of login as a file
-// target of slug. The tier is the rooms table's, and the files config must
+// target of slug. The tier is config's policy's, and the files config must
 // agree: an operator, or a contact that lists slug. Logins compare
 // lowercased, never Unicode case-folded (that would match U+017F to "s"),
 // the same fold as config, the hub and chatfiles.Key.
 func (b *Broker) fileTarget(login, slug string) (canon, tier string, ok bool) {
-	switch tier = b.rooms.Tier(login); tier {
+	switch tier = b.roomq().Tier(login); tier {
 	case rooms.TierOperator:
 		for _, op := range b.files.Operators {
 			if sameLogin(op, login) {
@@ -123,14 +123,14 @@ func (b *Broker) filePerson(slug, name string) (string, bool) {
 	if name == "" || b.rooms == nil {
 		return "", false
 	}
-	for _, p := range b.rooms.Peers(rooms.Agent(slug)) {
+	for _, p := range b.roomq().Peers(rooms.Agent(slug)) {
 		if p.Kind != rooms.KindUser {
 			continue
 		}
-		if h := b.rooms.Handle(p); h != "" && h == name {
+		if h := b.roomq().Handle(p); h != "" && h == name {
 			return p.Name, true
 		}
-		if b.chatID != nil && ids.ValidRoom(name) && b.roomID(rooms.DM(slug, p.Name)) == name {
+		if b.chatID != nil && ids.ValidRoom(name) && b.roomID(rooms.DirectKey(slug, p.Name)) == name {
 			return p.Name, true
 		}
 	}
@@ -143,7 +143,7 @@ func (b *Broker) directRoom(slug, login string) string {
 	if b.chatID == nil {
 		return ""
 	}
-	return b.roomID(rooms.DM(slug, login))
+	return b.roomID(rooms.DirectKey(slug, login))
 }
 
 func (b *Broker) fileTargets(slug, ws, login string) []wire.FileContact {
@@ -151,7 +151,7 @@ func (b *Broker) fileTargets(slug, ws, login string) []wire.FileContact {
 	if !ok {
 		return []wire.FileContact{}
 	}
-	return []wire.FileContact{{Handle: b.rooms.Handle(rooms.User(login)), Room: b.directRoom(slug, login), Tier: tier,
+	return []wire.FileContact{{Handle: b.roomq().Handle(rooms.User(login)), Room: b.directRoom(slug, login), Tier: tier,
 		InDir:  chatfiles.ContainerPath(ws, chatfiles.InDir(ws, login)) + "/",
 		OutDir: chatfiles.ContainerPath(ws, chatfiles.OutDir(ws, login)) + "/"}}
 }
@@ -215,7 +215,7 @@ func (b *Broker) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		if !sameLogin(rec.Login, contact) {
 			continue
 		}
-		info := wire.FileInfo{ID: rec.ID, Handle: b.rooms.Handle(rooms.User(rec.Login)), Name: rec.Name, Size: rec.Size, SHA256: rec.SHA256,
+		info := wire.FileInfo{ID: rec.ID, Handle: b.roomq().Handle(rooms.User(rec.Login)), Name: rec.Name, Size: rec.Size, SHA256: rec.SHA256,
 			Path: chatfiles.ContainerPath(ws, rec.Rel), At: rfc(rec.At)}
 		if rec.Op == fileledger.OpUpload {
 			out.Uploads = append(out.Uploads, info)

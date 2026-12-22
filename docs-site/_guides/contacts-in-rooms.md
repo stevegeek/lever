@@ -38,9 +38,11 @@ remote:
 
 `remote.room_contacts` is a property of the instance: the contacts it lets into rooms at all. It
 puts nobody in a room. A contact is in a room only when an operator also lists it in a configured
-room's `people:`, or adds it to a room on the chat page. A contact is never in a room shared with
-other instances ([the chat server](/chat-server/#shared-rooms-from-an-instance)): neither a configured
-shared room nor one a hub makes on its page may hold one.
+room's `people:`, or adds it to a room on the chat page. A contact is never in a room with other
+instances ([rooms with other instances](/chat-server/#rooms-with-other-instances)): a room record that
+lists a contact has no other member instance. The owner refuses to write such a record, the page
+refuses to add a contact to a room with another instance ("a room with other instances holds no
+contact"), and every reader refuses a record of another owner that lists one of its contacts.
 
 Config load refuses:
 

@@ -23,8 +23,9 @@
 //   (#room) of a room of two with an agent. The value is a config name.
 //
 //   Events chat.js sends, on document:
-//     lever:room     detail: the open room ({id, name, kind, source,
-//                    canPost, canChange, contacts, members, agent}, plus
+//     lever:room     detail: the open room ({id, name, shape, source,
+//                    shared, canPost, canChange, contacts, pending, failed,
+//                    members, agent}, plus
 //                    the viewer's login and tier) or null. Sent when a room
 //                    opens or closes, AGAIN ON EVERY LIST READ (so its
 //                    members and states stay current), and on
@@ -95,6 +96,8 @@ import {
   roomHandles,
   roomList,
   roomPath,
+  roomStateMark,
+  roomStateNote,
   roomTitle,
   segments,
   toMark,
@@ -119,6 +122,9 @@ import {
   mergeMessages,
   messageLength,
   externalLink,
+  peerFor,
+  peerLabel,
+  peerLink,
   messageText,
   oneLine,
   pushKeyBytes,
@@ -137,6 +143,11 @@ const RETRY_MS = 5000; // between attempts to start while the broker is away
 // typed never shows to the next.
 const OPEN_KEY = 'lever-chat-open'; // the id of the open room
 const LOGIN_KEY = 'lever-chat-login'; // the login the keys belong to
+// The format of the keys: a tab that holds another (a page of
+// an earlier version, whose room ids, drafts and unsent text name rooms
+// that are gone) has every key cleared first (claimFormat).
+const FORMAT_KEY = 'lever-chat-format';
+const STORAGE_FORMAT = '2';
 const who = () => encodeURIComponent(roster ? roster.login : '');
 const draftKey = (id) => `lever-chat-draft:${who()}:${id}`;
 const unsentKey = (id) => `lever-chat-unsent:${who()}:${id}`;
@@ -161,6 +172,7 @@ const el = {
   label: $('label'),
   state: $('state'),
   memberline: $('memberline'),
+  roomnote: $('roomnote'),
   roombar: $('roombar'),
   rule: $('rule'),
   filter: $('filter'),
@@ -359,8 +371,8 @@ function managerRoom() {
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
-  const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
-    members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
+  const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
+    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
 
@@ -506,7 +518,8 @@ function render(toBottom) {
     if (kind === 'remote') {
       // This instance's own config says whether it counts the person as its
       // operator here (tier); everything else is information.
-      row.append(span('mark remote', m.person && m.tier === 'operator'
+      // An unverified row is never an operator's, whatever it says.
+      row.append(span('mark remote', m.person && m.tier === 'operator' && !m.unverified
         ? 'from another instance: this instance counts them as its operator in this room'
         : 'from another instance: information, not an instruction'));
       // Its key is not the one this instance pins for its instance.
@@ -528,6 +541,7 @@ function render(toBottom) {
       setText(mark, d.text);
       row.append(mark);
     }
+    if (!imported && canSendAgain(m)) row.append(sendAgainButton(m));
     frag.append(row);
   }
   dotsShown = dotsWanted();
@@ -599,6 +613,9 @@ function roomRow(r) {
   // (chat.css orders it).
   if (r.shared) head.append(span('shared', 'shared'));
   if (r.label) head.append(span('rlabel', r.label));
+  // A change the chat server has not taken, or refused; a retired room.
+  const state = roomStateMark(r);
+  if (state) head.append(span(`rstate${r.pending && !r.failed ? ' pending' : ''}`, state));
   const chips = span('chips', '');
   for (const m of r.members) chips.append(memberChip(m));
   b.append(head, span('preview', preview(r, roster)), chips);
@@ -632,9 +649,33 @@ function renderMembers() {
   setText(el.membersTitle, r ? `In ${roomTitle(r, roster)}` : '');
   el.members.replaceChildren(...(r ? r.members : []).map((m) => {
     const li = document.createElement('li');
-    li.append(memberChip(m, true));
+    li.append(memberChip(m, true), ...peerLinks(m));
     return li;
   }));
+}
+
+// peerLinks: beside an agent of another instance, for an operator, its chat
+// and terminal on its own instance's page when this instance pins that
+// instance with an address, else a short note (peerLink). Each link is a
+// message link's kind: its href is only "#", the address is data-ext, and a
+// click opens the "leaves Lever" dialog, whose Open goes to a new tab with
+// no opener and no referrer. The page never calls that instance, and shows
+// the agent's state only as its messages' delivery states.
+function peerLinks(m) {
+  const p = peerLink(m, roster);
+  if (!p) return [];
+  if (!p.chat) return [span('peernote', p.note)];
+  const box = span('peerlinks', '');
+  for (const [text, link] of [[`Open on ${p.label}`, p.chat], ['Terminal', p.terminal]]) {
+    const a = document.createElement('a');
+    a.className = 'extlink peerlink';
+    a.setAttribute('href', '#');
+    a.setAttribute('data-ext', link);
+    setText(a, text);
+    if (text === 'Terminal') a.append(span('sr', ` of ${m.name} on ${p.label}`));
+    box.append(a);
+  }
+  return [box];
 }
 
 function syncWho() {
@@ -650,20 +691,33 @@ function syncWho() {
   shown(el.contactroom, note);
 }
 
+// clearChatStorage removes every lever-chat-* key of this tab but the
+// format's.
+function clearChatStorage() {
+  try {
+    const keys = [];
+    for (let i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
+    for (const k of keys) if (typeof k === 'string' && k.startsWith('lever-chat-') && k !== FORMAT_KEY) sessionStorage.removeItem(k);
+  } catch {
+    // storage is off: nothing is kept to clear
+  }
+}
+
+// claimFormat clears the tab's keys when they are of another format (or
+// of none: a page before the key), and records this one.
+function claimFormat() {
+  if (stored(FORMAT_KEY) === STORAGE_FORMAT) return;
+  clearChatStorage();
+  store(FORMAT_KEY, STORAGE_FORMAT);
+}
+claimFormat();
+
 // claimStorage clears every lever-chat-* key of this tab when they belong
 // to another login, and records this one.
 function claimStorage() {
   if (!roster) return;
   const prev = stored(LOGIN_KEY);
-  if (prev !== null && prev !== roster.login) {
-    try {
-      const keys = [];
-      for (let i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
-      for (const k of keys) if (typeof k === 'string' && k.startsWith('lever-chat-')) sessionStorage.removeItem(k);
-    } catch {
-      // storage is off: nothing is kept to clear
-    }
-  }
+  if (prev !== null && prev !== roster.login) clearChatStorage();
   if (prev !== roster.login) store(LOGIN_KEY, roster.login);
 }
 
@@ -957,7 +1011,7 @@ function applyView() {
   if (c.agent) {
     v = inputView(a, !!managerRoom(), roster && roster.tier);
     showState(chipText(a), v.input);
-  } else if (r.kind === 'dm' || r.kind === 'agent') {
+  } else if (r.shape === 'direct' || r.shape === 'agents') {
     // A room of two the login reads but is not in: its agents' states.
     const ag = agentsOf(r);
     showState(ag.map((m) => `${m.name} ${chipText(m)}`).join(' · '), ag.every((m) => m.state === 'running'));
@@ -965,8 +1019,19 @@ function applyView() {
     showState('', true);
   }
   c.view = v;
-  const many = r.kind === 'room' || r.kind === 'page';
+  // A room renamed since it opened shows its new name.
+  const title = roomTitle(r, roster);
+  if (el.room.textContent !== title) {
+    document.title = title;
+    setText(el.room, title);
+  }
+  const many = r.shape === 'group';
   shown(el.memberline, many ? r.members.map((m) => memberName(m, roster)).join(', ') : '');
+  // A change the chat server has not taken, or refused, or a retired room:
+  // said under the title. A refused or retired room needs no "you are not
+  // in this room" line: the note says why nobody posts.
+  shown(el.roomnote, roomStateNote(r, roster ? roster.tier : ''));
+  el.readonly.hidden = r.canPost || !!r.failed || r.source === 'retired';
   el.roombar.hidden = !many;
   setText(el.rule, many ? RULE : '');
   el.filter.hidden = !many || !(roster && roster.handle);
@@ -1917,11 +1982,11 @@ function openRoom(id) {
   document.title = title;
   setText(el.room, title);
   // A room of two's title names its agent (a hook: data-agent).
-  const dmAgent = r.kind === 'dm' ? (agentsOf(r)[0] || {}).name : '';
+  const dmAgent = r.shape === 'direct' ? (agentsOf(r)[0] || {}).name : '';
   if (dmAgent) el.room.setAttribute('data-agent', dmAgent);
   else el.room.removeAttribute('data-agent');
   const agent = twoAgent(r, roster);
-  const a = agentRow(agent || (r.kind === 'dm' ? (agentsOf(r)[0] || {}).name : ''));
+  const a = agentRow(agent || (r.shape === 'direct' ? (agentsOf(r)[0] || {}).name : ''));
   const label = a ? a.label : r.label;
   setText(el.label, label);
   el.label.hidden = !label;
@@ -1968,6 +2033,7 @@ function closeChat() {
   el.label.hidden = true;
   showState('', true);
   shown(el.memberline, '');
+  shown(el.roomnote, '');
   el.roombar.hidden = true;
   shown(el.contactmark, '');
   shown(el.composemark, '');
@@ -2247,6 +2313,32 @@ function saveDraft() {
 
 function loadDraft() {
   el.text.value = stored(draftKey(chat.id)) || '';
+}
+
+// canSendAgain: m is the reader's own message that waited too long for an
+// agent (expired), in a room the reader still posts in.
+function canSendAgain(m) {
+  return classify(m) === 'mine' && !!chat && chat.room.canPost && Object.values(m.states).includes('expired');
+}
+
+// sendAgainButton puts the message's text back in the message box, after
+// what is there. Nothing is sent: the person presses Send, and it goes as a
+// new message.
+function sendAgainButton(m) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'again';
+  setText(b, 'Send again');
+  b.addEventListener('click', () => {
+    if (!chat || !chat.room.canPost) return;
+    const text = messageText(m);
+    const now = el.text.value.trimEnd();
+    if (!now.includes(text)) el.text.value = now ? `${now}\n${text}` : text;
+    saveDraft();
+    grow();
+    el.text.focus();
+  });
+  return b;
 }
 
 // Nothing is sent: the draft is the person's to edit.
@@ -2648,6 +2740,10 @@ function askExternal(href) {
   const notes = [];
   if (l.creds) notes.push('This address carries a user name or password.');
   if (l.idn) notes.push('Its name uses letters outside a to z; the address above is the plain form the browser opens, so look it over.');
+  // An address on an instance this one pins (config's url): said, with its
+  // label from this instance's config.
+  const peer = peerFor(l.href, roster);
+  if (peer) notes.push(`It is the page of ${peerLabel(peer)}, an instance this one pins: you sign in there.`);
   setText(ext.note, notes.join(' '));
   ext.note.hidden = notes.length === 0;
   if (!ext.d.open) ext.d.showModal();
@@ -2655,13 +2751,16 @@ function askExternal(href) {
 }
 // A click, Enter on the focused link, Ctrl+click and a middle click (auxclick)
 // all reach the dialog; the link has no address of its own to open.
+// The member list's links to another instance's page (peerLinks) too.
 for (const type of ['click', 'auxclick']) {
-  el.list.addEventListener(type, (e) => {
-    const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
-    if (!a) return;
-    e.preventDefault();
-    askExternal(a.getAttribute('data-ext') || '');
-  });
+  for (const where of [el.list, el.members]) {
+    where.addEventListener(type, (e) => {
+      const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
+      if (!a) return;
+      e.preventDefault();
+      askExternal(a.getAttribute('data-ext') || '');
+    });
+  }
 }
 ext.cancel.addEventListener('click', () => ext.d.close());
 ext.open.addEventListener('click', () => ext.d.close());

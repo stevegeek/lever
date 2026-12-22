@@ -41,7 +41,15 @@ type PushMark struct {
 type pushLogin struct {
 	Subs []PushSub           `json:"subs"`
 	Seen map[string]PushMark `json:"seen,omitempty"`
+	// Opened is the rooms of another owner the login opened on this page
+	// (its read route succeeded there), oldest first: no push for such a
+	// room before. Kept here, not taken from the chat server's
+	// read mark, which that server or the room's owner could set.
+	Opened []string `json:"opened,omitempty"`
 }
+
+// maxOpened bounds a login's opened rooms; the oldest goes first.
+const maxOpened = 512
 
 type pushFile struct {
 	V      int                   `json:"v"`
@@ -236,6 +244,48 @@ func (s *PushStore) Mark(login, agent string) (PushMark, bool) {
 		return m, ok
 	}
 	return PushMark{}, false
+}
+
+// Opened reports whether login opened room (SetOpened).
+func (s *PushStore) Opened(login, room string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.f.Logins[login]
+	return e != nil && slices.Contains(e.Opened, room)
+}
+
+// SetOpened records that login opened room; nothing is written when it is
+// already recorded.
+func (s *PushStore) SetOpened(login, room string) error {
+	if s.Opened(login, room) {
+		return nil
+	}
+	return s.update(func(f *pushFile) error {
+		e := entry(f, login)
+		e.Opened = append(e.Opened, room)
+		if len(e.Opened) > maxOpened {
+			e.Opened = slices.Clone(e.Opened[len(e.Opened)-maxOpened:])
+		}
+		return nil
+	})
+}
+
+// KeepOpened forgets each opened room of login that keep does not hold (a
+// room of another owner no longer listed); nothing is written when none
+// goes.
+func (s *PushStore) KeepOpened(login string, keep map[string]bool) error {
+	s.mu.Lock()
+	e := s.f.Logins[login]
+	gone := e != nil && slices.ContainsFunc(e.Opened, func(r string) bool { return !keep[r] })
+	s.mu.Unlock()
+	if !gone {
+		return nil
+	}
+	return s.update(func(f *pushFile) error {
+		e := entry(f, login)
+		e.Opened = slices.DeleteFunc(e.Opened, func(r string) bool { return !keep[r] })
+		return nil
+	})
 }
 
 func (s *PushStore) SetMark(login, agent string, m PushMark) error {

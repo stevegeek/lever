@@ -21,10 +21,11 @@ import (
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-// `lever hub serve`: a hub (config hub:) in one foreground process, for a
-// service manager. The broker (rooms, room book, signing key, shared feed)
-// and the remote proxy (the chat page) run side by side; there is no
-// backend, jail, manager or agent. Every other command that would act on a
+// `lever hub serve`: a hub (config hub:) as one foreground service, for a
+// service manager. The broker (rooms, room records, chat identity; with
+// chat.serve, the central chat server as a child process) and the remote
+// proxy (the chat page) run side by side; there is no backend, jail,
+// manager or agent. Every other command that would act on a
 // jail refuses a hub (config.ErrHubConfig, errHubNoJail).
 
 // errHubNoJail is what the commands that start, stop or reach a jail
@@ -64,9 +65,10 @@ func newHubServeCmd() *cobra.Command {
 		Use:   "serve [CONFIG]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Run a hub (lever.yaml with hub: {}) in the foreground, for a service manager",
-		Long: "Run a hub in one foreground process: its broker (rooms, room book, identity, the central\n" +
-			"chat server's shared rooms) on a 0600 operator socket in the state directory, and its chat\n" +
-			"page on a loopback port for the authenticating front. There is no jail, manager or agent.\n" +
+		Long: "Run a hub as one foreground service: its broker (rooms, room records, identity) on a 0600\n" +
+			"operator socket in the state directory, with chat.serve the central chat server as a child\n" +
+			"process, and its chat page on a loopback port for the authenticating front. There is no jail,\n" +
+			"manager or agent.\n" +
 			"It exits non-zero when either part stops or chat is off; SIGTERM stops both.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			daemonLogging(cmd, "hub")
@@ -89,7 +91,7 @@ func newHubServeCmd() *cobra.Command {
 }
 
 // runHub serves the hub until ctx ends or a part stops. It refuses root:
-// the page's parser, the hub's key and the chat server's admin socket
+// the page's parser, the hub's key and the chat server it supervises
 // would share one root process. Everything it makes is private (umask
 // 077), whatever the service manager's umask is. It takes the lifecycle
 // lock first, for its whole life, so a second hub on the same directory
@@ -99,7 +101,10 @@ func runHub(ctx context.Context, cmd *cobra.Command, app *config.App, st state.S
 		return errors.New("hub serve: refusing to run as root: run the hub as its own user (for example User= in its unit)")
 	}
 	defer syscall.Umask(syscall.Umask(0o077))
-	if err := brokerctl.CheckHubState(st, hubEUID()); err != nil {
+	if err := brokerctl.CheckHubState(st, app.ServesChat(), hubEUID()); err != nil {
+		return err
+	}
+	if err := brokerctl.CheckChatState(app, st); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
@@ -172,6 +177,7 @@ func hubRemoteConfig(app *config.App, st state.State, auditFn func(remoteproxy.A
 		Operators:      app.Remote.LoginsWithTier(config.TierOperator),
 		Handles:        remoteHandles(app),
 		ChatCentral:    remoteChatCentral(app),
+		Peers:          remotePeers(app),
 		RoomAdmin:      remoteRoomAdmin(remoteAdmin(app, st)),
 		Hub:            app.Name,
 	}

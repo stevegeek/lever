@@ -1168,9 +1168,9 @@ checkx "the broker refuses its message to the manager" '[[ "$(ZX lever-manager m
 checkx "the broker refuses its msg recipients" '[[ "$(ZX lever-manager msg recipients)" == *"messaging is off"* ]]'
 zr=$(capcall "$Z1" chat_rooms '{}'); echo "      | $zr" | cut -c1-300
 checkx "its chat_rooms lists no room" '[ "$(s4 field "len(d.get(\"rooms\") or [])" <<<"$zr")" = 0 ]'
-za=$(asend "$Z1" "$(rid "$OPERATOR" "dm:$NAME")" stack-e2e-sealed-chat); echo "      | $za" | cut -c1-300
+za=$(asend "$Z1" "$(rid "$OPERATOR" "direct:$NAME")" stack-e2e-sealed-chat); echo "      | $za" | cut -c1-300
 checkx "its chat_send to the operator's room with the manager answers not-allowed" '[[ "$za" == *"\"reason\":\"not-allowed\""* ]]'
-checkx "the operator has no room with it" '[ -z "$(rid "$OPERATOR" "dm:$Z1")" ] && [ -z "$(rid "$OPERATOR" "agent:$Z1")" ]'
+checkx "the operator has no room with it" '[ -z "$(rid "$OPERATOR" "direct:$Z1")" ] && [ -z "$(rid "$OPERATOR" "agents:$Z1")" ]'
 checkx "the broker refuses worker's message to it (it is in no room)" '[[ "$(wmsg worker "$Z1" e2e-probe)" == *"none you share a room with"* ]]'
 checkx "the host's lever msg send still reaches it (a host note, not a party message)" '(cd "$INST" && "$LEVER" msg send --to "$Z1" "stack e2e host note to the sealed agent" 2>&1) | grep -q Sent'
 checkx "lever agent list --json gives its deadline" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"deadline\") and a[0].get(\"on_deadline\")==\"destroy\" else 1)" "$Z1"'
@@ -1201,7 +1201,12 @@ checkx "with the same text as worker to a name that does not exist" '[ "${o13//$
 checkx "worker3 to worker is refused (no shared room)" '! sent "$o31" && [[ "$o31" == *"none you share a room with"* ]]'
 checkx "with the same text as worker3 to a name that does not exist" '[ "${o31//${q}worker${q}/${q}X${q}}" = "${o3x//${q}nosuchagent${q}/${q}X${q}}" ]'
 alog=$(tail -n +$((n0 + 1)) "$BLOG" | grep 'op=msg')
-checkx "the audit log has a deny for worker to worker3" 'grep "decision=deny" <<<"$alog" | grep -q "send->worker3:"'
+# A denied send is audited at most once per caller and cause every 10 minutes
+# (with a count): the refusals above share a cause, so the log holds a deny of
+# each caller, not one line per target.
+# The throttle may have audited an earlier refusal of the same cause just
+# before this window: look at the whole log.
+checkx "the audit log has a deny of worker and of worker3" 'grep "op=msg" "$BLOG" | grep "decision=deny" | grep -q "caller=worker .*send->" && grep "op=msg" "$BLOG" | grep "decision=deny" | grep -q "caller=worker3 .*send->"'
 checkx "the audit log has a deny for worker3 to worker" 'grep "decision=deny" <<<"$alog" | grep -q "send->worker:"'
 checkx "and no allowed send among them" '! grep "decision=allow" <<<"$alog" | grep -q "send->"'
 out=$(mgr agent spawn session --task probe --label e2e-room)
@@ -1213,16 +1218,19 @@ checkx "the session agent may not message worker3" '[[ "$(wmsg "$SA4" worker3 st
 checkx "the manager destroys the session agent" '[[ "$(mgr agent destroy "$SA4" --stop)" == *"destroyed"* ]]'
 # A contact has a room of two with each agent its agents: lists (the
 # manager and worker), and crew, where room_contacts and crew's people put it.
-cl=$(rooms_of "$CONTACT" | s4 field '" ".join(sorted((r["kind"] + ":" + (r.get("name") if r["kind"] != "dm" else [m["name"] for m in r["members"] if m["kind"] == "agent"][0])) for r in d.get("rooms") or []))')
-checkx "the contact's rooms: crew and its rooms of two with the manager and worker ($cl)" '[ "$cl" = "dm:$NAME dm:worker room:crew" ]'
-cl3=$(rooms_of "$CONTACT3" | s4 field '" ".join(sorted(r["kind"] for r in d.get("rooms") or []))')
-checkx "contact3 (not on room_contacts) has only its room of two with the manager ($cl3)" '[ "$cl3" = dm ]'
-r=$(rpost "$OPERATOR" "$(rid "$OPERATOR" "dm:$NAME")" "stack e2e operator post for the rooms check"); RID=${r#* }
+# The page's list has no room kind: a named room reads by its name, a room
+# of two by its shape (direct: an agent and one person) and its agent.
+cl=$(rooms_of "$CONTACT" | s4 field '" ".join(sorted(("room:" + r["name"]) if r.get("shape") == "group" and r.get("name") else (r.get("shape", "") + ":" + [m["name"] for m in r["members"] if m["kind"] == "agent"][0]) for r in d.get("rooms") or []))')
+checkx "the contact's rooms: crew and its rooms of two with the manager and worker ($cl)" '[ "$cl" = "direct:$NAME direct:worker room:crew" ]'
+checkx "and no room in its list has a kind" '[ "$(rooms_of "$CONTACT" | s4 field "any(\"kind\" in r for r in d.get(\"rooms\") or [])")" = False ]'
+cl3=$(rooms_of "$CONTACT3" | s4 field '" ".join(sorted(r.get("shape", "") for r in d.get("rooms") or []))')
+checkx "contact3 (not on room_contacts) has only its room of two with the manager ($cl3)" '[ "$cl3" = direct ]'
+r=$(rpost "$OPERATOR" "$(rid "$OPERATOR" "direct:$NAME")" "stack e2e operator post for the rooms check"); RID=${r#* }
 checkx "an operator post to the manager ($r)" '[ "${r%% *}" = 201 ] && [ -n "$RID" ]'
-ch=$(proxy "$CONTACT" -w '\n%{http_code}' "http://127.0.0.1:$RP/lever/api/rooms/$(rid "$OPERATOR" "dm:$NAME")/messages?login=$OPERATOR" 2>/dev/null)
+ch=$(proxy "$CONTACT" -w '\n%{http_code}' "http://127.0.0.1:$RP/lever/api/rooms/$(rid "$OPERATOR" "direct:$NAME")/messages?login=$OPERATOR" 2>/dev/null)
 chc=${ch##*$'\n'}
 checkx "a login in the query does not open the operator's room to the contact ($chc)" '[ "$chc" = 403 ]'
-wa=$(asend worker "$(rid "$CONTACT" "dm:$NAME")" stack-e2e-not-yours); echo "      | $wa" | cut -c1-300
+wa=$(asend worker "$(rid "$CONTACT" "direct:$NAME")" stack-e2e-not-yours); echo "      | $wa" | cut -c1-300
 checkx "worker's chat_send to the contact's room with the manager answers not-allowed" '[[ "$wa" == *"\"reason\":\"not-allowed\""* ]]'
 # A room removed from the config closes at the next broker start (lever
 # reload: the broker reads lever.yaml only when it starts).
@@ -1483,22 +1491,28 @@ done
 source "$S4"
 
 say "doctor"
-# The broker counts dropped messages in memory, so a restart since the
-# rotation zeroes it: read the operator's room (old-key messages in it) first.
-rhist "$OPERATOR" "${OPDM:-}" >/dev/null 2>&1 || true
 doctor_run
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
 check "doctor: remote access" row_ok "remote access"
-for r in "hub authentication" "hub identities" "remote web role" "the hub holds no agent" "agent hub tokens" "hub container runtime"; do
+for r in "hub authentication" "hub identities" "remote web role" "the hub holds no agent" "agent hub tokens" "hub container runtime" "room admin" "room book"; do
 	checkx "doctor: no \"$r\" row" '[ -z "$(doctor_row "$r")" ]'
 done
 check "doctor: the manager row reads the record" row_ok "manager agent"
 check "doctor: message store" row_ok "message store"
 check "doctor: chat server (local)" row_ok "chat server"
-# After the rotation the messages signed by the old key are dropped: the
-# chat row warns and counts them.
-cr=$(printf '%s\n' "$doctor_out" | grep -E "^(✓|✗|!|-) chat —" | head -1); echo "      | ${cr:-(no row)}" | cut -c1-300
-checkx "doctor: the chat row is on, and counts the messages the rotation hid" '[[ "$cr" == "! chat "* && "$cr" == *"failed their checks"* ]]'
+# The chat rows of the unified model: the key files by mode
+# and size, the child's sandbox, the own records, the rows of each room by
+# class, the format of the chat state and the queue.
+# Right after a restart the chat rows can warn for up to a minute while the broker
+# puts the records of rooms again: wait for each row to settle.
+for r in "chat keys" "chat rooms" "chat state" "message queue"; do check "doctor: $r" waitrun 75 row_ok "$r"; done
+sb=$(doctor_row "chat sandbox"); echo "      | ${sb:-(no row)}" | cut -c1-300
+checkx "doctor: chat sandbox is reported (passes, or warns of a kernel without Landlock)" '[[ "$sb" == "✓ chat sandbox"* || "$sb" == "! chat sandbox"* ]]'
+# After the rotation the rows signed by the old key are past: shown to
+# people, never to an agent, and counted; none is dropped.
+cm=$(doctor_row "chat messages"); echo "      | ${cm:-(no row)}" | cut -c1-300
+cmpast=$(grep -oE '[0-9]+ past' <<<"$cm" | grep -oE '^[0-9]+')
+checkx "doctor: chat messages passes, counts the rows the rotation made past (${cmpast:-none}), none dropped" '[[ "$cm" == "✓ chat messages"* && "$cm" == *" 0 dropped"* ]] && [ "${cmpast:-0}" -ge 1 ]'
 checkx "doctor has no verified chat row" '[ -z "$(doctor_row "verified chat")" ]'
 check "doctor: no failed row" no_failed_row
 
@@ -1516,6 +1530,10 @@ checkx "a spawned agent runs before the upgrade ($SU)" '[[ "$SU" =~ ^s-[a-z2-7]{
 (cd "$INST" && "$LEVER" worker suspend "$SU" 2>&1 | tail -1)
 suhome() { G sh -c 'stat -c %i "$HOME"/.lever/agents/*/"$1"/home 2>/dev/null' _ "$SU"; }
 SUINO=$(suhome)
+# A stop and up of the whole stack keeps every span of the own room records
+# (history stays readable, no bound is reset): the open spans, with their
+# since, before the stop.
+SPANS0=$(s4 spans "$INST/.lever-state/chat-records/own")
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -3)
 checkx "lever stop suspends the worker through podman (no container)" '! X ps -a --format "{{.Names}}" | grep -qx lever--worker'
 checkx "and the manager: no container" '! many'
@@ -1545,6 +1563,15 @@ checkx "the manager resumes the suspended worker" 'mgr agent resume worker | gre
 qdone() { (cd "$INST" && "$LEVER" msg list --to worker 2>&1) | grep -q "no messages are queued"; }
 qwait() { for _ in $(seq 1 24); do qdone && return 0; sleep 5; done; return 1; }
 check "the queue drains after the resume" qwait
+SPANS1=$(s4 spans "$INST/.lever-state/chat-records/own")
+# The spawned agent and the command run destroyed meanwhile close theirs.
+SPANS0=$(printf '%s\n' "$SPANS0" | grep -v -e " agent $SU " -e " agent $GT " | LC_ALL=C sort)
+lost=$(LC_ALL=C comm -23 <(printf '%s\n' "$SPANS0") <(printf '%s\n' "$SPANS1" | LC_ALL=C sort) | grep -c .)
+checkx "every open span of the own room records is kept, with its since ($(printf '%s\n' "$SPANS0" | grep -c .) before, $lost lost or moved)" '[ -n "$SPANS0" ] && [ "$lost" = 0 ]'
+if [ -n "${OPDM:-}" ] && [ -n "${AMDM:-}" ] && [ -n "${MR:-}" ]; then
+	checkx "the operator's history of the manager's room reads from its first post" 'h=$(rhist "$OPERATOR" "$OPDM" | s4 hist_ids); grep -qx "$M0" <<<"$h" && grep -qx "$MR" <<<"$h"'
+	checkx "the manager's chat_history still returns the post from before the stop (no bound reset)" 'ahist "$NAME" "$AMDM" | s4 hist_ids | grep -qx "$MR"'
+fi
 checkx "the queued message was sent, not dropped" 'grep "queued send->agent:worker" "$INST/.lever-state/broker.log" | grep -q "decision=allow"'
 checkx "no queued message was dropped" '! grep -q "queue->agent:worker: dropped" "$INST/.lever-state/broker.log"'
 doctor_run
@@ -1563,7 +1590,7 @@ checkx "up with an edited config succeeds ($rc)" '[ "$rc" = 0 ]'
 check "up says the config changed since the last bring-up" grep -q "the config changed since the last bring-up" "$WORK/up-config.log"
 checkx "up restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
 code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
-checkx "the new contact reads its rooms through the proxy ($code)" '[ "$code" = 200 ] && [ -n "$(rid "$CONTACT2" "dm:$NAME")" ]'
+checkx "the new contact reads its rooms through the proxy ($code)" '[ "$code" = 200 ] && [ -n "$(rid "$CONTACT2" "direct:$NAME")" ]'
 write_config "$IMAGE_LINE"
 upna "$WORK/up-config2.log"; rc=$?
 checkx "up with the contact removed succeeds ($rc)" '[ "$rc" = 0 ]'
@@ -2096,6 +2123,7 @@ CA0=$(sum_of "$INST/.lever-state/ca.crt")
 ID0=$(sum_of "$INST/.lever-state/identity/identity.json")
 ARCH0=$(ls "$INST/.lever-state/agent-archives" 2>/dev/null | sort | tr '\n' ' ')
 CHAT0=$(find "$INST/.lever-state/chat/store" -name log.jsonl 2>/dev/null | wc -l | tr -d ' ')
+REC0=$(ls "$INST/.lever-state/chat-records/own" 2>/dev/null | sort | tr '\n' ' ')
 checkx "there is something to keep: an identity, a CA, archives ($CHAT0 chat rooms)" '[ -n "$CA0" ] && [ -n "$ID0" ] && [ -n "$ARCH0" ]'
 (cd "$INST" && timeout 900 "$LEVER" stop 2>&1 | tail -1)
 mv "$INST/img.tar" "$WORK/img.tar.keep"
@@ -2115,6 +2143,7 @@ checkx "lever up on the restored files makes the VM again and starts the manager
 checkx "the CA, the identity and the broker's key are those that were backed up" '[ "$(sum_of "$INST/.lever-state/ca.crt")" = "$CA0" ] && [ "$(sum_of "$INST/.lever-state/identity/identity.json")" = "$ID0" ]'
 checkx "the archives are all there" '[ "$(ls "$INST/.lever-state/agent-archives" | sort | tr "\n" " ")" = "$ARCH0" ]'
 checkx "the chat rooms are all there" '[ "$(find "$INST/.lever-state/chat/store" -name log.jsonl | wc -l | tr -d " ")" -ge "$CHAT0" ]'
+checkx "and every own room record (chat-records/own)" '[ -n "$REC0" ] && [ -z "$(comm -23 <(tr " " "\n" <<<"$REC0" | grep .) <(ls "$INST/.lever-state/chat-records/own" | sort))" ]'
 checkx "the manager's conversation backups are listed" '(cd "$INST" && "$LEVER" conversation list 2>&1) | grep -q "[0-9]"'
 (cd "$INST" && "$LEVER" conversation restore > "$WORK/conv-restore.log" 2>&1); rc=$?
 tail -2 "$WORK/conv-restore.log" | sed 's/^/      | /'
@@ -2375,7 +2404,7 @@ EOF
 	checkx "and its home no scion skill" '! LP exec --user lever "lever--$LGNAME" test -e /home/lever/.claude/skills/scion-messaging'
 	LDM=""
 	for _ in $(seq 30); do
-		LDM=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms" 2>/dev/null | s4 rid "$OPERATOR" "dm:$LGNAME")
+		LDM=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms" 2>/dev/null | s4 rid "$OPERATOR" "direct:$LGNAME")
 		[ -n "$LDM" ] && break
 		sleep 2
 	done
@@ -2384,7 +2413,7 @@ EOF
 	limactl copy "$WORK/capcall.py" "$LG_VM:/tmp/capcall.py" >/dev/null && LP cp /tmp/capcall.py "lever--$LGNAME:/tmp/capcall.py"
 	lcap() { LP exec --user lever -e HOME=/home/lever "lever--$LGNAME" python3 /tmp/capcall.py "$@" 2>&1 | tail -1; }
 	for _ in $(seq 40); do LP exec "lever--$LGNAME" test -s /home/lever/.lever-id/agent.crt 2>/dev/null && break; sleep 3; done
-	lmr=$(lcap chat_rooms '{}' | s4 agentroom dm)
+	lmr=$(lcap chat_rooms '{}' | s4 agentroom direct)
 	lh=$(lcap chat_history "{\"room\":\"$lmr\"}")
 	echo "      | $lh" | cut -c1-200
 	checkx "the manager's chat_history of that room does not return the imported marker" '[ -n "$lmr" ] && [[ "$lh" == *"\"messages\""* ]] && [[ "$lh" != *"$IMARK"* ]]'

@@ -21,7 +21,7 @@ export const ME = (over = {}) => ({ kind: 'user', handle: 'op', tier: 'operator'
 export const AG = (name, state = 'running') => ({ kind: 'agent', name, state });
 
 // A configured room (ChatRoom) with the manager, w1, the reader and a contact.
-export const core = (over = {}) => ({ id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true,
+export const core = (over = {}) => ({ id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true,
   members: [AG('boss'), AG('w1', 'suspended'), ME(), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }], contacts: true, ...over });
 
 // A stored post's answer (ChatSent) for text.
@@ -31,7 +31,7 @@ export const sent = (text, over = {}) => ({ status: 201, body: { message: { id: 
 // samples is one of each answer, every field set, for the Go test.
 export function samples() {
   return {
-    room: core({ canChange: true, unread: 3, shared: true, label: 'Joint', last: msg(1, { to: ['w1'], states: { w1: 'queued' }, imported: true, ...MINE }),
+    room: core({ canChange: true, unread: 3, shared: true, label: 'Joint', pending: true, failed: 'server-refused', last: msg(1, { to: ['w1'], states: { w1: 'queued' }, imported: true, ...MINE }),
       members: [...core().members, { kind: 'agent', name: 'w9', instance: UUID, instanceName: 'Lab two' }] }),
     page: { messages: [msg(1), msg(2, { fromKind: 'remote', from: 'w9', instance: 'Lab two', unverified: true })], more: true, read: 'm001', unread: 1 },
     sent: { ...sent('hi').body, unresolved: ['x'], replay: true },

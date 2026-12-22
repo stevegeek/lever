@@ -13,7 +13,7 @@ import (
 )
 
 // The page's room and start routes (plan 4.8): make a page room, add or
-// remove a member, delete a room, list who may be added; list the
+// remove a member, rename or delete a room, list who may be added; list the
 // templates and start an agent. Operators only: authorize refuses a
 // contact before the handler, the handler checks the tier again, and the
 // broker checks it a third time on its own route. The page's JSON is
@@ -25,10 +25,10 @@ import (
 
 // Room and start audit decisions.
 const (
-	DecisionRoomsAdmin     Decision = "remote-rooms-admin"
-	DecisionDenyRoomsAdmin Decision = "deny-rooms-admin"
-	DecisionSpawn          Decision = "remote-spawn"
-	DecisionDenySpawn      Decision = "deny-spawn"
+	DecisionRoomEdit     Decision = "remote-rooms-admin"
+	DecisionDenyRoomEdit Decision = "deny-rooms-admin"
+	DecisionSpawn        Decision = "remote-spawn"
+	DecisionDenySpawn    Decision = "deny-spawn"
 )
 
 // AdminError is the broker's refusal of a room or start route: its status,
@@ -49,7 +49,11 @@ type RoomAdmin interface {
 	Create(ctx context.Context, login string, req RoomCreate) (AdminRoom, error)
 	// Member adds (add) or removes one member of the page room id.
 	Member(ctx context.Context, login, room string, add bool, req RoomMember) (AdminRoom, error)
-	Delete(ctx context.Context, login, room string) error
+	// Delete removes a room made on the page; force deletes one whose chat
+	// server is ahead of this instance (the operator was asked first).
+	Delete(ctx context.Context, login, room string, force bool) error
+	// Rename gives the page room id a new name; the id stays.
+	Rename(ctx context.Context, login, room, name string) (AdminRoom, error)
 	// Instances is the central server's other instances, for a room shared
 	// with them (a hub only).
 	Instances(ctx context.Context, login string) (RoomInstances, error)
@@ -65,6 +69,11 @@ type RoomCreate struct {
 	People []string       `json:"people,omitempty"`
 	Shared []RoomInstance `json:"shared,omitempty"`
 	Token  string         `json:"token,omitempty"`
+}
+
+// RoomRename is the page's body of POST /lever/api/rooms/{room}/name.
+type RoomRename struct {
+	Name string `json:"name"`
 }
 
 // RoomInstance is another instance in a shared room and the agents of it
@@ -111,13 +120,16 @@ func (m RoomMember) valid(add bool) bool {
 type AdminRoom struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
-	Kind      string        `json:"kind"`
 	Source    string        `json:"source,omitempty"`
 	Shared    bool          `json:"shared,omitempty"`
 	CanPost   bool          `json:"canPost"`
 	CanChange bool          `json:"canChange,omitempty"`
 	Contacts  bool          `json:"contacts,omitempty"`
 	Members   []AdminMember `json:"members"`
+	// Pending: the change is written on the instance and not yet on the
+	// chat server; it heals. Failed: as ChatRoom's.
+	Pending bool   `json:"pending,omitempty"`
+	Failed  string `json:"failed,omitempty"`
 }
 
 // AdminMember is one member of an AdminRoom. Instance and InstanceName
@@ -168,11 +180,13 @@ type RoomCandidate struct {
 
 // roomWords are the refusal words that reach the page, by status.
 var roomWords = map[int][]string{
-	http.StatusBadRequest:      {"bad-request", "bad-name", "bad-member"},
-	http.StatusForbidden:       {"not-allowed", "contact-not-allowed"},
-	http.StatusNotFound:        {"no-room"},
-	http.StatusConflict:        {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm", "no-rooms-admin"},
+	http.StatusBadRequest: {"bad-request", "bad-name", "bad-member"},
+	http.StatusForbidden:  {"not-allowed", "contact-not-allowed"},
+	http.StatusNotFound:   {"no-room"},
+	http.StatusConflict: {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm",
+		"server-ahead", "too-many-deleted"},
 	http.StatusTooManyRequests: {"rate"},
+	http.StatusBadGateway:      {"server-refused"},
 }
 
 // spawnWords are the start route's refusal words that reach the page.
@@ -257,7 +271,7 @@ func (a adminCall) answer(status int, body any, err error) {
 }
 
 func (g *gate) roomCall(c *call) adminCall {
-	return adminCall{g: g, c: c, allow: DecisionRoomsAdmin, deny: DecisionDenyRoomsAdmin, words: roomWords, backend: g.cfg.RoomAdmin != nil}
+	return adminCall{g: g, c: c, allow: DecisionRoomEdit, deny: DecisionDenyRoomEdit, words: roomWords, backend: g.cfg.RoomAdmin != nil}
 }
 
 func serveRoomCandidates(g *gate, c *call) {
@@ -265,19 +279,22 @@ func serveRoomCandidates(g *gate, c *call) {
 	if !a.ready() {
 		return
 	}
-	out, err := g.cfg.RoomAdmin.Candidates(c.r.Context(), c.login)
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	out, err := g.cfg.RoomAdmin.Candidates(ctx, c.login)
 	a.answer(http.StatusOK, out, err)
 }
 
-// serveRoomInstances lists the central server's other instances for the
-// new-room form's picker. The broker answers no-rooms-admin on an instance
-// that is not a hub.
+// serveRoomInstances lists the other instances this one pins for the
+// new-room form's picker (none: the form shows no picker).
 func serveRoomInstances(g *gate, c *call) {
 	a := g.roomCall(c)
 	if !a.ready() {
 		return
 	}
-	out, err := g.cfg.RoomAdmin.Instances(c.r.Context(), c.login)
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	out, err := g.cfg.RoomAdmin.Instances(ctx, c.login)
 	a.answer(http.StatusOK, out, err)
 }
 
@@ -291,7 +308,9 @@ func serveRoomCreate(g *gate, c *call) {
 		a.refuse(http.StatusBadRequest, "bad-request")
 		return
 	}
-	room, err := g.cfg.RoomAdmin.Create(c.r.Context(), c.login, req)
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	room, err := g.cfg.RoomAdmin.Create(ctx, c.login, req)
 	a.answer(http.StatusCreated, room, err)
 }
 
@@ -307,11 +326,30 @@ func serveRoomMember(add bool) func(g *gate, c *call) {
 			return
 		}
 		if req.Agent != "" {
-			c.line.Agent = req.Agent
+			// Page-chosen and not checked here: bounded before it is audited.
+			c.line.Agent = truncateAudit(req.Agent)
 		}
-		room, err := g.cfg.RoomAdmin.Member(c.r.Context(), c.login, c.params["room"], add, req)
+		ctx, cancel := backendCtx(c)
+		defer cancel()
+		room, err := g.cfg.RoomAdmin.Member(ctx, c.login, c.params["room"], add, req)
 		a.answer(http.StatusOK, room, err)
 	}
+}
+
+func serveRoomRename(g *gate, c *call) {
+	a := g.roomCall(c)
+	if !a.ready() {
+		return
+	}
+	var req RoomRename
+	if decodePage(c.r, &req, false) != nil || req.Name == "" {
+		a.refuse(http.StatusBadRequest, "bad-request")
+		return
+	}
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	room, err := g.cfg.RoomAdmin.Rename(ctx, c.login, c.params["room"], req.Name)
+	a.answer(http.StatusOK, room, err)
 }
 
 func serveRoomDelete(g *gate, c *call) {
@@ -319,11 +357,21 @@ func serveRoomDelete(g *gate, c *call) {
 	if !a.ready() {
 		return
 	}
-	var req struct{}
+	var req struct {
+		Force bool `json:"force"`
+	}
 	if decodePage(c.r, &req, true) != nil {
 		a.refuse(http.StatusBadRequest, "bad-request")
 		return
 	}
-	err := g.cfg.RoomAdmin.Delete(c.r.Context(), c.login, c.params["room"])
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	err := g.cfg.RoomAdmin.Delete(ctx, c.login, c.params["room"], req.Force)
 	a.answer(http.StatusOK, map[string]bool{"deleted": true}, err)
+}
+
+// backendCtx is the request's context bounded by chatBackendWait, as the
+// chat routes bound theirs: a slow broker holds no page request longer.
+func backendCtx(c *call) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(c.r.Context(), chatBackendWait)
 }

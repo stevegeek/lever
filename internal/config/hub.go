@@ -183,6 +183,9 @@ func LoadHubAware(path string) (*App, error) {
 // material, template, image or credential steps of loadInstance apply, nor
 // CheckHost.
 func loadHub(path string, b []byte) (*App, error) {
+	if err := refuseRemovedKeys(b, false); err != nil {
+		return nil, err
+	}
 	if err := checkHubTopKeys(b); err != nil {
 		return nil, err
 	}
@@ -197,13 +200,30 @@ func loadHub(path string, b []byte) (*App, error) {
 	app.dir = filepath.Dir(path)
 	rawCard := app.Chat.Server.Card
 	app.Chat.Server.Card = resolvePath(app.Chat.Server.Card, app.dir)
+	var rawServe, rawPins []string
+	if s := app.Chat.Serve; s != nil {
+		for i := range s.Instances {
+			rawServe = append(rawServe, s.Instances[i].Card)
+			s.Instances[i].Card = resolvePath(s.Instances[i].Card, app.dir)
+		}
+	}
+	for i := range app.Chat.Instances {
+		rawPins = append(rawPins, app.Chat.Instances[i].Card)
+		app.Chat.Instances[i].Card = resolvePath(app.Chat.Instances[i].Card, app.dir)
+	}
 	if err := app.Validate(); err != nil {
 		return nil, err
 	}
-	if err := app.checkHubHostPaths(rawCard); err != nil {
+	if err := app.checkHubHostPaths(rawCard, rawServe, rawPins); err != nil {
 		return nil, err
 	}
 	if err := app.loadChatServerCard(); err != nil {
+		return nil, err
+	}
+	if err := app.loadServeCards(); err != nil {
+		return nil, err
+	}
+	if err := app.loadPinCards(); err != nil {
 		return nil, err
 	}
 	return &app, nil
@@ -260,13 +280,22 @@ func statOwner(fi os.FileInfo) int {
 }
 
 // checkHubHostPaths stands in for checkHostPathsOutsideTree, which needs a
-// tree: the card and the admin socket are absolute, have no "..", and are
-// not symbolic links themselves.
-func (a *App) checkHubHostPaths(rawCard string) error {
-	for _, p := range []struct{ key, raw, path string }{
+// tree: the cards are absolute, have no "..", and are
+// not symbolic links themselves. rawServe and rawPins are the chat.serve
+// and chat.instances cards as written.
+func (a *App) checkHubHostPaths(rawCard string, rawServe, rawPins []string) error {
+	paths := []struct{ key, raw, path string }{
 		{"chat.server.card", rawCard, a.Chat.Server.Card},
-		{"chat.server.admin_socket", a.Chat.Server.AdminSocket, a.Chat.Server.AdminSocket},
-	} {
+	}
+	if a.Chat.Serve != nil {
+		for i, in := range a.Chat.Serve.Instances {
+			paths = append(paths, struct{ key, raw, path string }{"chat.serve.instances[].card", rawServe[i], in.Card})
+		}
+	}
+	for i, p := range a.Chat.Instances {
+		paths = append(paths, struct{ key, raw, path string }{"chat.instances[].card", rawPins[i], p.Card})
+	}
+	for _, p := range paths {
 		if p.path == "" {
 			continue
 		}
@@ -303,8 +332,10 @@ func (a *App) validateHub() error {
 	if err := a.validateHubChat(); err != nil {
 		return err
 	}
-	if a.Chat.Hub != nil {
-		return errors.New("config: hub: chat.hub is for an agent instance that joins a hub's rooms; a hub does not set it")
+	for _, p := range a.Chat.Instances {
+		if p.Join != nil {
+			return errors.New("config: hub: chat.instances[].join is for an agent instance that takes part in another's rooms; a hub has no agents")
+		}
 	}
 	if err := a.validateIdentity(); err != nil {
 		return err
@@ -332,10 +363,14 @@ func (a *App) validateHub() error {
 	return a.validateHandles()
 }
 
-// validateHubChat is the hub's need for a chat server.
+// validateHubChat is the hub's need for a chat server: it runs one
+// (chat.serve) or uses another's (a central chat.server), never both.
 func (a *App) validateHubChat() error {
-	if !a.Chat.Central() {
-		return errors.New("config: hub: a hub needs a central chat.server (url, card, fingerprint)")
+	switch {
+	case a.Chat.Serve != nil && a.Chat.Central():
+		return errors.New("config: hub: set one of chat.serve (this hub runs the chat server) and chat.server (it uses another's), not both")
+	case a.Chat.Serve == nil && !a.Chat.Central():
+		return errors.New("config: hub: a hub needs chat.serve (it runs the chat server), or a central chat.server (url, card, fingerprint)")
 	}
 	return nil
 }

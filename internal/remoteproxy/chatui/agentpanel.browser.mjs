@@ -32,7 +32,7 @@ const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation:
   { name: 'boss', role: 'manager', label: '', access: 'message', state: 'running', activity: 'idle' },
   { name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'working' },
 ] };
-const rooms = { rooms: [{ id: ROOM, name: 'direct', kind: 'dm', canPost: true,
+const rooms = { rooms: [{ id: ROOM, name: 'direct', shape: 'direct', canPost: true,
   members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }] }] };
 const info = { name: 'w1', role: 'worker', state: 'running', activity: 'working', model: 'sonnet', contextTokens: 50000, contextWindow: 200000,
   todayTokens: 12345, rooms: ['core'], folder: 'lever', folderWritable: true, network: 'closed' };

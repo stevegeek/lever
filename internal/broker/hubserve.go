@@ -15,22 +15,21 @@ import (
 )
 
 // A hub's broker (config hub:, lever hub serve): no manager, no agents, no
-// jail. It keeps the rooms table of its operators, the room book and the
-// signing key, reads the shared rooms of the central chat server, makes
-// rooms there through RoomsAdmin, and serves the chat and rooms routes of
-// the operator socket, nothing else. There is no jail or admin listener, no
-// /llm proxy, no usage meter, no capability or tool route, no supervisor and
-// no agent, queue, healer or host-watch loop: NewHub gives it no identity,
-// runtime, LLM, usage, queue or directive config, and ServeHub starts only
-// the shared feed and its reconcile.
+// jail. A hub keeps the rooms made on its page as its own records
+// (roomspage.go), with the instances it pins as members, on its own chat
+// server (chat.serve) or another's. It serves the chat and rooms routes of
+// the operator socket, nothing else. There is no jail or admin listener,
+// no /llm proxy, no usage meter, no capability or tool route, no
+// supervisor and no agent, queue, healer or host-watch loop: NewHub gives
+// it no identity, runtime, LLM, usage, queue or directive config; the
+// records loops Start starts are its only background work.
 
 // HubConfig is what a hub's broker is built from.
 type HubConfig struct {
-	// Chat must hold a central chat server and the instance identity: a
-	// hub without chat has nothing to serve. RoomBookDir and RoomsAdmin are
-	// as for any broker.
+	// Chat must hold a central chat server, the instance identity and the
+	// records: a hub without chat has nothing to serve.
 	Chat ChatConfig
-	// Rooms is the hub's rooms table: NoManager, its operators and their
+	// Rooms is the hub's rooms config: NoManager, its operators and their
 	// handles, the server's id and the pins.
 	Rooms rooms.Config
 	// Log receives the audit decisions; nil: a discard logger.
@@ -40,13 +39,13 @@ type HubConfig struct {
 }
 
 // NewHub builds a hub's broker. It refuses a config with chat off or a
-// rooms table that is not a hub's, so lever hub serve can exit non-zero.
+// rooms config that is not a hub's, so lever hub serve can exit non-zero.
 func NewHub(c HubConfig) (*Broker, error) {
 	if err := hubChatOn(c.Chat); err != nil {
 		return nil, err
 	}
 	if !c.Rooms.NoManager || c.Rooms.Manager != "" {
-		return nil, errors.New("broker: hub: the rooms table is not a hub's (it names a manager)")
+		return nil, errors.New("broker: hub: the rooms config is not a hub's (it names a manager)")
 	}
 	b := New(Config{
 		Chat:       c.Chat,
@@ -56,7 +55,7 @@ func NewHub(c HubConfig) (*Broker, error) {
 		InstanceID: c.InstanceID,
 	})
 	if b.rooms == nil {
-		return nil, errors.New("broker: hub: the rooms table could not be built (see the log)")
+		return nil, errors.New("broker: hub: the rooms could not be built (see the log)")
 	}
 	return b, nil
 }
@@ -92,6 +91,7 @@ var HubRoutes = []string{
 	"POST " + PathOperatorRoomsAdd,
 	"POST " + PathOperatorRoomsRemove,
 	"POST " + PathOperatorRoomsDelete,
+	"POST " + PathOperatorRoomsRename,
 	"GET " + PathOperatorRoomsCands,
 	"GET " + PathOperatorRoomsInstances,
 }
@@ -110,6 +110,7 @@ func (b *Broker) HubOperatorHandler() http.Handler {
 		"POST " + PathOperatorRoomsAdd:      b.handleOperatorRoomsAdd,
 		"POST " + PathOperatorRoomsRemove:   b.handleOperatorRoomsRemove,
 		"POST " + PathOperatorRoomsDelete:   b.handleOperatorRoomsDelete,
+		"POST " + PathOperatorRoomsRename:   b.handleOperatorRoomsRename,
 		"GET " + PathOperatorRoomsCands:     b.handleOperatorRoomsCandidates,
 		"GET " + PathOperatorRoomsInstances: b.handleOperatorRoomsInstances,
 	}
@@ -122,9 +123,7 @@ func (b *Broker) HubOperatorHandler() http.Handler {
 
 // ServeHub runs a hub's broker on operatorLn, which must be a unix socket
 // (its 0600 mode is the gate), until ctx is cancelled. It refuses a broker
-// that NewHub did not build or whose chat is off. It starts the shared
-// rooms' feed and, with a RoomsAdmin and a book, its reconcile; nothing
-// else runs.
+// that NewHub did not build or whose chat is off. Nothing else runs here.
 func (b *Broker) ServeHub(ctx context.Context, operatorLn net.Listener) error {
 	if operatorLn == nil {
 		return errors.New("broker: hub: no operator socket")
@@ -141,7 +140,7 @@ func (b *Broker) ServeHub(ctx context.Context, operatorLn net.Listener) error {
 	case !b.isHub() || b.managerSlug != "":
 		err = errors.New("broker: hub: ServeHub serves only a hub's broker (NewHub)")
 	case b.rooms == nil:
-		err = errors.New("broker: hub: no rooms table")
+		err = errors.New("broker: hub: no rooms")
 	case b.chat == nil || b.chatID == nil || !b.central:
 		err = errors.New("broker: hub: chat is off; a hub serves nothing without it")
 	}
@@ -154,12 +153,7 @@ func (b *Broker) ServeHub(ctx context.Context, operatorLn net.Listener) error {
 	b.bgMu.Lock()
 	b.bgCtx = ctx
 	b.bgMu.Unlock()
-	if b.runsSharedFeed() {
-		go b.runSharedFeed(ctx)
-	}
-	if b.roomsAdmin != nil && b.book != nil {
-		go b.runSharedReconcile(ctx)
-	}
+	b.Start()
 	srv := &http.Server{
 		Handler:           b.HubOperatorHandler(),
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 16,

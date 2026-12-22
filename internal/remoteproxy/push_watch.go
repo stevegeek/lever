@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // The push watcher. Run subscribes once to the proxy's chat events
@@ -224,13 +225,17 @@ func (q *pushScheduler) runDue() {
 		// CanPost is membership: the broker lets a login post in a room
 		// only when it is a member (an operator reads every room, but is a
 		// member of its own only).
-		members, listed := map[string]bool{}, map[string]bool{}
+		members, listed, foreign := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, r := range list {
 			listed[r.ID] = true
 			if r.CanPost && ids.ValidRoom(r.ID) {
 				members[r.ID] = true
 			}
+			if r.Source == rooms.SourceHub {
+				foreign[r.ID] = true
+			}
 		}
+		q.p.setForeign(q.login, foreign)
 		q.mu.Lock()
 		q.members, q.listed = members, listed
 		q.mu.Unlock()

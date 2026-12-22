@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
@@ -65,7 +67,30 @@ type chatClient struct {
 	client *http.Client // no timeout: the events stream is long; each call has its context
 	base   string
 	idle   time.Duration // chatEventsIdle when zero (tests)
+
+	// lists is the room list calls of each login (Rooms): at most one runs
+	// and one waits, whatever the number of the login's open pages.
+	listMu sync.Mutex
+	lists  map[string]*roomLists
 }
+
+// roomLists is one login's running room list call and the one that runs
+// after it.
+type roomLists struct {
+	running, next *roomList
+}
+
+// roomList is one call of the broker's room list, shared by every caller
+// that arrived before it started.
+type roomList struct {
+	done chan struct{}
+	out  []remoteproxy.ChatRoom
+	err  error
+}
+
+// roomListWait bounds one shared room list call (as the proxy's chat
+// routes bound theirs).
+const roomListWait = 30 * time.Second
 
 // chatRefusal is the broker's refusal: its status and reason header, and
 // on an unknown first mention the room's handles from its body.
@@ -164,7 +189,8 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 		return remoteproxy.ChatMessage{}, false
 	}
 	out := remoteproxy.ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, FromKind: m.FromKind, Mine: m.Mine,
-		Text: m.Text, Time: m.Time, Imported: m.Imported, Unverified: m.Unverified && m.FromKind == "remote"}
+		Text: m.Text, Time: m.Time, Imported: m.Imported, Unverified: m.Unverified && m.FromKind == "remote",
+		Past: m.Tier == broker.TierPast && m.FromKind == "remote"}
 	if pageName.MatchString(m.From) {
 		out.From = m.From
 	}
@@ -200,8 +226,8 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 const maxPageNames = 128
 
 const (
-	// maxPageRooms bounds a room list.
-	maxPageRooms = 512
+	// maxRoomList bounds a room list.
+	maxRoomList = 512
 	// lastPreview bounds, in characters, the text of a room's last
 	// message in a room list: a preview, not the message.
 	lastPreview = 200
@@ -218,12 +244,12 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 	if !ids.ValidRoom(r.ID) {
 		return remoteproxy.ChatRoom{}, false
 	}
-	switch r.Kind {
-	case "dm", "agent", "room", "page":
+	switch r.Shape {
+	case broker.ShapeDirect, broker.ShapeAgents, broker.ShapeGroup:
 	default:
 		return remoteproxy.ChatRoom{}, false
 	}
-	out := remoteproxy.ChatRoom{ID: r.ID, Kind: r.Kind, CanPost: r.CanPost, CanChange: r.CanChange,
+	out := remoteproxy.ChatRoom{ID: r.ID, Shape: r.Shape, CanPost: r.CanPost, CanChange: r.CanChange,
 		Contacts: r.Contacts, Unread: r.Unread, Shared: r.Shared, Members: []remoteproxy.ChatMember{}}
 	if roomName.MatchString(r.Name) {
 		out.Name = r.Name
@@ -232,8 +258,13 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 		out.Label = r.Label
 	}
 	switch r.Source {
-	case "config", "page", "hub":
+	case "config", "page", "hub", "retired":
 		out.Source = r.Source
+	}
+	out.Pending = r.Pending
+	switch r.Failed {
+	case broker.FailureRefused, broker.FailureAhead:
+		out.Failed = r.Failed
 	}
 	for _, m := range r.Members {
 		if len(out.Members) >= maxPageNames {
@@ -273,7 +304,58 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 }
 
 // Rooms lists the rooms login may read.
+// Rooms is login's room list. Callers of one login share calls: a caller
+// joins the call that starts next (never one already running, which may
+// predate what the caller wants to see), so one login's pages, however
+// many, keep at most one list running in the broker and one waiting.
 func (c *chatClient) Rooms(ctx context.Context, login string) ([]remoteproxy.ChatRoom, error) {
+	c.listMu.Lock()
+	if c.lists == nil {
+		c.lists = map[string]*roomLists{}
+	}
+	l := c.lists[login]
+	if l == nil {
+		l = &roomLists{}
+		c.lists[login] = l
+	}
+	var call *roomList
+	switch {
+	case l.running == nil:
+		call = &roomList{done: make(chan struct{})}
+		l.running = call
+		go c.runRoomList(login, l, call)
+	case l.next == nil:
+		call = &roomList{done: make(chan struct{})}
+		l.next = call
+	default:
+		call = l.next
+	}
+	c.listMu.Unlock()
+	select {
+	case <-call.done:
+		return slices.Clone(call.out), call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// runRoomList runs call, then the call that waited behind it.
+func (c *chatClient) runRoomList(login string, l *roomLists, call *roomList) {
+	for call != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), roomListWait)
+		call.out, call.err = c.rooms(ctx, login)
+		cancel()
+		close(call.done)
+		c.listMu.Lock()
+		call, l.running, l.next = l.next, l.next, nil
+		if call == nil {
+			delete(c.lists, login)
+		}
+		c.listMu.Unlock()
+	}
+}
+
+func (c *chatClient) rooms(ctx context.Context, login string) ([]remoteproxy.ChatRoom, error) {
 	var ans broker.ChatRoomsResponse
 	if _, err := c.do(ctx, http.MethodGet, broker.PathOperatorChatRooms+"?"+url.Values{"login": {login}}.Encode(),
 		nil, chatAnswerMax, &ans, http.StatusOK); err != nil {
@@ -281,7 +363,7 @@ func (c *chatClient) Rooms(ctx context.Context, login string) ([]remoteproxy.Cha
 	}
 	out := make([]remoteproxy.ChatRoom, 0, len(ans.Rooms))
 	for _, r := range ans.Rooms {
-		if len(out) >= maxPageRooms {
+		if len(out) >= maxRoomList {
 			break
 		}
 		if pr, ok := pageRoom(r); ok {

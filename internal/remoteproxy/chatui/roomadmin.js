@@ -1,15 +1,21 @@
 // lever's chat page: the room and agent dialogs (plan 4.8). + New room and
-// + Start an agent under the room list; Add to room (its members: add,
-// remove, delete the room) in a page room's header, "Set in lever.yaml" in a
-// configured room's. Operators only: a contact's page shows none of it and
-// makes none of these requests, and the proxy and the broker refuse them all
-// the same.
+// + Start an agent under the room list; Manage room (rename the room, add
+// and remove members, delete the room) in a page room's header, "Set in
+// lever.yaml" in a configured room's, "Retired: read only" in a retired
+// room's. Operators only: a contact's page shows none of it and makes none
+// of these requests, and the proxy and the broker refuse them all the same.
 //
-// On a hub (chat.server.admin_socket), + New room can also name agents of
-// other instances of the central server: an instance from the server's list
-// (its own name, its key's fingerprint, whether this instance pins that key)
-// and agent names typed by the operator. Such a room holds people of this
-// instance only. Its other instances' agents show read-only in Add to room.
+// On a central chat server, + New room can also name agents of other
+// instances: an instance this one pins (chat.instances), from the list the
+// broker gives (its name, its key's fingerprint), and agent names typed by
+// the operator. Such a room holds people of this instance only. Its other
+// instances' agents show read-only in Manage room.
+//
+// A change is written on this instance first, then on the chat server. An
+// answer with pending: true is a change the chat server has not taken yet
+// (it heals by itself); the dialog says so. A refusal of the chat server
+// (server-refused, server-ahead) is said in plain words; a delete the
+// server is ahead of may be sent again with force, after its own question.
 //
 // A change that gives a contact reach is asked first: the broker answers 409
 // {"error":"confirm","confirm":<its question>,"token":<its token>}. The page
@@ -53,7 +59,6 @@ export const ROOM_WORDS = {
   'bad-request': 'the request was not understood',
   'bad-name': 'that name is not allowed: lowercase letters, digits and dashes, starting with a letter or digit',
   'bad-member': 'that agent, person or instance may not be in this room',
-  'no-rooms-admin': 'this instance makes no rooms with other instances (chat.server.admin_socket is not set)',
   'not-allowed': 'only an operator may change rooms',
   'contact-not-allowed': 'that contact may not be in rooms (remote.room_contacts does not list them)',
   'no-room': 'the room is gone',
@@ -65,7 +70,16 @@ export const ROOM_WORDS = {
   'too-many-members': 'the room already has as many members as it may hold',
   rate: 'at most 60 room changes an hour: try again later',
   unavailable: 'the rooms cannot be changed now; nothing changed',
+  'server-refused': 'the chat server refused it (lever doctor on this instance says why)',
+  'server-ahead': 'the chat server holds a newer version of this room than this instance (settle it with lever identity records on this instance, or delete the room)',
+  'too-many-deleted': 'too many deleted rooms are still remembered on this instance; each is forgotten 30 days after its delete, and then a new room can be made',
 };
+// PENDING is said after a change the chat server has not taken yet.
+export const PENDING = 'Saved on this instance. Waiting for the chat server to take it: the room shows this until it does.';
+// KEPT is said when the chat server refused a change that stands here.
+export const KEPT = 'Saved on this instance, but the chat server refused it: nobody can post in this room until the chat server takes it. lever doctor on this instance says why.';
+// AHEAD is the delete's question once the chat server said it is ahead.
+export const AHEAD = 'The chat server holds a newer version of this room than this instance. Delete it anyway? It is deleted on the chat server too, with all its messages, whatever that newer version holds. This cannot be undone.';
 export const SPAWN_WORDS = {
   'bad-request': 'the request was not understood',
   'bad-task': 'the task holds a control or hidden character, or starts like a flag',
@@ -261,6 +275,10 @@ function dialog(title, opener) {
   const error = make('p', 'error');
   error.setAttribute('role', 'alert');
   error.hidden = true;
+  // What a change that went through left to wait for (PENDING).
+  const note = make('p', 'dlghint');
+  note.setAttribute('role', 'status');
+  note.hidden = true;
   // The broker's question: shown as it wrote it, as text.
   const ask = make('div', 'dlgask');
   ask.hidden = true;
@@ -274,7 +292,7 @@ function dialog(title, opener) {
   askRow.append(askYes, askNo);
   ask.append(askText, askAgain, askRow);
   const row = make('div', 'dlgrow');
-  form.append(body, error, ask, row);
+  form.append(body, error, note, ask, row);
   d.append(h, form);
   form.addEventListener('submit', (ev) => ev.preventDefault());
   d.addEventListener('close', () => {
@@ -300,6 +318,10 @@ function dialog(title, opener) {
     held: new Set(),
     extra: () => [],
     error: (text) => shown(error, text),
+    note: (text) => shown(note, text),
+    title: (text) => {
+      h.textContent = text;
+    },
     // confirm shows the broker's question; Confirm sends req again with its
     // token, through send. Anything else the operator does drops it.
     confirm(c, req, send, again) {
@@ -348,30 +370,46 @@ function setBusy(v, on) {
   for (const b of [...v.row.children, ...v.extra()]) b.disabled = on || v.held.has(b);
 }
 
+// wordOf is a refusal's one word, or ''.
+const wordOf = (res) => (res && res.body && typeof res.body === 'object' ? str(res.body.error) : '');
+
+// answered says what a change's answer leaves to know: a change the chat
+// server has yet to take (pending), and after a refusal of the chat server
+// the lists are read again, as the change may stand here.
+function answered(v, res) {
+  if (res.ok) v.note(res.body && res.body.pending === true ? PENDING : '');
+  else if (wordOf(res) === 'server-refused' || wordOf(res) === 'server-ahead') askOpen({});
+}
+
 // change runs one room change: path and body, the token when the operator
-// confirmed. done gets the answer of a change that went through.
-async function change(v, req, what, done) {
+// confirmed. done gets the answer of a change that went through. kept: the
+// change is of a room that exists, which stays changed on this instance when
+// the chat server refuses it (KEPT); a new room is undone instead.
+async function change(v, req, what, done, kept = false) {
   if (v.busy) return;
   setBusy(v, true);
   v.error('');
+  v.note('');
   const body = req.token ? { ...req.body, token: req.token } : req.body;
   const res = await post(req.path, body);
   setBusy(v, false);
   if (!v.d.open) return;
   if (res.ok) {
     done(res.body);
+    if (v.d.open) answered(v, res);
     return;
   }
+  answered(v, res);
   const c = confirmOf(res);
   if (c) {
-    v.confirm(c, { path: req.path, body: req.body }, (p) => change(v, p, what, done), !!req.token);
+    v.confirm(c, { path: req.path, body: req.body }, (p) => change(v, p, what, done, kept), !!req.token);
     return;
   }
-  if (res.status === 409 && res.body && res.body.error === 'confirm') {
+  if (res.status === 409 && wordOf(res) === 'confirm') {
     v.error(`${what}: the server asked to confirm, but its question cannot be shown.`);
     return;
   }
-  v.error(`${what}: ${refusalText(res, ROOM_WORDS)}.`);
+  v.error(kept && wordOf(res) === 'server-refused' ? KEPT : `${what}: ${refusalText(res, ROOM_WORDS)}.`);
 }
 
 function check(labelText, value, hint) {
@@ -464,16 +502,12 @@ async function newRoom(opener) {
   }
   if (!c.agents.length) agentsBox.append(make('p', 'dlghint', 'No agent may be added.'));
   if (!boxes.people.length) peopleBox.append(make('p', 'dlghint', 'Nobody else may be added.'));
-  // Not a hub: the broker says so, and the form stays as it was.
-  if (!ires.ok && ires.body && ires.body.error === 'no-rooms-admin') return;
   const xs = ires.ok ? instancesOf(ires.body) : null;
+  // No other instance pinned: nothing to pick, and the form stays as it was.
+  if (xs && !xs.length) return;
   remoteBox.hidden = false;
   if (!xs) {
     remoteBox.append(make('p', 'dlghint', `The other instances cannot be read: ${refusalText(ires, ROOM_WORDS)}.`));
-    return;
-  }
-  if (!xs.length) {
-    remoteBox.append(make('p', 'dlghint', 'The chat server serves no other instance.'));
     return;
   }
   sharedPicker(v, remoteBox, xs, chosen, () => {
@@ -506,7 +540,7 @@ function sharedPicker(v, box, xs, chosen, changed) {
   box.append(field('Instance', pick, `dlg-inst-${dialogs}`), keyLine, field('Its agents (names, separated by spaces)', names, `dlg-instagents-${dialogs}`), known, addBtn, ul, only);
   const sync = () => {
     const x = xs.find((i) => i.id === pick.value);
-    shown(keyLine, x ? `Key fingerprint ${fingerprintText(x.fingerprint, false)}: ${x.pinned ? 'pinned here (chat.instances)' : 'not pinned here: its messages show as unverified until chat.instances pins it'}.` : '');
+    shown(keyLine, x ? `Key fingerprint ${fingerprintText(x.fingerprint, false)}: ${x.pinned ? 'pinned here (chat.instances)' : 'not pinned here: a room can hold it once chat.instances pins it'}.` : '');
     shown(known, x && x.agents.length ? `Its agents in the server's rooms: ${x.agents.join(', ')}.` : '');
   };
   const draw = () => {
@@ -526,6 +560,10 @@ function sharedPicker(v, box, xs, chosen, changed) {
     const x = xs.find((i) => i.id === pick.value);
     const agents = agentNames(names.value);
     if (!x) return;
+    if (!x.pinned) {
+      v.error('Not added: that instance is not pinned here. Pin it in chat.instances first.');
+      return;
+    }
     if (!agents || !agents.length) {
       v.error(`Not added: name 1 to ${AGENTS_MAX} agents of that instance, each lowercase letters, digits and dashes.`);
       return;
@@ -547,13 +585,23 @@ function sharedPicker(v, box, xs, chosen, changed) {
   sync();
 }
 
-// Add to room: the page room's members, each with Remove; who may be added;
-// and Delete room.
+// Manage room: the page room's name, with Rename; its members, each with
+// Remove; who may be added; and Delete room.
 async function members(opener) {
   const r = room;
   if (!r) return;
-  const v = dialog(`# ${r.name}`, opener);
+  let name = r.name; // the room's name, as a rename leaves it
+  const v = dialog(`# ${name}`, opener);
   let list = membersOf(r.members);
+  const nameBox = make('input', '');
+  nameBox.type = 'text';
+  nameBox.autocomplete = 'off';
+  nameBox.spellcheck = false;
+  nameBox.maxLength = 63;
+  nameBox.value = name;
+  const renameBtn = button('Rename', '', () => void rename());
+  const renameRow = make('div', 'dlgadd');
+  renameRow.append(field('Name', nameBox, `dlg-rename-${dialogs}`), renameBtn);
   const ul = make('ul', 'dlglist');
   ul.setAttribute('aria-label', 'Members');
   const pick = make('select', '');
@@ -564,8 +612,12 @@ async function members(opener) {
   none.hidden = true;
   const sure = make('div', 'dlgask');
   sure.hidden = true;
-  const sureText = make('p', 'dlgnote', `Delete # ${r.name}? Its members lose it and its messages are not shown again. A new room with this name starts empty.`);
-  const sureYes = button('Delete', 'danger', () => void del());
+  const sureText = make('p', 'dlgnote', '');
+  const sureSay = () => {
+    sureText.textContent = `Delete # ${name}? Its members lose it and its messages are not shown again. A new room with this name starts empty.`;
+  };
+  sureSay();
+  const sureYes = button('Delete', 'danger', () => void del(false));
   const sureNo = button('Keep it', '', () => {
     sure.hidden = true;
     delBtn.focus();
@@ -573,6 +625,18 @@ async function members(opener) {
   const sureRow = make('div', 'dlgrow');
   sureRow.append(sureYes, sureNo);
   sure.append(sureText, sureRow);
+  // Delete anyway: asked only once the chat server said it holds a newer
+  // version of the room; it deletes that too (force).
+  const force = make('div', 'dlgask');
+  force.hidden = true;
+  const forceYes = button('Delete anyway', 'danger', () => void del(true));
+  const forceNo = button('Keep it', '', () => {
+    force.hidden = true;
+    delBtn.focus();
+  });
+  const forceRow = make('div', 'dlgrow');
+  forceRow.append(forceYes, forceNo);
+  force.append(make('p', 'dlgnote', AHEAD), forceRow);
   // Remove and Leave ask first too, naming who goes.
   const out = make('div', 'dlgask');
   out.hidden = true;
@@ -595,24 +659,26 @@ async function members(opener) {
   };
   const askOut = (party, text, me, key) => {
     sure.hidden = true;
+    force.hidden = true;
     v.error('');
     outParty = { party, text, me, key };
-    outText.textContent = me ? `Leave # ${r.name}? You are no longer one of its members.` : `Remove ${text} from # ${r.name}?`;
+    outText.textContent = me ? `Leave # ${name}? You are no longer one of its members.` : `Remove ${text} from # ${name}?`;
     outYes.textContent = me ? 'Leave' : `Remove ${text}`;
     outNo.textContent = me ? 'Stay' : 'Keep';
     out.hidden = false;
     outNo.focus();
   };
-  v.body.append(make('h3', '', 'Members'), ul, out, addRow, none, sure);
+  v.body.append(renameRow, make('h3', '', 'Members'), ul, out, addRow, none, sure, force);
   const delBtn = button('Delete room', 'danger', () => {
     dropOut(false);
+    force.hidden = true;
     sure.hidden = false;
     sureNo.focus();
   });
   v.row.append(button('Close', '', v.close), delBtn);
   let cands = null;
   const removeBtns = [];
-  v.extra = () => [addBtn, sureYes, sureNo, outYes, outNo, delBtn, ...removeBtns];
+  v.extra = () => [renameBtn, addBtn, sureYes, sureNo, forceYes, forceNo, outYes, outNo, delBtn, ...removeBtns];
   const parties = new WeakMap(); // a Remove button's member
   const render = () => {
     // What the operator chose, and where the focus was, survive a redraw.
@@ -633,7 +699,7 @@ async function members(opener) {
       if (m.kind === 'agent' || m.login) {
         const key = m.kind === 'agent' ? `agent:${m.name}` : `person:${m.login}`;
         const b = button(isMe(m) ? 'Leave' : 'Remove', '', () => askOut(party, text, isMe(m), key));
-        b.setAttribute('aria-label', isMe(m) ? `Leave # ${r.name}` : `Remove ${text} from # ${r.name}`);
+        b.setAttribute('aria-label', isMe(m) ? `Leave # ${name}` : `Remove ${text} from # ${name}`);
         b.disabled = v.busy;
         parties.set(b, key);
         removeBtns.push(b);
@@ -707,7 +773,29 @@ async function members(opener) {
     const value = rest.join(':');
     if (!value) return;
     const body = kind === 'agent' ? { agent: value } : { person: value };
-    await change(v, { path: `${roomPath(r.id)}/members`, body }, 'Not added', done);
+    await change(v, { path: `${roomPath(r.id)}/members`, body }, 'Not added', done, true);
+  };
+  // A rename gives no reach: no token. The id stays; the lists follow.
+  const rename = async () => {
+    const n = nameBox.value.trim();
+    if (n === name) {
+      v.error('Not renamed: that is already its name.');
+      return;
+    }
+    if (!NAME.test(n)) {
+      v.error(`Not renamed: ${ROOM_WORDS['bad-name']}.`);
+      return;
+    }
+    dropOut(false);
+    sure.hidden = true;
+    force.hidden = true;
+    await change(v, { path: `${roomPath(r.id)}/name`, body: { name: n } }, 'Not renamed', (answer) => {
+      name = answer && NAME.test(str(answer.name)) ? answer.name : n;
+      nameBox.value = name;
+      v.title(`# ${name}`);
+      sureSay();
+      done(answer);
+    }, true);
   };
   // A remove takes no token: it gives nobody reach.
   const remove = async (party, text) => {
@@ -717,25 +805,27 @@ async function members(opener) {
     setBusy(v, true);
     for (const b of removeBtns) b.disabled = true;
     v.error('');
+    v.note('');
     const res = await post(`${roomPath(r.id)}/members/remove`, party);
     setBusy(v, false);
     if (!v.d.open) return;
+    answered(v, res);
     if (res.ok) done(res.body);
     else {
       render();
-      v.error(`${text} was not removed: ${refusalText(res, ROOM_WORDS)}.`);
+      v.error(wordOf(res) === 'server-refused' ? KEPT : `${text} was not removed: ${refusalText(res, ROOM_WORDS)}.`);
     }
   };
-  // DELETE has no body and no content type.
-  const del = async () => {
+  // DELETE has no body and no content type, but with force: the operator's
+  // answer to AHEAD, the only delete that carries one.
+  const del = async (forced) => {
     if (v.busy) return;
     v.dropConfirm();
     setBusy(v, true);
-    sureYes.disabled = true;
     v.error('');
-    const res = await api(roomPath(r.id), { method: 'DELETE' });
+    v.note('');
+    const res = await api(roomPath(r.id), forced ? { method: 'DELETE', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) } : { method: 'DELETE' });
     setBusy(v, false);
-    sureYes.disabled = false;
     if (!v.d.open) return;
     if (res.ok && res.body && res.body.deleted === true) {
       v.close();
@@ -743,6 +833,13 @@ async function members(opener) {
       return;
     }
     sure.hidden = true;
+    force.hidden = true;
+    if (!forced && res.status === 409 && wordOf(res) === 'server-ahead') {
+      // The chat server is ahead: the operator may delete it anyway.
+      force.hidden = false;
+      forceNo.focus();
+      return;
+    }
     v.error(`The room was not deleted: ${res.ok ? 'the server did not say it was' : refusalText(res, ROOM_WORDS)}.`);
   };
   render();
@@ -913,10 +1010,12 @@ function renderRoom() {
   const kids = [];
   if (isOperator() && room) {
     if (room.source === 'page' && room.canChange) {
-      const b = button('Add to room', 'slotbtn', () => void members(b));
+      const b = button('Manage room', 'slotbtn', () => void members(b));
       kids.push(b);
     } else if (room.source === 'config') {
       kids.push(make('span', 'slotnote', 'Set in lever.yaml'));
+    } else if (room.source === 'retired') {
+      kids.push(make('span', 'slotnote', 'Retired: read only'));
     }
   }
   place(roomBox, 'roomslot', kids);

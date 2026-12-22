@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
@@ -32,7 +33,7 @@ func runHubDoctor(cmd *cobra.Command, configPath string) error {
 	}
 	cmd.Println("hub: no jail, manager or agents (lever hub serve)")
 	checks := runHubDoctorChecks(cmd.Context(), app, configPath, stateFor(configPath),
-		productionProbes(nil), roomsAdminState(app.Chat.Server.AdminSocket), os.Geteuid())
+		productionProbes(nil), os.Geteuid())
 	if failed := printDoctorReport(cmd, checks); failed > 0 {
 		return fmt.Errorf("doctor: %d check(s) failed", failed)
 	}
@@ -42,21 +43,28 @@ func runHubDoctor(cmd *cobra.Command, configPath string) error {
 // runHubDoctorChecks are a hub's rows, in the order an operator reads: the
 // files first, then the running process, the page, the chat server and the
 // rooms. uid is the caller's effective uid, as hub serve reads its own.
-func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string, st state.State, probes doctorProbes, stateOf adminStater, uid int) []checkResult {
+func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string, st state.State, probes doctorProbes, uid int) []checkResult {
 	checks := []func() checkResult{
 		func() checkResult { return checkHubConfig(configPath, uid) },
-		func() checkResult { return checkHubState(st, uid) },
+		func() checkResult { return checkHubState(app, st, uid) },
+		func() checkResult { return checkChatState(app, st) },
 		func() checkResult { return checkHubRunning(st) },
 		func() checkResult { return checkHubRemote(ctx, app, st, probes) },
 		func() checkResult { return checkHubExposure(app) },
 		func() checkResult { return checkChatServer(app, st) },
+		func() checkResult { return checkPeerAddresses(app) },
+		func() checkResult {
+			return checkChatSandbox(app, chatserver.SandboxSupport(), brokerctl.ChatSandboxMode(), lastChatSandbox(st))
+		},
+		func() checkResult { return checkChatChild(app, st, processAlive) },
+		func() checkResult { return checkChatKeys(app, st) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, st)) },
-		func() checkResult { return checkHubRoomsAdmin(app, st, stateOf) },
-		func() checkResult { return checkRoomBook(app, st) },
 	}
 	out := make([]checkResult, 0, len(checks))
 	for _, c := range checks {
-		out = append(out, c())
+		if r := c(); r.name != "" {
+			out = append(out, r)
+		}
 	}
 	return out
 }
@@ -85,12 +93,12 @@ func checkHubConfig(path string, uid int) checkResult {
 // checkHubState: the state directory is the caller's and private, holds
 // only what a hub writes (brokerctl.CheckHubState), and the identity key is
 // 0600. A hub does not run as root (hub serve refuses it too).
-func checkHubState(st state.State, uid int) checkResult {
+func checkHubState(app *config.App, st state.State, uid int) checkResult {
 	const name = "hub state"
 	if uid == 0 {
 		return checkResult{name, false, "running as root: the hub holds the page's listener and its key as root", "run the hub as its own user"}
 	}
-	if err := brokerctl.CheckHubState(st, uid); err != nil {
+	if err := brokerctl.CheckHubState(st, app.ServesChat(), uid); err != nil {
 		return checkResult{name, false, termsafe.Sanitize(err.Error()), "fix " + st.Dir}
 	}
 	_, err := os.Lstat(st.Dir)
@@ -171,14 +179,4 @@ func checkHubExposure(app *config.App) checkResult {
 	}
 	return checkResult{name, true, fmt.Sprintf("config: loopback-only listener (%s), identity from %s; every local user can reach a loopback port, "+
 		"so allow only the front's user to it (the hub guide's firewall rule)", app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader()), ""}
-}
-
-// checkHubRoomsAdmin is checkRoomsAdmin, a warning when the hub makes no
-// rooms (no chat.server.admin_socket).
-func checkHubRoomsAdmin(app *config.App, st state.State, stateOf adminStater) checkResult {
-	if app.Chat.Server.AdminSocket == "" {
-		return warnResult("room admin", "chat.server.admin_socket is not set: this hub makes no room on the chat server",
-			"set chat.server.admin_socket to the chat server's admin socket")
-	}
-	return checkRoomsAdmin(app, st, stateOf)
 }

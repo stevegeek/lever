@@ -63,8 +63,8 @@ func TestPageSpawnRefusals(t *testing.T) {
 
 // A start from the page is the host's spawn with the operator's templates:
 // the login (remote:<login>) is the creator, which the info modal shows as
-// started_by, the template's grants are the agent's, and a system line goes
-// into the agent's room of two with the caller.
+// started_by, the template's grants are the agent's, and the system line
+// for the agent's room of two with the caller makes no record.
 func TestPageSpawnStarts(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"login":"op@x","template":"session","task":"review the PR","label":"PR 42"}`)
@@ -84,9 +84,14 @@ func TestPageSpawnStarts(t *testing.T) {
 	if e.b.managerMayReach(got.Name) {
 		t.Fatal("the manager may reach an agent an operator started")
 	}
-	msgs, _, err := e.b.readRoom(t.Context(), rooms.User("op@x"), rooms.DM(got.Name, "op@x"), 0, 0)
-	if err != nil || len(msgs) != 1 || msgs[0].Text != "an operator started "+got.Name+" from the template session" {
+	// The agent's room of two with the caller has no record yet, and a
+	// system line makes none (lazy): the line is not written.
+	msgs, _, err := e.b.readRoom(t.Context(), rooms.User("op@x"), rooms.DirectKey(got.Name, "op@x"), 0, 0)
+	if err != nil || len(msgs) != 0 {
 		t.Fatalf("system line %+v %v", msgs, err)
+	}
+	if id, _ := e.b.recRooms.keyID(rooms.DirectKey(got.Name, "op@x")); !e.b.recRooms.noRecord(id) {
+		t.Fatal("a system line made a record")
 	}
 }
 

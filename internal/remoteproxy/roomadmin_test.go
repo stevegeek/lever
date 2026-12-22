@@ -54,8 +54,15 @@ func (f *fakeAdmin) Instances(_ context.Context, login string) (RoomInstances, e
 	return RoomInstances{Instances: []RoomInstanceInfo{{ID: "i1", Name: "other", Fingerprint: "ab", Agents: []string{"w9"}}}}, f.note("instances " + login)
 }
 
-func (f *fakeAdmin) Delete(_ context.Context, login, room string) error {
+func (f *fakeAdmin) Delete(_ context.Context, login, room string, force bool) error {
+	if force {
+		return f.note("delete-force " + login + " " + room)
+	}
 	return f.note("delete " + login + " " + room)
+}
+
+func (f *fakeAdmin) Rename(_ context.Context, login, room, name string) (AdminRoom, error) {
+	return AdminRoom{ID: room, Name: name}, f.note("rename " + login + " " + room + " " + name)
 }
 
 func (f *fakeAdmin) Templates(_ context.Context, login string) ([]TemplateInfo, error) {
@@ -129,7 +136,10 @@ func TestRoomAdminRoutes(t *testing.T) {
 		{"POST", "/lever/api/rooms/r1/members", `{"instance":"i1","agents":["w9"]}`, http.StatusOK, "add " + chatOp + " r1 instance i1:w9"},
 		{"POST", "/lever/api/rooms/r1/members/remove", `{"instance":"i1"}`, http.StatusOK, "remove " + chatOp + " r1 instance i1:"},
 		{"POST", "/lever/api/rooms/r1/members/remove", `{"person":"op@x"}`, http.StatusOK, "remove " + chatOp + " r1 op@x"},
+		{"POST", "/lever/api/rooms/r1/name", `{"name":"duo"}`, http.StatusOK, "rename " + chatOp + " r1 duo"},
 		{"DELETE", "/lever/api/rooms/r1", "", http.StatusOK, "delete " + chatOp + " r1"},
+		{"DELETE", "/lever/api/rooms/r1", `{"force":true}`, http.StatusOK, "delete-force " + chatOp + " r1"},
+		{"DELETE", "/lever/api/rooms/r1", `{"force":false}`, http.StatusOK, "delete " + chatOp + " r1"},
 		{"GET", "/lever/api/templates", "", http.StatusOK, "templates " + chatOp},
 		{"POST", "/lever/api/agents", `{"template":"bench","task":"run it","label":"b","memory":"4GiB"}`, http.StatusCreated, "spawn " + chatOp + " bench run it"},
 	}
@@ -138,7 +148,7 @@ func TestRoomAdminRoutes(t *testing.T) {
 		if rw.Code != c.status || f.last() != c.call {
 			t.Errorf("%s %s: %d %s, call %q", c.method, c.path, rw.Code, rw.Body, f.last())
 		}
-		if d := lines.last().Decision; d != DecisionRoomsAdmin && d != DecisionSpawn {
+		if d := lines.last().Decision; d != DecisionRoomEdit && d != DecisionSpawn {
 			t.Errorf("%s %s: decision %s", c.method, c.path, d)
 		}
 	}
@@ -175,6 +185,9 @@ func TestRoomAdminRefusals(t *testing.T) {
 		{"a token on a remove", "POST", "/lever/api/rooms/r1/members/remove", chatOp, `{"agent":"w1","token":"t1"}`, http.StatusBadRequest, "bad-request"},
 		{"the old confirm flag", "POST", "/lever/api/rooms/r1/members", chatOp, `{"agent":"w1","confirm":true}`, http.StatusBadRequest, "bad-request"},
 		{"a body on a delete", "DELETE", "/lever/api/rooms/r1", chatOp, `{"x":1}`, http.StatusBadRequest, "bad-request"},
+		{"a contact renames", "POST", "/lever/api/rooms/r1/name", "c@x", `{"name":"y"}`, http.StatusForbidden, "not-allowed"},
+		{"a rename with no name", "POST", "/lever/api/rooms/r1/name", chatOp, `{}`, http.StatusBadRequest, "bad-request"},
+		{"a rename with another field", "POST", "/lever/api/rooms/r1/name", chatOp, `{"name":"y","id":"r2"}`, http.StatusBadRequest, "bad-request"},
 		{"grants", "POST", "/lever/api/agents", chatOp, `{"template":"bench","obtain":["db.read"]}`, http.StatusBadRequest, "bad-request"},
 		{"a creator", "POST", "/lever/api/agents", chatOp, `{"template":"bench","by":"ssh:x"}`, http.StatusBadRequest, "bad-request"},
 		{"a login", "POST", "/lever/api/agents", chatOp, `{"template":"bench","login":"other@x"}`, http.StatusBadRequest, "bad-request"},
@@ -225,7 +238,7 @@ func TestRoomAdminRefusalWords(t *testing.T) {
 		{&AdminError{Status: 409, Word: "config-room"}, "/lever/api/rooms", 409, "config-room", ""},
 		{&AdminError{Status: 403, Word: "contact-not-allowed", Confirm: "x"}, "/lever/api/rooms", 403, "contact-not-allowed", ""},
 		{&AdminError{Status: 429, Word: "rate"}, "/lever/api/rooms", 429, "rate", ""},
-		{&AdminError{Status: 409, Word: "no-rooms-admin"}, "/lever/api/rooms", 409, "no-rooms-admin", ""},
+		{&AdminError{Status: 409, Word: "no-rooms-admin"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 403, Word: "the broker's own words"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/agents", 409, "template-full", ""},
@@ -289,5 +302,34 @@ func TestSpawnBodyFitsTheTaskCap(t *testing.T) {
 	big := strings.Repeat("a", spawnBodyLimit)
 	if rw := serve(h, adminRequest("POST", "/lever/api/agents", chatOp, `{"template":"bench","task":"`+big+`"}`)); rw.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("a body past the limit: %d", rw.Code)
+	}
+}
+
+// The words of a change the chat server did not take reach the page with
+// their status.
+func TestRoomServerWordsReachThePage(t *testing.T) {
+	for _, ae := range []*AdminError{
+		{Status: http.StatusBadGateway, Word: "server-refused"},
+		{Status: http.StatusConflict, Word: "server-ahead"},
+		{Status: http.StatusConflict, Word: "too-many-deleted"},
+	} {
+		if code, body := adminRefusal(ae, roomWords); code != ae.Status || body["error"] != ae.Word {
+			t.Errorf("%+v: %d %v", ae, code, body)
+		}
+	}
+}
+
+// A page-chosen agent name is bounded in the audit line.
+func TestRoomMemberAuditBounded(t *testing.T) {
+	f := &fakeAdmin{}
+	var lines lockedLines
+	h := adminGate(t, f, &lines)
+	long := strings.Repeat("w", 4*maxAuditFieldLen)
+	rw := serve(h, adminRequest("POST", "/lever/api/rooms/r1/members", chatOp, `{"agent":"`+long+`"}`))
+	if rw.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", rw.Code, rw.Body)
+	}
+	if got := lines.last().Agent; len(got) > maxAuditFieldLen+len("…") {
+		t.Fatalf("the audit line's agent is %d bytes", len(got))
 	}
 }

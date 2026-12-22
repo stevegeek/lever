@@ -3,14 +3,15 @@ package brokerctl
 import (
 	"slices"
 
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
-// RoomsConfig is the host config the broker's rooms table is built from:
-// the manager (by its slug, the app name), the config workers, the
-// configured rooms, the central server's id, the pins of chat.instances and
-// chat.hub, and the logins of remote.allowed_users with their handles, and
+// RoomsConfig is the host config the broker's rooms are built from: the
+// manager (by its slug, the app name), the config workers, the configured
+// rooms, the central server's id, the pins of chat.instances,
+// and the logins of remote.allowed_users with their handles, and
 // remote.room_contacts. The logins count only while remote
 // access is on: with it off no person signs in, so no person is in a room,
 // and a configured room's people are left out.
@@ -30,12 +31,6 @@ func RoomsConfig(app *config.App) rooms.Config {
 	remote := app.RemoteEnabled()
 	for _, r := range app.Rooms {
 		n := rooms.Named{Name: r.Name, Members: slices.Clone(r.Members)}
-		if r.Shared != nil {
-			n.Shared = &rooms.Shared{ID: r.Shared.ID}
-			for _, o := range r.Shared.Operators {
-				n.Shared.Operators = append(n.Shared.Operators, rooms.SharedOperator{Instance: o.Instance, Login: o.Login, Fingerprint: config.SharedOperatorFingerprint(o.Fingerprint)})
-			}
-		}
 		if remote {
 			n.People = slices.Clone(r.People)
 		}
@@ -63,31 +58,66 @@ func RoomsConfig(app *config.App) rooms.Config {
 	return c
 }
 
-// chatPins fills the central server's id, the pins of chat.instances and
-// chat.hub. The server's id is the verified card's; with no card (local
-// chat, or an App not loaded from a file) there is no shared server, and no
-// hub either, since a hub room is a room of that server.
+// chatPins fills the pins of chat.instances when chat is on a central
+// server with a verified card; with no card (local chat, or an App not
+// loaded from a file) there are none.
 func chatPins(app *config.App, c *rooms.Config) {
-	card, ok := app.ChatServerCard()
-	if !ok {
+	if _, ok := app.ChatServerCard(); !ok {
 		return
 	}
-	c.SharedServer = card.ID
 	for _, p := range app.Chat.Instances {
 		if c.Pins == nil {
 			c.Pins = map[string]string{}
 		}
-		c.Pins[p.Instance] = config.SharedOperatorFingerprint(p.Fingerprint)
-	}
-	if h := app.Chat.Hub; h != nil {
-		c.Hub = &rooms.HubPin{Instance: h.Instance, Operators: slices.Clone(h.Operators), Agents: slices.Clone(h.Agents), MaxRooms: h.EffectiveMaxRooms()}
+		c.Pins[p.Instance] = config.PinFingerprint(p.Fingerprint)
 	}
 }
 
-// checkRooms builds the table once with no spawned agents, so a config
-// the table refuses stops the broker at start instead of leaving it with
-// no table, which would refuse every message.
+// ChatJoins is chat.instances[].join by pinned instance:
+// the rooms each pinned instance owns in which this instance takes part,
+// and the remote/ rooms of its operators. A hub has none (config refuses
+// join on a hub).
+func ChatJoins(app *config.App) map[string]broker.JoinPolicy {
+	if app.IsHub() {
+		return nil
+	}
+	var out map[string]broker.JoinPolicy
+	for _, p := range app.Chat.Instances {
+		if p.Join == nil {
+			continue
+		}
+		if out == nil {
+			out = map[string]broker.JoinPolicy{}
+		}
+		out[p.Instance] = broker.JoinPolicy{Agents: slices.Clone(p.Join.Agents), Operators: slices.Clone(p.Join.Operators),
+			MaxRooms: p.Join.EffectiveMaxRooms(), Wake: p.Join.Wake}
+	}
+	return out
+}
+
+// checkRooms builds config's policy (rooms.Policy) once, so a config it
+// refuses stops the broker at start instead of leaving it with no rooms,
+// which would refuse every message. For an instance with agents it builds
+// the standing set with no spawned agents as well, which checks the
+// configured rooms (it refuses one past rooms.MaxRoomParties members);
+// dispatchConfig adds the remote/ rooms of the joins
+// (broker.CheckStandingRooms).
 func checkRooms(c rooms.Config) error {
-	_, err := rooms.New(c, nil, nil, nil)
+	if _, err := rooms.NewPolicy(c); err != nil {
+		return err
+	}
+	if c.NoManager {
+		return nil
+	}
+	sc := rooms.StandingConfig{Self: checkRoomsSelf, Manager: c.Manager, Workers: c.Workers, Operators: c.Operators,
+		Contacts: c.Contacts, RoomContacts: c.RoomContacts}
+	for _, n := range c.Named {
+		sc.Named = append(sc.Named, rooms.StandingNamed{Name: n.Name, Members: n.Members, People: n.People})
+	}
+	_, err := rooms.Standing(sc, nil)
 	return err
 }
+
+// checkRoomsSelf stands in for this instance's id in checkRooms: the
+// standing set's checks of config do not depend on it.
+const checkRoomsSelf = "00000000-0000-4000-8000-000000000000"

@@ -79,15 +79,16 @@ func fakeRooms(w http.ResponseWriter, r *http.Request) {
 	case "op@x":
 		members[1].Login = "c@x"
 		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{
-			{ID: chatRoomC, Name: "direct", Kind: "dm", Members: members},
-			{ID: chatRoomCore, Name: "core", Kind: "room", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: members,
+			{ID: chatRoomC, Name: "direct", Shape: "direct", Members: members},
+			{ID: chatRoomCore, Name: "core", Shape: "group", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: members,
 				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0}},
-			{ID: "dm:w1:op@x", Kind: "dm"},
-			{ID: chatInst + ".rnothex", Kind: "dm"},
-			{ID: ids.Room(chatInst, "other"), Kind: "secret"},
+			{ID: "dm:w1:op@x", Shape: "direct"},
+			{ID: chatInst + ".rnothex", Shape: "direct"},
+			{ID: ids.Room(chatInst, "other"), Shape: "secret"},
+			{ID: ids.Room(chatInst, "kindonly"), Kind: "dm"}, // no shape: the page is not shown it
 		}})
 	case "c@x":
-		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{{ID: chatRoomC, Name: "direct", Kind: "dm", CanPost: true, Members: members[:2]}}})
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{{ID: chatRoomC, Name: "direct", Shape: "direct", CanPost: true, Members: members[:2]}}})
 	default:
 		w.Header().Set(broker.ReasonHeader, broker.ReasonChatNotAllowed)
 		http.Error(w, "not allowed", http.StatusForbidden)
@@ -105,8 +106,8 @@ func TestRemoteChatRooms(t *testing.T) {
 	}
 	wantMembers := []remoteproxy.ChatMember{{Kind: "agent", Name: "w1"}, {Kind: "user", Handle: "client", Tier: "contact", Login: "c@x"}, {Kind: "user"}}
 	want := []remoteproxy.ChatRoom{
-		{ID: chatRoomC, Name: "direct", Kind: "dm", Members: wantMembers},
-		{ID: chatRoomCore, Name: "core", Kind: "room", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: wantMembers,
+		{ID: chatRoomC, Name: "direct", Shape: "direct", Members: wantMembers},
+		{ID: chatRoomCore, Name: "core", Shape: "group", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: wantMembers,
 			Last: &remoteproxy.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -358,14 +359,14 @@ func TestRemoteChatRoomsBounds(t *testing.T) {
 	long := strings.Repeat("é", lastPreview+50)
 	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rs := []broker.ChatRoom{
-			{ID: chatRoomC, Name: "<script>", Kind: "dm", Members: []broker.ChatMember{
+			{ID: chatRoomC, Name: "<script>", Shape: "direct", Members: []broker.ChatMember{
 				{Kind: "user", Handle: "a", Login: strings.Repeat("a", ids.MaxLogin+1)},
 				{Kind: "user", Handle: "b", Login: "B@x"}}},
-			{ID: chatRoomCore, Name: "page room 0123abcd", Kind: "page",
+			{ID: chatRoomCore, Name: "page room 0123abcd", Shape: "group",
 				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0, Text: long}},
 		}
-		for i := range maxPageRooms {
-			rs = append(rs, broker.ChatRoom{ID: ids.Room(chatInst, "room:r"+strconv.Itoa(i)), Name: "r", Kind: "room"})
+		for i := range maxRoomList {
+			rs = append(rs, broker.ChatRoom{ID: ids.Room(chatInst, "room:r"+strconv.Itoa(i)), Name: "r", Shape: "group"})
 		}
 		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: rs})
 	}))
@@ -373,8 +374,8 @@ func TestRemoteChatRoomsBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != maxPageRooms {
-		t.Fatalf("%d rooms, want %d", len(got), maxPageRooms)
+	if len(got) != maxRoomList {
+		t.Fatalf("%d rooms, want %d", len(got), maxRoomList)
 	}
 	if got[0].Name != "" || got[0].Members[0].Login != "" || got[0].Members[1].Login != "" {
 		t.Fatalf("an unchecked name or login passed: %+v", got[0])
@@ -413,15 +414,21 @@ func TestPageMessageRemote(t *testing.T) {
 	if got, _ := pageMessage(local); got.Unverified {
 		t.Fatalf("a local message is marked unverified: %+v", got)
 	}
+	// A past remote row reaches the push check as past, with no tier for
+	// the page.
+	m.Unverified, m.Tier = false, broker.TierPast
+	if got, ok := pageMessage(m); !ok || !got.Past || got.Tier != "" {
+		t.Fatalf("a past row: %+v", got)
+	}
 }
 
 // A shared room reaches the page with its flag, its label when it is text
 // the page can show, the hub source, and each agent of another instance
 // with its instance's id and name; a foreign member with a bad id or name
 // is dropped, and a bad instance name is left out.
-func TestPageRoomShared(t *testing.T) {
+func TestRoomListShared(t *testing.T) {
 	const inst = "11111111-2222-4333-8444-555555555555"
-	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789abcdef0123456789abcdef", Kind: "room",
+	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789abcdef0123456789abcdef", Kind: "room", Shape: "group",
 		Source: "hub", Shared: true, Label: "Plans", Members: []broker.ChatMember{
 			{Kind: "user", Handle: "op", Tier: "operator", Login: "op@x"},
 			{Kind: "agent", Name: "w1", Instance: inst, InstanceName: "Other one"},
@@ -446,5 +453,54 @@ func TestPageRoomShared(t *testing.T) {
 	ar := adminRoom(r)
 	if !ar.Shared || len(ar.Members) != 3 || ar.Members[1].Instance != inst || ar.Members[1].InstanceName != "Other one" {
 		t.Fatalf("admin room %+v", ar)
+	}
+	// The room-admin answer passes the room list's field checks.
+	r.Name, r.Source = "<b>x</b>", "elsewhere"
+	r.Members = append(r.Members, broker.ChatMember{Kind: "user", Handle: "<i>", Tier: "boss", Login: "Not A Login"}, broker.ChatMember{Kind: "other"})
+	ar = adminRoom(r)
+	if ar.Name != "" || ar.Source != "" || len(ar.Members) != 4 {
+		t.Fatalf("admin room %+v", ar)
+	}
+	if m := ar.Members[3]; m.Kind != "user" || m.Handle != "" || m.Tier != "" || m.Login != "" {
+		t.Fatalf("admin member %+v", m)
+	}
+}
+
+// The room lists of one login share calls. While one runs, any
+// number of callers share the one call after it.
+func TestRoomListsOfOneLoginShareCalls(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{})
+	}))
+	ctx := context.Background()
+	first := make(chan error, 1)
+	go func() { _, err := c.Rooms(ctx, "op@x"); first <- err }()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Rooms(ctx, "op@x"); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	// Let the 20 queue behind the running call, then let it finish.
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d broker calls for 21 lists, want 2", n)
 	}
 }

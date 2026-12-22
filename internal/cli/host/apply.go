@@ -363,6 +363,11 @@ func applySignalContext(parent context.Context) (ctx context.Context, stop func(
 // lever (checkContactGate) and name each agent session a contact would reach
 // on an old skill. A refusal leaves the broker and the agents as they were.
 func preBringupChecks(cmd *cobra.Command, app *config.App, st state.State) error {
+	// Chat state this version does not read refuses before anything
+	// starts.
+	if err := brokerctl.CheckChatState(app, st); err != nil {
+		return err
+	}
 	printRemoteWarnings(cmd, app)
 	if err := fenceNow(app, st); err != nil {
 		return err
@@ -399,6 +404,9 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 			if dryRun {
 				if p, ok := registry.ProfileFor(app.Backend); ok {
 					cmd.Printf("backend: %s\n", p.Summary())
+				}
+				if err := brokerctl.CheckChatState(app, stateFor(path)); err != nil {
+					return err
 				}
 				printRemoteWarnings(cmd, app)
 				if err := checkContactGate(app, stateFor(path)); err != nil {

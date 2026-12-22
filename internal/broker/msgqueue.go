@@ -67,6 +67,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
@@ -147,8 +148,11 @@ type queuedMsg struct {
 }
 
 // queuedRoom is what a queued room post carries beside its text: the room's
-// local key, the stored message's id, the sender's local party string and
-// tier, the envelope's first line, and what the sent ledger records.
+// id (ids.Room, the id its rows are stored under), the stored message's id,
+// the sender's local party string and tier, the envelope's first line, and
+// what the sent ledger records. A queue file whose room is not a room id was
+// written by an earlier 2.0 pre-release, which kept the room's local key
+// there: it is dropped at the first sweep (earlierQueued).
 type queuedRoom struct {
 	Room   string          `json:"room"`
 	MsgID  string          `json:"msg_id"`
@@ -861,6 +865,12 @@ func (b *Broker) enqueue(ctx context.Context, s queuedSend) (queueAnswer, error)
 		return queueAnswer{}, err
 	}
 	senderGen := b.senderGeneration(s.caller)
+	if s.room != nil {
+		// The file holds the room's id, never its local key.
+		r := *s.room
+		r.Room = b.roomID(r.Room)
+		s.room = &r
+	}
 	m := queuedMsg{ID: id, Recipient: s.recipientCN, Slug: s.slug, Generation: b.queueGeneration(s.recipientCN, s.slug),
 		Sender: s.caller, SenderGeneration: senderGen, To: s.to, Kind: s.kind, Phase: s.phase, Body: s.body, Interrupt: s.interrupt, QueuedAt: b.now().UTC(),
 		Room: s.room}
@@ -1046,6 +1056,10 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		}
 		return ""
 	}
+	if _, _, _, remote := sentledger.ParseRemotePersonKind(m.Room.From); remote {
+		// A pinned operator's message in a remote/ room (roomsfeed.go).
+		return b.remoteQueuedAllowed(m, m.Room.From)
+	}
 	from, ok := parseLocal(m.Room.From)
 	if !ok {
 		return "it is not a message lever queued"
@@ -1058,12 +1072,14 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 			return "its sender was destroyed, purged or recycled since it was sent"
 		}
 	}
-	// For a room post: the sender and the recipient are both still members
-	// of the message's room.
-	if !b.rooms.May(from, rooms.Post, m.Room.Room) || !b.rooms.May(rooms.Agent(slug), rooms.Post, m.Room.Room) {
+	// For a room post: the room is still one of this instance's, and the
+	// sender and the recipient are both still members of it.
+	// A room that is gone has no members.
+	key, ok := b.queuedRoomKey(m.Room.Room)
+	if !ok || !b.roomq().May(from, rooms.Post, key) || !b.roomq().May(rooms.Agent(slug), rooms.Post, key) {
 		return "the sender or the recipient is no longer a member of the room"
 	}
-	if from.Kind == rooms.KindUser && (m.Room.Tier != rooms.TierOperator || b.rooms.Tier(from.Name) != m.Room.Tier) {
+	if from.Kind == rooms.KindUser && (m.Room.Tier != rooms.TierOperator || b.roomq().Tier(from.Name) != m.Room.Tier) {
 		// Only an operator's post is ever queued, and it pastes only while
 		// the login is still an operator.
 		return "the sender's tier changed"
@@ -1072,6 +1088,35 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		return "its sender's kind changed"
 	}
 	return ""
+}
+
+// queuedRoomKey is the local key of the room id a queued room post holds:
+// a room this broker answers for now, or false.
+func (b *Broker) queuedRoomKey(id string) (string, bool) {
+	if b.rooms == nil || !ids.ValidRoom(id) {
+		return "", false
+	}
+	return b.roomKey(id, b.roomq().AllRooms())
+}
+
+// earlierQueued reports whether m was queued by an earlier 2.0 pre-release:
+// a room post whose room is not a room id (it held the room's local key).
+func earlierQueued(m queuedMsg) bool {
+	return m.Room != nil && !ids.ValidRoom(m.Room.Room)
+}
+
+// dropEarlierQueued removes m, a message an earlier 2.0 pre-release queued
+// for one of its rooms, which this version does not have. The
+// audit line names the agent, the sender and the time it was queued, never
+// its text. No notice goes to the sender and no state to the chat server:
+// neither knows the room. The caller holds m's recipient's lock.
+func (b *Broker) dropEarlierQueued(m queuedMsg) {
+	if err := b.queue.remove(m); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		b.audit("msg", m.Sender, "error", "queue->agent:"+m.Slug+": removing "+m.ID+": "+err.Error())
+		return
+	}
+	b.audit("msg", m.Sender, "deny", "queue->agent:"+m.Slug+": dropped: queued by an earlier 2.0 pre-release for a room this version does not have",
+		"queue_id", m.ID, "queued_at", m.QueuedAt.UTC().Format(time.RFC3339))
 }
 
 // queuedMarker is the marker of a message of kind, as a live send of it has.
@@ -1110,11 +1155,11 @@ func queuedBody(m queuedMsg, ref string) string {
 // roomState writes a queued room post's state for its recipient back to the
 // chat server.
 func (b *Broker) roomState(m queuedMsg, state string) {
-	if m.Room == nil || b.chatOn() != nil {
+	if m.Room == nil || !ids.ValidRoom(m.Room.Room) || b.chatOn() != nil {
 		return
 	}
 	from, _ := parseLocal(m.Room.From)
-	b.setState(b.roomID(m.Room.Room), m.Room.MsgID, from, rooms.Agent(m.Slug), state)
+	b.setState(m.Room.Room, m.Room.MsgID, from, rooms.Agent(m.Slug), state)
 }
 
 // expired reports m past the queue's expiry at now.
@@ -1167,6 +1212,18 @@ func (b *Broker) sweepLocked(slug string) (keep []queuedMsg, held uint64, ok boo
 	if bad > 0 {
 		b.audit("msg", "lever", "error", fmt.Sprintf("queue of agent:%s: removed %d file(s) that are not queued messages", slug, bad))
 	}
+	// Messages an earlier 2.0 pre-release queued for its rooms go first,
+	// whatever else holds them: no room of theirs exists here.
+	keepCurrent := func(ms []queuedMsg) []queuedMsg {
+		return slices.DeleteFunc(ms, func(m queuedMsg) bool {
+			if !earlierQueued(m) || b.queue.sendUnderWay(m) {
+				return false
+			}
+			b.dropEarlierQueued(m)
+			return true
+		})
+	}
+	waiting, sending = keepCurrent(waiting), keepCurrent(sending)
 	now := b.now()
 	var left []string
 	for _, sk := range skipped {
@@ -1652,4 +1709,77 @@ func (b *Broker) handleOperatorMsgQueue(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	writeJSON(w, out)
+}
+
+// QueuedEntry is one queued message as lever doctor and the start's
+// refusal see it: never its text.
+type QueuedEntry struct {
+	Agent, Sender string
+	QueuedAt      time.Time
+	// Room is the room id of a room post; "" for an operator note.
+	Room string
+	// Earlier: a room post an earlier 2.0 pre-release queued (its room is
+	// not a room id). The broker drops it at its first sweep.
+	Earlier bool
+}
+
+// QueueContents is what ReadQueue found.
+type QueueContents struct {
+	Entries []QueuedEntry
+	// Unreadable counts the queue files and recipient directories that
+	// could not be read.
+	Unreadable int
+}
+
+// Earlier counts the entries an earlier 2.0 pre-release queued for its
+// rooms.
+func (c QueueContents) Earlier() int {
+	n := 0
+	for _, e := range c.Entries {
+		if e.Earlier {
+			n++
+		}
+	}
+	return n
+}
+
+// ReadQueue reads the queue in dir (state.MessageQueue) without changing
+// it: every message waiting or being sent. A missing directory is an
+// empty queue.
+func ReadQueue(dir string) (QueueContents, error) {
+	var out QueueContents
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	for _, e := range ents {
+		if !e.IsDir() || !purgeNameRE.MatchString(e.Name()) {
+			continue
+		}
+		files, err := os.ReadDir(filepath.Join(dir, e.Name()))
+		if err != nil {
+			out.Unreadable++
+			continue
+		}
+		for _, f := range files {
+			_, id, ok := queueName(f.Name())
+			if !ok {
+				continue
+			}
+			m, err := readQueued(filepath.Join(dir, e.Name(), f.Name()))
+			if err != nil || m.Slug != e.Name() || m.ID != id {
+				out.Unreadable++
+				continue
+			}
+			q := QueuedEntry{Agent: m.Slug, Sender: m.Sender, QueuedAt: m.QueuedAt, Earlier: earlierQueued(m)}
+			if m.Room != nil {
+				q.Room = m.Room.Room
+			}
+			out.Entries = append(out.Entries, q)
+		}
+	}
+	return out, nil
 }

@@ -244,7 +244,7 @@ function hubWith(parts = {}) {
   };
   let last = null;
   const roomsFor = (a) => ({ status: 200, body: { rooms: a.body.agents.filter((x) => x.access === 'message').map((x) => ({
-    id: ROOM[x.name], name: 'direct', kind: 'dm', canPost: true, members: [{ kind: 'agent', name: x.name, state: x.state }, a.body.tier === 'contact' ? { ...ME, tier: 'contact', login: undefined } : ME],
+    id: ROOM[x.name], name: 'direct', shape: 'direct', canPost: true, members: [{ kind: 'agent', name: x.name, state: x.state }, a.body.tier === 'contact' ? { ...ME, tier: 'contact', login: undefined } : ME],
   })) } });
   const fn = (method, path, body) => {
     if (path === '/lever/api/agents') return (last = h.agents());
@@ -633,7 +633,7 @@ test('a run whose status is never known ends with a note at the deadline; a 429 
 test('a configured room: the panel shows a running agent of it, and its header lists its agents', async () => {
   const hub = hubWith({
     agents: () => roster([BOSS(), A('w1', { state: 'suspended' }), A('w2')]),
-    rooms: () => ({ status: 200, body: { rooms: [{ id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true,
+    rooms: () => ({ status: 200, body: { rooms: [{ id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true,
       members: [{ kind: 'agent', name: 'w1', state: 'suspended' }, { kind: 'agent', name: 'w2', state: 'running' }, ME] }] } }),
   });
   const env = await load(hub, { panel: true, store: { 'lever-chat-open': CORE } });

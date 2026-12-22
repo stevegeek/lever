@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -13,7 +15,6 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/sentledger"
 )
 
 // The chat routes of the 0600 operator socket. The remote proxy calls them
@@ -48,13 +49,27 @@ type ChatDroppedResponse struct {
 	Rooms       map[string]uint64 `json:"rooms"`
 	Breaches    uint64            `json:"breaches,omitempty"`
 	LastContact *time.Time        `json:"last_contact,omitempty"`
-	// Shared is each shared room's feed (sharedfeed.go).
-	Shared []ChatSharedStatus `json:"shared,omitempty"`
-	// HubRooms is the hub rooms joined and ignored; nil with no chat.hub.
-	HubRooms *ChatHubStatus `json:"hub_rooms,omitempty"`
 	// OperatorRecord is the record of other instances' messages counted as
-	// an operator's (sharedseen.go); nil when the shared feed does not run.
+	// an operator's (sharedseen.go); nil when no instance is pinned.
 	OperatorRecord *ChatOperatorRecord `json:"operator_record,omitempty"`
+	// RoomsOff is why the broker has no rooms (every room is refused): a
+	// config the standing rooms refused at start. "" when it has them.
+	RoomsOff string `json:"rooms_off,omitempty"`
+	// RecordFailures is the standing rooms whose records are failed now
+	// (FailedRooms); posts there are refused until a pass brings them in
+	// line.
+	RecordFailures []RecordFailure `json:"record_failures,omitempty"`
+	// RecordPuts is how many record puts this run tried in the last hour,
+	// of the chat server's bound (chatserver.MaxRecordWrites); the records
+	// loop stops at two thirds of it so posts keep the rest.
+	RecordPuts int `json:"record_puts,omitempty"`
+	// Joined is each pinned owner's rooms as the last join pass saw them
+	// (roomsjoin.go); Feed the rows of other instances the feed of rooms
+	// on records did not deliver, by room id and why (a class unverified
+	// or past, a dropped row, a rate), and Delivered those it delivered.
+	Joined    []JoinedOwner                `json:"joined,omitempty"`
+	Feed      map[string]map[string]uint64 `json:"feed,omitempty"`
+	Delivered map[string]uint64            `json:"delivered,omitempty"`
 }
 
 // ChatOperatorRecord is the operator record's state: the ids it holds, and
@@ -64,42 +79,6 @@ type ChatOperatorRecord struct {
 	Entries int    `json:"entries"`
 	Full    bool   `json:"full,omitempty"`
 	Error   string `json:"error,omitempty"`
-}
-
-// ChatHubStatus is chat.hub on this instance: how many of the hub's rooms it
-// joined, the rooms of the directory it did not join by why (rooms.HubJoin's
-// words, and "cap" for one over max_rooms), and whether the directory gives
-// the hub its pinned key (match, mismatch, or absent: in no room).
-type ChatHubStatus struct {
-	Joined  int            `json:"joined"`
-	Ignored map[string]int `json:"ignored,omitempty"`
-	HubKey  string         `json:"hub_key"`
-}
-
-// The words of ChatHubStatus.HubKey.
-const (
-	HubKeyMatch    = "match"
-	HubKeyMismatch = "mismatch"
-	HubKeyAbsent   = "absent"
-)
-
-// ChatSharedStatus is one shared room's feed: the messages of other
-// instances delivered, those dropped (by reason: a failed signature, a
-// sender the room does not allow, over a sender's rate...), when the room was
-// last read, and why the server's directory could not be read, if it could
-// not.
-type ChatSharedStatus struct {
-	Room      string            `json:"room"`
-	Delivered uint64            `json:"delivered"`
-	Dropped   map[string]uint64 `json:"dropped,omitempty"`
-	LastPoll  *time.Time        `json:"last_poll,omitempty"`
-	Member    bool              `json:"member"` // the server lists this instance as a member
-	DirError  string            `json:"dir_error,omitempty"`
-	// Source is where the room comes from: config, page or hub.
-	Source string `json:"source,omitempty"`
-	// Unlisted is the room's local agents the server does not allow for this
-	// instance there: a post from or to one is refused by the server.
-	Unlisted []string `json:"unlisted,omitempty"`
 }
 
 // The operator-socket routes of the live panel, the terminal, agent info,
@@ -114,6 +93,7 @@ const (
 	PathOperatorRoomsAdd       = "/operator/rooms/add"        // operator_rooms.go
 	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // operator_rooms.go
 	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // operator_rooms.go
+	PathOperatorRoomsRename    = "/operator/rooms/rename"     // pagerooms.go
 	PathOperatorRoomsCands     = "/operator/rooms/candidates" // operator_rooms.go
 	PathOperatorRoomsInstances = "/operator/rooms/instances"  // operator_rooms.go: the server's instances, on a hub
 )
@@ -235,10 +215,12 @@ type ChatMember struct {
 type ChatRoom struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	Kind   string `json:"kind"`             // dm | agent | room | page
-	Source string `json:"source,omitempty"` // config | page | hub; "" for a room of two
-	// Shared says the room is on the central server; Label is the name the
-	// server or the hub gives it, shown on pages only (its own word).
+	Kind   string `json:"kind"`             // dm | agent | room | page: the kind of the room's key
+	Shape  string `json:"shape,omitempty"`  // direct | agents | group: how the page draws the room
+	Source string `json:"source,omitempty"` // config | page | hub | retired; "" for a room of two
+	// Shared says other instances take part in the room; Label is the
+	// local name this instance's config gives the owner of a room of
+	// another owner.
 	Shared    bool         `json:"shared,omitempty"`
 	Label     string       `json:"label,omitempty"`
 	CanPost   bool         `json:"can_post"`
@@ -247,6 +229,35 @@ type ChatRoom struct {
 	Members   []ChatMember `json:"members"`
 	Unread    int          `json:"unread,omitempty"`
 	Last      *ChatMessage `json:"last,omitempty"`
+	// Pending says a change of this own room is written here and the chat
+	// server has not taken it yet; it heals. Failed is the kind of a
+	// failure that does not pass with time: FailureRefused (the server
+	// refused the record) or FailureAhead (it holds a newer one).
+	Pending bool   `json:"pending,omitempty"`
+	Failed  string `json:"failed,omitempty"`
+}
+
+// The shapes of a room on the page: a display hint, read by no access rule.
+const (
+	ShapeDirect = "direct" // one agent and one person
+	ShapeAgents = "agents" // agents only
+	ShapeGroup  = "group"  // anything else
+)
+
+// roomShape is the shape of a room of the given kind: a room of two is
+// direct, a manager room is agents, a configured or page room is a group
+// (a hub's room and a retired room reach here as kind "room"); "" for a
+// kind the page does not show.
+func roomShape(kind string) string {
+	switch kind {
+	case "dm":
+		return ShapeDirect
+	case "agent":
+		return ShapeAgents
+	case "room", "page":
+		return ShapeGroup
+	}
+	return ""
 }
 
 // ChatRoomsResponse answers GET PathOperatorChatRooms.
@@ -269,15 +280,20 @@ func chatActor(login string) string { return "remote:" + boundedLogin(login) }
 // readable is the rooms login may read: every room for an operator (rule
 // 6), its own rooms for anyone else.
 func (b *Broker) readable(login string) []string {
-	if b.rooms.Tier(login) == rooms.TierOperator {
-		return b.rooms.AllRooms()
+	if b.roomq().Tier(login) == rooms.TierOperator {
+		// A room of another owner is an operator's to read only when its
+		// record lists the login: an operator of this
+		// instance is not one of the owner's.
+		return slices.DeleteFunc(b.roomq().AllRooms(), func(k string) bool {
+			return isJoinedKey(k) && !b.roomq().May(rooms.User(login), rooms.Read, k)
+		})
 	}
-	return b.rooms.Rooms(rooms.User(login))
+	return b.roomq().Rooms(rooms.User(login))
 }
 
 // chatRoomFor resolves a room id for login among the rooms it may read.
 func (b *Broker) chatRoomFor(login, id string) (string, bool) {
-	if login == "" || b.rooms.Tier(login) == "" {
+	if login == "" || b.roomq().Tier(login) == "" {
 		return "", false
 	}
 	return b.roomKey(id, b.readable(login))
@@ -286,33 +302,7 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
-	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
-		// A person of another instance: its login there, as text; the page
-		// marks it only when this instance's config lists it as an operator.
-		v.FromKind, v.Person, v.Instance = "remote", login, b.sharedMemberName(m.Room, inst)
-		if operator {
-			v.Tier = rooms.TierOperator
-		}
-		_, match := b.pinnedKey(m.Room, inst)
-		v.Unverified = !match && !operator
-		for _, t := range m.To {
-			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
-				v.To = append(v.To, p.Name)
-			}
-		}
-		return v
-	}
-	if inst, agent, remote := sentledger.ParseRemoteKind(m.From); remote {
-		// Another instance's agent: its own words for the instance (the
-		// directory's), never a local party.
-		v.FromKind, v.From, v.Instance = "remote", agent, b.sharedMemberName(m.Room, inst)
-		_, match := b.pinnedKey(m.Room, inst)
-		v.Unverified = !match
-		for _, t := range m.To {
-			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
-				v.To = append(v.To, p.Name)
-			}
-		}
+	if v, ok := b.viewForeign(m, v); ok {
 		return v
 	}
 	switch p, ok := parseLocal(m.From); {
@@ -321,7 +311,7 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	case p.Kind == rooms.KindAgent:
 		v.FromKind, v.From = string(rooms.KindAgent), p.Name
 	default:
-		v.FromKind, v.From, v.Mine = string(rooms.KindUser), b.rooms.Handle(p), p == rooms.User(login)
+		v.FromKind, v.From, v.Mine = string(rooms.KindUser), b.roomq().Handle(p), p == rooms.User(login)
 	}
 	for _, t := range m.To {
 		if p, ok := parseLocal(t); ok {
@@ -347,7 +337,7 @@ func (b *Broker) partyName(p rooms.Party) string {
 	if p.Kind == rooms.KindAgent {
 		return p.Name
 	}
-	return b.rooms.Handle(p)
+	return b.roomq().Handle(p)
 }
 
 func writeChatRefusal(w http.ResponseWriter, r *refusal) {
@@ -392,7 +382,7 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 	}
 	res, rf := b.postRoom(r.Context(), rooms.User(req.Login), room, req.Text, req.Key, postOpts{wholeRoom: req.WholeRoom})
 	if rf != nil {
-		b.audit("chat", actor, "deny", "send in "+roomKind(room)+" room: "+rf.word)
+		b.audit("chat", actor, "deny", "send in "+keyKind(room)+" room: "+rf.word)
 		writeChatRefusal(w, rf)
 		return
 	}
@@ -404,7 +394,7 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleOperatorChatHistory is a page of a room as login reads it
-// (readRoom): a member, or an operator reading any room (rule 6).
+// (readRoom): a member, or an operator, who may read any room.
 func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	login := q.Get("login")
@@ -452,7 +442,7 @@ func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Reques
 	}
 	// Only a member has a mark and a count: an operator reading a room it
 	// is not in has neither.
-	if b.rooms.May(reader, rooms.Post, room) {
+	if b.roomq().May(reader, rooms.Post, room) {
 		id := b.roomID(room)
 		if sums, err := b.chat.Summary(r.Context(), b.fullParty(reader), []string{id}); err == nil {
 			if ids.ValidMessage(sums[id].Read) {
@@ -481,18 +471,24 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 	}
 	room, ok := b.chatRoomFor(req.Login, req.Room)
 	reader := rooms.User(req.Login)
-	if !ok || !b.rooms.May(reader, rooms.Post, room) {
+	if !ok || !b.roomq().May(reader, rooms.Post, room) {
 		b.chatRefuseRoom(w, actor, "read")
 		return
 	}
 	// A message of this instance's, or, in a shared room, another instance's
 	// (the page shows them, so the mark must be able to pass them: the
 	// server's own count of unread messages would otherwise never clear).
-	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() && b.sharedKey(b.roomID(room)) == "" {
+	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() && !b.othersIn(room) {
 		refuse(w, ReasonChatBadID, "not a message id", http.StatusBadRequest)
 		return
 	}
 	id := b.roomID(room)
+	if b.recRooms != nil && b.recRooms.noRecord(id) {
+		// A room with no record has no row: the mark names no
+		// message, and the server is not asked about an id it does not hold.
+		refuse(w, ReasonChatBadID, "no such message, or before the current mark", http.StatusBadRequest)
+		return
+	}
 	err := b.chat.Mark(r.Context(), id, chatclient.Mark{Kind: chatserver.MarkRead, Reader: b.fullParty(reader), Upto: req.ID})
 	var ce *chatclient.Error
 	if errors.As(err, &ce) && ce.Status == http.StatusBadRequest {
@@ -517,7 +513,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		b.chatUnavailable(w, actor, "rooms", errChatOff)
 		return
 	}
-	tier := b.rooms.Tier(login)
+	tier := b.roomq().Tier(login)
 	if login == "" || tier == "" {
 		b.chatRefuseRoom(w, actor, "rooms")
 		return
@@ -527,39 +523,61 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 	var memberOf []string
 	keyOf := map[string]string{}
 	for _, key := range b.readable(login) {
-		members, ok := b.rooms.Members(key)
+		members, ok := b.roomq().Members(key)
 		if !ok {
 			continue
 		}
-		cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: roomKind(key), Contacts: b.rooms.HoldsContact(key),
-			CanPost: b.rooms.May(reader, rooms.Post, key), Members: []ChatMember{}}
+		cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: keyKind(key), Contacts: b.roomq().HoldsContact(key),
+			CanPost: b.roomq().May(reader, rooms.Post, key), Members: []ChatMember{}}
 		switch cr.Kind {
 		case "room":
 			cr.Source = "config"
 		case "page":
 			cr.Source, cr.CanChange = "page", tier == rooms.TierOperator
+		case "rec":
+			// A retired room: its operators read it; nobody
+			// posts or changes it.
+			cr.Kind, cr.Source = "room", "retired"
 		case "hub":
-			// A room of the hub: a room to the page, named by its id; the
-			// hub's own name for it is the label.
-			cr.Kind, cr.Source, cr.Label = "room", rooms.SourceHub, b.hubRoomLabel(cr.ID)
+			// A room of another owner: a room to the page, named by its id;
+			// its label is the local name this instance's config gives the
+			// owner (never the owner's words).
+			cr.Kind, cr.Source = "room", rooms.SourceHub
+			if owner, ok := ids.RoomOwner(cr.ID); ok {
+				cr.Label = b.recRooms.pins.name(owner)
+			}
+		case "remote":
+			// A remote/ room: an agent and the operators of a
+			// pinned instance.
+			cr.Kind = "dm"
 		}
+		cr.Shape = roomShape(cr.Kind)
 		for _, m := range members {
 			cm := ChatMember{Kind: string(m.Kind)}
 			if m.Kind == rooms.KindAgent {
 				cm.Name = m.Name
 			} else {
-				cm.Handle, cm.Tier = b.rooms.Handle(m), b.rooms.Tier(m.Name)
+				cm.Handle, cm.Tier = b.roomq().Handle(m), b.roomq().Tier(m.Name)
 				if tier == rooms.TierOperator {
 					cm.Login = m.Name
 				}
 			}
 			cr.Members = append(cr.Members, cm)
 		}
-		if id, shared := b.rooms.SharedID(key); shared {
+		if others := b.recRooms.otherMembers(key); len(others) > 0 {
+			// The other instances of the room, from its record.
 			cr.Shared = true
-			cr.Members = append(cr.Members, b.foreignMembers(id)...)
+			cr.Members = append(cr.Members, others...)
 		}
-		if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
+		if b.recRooms.onRecords(cr.ID) {
+			if cr.Pending, cr.Failed = b.recRooms.roomMark(cr.ID); cr.Failed != "" {
+				cr.CanPost = false // every post there is refused until it is in line
+			}
+		}
+		if cr.Source == "retired" {
+			// No newest row for a retired room: one server call each, on
+			// every list, for up to 256 of them. Its history reads it.
+		} else if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
 			last := b.viewMessage(msgs[0], login)
 			cr.Last = &last
 		} else if err != nil {
@@ -604,14 +622,24 @@ func (b *Broker) unread(ctx context.Context, reader rooms.Party, roomIDs []strin
 }
 
 // boundedUnread is sum's unread count, for a reader the join bound holds
-// (plan 3.9) never more than the others' messages it may read after its
-// read mark: the server counts from a mark that may be before the join,
-// or from the room's start. A read that fails counts nothing.
+// or in a room with other instances, never more than the
+// others' messages it may read after its read mark that are not
+// unverified or past: the server counts from a mark that may be before
+// the join, or from the room's start, and knows no pins. A read that fails
+// counts nothing.
 func (b *Broker) boundedUnread(ctx context.Context, reader rooms.Party, key string, sum chatserver.Summary) int {
-	if sum.Unread == 0 || b.joins == nil {
+	if sum.Unread == 0 {
 		return sum.Unread
 	}
-	if _, bound := b.joins.joined(key, reader); !bound {
+	bounded := false
+	if b.joins != nil {
+		_, bounded = b.joins.joined(key, reader)
+	}
+	// In a room with other instances the server also counts rows whose
+	// sender this instance does not pin, or pins no more: they count for
+	// no one.
+	others := b.recRooms != nil && b.othersIn(key)
+	if !bounded && !others {
 		return sum.Unread
 	}
 	msgs, _, err := b.readRoomShown(ctx, reader, key, 0, msgstore.MaxUnread+1)
@@ -621,7 +649,7 @@ func (b *Broker) boundedUnread(ctx context.Context, reader rooms.Party, key stri
 	self := b.fullParty(reader)
 	n := 0
 	for i := len(msgs) - 1; i >= 0 && msgs[i].ID != sum.Read; i-- {
-		if msgs[i].From != self {
+		if msgs[i].From != self && msgs[i].Tier != tierUnverified && msgs[i].Tier != tierPast {
 			n++
 		}
 	}
@@ -690,14 +718,26 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 			out.LastContact = &st.LastContact
 		}
 	}
-	out.Shared = b.sharedStatus()
-	out.HubRooms = b.hubStatus()
-	if b.runsSharedFeed() {
+	if b.recRooms != nil && len(b.recRooms.pins.all()) > 0 {
 		out.OperatorRecord = b.operatorRecordStatus()
 	}
+	if b.recRooms != nil {
+		out.Joined = b.JoinedRooms()
+		f := &b.shared
+		f.mu.Lock()
+		for id, by := range f.dropped {
+			if out.Feed == nil {
+				out.Feed = map[string]map[string]uint64{}
+			}
+			out.Feed[id] = maps.Clone(by)
+		}
+		out.Delivered = maps.Clone(f.delivered)
+		f.mu.Unlock()
+	}
+	out.RoomsOff, out.RecordFailures, out.RecordPuts = b.roomsOff, b.FailedRooms(), b.PutsThisHour()
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
-		keys = b.rooms.AllRooms()
+		keys = b.roomq().AllRooms()
 	}
 	for id, n := range b.dropped.all() {
 		name := id

@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/chatserver"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 )
@@ -29,7 +30,8 @@ var (
 	rm    = ids.Room(inst, "room:plans")
 	op    = "user:" + inst + "/op@example.com"
 	alpha = "agent:" + inst + "/alpha"
-	t0    = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	// t0 is now: a live server takes rows dated inside its clock's skew.
+	t0 = time.Now().UTC().Truncate(time.Second)
 )
 
 func shortDir(t *testing.T) string {
@@ -48,47 +50,71 @@ func message(n int) msgstore.Message {
 		Sig: "c2lnbmF0dXJl", States: map[string]string{alpha: msgstore.StatePending}}
 }
 
-// local starts a real local chat server and a client of it.
-func local(t *testing.T) *Client {
+// newPlain is a client that speaks the protocol in plain HTTP on a Unix
+// socket: the fake servers' client, and a client a real one refuses.
+func newPlain(socket string) *Client {
+	d := net.Dialer{Timeout: dialTimeout}
+	return newClient("http://chat", &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, "unix", socket)
+		},
+	})
+}
+
+// local starts a real local chat server, writes rm's record (op and alpha
+// open since an hour before t0) and answers a client of it and the
+// supervisor, whose key signs.
+func local(t *testing.T) (*Client, *identity.Identity) {
 	t.Helper()
-	d := shortDir(t)
-	cfg := chatserver.Config{StateDir: filepath.Join(d, "chat"), Socket: filepath.Join(d, "chat.sock"), Local: inst}
-	srv, err := chatserver.Listen(cfg)
+	sock, key, sup := localServer(t)
+	c, err := NewUnix(sock, key.Pin(), sup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = srv.Serve(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	c := NewLocal(cfg.Socket)
 	t.Cleanup(c.Close)
-	return c
+	since := t0.Add(-time.Hour)
+	m := identity.Member{Instance: inst, Span: identity.Span{Since: since},
+		Keys:   []identity.KeySpan{{Key: sup.PublicKey(), Span: identity.Span{Since: since}}},
+		Agents: []identity.PartySpan{{Name: "alpha", Span: identity.Span{Since: since}}},
+		People: []identity.PartySpan{{Name: "op@example.com", Span: identity.Span{Since: since}}}}
+	rec, err := sup.SignRoom(identity.Record{ID: rm, Rev: 1, Time: since, Cut: since, Members: []identity.Member{m}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PutRecord(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	return c, sup
 }
 
-// TestRoundTrip: every route against a real local server.
+// TestRoundTrip: every route against a real local server: hello names the
+// supervisor and carries the server's card; a signed post, history, both
+// marks, the summary and the status route work.
 func TestRoundTrip(t *testing.T) {
-	c := local(t)
+	c, sup := local(t)
 	ctx := context.Background()
 	h, err := c.Hello(ctx)
-	if err != nil || h.Protocol != 1 || h.Caller != inst || h.Card != nil {
+	if err != nil || h.Protocol != chatserver.Protocol || h.Caller != inst || h.Card == nil {
 		t.Fatalf("hello = %+v, %v", h, err)
 	}
-	m := message(1)
+	if _, err := c.Post(ctx, message(2)); err == nil {
+		t.Fatal("an unsigned post was taken")
+	}
+	m := signedBy(sup, message(1))
 	m.Key = "k1"
 	for i := 0; i < 2; i++ {
 		if seq, err := c.Post(ctx, m); err != nil || seq != 1 {
 			t.Fatalf("post %d = %d, %v", i, seq, err)
 		}
 	}
-	reuse := message(2)
+	reuse := signedBy(sup, message(2))
 	reuse.Key = "k1"
 	_, err = c.Post(ctx, reuse)
 	var e *Error
 	if !errors.As(err, &e) || e.Status != 409 || e.Word != chatserver.WordKeyReused || e.Message == nil || e.Message.ID != m.ID {
 		t.Fatalf("reused key = %v", err)
 	}
-	if seq, err := c.Post(ctx, message(3)); err != nil || seq != 2 {
+	if seq, err := c.Post(ctx, signedBy(sup, message(3))); err != nil || seq != 2 {
 		t.Fatalf("second post = %d, %v", seq, err)
 	}
 	msgs, more, err := c.History(ctx, rm, 0, 0, 1)
@@ -113,6 +139,9 @@ func TestRoundTrip(t *testing.T) {
 	if msgs[0].States[alpha] != msgstore.StateDelivered {
 		t.Fatalf("state = %v", msgs[0].States)
 	}
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatalf("status: %v", err)
+	}
 	if st := c.Stats(); st.Breaches != 0 || st.LastContact.IsZero() {
 		t.Fatalf("stats = %+v", st)
 	}
@@ -121,13 +150,13 @@ func TestRoundTrip(t *testing.T) {
 // TestRefusals: the server's refusals are *Error with the word, and are
 // not breaches.
 func TestRefusals(t *testing.T) {
-	c := local(t)
+	c, sup := local(t)
 	ctx := context.Background()
 	m := message(1)
 	m.Room = ids.Room(other, "room:plans")
-	_, err := c.Post(ctx, m)
+	_, err := c.Post(ctx, signedBy(sup, m))
 	var e *Error
-	if !errors.As(err, &e) || e.Status != 403 || e.Word != chatserver.WordForbidden {
+	if !errors.As(err, &e) || e.Status != 404 || e.Word != chatserver.WordNotFound {
 		t.Fatalf("another instance's room = %v", err)
 	}
 	if _, _, err := c.History(ctx, rm, 0, 0, 201); err == nil {
@@ -204,7 +233,7 @@ func pageOf(n int) string {
 // TestBreaches: each kind of bad answer is a breach: counted, the
 // connection dropped, and calls refused while the client backs off.
 func TestBreaches(t *testing.T) {
-	huge := `{"protocol":1,"caller":"` + inst + `","pad":"` + strings.Repeat("a", chatserver.MaxResponse) + `"}`
+	huge := `{"protocol":2,"caller":"` + inst + `","pad":"` + strings.Repeat("a", chatserver.MaxResponse) + `"}`
 	cases := []struct {
 		name string
 		body string
@@ -225,7 +254,7 @@ func TestBreaches(t *testing.T) {
 			func(c *Client) error { _, err := c.Summary(context.Background(), alpha, []string{rm}); return err }},
 		{"an unread count out of bounds", `{"rooms":{"` + rm + `":{"unread":100}}}`,
 			func(c *Client) error { _, err := c.Summary(context.Background(), alpha, []string{rm}); return err }},
-		{"a bad card", `{"protocol":1,"caller":"` + inst + `","card":{"v":1}}`,
+		{"a bad card", `{"protocol":2,"caller":"` + inst + `","card":{"v":1}}`,
 			func(c *Client) error { _, err := c.Hello(context.Background()); return err }},
 		{"a post with no number", `{"seq":0}`, func(c *Client) error { _, err := c.Post(context.Background(), message(1)); return err }},
 		{"an empty page with more", `{"messages":[],"more":true}`,
@@ -239,8 +268,8 @@ func TestBreaches(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(t)
-			f.answer(`{"protocol":1,"caller":"` + inst + `"}`)
-			c := NewLocal(f.sock)
+			f.answer(`{"protocol":2,"caller":"` + inst + `"}`)
+			c := newPlain(f.sock)
 			t.Cleanup(c.Close)
 			clk := &clock{t: t0}
 			c.now = clk.now
@@ -254,7 +283,7 @@ func TestBreaches(t *testing.T) {
 			if st := c.Stats(); st.Breaches != 1 {
 				t.Fatalf("breaches = %d", st.Breaches)
 			}
-			f.answer(`{"protocol":1,"caller":"` + inst + `"}`)
+			f.answer(`{"protocol":2,"caller":"` + inst + `"}`)
 			if _, err := c.Hello(context.Background()); !errors.Is(err, ErrBackoff) {
 				t.Fatalf("during the back-off = %v", err)
 			}
@@ -270,7 +299,7 @@ func TestBreaches(t *testing.T) {
 // good answer resets it.
 func TestBackoffDoubles(t *testing.T) {
 	f := newFake(t)
-	c := NewLocal(f.sock)
+	c := newPlain(f.sock)
 	t.Cleanup(c.Close)
 	clk := &clock{t: t0}
 	c.now = clk.now
@@ -315,7 +344,7 @@ func TestChunkedOverCap(t *testing.T) {
 			w.(http.Flusher).Flush()
 		}
 	}))
-	c := NewLocal(f.sock)
+	c := newPlain(f.sock)
 	t.Cleanup(c.Close)
 	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrBreach) {
 		t.Fatalf("an endless answer = %v", err)
@@ -329,7 +358,7 @@ func TestNotJSONRefusal(t *testing.T) {
 	f.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}))
-	c := NewLocal(f.sock)
+	c := newPlain(f.sock)
 	t.Cleanup(c.Close)
 	_, err := c.Hello(context.Background())
 	var e *Error
@@ -342,22 +371,36 @@ func TestNotJSONRefusal(t *testing.T) {
 // side to upgrade.
 func TestVersion(t *testing.T) {
 	f := newFake(t)
-	c := NewLocal(f.sock)
+	c := newPlain(f.sock)
 	t.Cleanup(c.Close)
-	f.answer(`{"protocol":2,"caller":"` + inst + `"}`)
-	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "upgrade Lever on this instance") {
+	words := "run the chat server on a hub of this version, and upgrade every instance of that hub together"
+	f.answer(`{"protocol":3,"caller":"` + inst + `"}`)
+	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 3 and the caller 2: "+words) {
 		t.Fatalf("newer server = %v", err)
 	}
-	f.answer(`{"protocol":0,"caller":"` + inst + `"}`)
-	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "upgrade the chat server") {
+	f.answer(`{"protocol":1,"caller":"` + inst + `"}`)
+	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 1 and the caller 2: "+words) {
 		t.Fatalf("older server = %v", err)
+	}
+	// A server that refuses this caller's version (426) is ErrVersion with
+	// the server's words.
+	f.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(chatserver.ProtocolHeader) != "2" {
+			t.Errorf("the call carries protocol %q", r.Header.Get(chatserver.ProtocolHeader))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUpgradeRequired)
+		_, _ = w.Write([]byte(`{"error":"protocol","detail":"` + chatserver.VersionText(3, 2) + `"}`))
+	}))
+	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 3 and the caller 2: "+words) {
+		t.Fatalf("426 = %v", err)
 	}
 }
 
 // TestManyCallsAtOnce: more calls at once than the local server takes
 // connections all succeed: the client queues them on its own limit.
 func TestManyCallsAtOnce(t *testing.T) {
-	c := local(t)
+	c, _ := local(t)
 	errs := make(chan error, 40)
 	for i := 0; i < 40; i++ {
 		go func() { _, err := c.Hello(context.Background()); errs <- err }()
@@ -382,7 +425,7 @@ func TestKeyReusedOtherRoom(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write(body)
 	}))
-	c := NewLocal(f.sock)
+	c := newPlain(f.sock)
 	t.Cleanup(c.Close)
 	if _, err := c.Post(context.Background(), message(1)); !errors.Is(err, ErrBreach) || c.Stats().Breaches != 1 {
 		t.Fatalf("a message of another room = %v, stats %+v", err, c.Stats())
@@ -410,7 +453,7 @@ func TestDetailCapped(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write(body)
 	}))
-	c := NewLocal(f.sock)
+	c := newPlain(f.sock)
 	t.Cleanup(c.Close)
 	_, err := c.Hello(context.Background())
 	var e *Error

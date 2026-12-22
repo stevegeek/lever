@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func TestHubRouteTable(t *testing.T) {
 	var got []string
 	for _, r := range newRouteTable(true).rows {
 		got = append(got, r.method+" "+r.pattern)
-		if r.act != ActPage && r.act != ActChat && r.act != ActRoomsAdmin {
+		if r.act != ActPage && r.act != ActChat && r.act != ActRoomEdit {
 			t.Errorf("hub row %s %s has action %s", r.method, r.pattern, r.act)
 		}
 		if strings.Contains(r.pattern, "{agent}") || strings.Contains(r.pattern, "{name}") {
@@ -55,6 +56,7 @@ func TestHubRouteTable(t *testing.T) {
 		"GET /lever/api/rooms/instances",
 		"POST /lever/api/rooms/{room}/members",
 		"POST /lever/api/rooms/{room}/members/remove",
+		"POST /lever/api/rooms/{room}/name",
 		"DELETE /lever/api/rooms/{room}",
 	}
 	for p := range chatAssets {
@@ -127,6 +129,24 @@ func TestHubPageServes(t *testing.T) {
 	}
 	if !strings.Contains(rw.Body.String(), `"agents":[]`) {
 		t.Fatalf("agents answer lists no empty array: %s", rw.Body)
+	}
+}
+
+// A hub gives its operators the pinned instances' page addresses;
+// a login with no tier gets none.
+func TestHubAgentsPeers(t *testing.T) {
+	cfg := hubConfig(t)
+	cfg.Peers = []Peer{{Instance: "22222222-2222-4222-8222-222222222222", URL: "https://lab.example.com"}}
+	g := newTestHandler(cfg).(*gate)
+	rw := chatDo(g, chatOp, "GET", chatAgentsPath)
+	var ans agentsAnswer
+	if rw.Code != http.StatusOK || json.Unmarshal(rw.Body.Bytes(), &ans) != nil || len(ans.Peers) != 1 || ans.Peers[0] != cfg.Peers[0] {
+		t.Fatalf("operator: %d %s", rw.Code, rw.Body)
+	}
+	rw = httptest.NewRecorder()
+	g.serveAgents(rw, proxyRequest("GET", chatAgentsPath, nil), &AuditLine{}, g.viewerFor(context.Background(), "nobody@example.com"))
+	if rw.Code != http.StatusOK || strings.Contains(rw.Body.String(), "lab.example.com") {
+		t.Fatalf("no tier: %d %s", rw.Code, rw.Body)
 	}
 }
 

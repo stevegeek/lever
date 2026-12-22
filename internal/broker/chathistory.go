@@ -51,14 +51,14 @@ func (b *Broker) agentRoom(p rooms.Party, s string) (string, bool) {
 	if s == "" || b.rooms == nil || b.chatID == nil {
 		return "", false
 	}
-	keys := b.rooms.Rooms(p)
+	keys := b.roomq().Rooms(p)
 	if k, ok := b.roomKey(s, keys); ok {
 		return k, true
 	}
 	found := ""
 	for _, k := range keys {
-		switch roomKind(k) {
-		case "room", "page", "hub":
+		switch keyKind(k) {
+		case "room", "page", "hub", "remote":
 			if b.roomName(k) != s {
 				continue
 			}
@@ -110,23 +110,16 @@ func (b *Broker) contactFenced(slug string) bool {
 }
 
 // agentRoomName is a room's name as the agent tools show it: a configured
-// or page room's name, or a hub room's name derived from its id (never the
-// server's). A dm or agent room has none: its id names it.
+// or page room's name, the name of a remote/ room, or the name of another
+// owner's room derived from its id (never the server's or the owner's
+// text). A room of an agent and one person, or of the manager and a
+// worker, has none: its id names it.
 func (b *Broker) agentRoomName(key string) string {
-	switch roomKind(key) {
-	case "room", "page", "hub":
+	switch keyKind(key) {
+	case "room", "page", "hub", "remote":
 		return b.roomName(key)
 	}
 	return ""
-}
-
-// agentRoomKind is a room's kind as the agent tools show it: dm, agent,
-// room or page (wire.ChatRoom). A hub room is a room.
-func agentRoomKind(key string) string {
-	if k := roomKind(key); k != "hub" {
-		return k
-	}
-	return "room"
 }
 
 // agentMessage is m (local form, from acceptMessage) as chat_history shows
@@ -134,13 +127,25 @@ func agentRoomKind(key string) string {
 // marker quoted, as in a delivered body.
 func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 	v := wire.ChatHistoryMessage{ID: m.ID, Tier: m.Tier, Text: neutraliseMarkers(m.Text), Time: m.Time.UTC().Format(time.RFC3339Nano)}
+	if kind, name, ok := b.foreignName(m.From); ok {
+		// Another instance's row the feed delivered to this agent
+		// (deliveredForeign): its sender by name and the local name of its
+		// instance; the tier is the one the delivery used.
+		v.Kind, v.From = kind, name
+		for _, t := range m.To {
+			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
+				v.To = append(v.To, p.Name)
+			}
+		}
+		return v
+	}
 	switch p, ok := parseLocal(m.From); {
 	case !ok:
 		v.Kind = partySystem
 	case p.Kind == rooms.KindAgent:
 		v.Kind, v.From = string(rooms.KindAgent), p.Name
 	default:
-		v.Kind, v.From = string(rooms.KindUser), b.rooms.Handle(p)
+		v.Kind, v.From = string(rooms.KindUser), b.roomq().Handle(p)
 	}
 	for _, t := range m.To {
 		if p, ok := parseLocal(t); ok {
@@ -154,12 +159,12 @@ func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 
 // agentMembers is a room's members as an agent reads them.
 func (b *Broker) agentMembers(room string) []wire.ChatMember {
-	members, _ := b.rooms.Members(room)
+	members, _ := b.roomq().Members(room)
 	out := make([]wire.ChatMember, 0, len(members))
 	for _, m := range members {
-		cm := wire.ChatMember{Handle: b.rooms.Handle(m), Kind: string(m.Kind)}
+		cm := wire.ChatMember{Handle: b.roomq().Handle(m), Kind: string(m.Kind)}
 		if m.Kind == rooms.KindUser {
-			cm.Tier = b.rooms.Tier(m.Name)
+			cm.Tier = b.roomq().Tier(m.Name)
 		}
 		out = append(out, cm)
 	}
@@ -192,7 +197,7 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, out)
 		return
 	}
-	keys := b.rooms.Rooms(p)
+	keys := b.roomq().Rooms(p)
 	unread, err := b.agentUnread(r.Context(), p, keys)
 	if err != nil {
 		out.Reason, out.Note = refuseUnavailable, "chat is unavailable"
@@ -201,8 +206,8 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, k := range keys {
-		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: b.agentRoomName(k), Kind: agentRoomKind(k),
-			Members: b.agentMembers(k), Contacts: b.rooms.HoldsContact(k), Unread: unread[k]})
+		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: b.agentRoomName(k),
+			Members: b.agentMembers(k), Contacts: b.roomq().HoldsContact(k), Unread: unread[k]})
 	}
 	b.audit("chat", caller, "allow", "chat_rooms", "count", len(out.Rooms))
 	writeJSON(w, out)
@@ -345,9 +350,12 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 			if markable && m.ID == mark {
 				reached = true
 			}
-			// Signed times rise with sequence numbers: a broker signs a
-			// post just before the server numbers it, and imported rows,
-			// the only old times, are numbered before any post. So the
+			// This instance's signed times rise with sequence numbers: a
+			// broker signs a post just before the server numbers it, and
+			// imported rows, the only old times, are numbered before any
+			// post. Another instance may date a row back;
+			// it then ends the read early, which only shortens it: the
+			// read fails closed and shows nothing it should not. So the
 			// first message at or before the bound ends the read.
 			if !m.Time.After(bound) {
 				more = false
@@ -375,14 +383,14 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		before = cursor
 	}
 	// Room facts only once the room was read: a refusal says nothing of it.
-	ans.Room, ans.Name, ans.Contacts = id, b.agentRoomName(room), b.rooms.HoldsContact(room)
+	ans.Room, ans.Name, ans.Contacts = id, b.agentRoomName(room), b.roomq().HoldsContact(room)
 	if more && cursor != 0 {
 		ans.More, ans.Before = true, cursor
 	}
 	if markable && len(ans.Messages) > 0 && (reached || !ans.More) {
 		b.markAgentRead(r.Context(), p, id, ans.Messages[0].ID)
 	}
-	b.audit("chat", caller, "allow", "chat_history in "+roomKind(room)+" room", "count", len(ans.Messages))
+	b.audit("chat", caller, "allow", "chat_history in "+keyKind(room)+" room", "count", len(ans.Messages))
 	writeJSON(w, ans)
 }
 

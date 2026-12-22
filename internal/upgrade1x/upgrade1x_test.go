@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
@@ -407,15 +408,40 @@ func (f *fixture) chatRows(t *testing.T) []msgstore.Message {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room := ids.Room(id.ID(), rooms.DM("w1", "op@example.com"))
+	// The direct room's new id, never the 1.x key's.
+	room := ids.Room(id.ID(), ids.DirectSlot("w1", "op@example.com"))
+	if old, _, _ := store.Page(ids.Room(id.ID(), rooms.DirectKey("w1", "op@example.com")), 0, 0, 100); len(old) != 0 {
+		t.Fatal("rows under the room's earlier id")
+	}
 	msgs, _, err := store.Page(room, 0, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The record the importer wrote: the local truth, cut and the spans of
+	// the agent and the login at the oldest row, so each row lies inside
+	// them.
+	raw, err := os.ReadFile(filepath.Join(f.env.State.ChatRecords(), "own", room+".json"))
+	if err != nil {
+		t.Fatalf("no record of the imported room: %v", err)
+	}
+	rec, err := identity.VerifyRoom(raw, identity.Trust{Self: id.ID(), SelfKey: id.PublicKey()}, identity.VerifyCheck{Now: time.Now()})
+	if err != nil {
+		t.Fatalf("the importer's record: %v", err)
+	}
+	if len(msgs) > 0 && !rec.Cut.Equal(msgs[0].Time) {
+		t.Fatalf("cut %v, oldest row %v", rec.Cut, msgs[0].Time)
+	}
 	for _, m := range msgs {
+		from, _ := ids.ParseParty(m.From)
 		if !m.Imported || !identity.VerifyImport(id.PublicKey(), identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text}, m.Sig) {
 			t.Fatalf("row %+v is not a signed imported row", m)
 		}
+		if !rec.PartyAt(from, m.Time) {
+			t.Fatalf("row %+v is outside its sender's span", m)
+		}
+	}
+	if b, err := os.ReadFile(f.env.State.ChatFormat()); err != nil || string(b) != "2\n" {
+		t.Fatalf("format file %q %v", b, err)
 	}
 	return msgs
 }
@@ -753,5 +779,23 @@ func TestLeftOutChatsNote(t *testing.T) {
 	}
 	if got := leftOutChatsNote(many, nil); !strings.Contains(got, "and 3 more") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// Import refuses to write the history into a chat store an earlier 2.0
+// pre-release left (an earlier build's import included), as lever up
+// does, and writes no format file over it.
+func TestImportRefusesAnEarlierChatStore(t *testing.T) {
+	f := newFixture(t)
+	f.export()
+	if err := os.MkdirAll(f.env.State.ChatStore(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := Import(context.Background(), f.env, ImportOpts{})
+	if err == nil || !strings.Contains(err.Error(), "earlier 2.0 pre-release") {
+		t.Fatalf("import: %v", err)
+	}
+	if ok, _ := exists(f.env.State.ChatFormat()); ok {
+		t.Fatal("a format file was written over an earlier store")
 	}
 }

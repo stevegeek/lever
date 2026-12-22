@@ -126,12 +126,29 @@ func (s State) DailyResetLock() string { return filepath.Join(s.Dir, "daily-rese
 func (s State) ChatSock() string { return filepath.Join(s.Dir, "chat.sock") }
 func (s State) ChatDir() string  { return filepath.Join(s.Dir, "chat") }
 
-// RoomBook is the room book's directory: the rooms made on the page and the
-// join times (broker/roombook.go), written only by the broker.
+// ChatRecords is the broker's own room records: own/<id>.json,
+// 0600 in 0700 directories, outside the chat server's directory, written
+// only by the broker.
+func (s State) ChatRecords() string { return filepath.Join(s.Dir, "chat-records") }
+
+// RoomBook is the room book's directory of an earlier 2.0 pre-release. No
+// code writes it any more: its presence is refused at start.
 func (s State) RoomBook() string { return filepath.Join(s.Dir, "rooms") }
 
-// ChatStore is the local chat server's message store (package msgstore).
+// ChatStore is the local chat server's message store (package msgstore):
+// the chat server child's working directory, the one place it may write.
 func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }
+
+// ChatChildStatus is the chat server child's state as its supervisor last
+// wrote it (doctor reads it). It lies outside the store, where the child
+// cannot write.
+func (s State) ChatChildStatus() string { return filepath.Join(s.ChatDir(), "child.json") }
+
+// ChatLog is the chat server child's own log, its standard output and
+// error (0600, bounded by its supervisor: at its limit it moves to
+// ChatLog()+".1"). It lies outside the store and is written by the
+// supervisor, so the child can neither truncate it nor reach the broker's.
+func (s State) ChatLog() string { return filepath.Join(s.ChatDir(), "chat.log") }
 
 // OperatorSock is the broker's UNIX socket for `lever msg send` (0600,
 // bound only when the state directory is outside the tree).

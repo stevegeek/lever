@@ -31,6 +31,8 @@ func TestRoomAdminClient(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(broker.ChatRefusal{Reason: broker.ReasonRoomConfig, Note: "not for the page"})
 		case broker.PathOperatorAgentSpawn:
 			_ = json.NewEncoder(w).Encode(broker.SpawnResponse{Name: "bench-2", Template: "bench", Phase: "running"})
+		case broker.PathOperatorRoomsRename:
+			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Name: "duo", Kind: "page", Source: "page", CanPost: true, CanChange: true})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -53,6 +55,10 @@ func TestRoomAdminClient(t *testing.T) {
 	_, err = c.Member(t.Context(), "op@x", "r1", true, remoteproxy.RoomMember{Agent: "w2"})
 	if !errors.As(err, &ae) || ae.Word != "config-room" || ae.Confirm != "" {
 		t.Fatalf("add: %v %+v", err, ae)
+	}
+	room, err := c.Rename(t.Context(), "op@x", "r1", "duo")
+	if err != nil || room.ID != "r1" || room.Name != "duo" || got["login"] != "op@x" || got["room"] != "r1" || got["name"] != "duo" {
+		t.Fatalf("rename: %+v %v body %v", room, err, got)
 	}
 	res, err := c.Spawn(t.Context(), "op@x", remoteproxy.SpawnBody{Template: "bench", Task: "go"})
 	if err != nil || res.Name != "bench-2" || got["login"] != "op@x" || got["obtain"] != nil || got["by"] != nil {
@@ -152,7 +158,7 @@ func TestRoomAdminClientAnswersInThePagesNames(t *testing.T) {
 		return string(raw)
 	}
 	room, err := c.Create(t.Context(), "op@x", remoteproxy.RoomCreate{Name: "plans"})
-	wantRoom := `{"id":"r1","name":"plans","kind":"page","source":"page","canPost":true,"canChange":true,"contacts":true,` +
+	wantRoom := `{"id":"r1","name":"plans","source":"page","canPost":true,"canChange":true,"contacts":true,` +
 		`"members":[{"kind":"agent","name":"w1"},{"kind":"user","handle":"alice","tier":"contact","login":"a@x"}]}`
 	if err != nil || page(room) != wantRoom {
 		t.Errorf("create: %v\n got %s\nwant %s", err, page(room), wantRoom)
@@ -167,5 +173,40 @@ func TestRoomAdminClientAnswersInThePagesNames(t *testing.T) {
 	ts, err := c.Templates(t.Context(), "op@x")
 	if want := `[{"name":"bench","maxInstances":3,"instances":1,"maxRunning":2,"running":1,"memorySizes":[{"name":"8GiB","bytes":8589934592}],"memoryDefault":"8GiB"}]`; err != nil || page(ts) != want {
 		t.Errorf("templates: %v %s", err, page(ts))
+	}
+}
+
+// A change the chat server has yet to take is 202 with pending: it stands,
+// and the page's room says pending; a server's refusal keeps its word.
+func TestRoomAdminClientPending(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case broker.PathOperatorRoomsRename:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Name: "duo", Kind: "page", Source: "page", CanPost: true, Pending: true})
+		case broker.PathOperatorRoomsDelete:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Pending: true})
+		case broker.PathOperatorRoomsAdd:
+			w.Header().Set(broker.ReasonHeader, broker.ReasonRoomServerRefused)
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(broker.ChatRefusal{Reason: broker.ReasonRoomServerRefused, Note: "changed here"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := &roomAdminClient{client: srv.Client(), base: srv.URL}
+	room, err := c.Rename(t.Context(), "op@x", "r1", "duo")
+	if err != nil || !room.Pending || room.Name != "duo" {
+		t.Fatalf("rename: %+v %v", room, err)
+	}
+	if err := c.Delete(t.Context(), "op@x", "r1", false); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	_, err = c.Member(t.Context(), "op@x", "r1", true, remoteproxy.RoomMember{Agent: "w2"})
+	var ae *remoteproxy.AdminError
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadGateway || ae.Word != "server-refused" {
+		t.Fatalf("add: %v", err)
 	}
 }

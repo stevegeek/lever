@@ -820,7 +820,7 @@ func TestTerminalQueuesWaitWhileTyping(t *testing.T) {
 	c.state(t)
 	c.send(t, termframe.Control, `{"type":"take"}`)
 	c.state(t)
-	if rec := f.post(t, opLogin, rooms.DM("scratch", opLogin), "while typing", "k1"); rec.Code != http.StatusCreated {
+	if rec := f.post(t, opLogin, rooms.DirectKey("scratch", opLogin), "while typing", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post: %d %s", rec.Code, rec.Body)
 	}
 	time.Sleep(100 * time.Millisecond)

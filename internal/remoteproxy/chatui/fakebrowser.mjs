@@ -146,7 +146,7 @@ export function sseStream() {
 // {down: true} for a network fault.
 let loads = 0;
 export async function load(hub, opts = {}) {
-  const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { ...opts.store }, log: [], pointerFine: true, uploadNotes: [] };
+  const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { 'lever-chat-format': '2', ...opts.store }, log: [], pointerFine: true, uploadNotes: [] };
   const doc = new FakeNode('#document');
   doc.getElementById = (id) => (env.els[id] ||= Object.assign(new FakeNode(id), { root: true }));
   doc.createElement = (tag) => new FakeNode(tag);
@@ -164,12 +164,14 @@ export async function load(hub, opts = {}) {
   doc.body = Object.assign(new FakeNode('body'), { root: true });
   // The state chat.html starts in.
   for (const id of ['older', 'error', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
-    'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'chathost', 'memberline', 'roombar',
+    'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'chathost', 'memberline', 'roomnote', 'roombar',
     'filter', 'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom', 'live', 'livebody', 'liveterm', 'livenote', 'livemsg', 'infonote', 'infomsg', 'infoterm',
     ...['live', 'info'].flatMap((w) => ['start', 'suspend', 'restart', 'stop', 'new-conversation'].map((v) => `${w}-${v}`))]) doc.getElementById(id).hidden = true;
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
   globalThis.document = doc;
+  // The page's click handlers ask e.target instanceof Element.
+  globalThis.Element = FakeNode;
   env.document = doc;
   const winListeners = {};
   // confirm answers from env.confirmAnswers in turn (true once they run out)

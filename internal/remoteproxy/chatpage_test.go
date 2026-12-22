@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -379,12 +380,13 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        21,
+		`createElement\(`:        23,
 		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
 		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
-		`createElement\('a'\)`:   2, // the file download, and a message's web address (extlink: its href is only "#"; the address is data-ext, opened through the "leaves Lever" dialog)
-		// A room row's button, a speaker.
-		`createElement\('button'\)`: 2,
+		`createElement\('a'\)`:   3, // the file download, a message's web address, and a member's link to its own instance's page (peerLinks; both extlink: the href is only "#", the address is data-ext, opened through the "leaves Lever" dialog)
+		// A room row's button, a speaker, a message's Send again (its
+		// text back in the message box; nothing is sent).
+		`createElement\('button'\)`: 3,
 		`createElement\('option'\)`: 1,
 		`createElement\('ul'\)`:     0,
 		`createElement\('span'\)`:   3, // the dots and their fixed spoken words; span() for list text
@@ -398,15 +400,16 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
 		// on a panel's button; role button and tabindex 0 on an operator's
 		// member chip and sender (agentHook, the keyboard's way to the info).
-		`setAttribute\(`:                                                           22,
-		`setAttribute\('data-ext', p\.text\)`:                                      1, // the address as written, read back by askExternal, which checks it with externalLink
+		`setAttribute\(`:                                                           24, // + a peer link's href "#" and data-ext
+		`setAttribute\('data-ext', p\.text\)`:                                      1,  // the address as written, read back by askExternal, which checks it with externalLink
+		`setAttribute\('data-ext', link\)`:                                         1,  // a peer link: chatcore.js peerLink's address, from config's url and a checked agent name
 		`setAttribute\('data-agent', m\.name\)`:                                    1,
 		`setAttribute\('data-agent', agent\)`:                                      1,
 		`setAttribute\('role', 'button'\)`:                                         1,
 		`setAttribute\('tabindex', '0'\)`:                                          1,
 		`setAttribute\('data-agent', dmAgent\)`:                                    1,
 		`setAttribute\('aria-activedescendant', `:                                  1,
-		`setAttribute\('href', `:                                                   3, // the download route, "#" on a message's web address, and the address the "leaves Lever" dialog names (a link the user follows; externalLink checked it)
+		`setAttribute\('href', `:                                                   4, // the download route, "#" on a message's web address and on a peer link, and the address the "leaves Lever" dialog names (a link the user follows; externalLink checked it)
 		`setAttribute\('download', `:                                               1,
 		`dispatchEvent\(`:                                                          2,
 		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,
@@ -484,7 +487,9 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	// roomadmin.js, the room and agent dialogs: plain elements with text
 	// only, fixed lever routes only, two attributes that carry no network
 	// text but the broker's checked names (aria-label on a member's button),
-	// one event back to chat.js (lever:open-room, or lever:reload).
+	// one event back to chat.js (lever:open-room, or lever:reload). A room's
+	// own routes are built from its checked id (roomPath); the one body a
+	// DELETE carries is the fixed force of "Delete anyway".
 	adm, err := chatUI.ReadFile("chatui/roomadmin.js")
 	if err != nil {
 		t.Fatal(err)
@@ -494,9 +499,10 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`createElement\(tag\)`:                         1,
 		`createTextNode\(`:                             1,
 		`\bfetch\(`:                                    0, // chatcore.js's api helper
-		`setAttribute\(`:                               6,
+		`setAttribute\(`:                               7,
 		`setAttribute\('aria-labelledby', id\)`:        1,
 		`setAttribute\('role', 'alert'\)`:              2,
+		`setAttribute\('role', 'status'\)`:             1, // a change the chat server has yet to take
 		`setAttribute\('aria-label', 'Members'\)`:      1,
 		`setAttribute\('aria-describedby', hint\.id\)`: 1,
 		`setAttribute\('aria-label', isMe\(m\)`:        1,
@@ -510,10 +516,12 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`'/lever/api/rooms/instances'`:                                          1, // the new-room form's other instances, on a hub
 		`'/lever/api/templates'`:                                                1,
 		`'/lever/api/agents'`:                                                   1,
-		"`\\$\\{roomPath\\(":                                                    3, // members, members/remove, and the members add after a start
-		`roomPath\(r\.id\), \{ method: 'DELETE' \}`:                             1,
-		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`:     0,
-		`localStorage|sessionStorage|document\.cookie`:                          0,
+		"`\\$\\{roomPath\\(":                                                    4, // members, members/remove, name (rename), and the members add after a start
+		`roomPath\(r\.id\), forced \? \{ method: 'DELETE', headers: \{ Accept: 'application/json', 'Content-Type': 'application/json' \}, body: JSON\.stringify\(\{ force: true \}\) \} : \{ method: 'DELETE' \}\)`: 1,
+		`method: 'DELETE'`:        2, // the two halves of that one call
+		`body: JSON\.stringify\(`: 1, // force only; every other body goes through postJSON
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`: 0,
+		`localStorage|sessionStorage|document\.cookie`:                      0,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(adm, -1)); got != want {
 			t.Errorf("roomadmin.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
@@ -532,6 +540,11 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`createElement\(|createTextNode\(|setAttribute\(|dispatchEvent\(`:   0,
 		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`: 0,
 		`https?:|//[a-z]`: 0,
+		// PEER_ORIGIN, the shape of a pinned instance's page address
+		// (config's url, from the agent list's peers): checked, never
+		// fetched; written with [:][/][/] as externalLink is, so no page
+		// asset names an outside URL (TestPageAssetsNameNoOutsideURL).
+		`const PEER_ORIGIN = /\^https\[:\]\[/\]\[/\]\[A-Za-z0-9\.-\]\{1,253\}\(\?::\[0-9\]\{1,5\}\)\?\$/;`: 1,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(core, -1)); got != want {
 			t.Errorf("chatcore.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
@@ -579,6 +592,22 @@ func TestServiceWorkerIsPushOnly(t *testing.T) {
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {
 			t.Errorf("sw.js has %d of %s, want %d", got, re, want)
+		}
+	}
+}
+
+// The page draws a room by its shape (direct, agents, group), a display
+// hint: no script reads a room's kind.
+func TestChatPageReadsNoRoomKind(t *testing.T) {
+	names, err := fs.Glob(chatUI, "chatui/*.js")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no scripts: %v", err)
+	}
+	re := regexp.MustCompile(`\b(r|room|detail)\.kind\b|\bKINDS\b`)
+	for _, name := range names {
+		b, _ := chatUI.ReadFile(name)
+		if m := re.Find(b); m != nil {
+			t.Errorf("%s reads %q: branch on the room's shape", name, m)
 		}
 	}
 }

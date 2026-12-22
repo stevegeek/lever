@@ -13,6 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/lima"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
@@ -150,6 +151,11 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 
 	spawnedState, spawnedErr := brokerctl.LoadAgents(state)
 
+	// One read of the chat state for the rows chat rooms, chat messages
+	// and message queue.
+	chatRep, chatWhy := chatRecordsReport(app, state)
+	// One read of the broker's chat answer for the rows chat rooms and chat.
+	chatLive := onceChatLive(chatLiveGetter(ctx, state))
 	checks := []func() checkResult{
 		func() checkResult { return checkBrokerAlive(state, app.EffectiveJailPort(), probes) },
 		func() checkResult {
@@ -226,16 +232,24 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkRemote(ctx, app, state, probes, jr) },
 		func() checkResult { return checkRemoteExposure(app) },
 		func() checkResult { return checkChatServer(app, state) },
-		func() checkResult { return checkMessageStore(app, state) },
-		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
+		func() checkResult { return checkPeerAddresses(app) },
+		func() checkResult {
+			return checkChatSandbox(app, chatserver.SandboxSupport(), brokerctl.ChatSandboxMode(), lastChatSandbox(state))
+		},
+		func() checkResult { return checkChatChild(app, state, processAlive) },
+		func() checkResult { return checkChatKeys(app, state) },
+		func() checkResult { return checkChatStore(app, state) },
+		func() checkResult { return checkChatState(app, state) },
+		func() checkResult { return checkChatRooms(state, chatRep, chatWhy, chatLive) },
+		func() checkResult { return checkChatMessages(state, chatRep) },
+		func() checkResult { return checkQueuedMessages(app, state, chatRep) },
+		func() checkResult { return checkChatLive(chatLive) },
 		func() checkResult { return checkOperatorSeen(app, state) },
-		func() checkResult { return checkRoomsAdmin(app, state, roomsAdminState(app.Chat.Server.AdminSocket)) },
 		func() checkResult { return checkChatLabels(app) },
 		func() checkResult { return checkVMSize(app, vm, vmErr) },
 		func() checkResult { return checkMemoryBudget(app, vm) },
 		func() checkResult { return checkPush(app, state) },
 		func() checkResult { return checkFiles(app, state) },
-		func() checkResult { return checkRoomBook(app, state) },
 		func() checkResult { return checkVoice(app) },
 		func() checkResult { return checkVoiceTool(ctx, app) },
 		func() checkResult { return checkVoiceModel(app) },

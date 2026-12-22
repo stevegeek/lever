@@ -39,8 +39,9 @@ not.
   activity (`completed`, `working`) changes display and `idle_suspend` for that agent only; no
   authorization reads it.
 - It cannot message an agent or a person it shares no room with, and it cannot make a room or
-  join one. Rooms come only from host config, the broker's record of each spawned agent and the
-  operators' room book, and the broker checks them for every message it carries, both ways
+  join one. Rooms come only from host config, the broker's record of each spawned agent, the
+  rooms operators make on the page, and the records of pinned owners that the join rule allows, and
+  the broker checks them for every message it carries, both ways
   ([§4.7](/security-model/worker-isolation/#47-rooms-who-may-message-whom)). It posts in a room
   only with `chat_send` or `msg send`, under the broker's limits (to a whole room 20 times an hour
   in each room; in a room with a contact 30 times an hour in all; to a contact: answers after the
@@ -99,21 +100,25 @@ the tree, creates only links that cannot leave it, and renames git configuration
 restored tree runs nothing an agent planted. The store holds the tree's secrets, apart from the
 manager's broker ticket, which is only hashed.
 
-**If the chat server, a hub or another instance is compromised** (shared rooms; see [the chat
-server](/chat-server/#shared-rooms-from-an-instance) and [§12](/security-model/chat-and-web/)):
+**If the chat server, a hub or another instance is compromised** (rooms with other instances; see
+[the chat system](/chat-server/#rooms-with-other-instances) and [§12](/security-model/chat-and-web/)):
 
 | What is compromised | What it can do | What it cannot do |
 |---|---|---|
-| The central chat server (its host or its key) | read every room of every instance it serves; drop, delay or hide messages; list a member under an instance id that `chat.instances` does not pin, with a key of its own, and post as it (the agents get it as information, marked "key not pinned"; the page marks it "unverified") | forge a message of a pinned instance; make anyone an operator of an instance; make an agent instance join a hub room that fails the join rule; cause a delivery to a stopped agent |
-| A hub's key (its identity in the state directory) | post as the hub in its rooms; a post as a login that an agent instance's `chat.hub.operators` lists is that instance's operator's word to the agents its `chat.hub.agents` lists, in those rooms only | reach an agent `chat.hub.agents` does not list, or any agent of an instance that does not name the hub in `chat.hub`; grant a capability or a directive |
-| The hub's host | as the hub's key, and also the server's full admin through its admin socket on that host: make, change and delete any shared room of the server, read every shared room's messages, and approve, refuse, revoke and forget instances | change an agent instance's config, pins or join rule |
-| A hub's web front, or a forged login header on the hub | act as that login on the hub's page: make and delete the hub's rooms, read them, and post as the person, an operator's word on every instance that lists the login | anything the hub's own key could not do |
-| Another instance (an agent or a person of it) | post the text its instance lets it post, at the allowed rate; to your agents it is information | count as your operator, unless your config lists that exact login and pins its instance's key |
+| The chat server child (a fault in it) | read and change its store: every message and record it keeps; drop, delay or hide messages; use the server key it was handed (on a hub the stable one, so what the central-server row lists). With its whole sandbox (Landlock and, on amd64 and arm64, the seccomp filter) nothing else: no file outside the store, no new socket, bind or connect, no new process | sign a message or a record a broker accepts (it never holds an instance key); add a member or bring back a deleted room. **Without Landlock** (an old kernel, a cgo build below Landlock ABI 8, macOS) a fault in it reaches what its user can reach, including the instance key, through the identity file or the parent |
+| A central chat server (the hub that runs it, its host, or its server key) | read every message of every instance it serves and who posts and reads; drop, delay, reorder; stop all chat; withhold a record change from a reader for at most 72 hours; answer in the name of an instance a reader does not pin (unverified: marked on the page, never for an agent); lie about delivery states and unread counts | forge or change a message of a pinned instance; add a member or change a key in a record; serve two records at one revision; bring back a deleted room; make anyone an operator; cause a delivery or a wake |
+| A hub's identity key | sign any record of the rooms the hub owns, and post as any of its logins: a post as a login an instance's pin lists in `join.operators` is that instance's operator's word to the agents in `join.agents`, queued for a stopped agent in a `remote` room, and with `wake: true` it starts it | reach an agent not in `join.agents`, or any agent of an instance whose pin has no `join`; give a reader a key it did not pin; grant a capability or a directive |
+| A hub's host | all of the above: the hub's key, its server key and its store | change an agent instance's config, pins or join rule |
+| A hub's web front, or a forged login header on the hub | act as that login on the hub's page; any process that can send the login header to the hub's loopback proxy speaks as operator to every agent in every instance's `join.agents`; its messages are queued, appear in `chat_history`, and wake the agent where `wake` is on | anything the hub's own key could not do |
+| Another instance (an agent or a person of it) | post the text its instance lets it post, at the allowed rate; to your agents it is information; own rooms that list your instance; hold at most 32 MiB in another owner's store | count as your operator, unless your config lists that exact login in its pin's `join.operators`; write a record of a room it does not own |
 
-The hub key is a trust root for every agent instance that names it in `chat.hub`: on a suspected
-leak, rotate it on the hub (`lever identity rotate`), have the server pin the new card, and change
-the fingerprint in each agent instance's `chat.instances`. Until then the agent instances refuse the
-hub's rooms, since its key no longer matches the pin.
+**A hub's key is a trust root** for every instance whose pin of it has `join`. On a suspected leak,
+rotate it on the hub with `lever identity rotate --forget` (the hub then drops the messages the old
+key signed), and change the fingerprint in each instance's `chat.instances`. Each instance then shows
+the old key's messages as past, never to an agent, and as unverified after `lever identity pins
+--forget <hub id>`. Until an instance changes its pin, it still trusts the old key, so tell every instance's operator at once. A leaked **server key** is
+rotated with `lever identity rotate --server`; every instance must then pin the new server card, and
+until it does it cannot connect.
 
 ## 8. What this model does *not* claim
 

@@ -74,7 +74,7 @@ const (
 	// not list that person as its operator there: information from outside.
 	KindRemotePersonPrefix = "remoteperson:"
 	// KindRemoteOperatorPrefix is the same, for a person this instance's
-	// config lists as its operator in that room (rooms[].shared.operators).
+	// config lists as its operator in that room (chat.instances[].join.operators).
 	// The broker writes it at delivery from its own config, never from
 	// anything the sender or the server said.
 	KindRemoteOperatorPrefix = "remoteop:"
@@ -597,6 +597,41 @@ func (l *Ledger) ByRef(recipient, id string) (Sent, bool, error) {
 		return *s, true, nil
 	}
 	return Sent{}, false, nil
+}
+
+// ByMessage returns a send to recipient that delivered the room post
+// msgID (Post.MsgID): the first one recorded whose end the runtime
+// reported done (OK). A send begun and not ended, or ended failed, is
+// none. An index miss rereads the recipient's changed files once.
+func (l *Ledger) ByMessage(recipient, msgID string) (Sent, bool, error) {
+	if msgID == "" {
+		return Sent{}, false, nil
+	}
+	if err := hostledger.CheckDir(l.dir, label); err != nil {
+		return Sent{}, false, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	find := func() (Sent, bool) {
+		var best *Sent
+		for _, s := range l.index {
+			if s.Recipient == recipient && s.OK && s.Post != nil && s.Post.MsgID == msgID && (best == nil || s.Before.Before(best.Before)) {
+				best = s
+			}
+		}
+		if best == nil {
+			return Sent{}, false
+		}
+		return *best, true
+	}
+	if s, ok := find(); ok {
+		return s, true, nil
+	}
+	if err := l.refresh(recipient); err != nil {
+		return Sent{}, false, err
+	}
+	s, ok := find()
+	return s, ok, nil
 }
 
 // Count is the number of record files in dir (for doctor), or an error

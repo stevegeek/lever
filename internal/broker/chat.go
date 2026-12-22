@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/sentledger"
@@ -43,19 +45,78 @@ type ChatConfig struct {
 	// now (its session is not fresh), or nil. nil: a contact's post reaches
 	// no agent.
 	ContactSession func(agent string) error
-	// RoomBookDir is the room book's directory (roombook.go). "": no book,
-	// as with the state directory inside the tree.
-	RoomBookDir string
-	// Central says chat is kept on a central server: the shared rooms' feed
-	// then runs even with no configured shared room, for the rooms of the
-	// book and the hub.
+	// Central says chat is kept on a central server; a hub's broker needs
+	// it (NewHub).
 	Central bool
-	// RoomsAdmin makes rooms on the central server (chat.server.admin_socket,
-	// the hub); nil: this instance makes none.
-	RoomsAdmin RoomsAdmin
 	// OperatorSeenPath persists the ids of messages counted as an operator's
 	// across restarts, against a replay. "": memory only.
 	OperatorSeenPath string
+	// Records keeps the standing rooms and the rooms made on the page on
+	// room records (roomsnew.go, roomspage.go); nil: the broker has no
+	// rooms, and every room question is refused (noRooms).
+	Records *ChatRecords
+}
+
+// ChatRecords is what standing rooms on records need beside the chat
+// server: the local records directory, the server's
+// record routes and the reader's key history.
+type ChatRecords struct {
+	// Dir is .lever-state/chat-records: own/<id>.json, outside the server's
+	// directory.
+	Dir string
+	// Server is the chat server's record routes (chatclient.Client).
+	Server RecordServer
+	// Retired is retired.json and PinHistory pins.json (identity.ReadRetired,
+	// ReadPins). The current key is never taken as retired: an entry equal
+	// to it (a rotation that stopped half way) is left out.
+	Retired    identity.RetiredKeys
+	PinHistory identity.PinHistory
+	// Pins are the current pins of the other instances whose key config
+	// gives in full: a hub's chat.serve.instances, or a chat.instances
+	// entry with a card. PinNames is the local name config gives each
+	// pinned instance (the page's label; never the other instance's own
+	// word).
+	Pins     []identity.Pin
+	PinNames map[string]string
+	// Fingerprints are the chat.instances entries with no card: instance
+	// id -> the pinned fingerprint (any spacing). A fingerprint commits to
+	// one key (identity.Fingerprint), so the key is resolved without a
+	// card (pins.go): from pins.json, or from the instance's own entry in a
+	// record, accepted only on a full match; until then the instance is not
+	// pinned (its rows are unverified, nothing reaches an agent). Trust
+	// comes from the pin, never from the record.
+	Fingerprints map[string]string
+	// Joins is chat.instances[].join by pinned instance: the
+	// rooms that instance owns in which this one takes part.
+	Joins map[string]JoinPolicy
+	// SavePins writes pins.json (identity.WritePins in the identity
+	// directory, whose lock the broker's process holds): at start and each
+	// time a fingerprint pin is resolved. nil: the history is not written.
+	SavePins func(identity.PinHistory) error
+}
+
+// JoinPolicy is one pin's chat.instances[].join: Agents are this
+// instance's agents that may take part in the rooms the pinned instance
+// owns, Operators the logins of that instance that count as this
+// instance's operator (in its rooms this instance joined, and in this
+// instance's remote/ rooms with it), MaxRooms bounds the rooms joined, and
+// Wake gives those operators a local operator's wake in remote/ rooms.
+type JoinPolicy struct {
+	Agents    []string
+	Operators []string
+	MaxRooms  int
+	Wake      bool
+}
+
+// RecordServer is the chat server's record routes as the broker uses them
+// (chatclient.Client). Every answer is untrusted: a record is verified
+// against the local file before it counts.
+type RecordServer interface {
+	// Record is the server's record of id, or an *chatclient.Error with
+	// status 404 when it holds none.
+	Record(ctx context.Context, id string) ([]byte, error)
+	PutRecord(ctx context.Context, rec []byte) (uint64, error)
+	Rooms(ctx context.Context, owner, after string) ([]chatclient.RoomTriple, bool, error)
 }
 
 // chatRepeatGrace is how long a verified message still verifies for the same

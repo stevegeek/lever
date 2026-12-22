@@ -17,6 +17,35 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
+// newCentral is a central chat server for pins on addr ("" is any loopback
+// port), supervised by a key of its own; the caller serves it.
+func newCentral(t *testing.T, srvID *identity.Identity, addr string, pins ...identity.Pin) (*chatserver.Server, error) {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "lcs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	sock, err := chatserver.BindSocket(filepath.Join(d, "chat.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sock.Close() })
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	tcp, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	sup, err := identity.NewServerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chatserver.New(chatserver.Config{Server: srvID, Local: sup.ID(), SupervisorKey: sup.PublicKey(),
+		Store: filepath.Join(d, "store"), Pins: pins}, chatserver.Listeners{Unix: sock.Listener(), TCP: tcp})
+}
+
 func newID(t *testing.T) *identity.Identity {
 	t.Helper()
 	dir := t.TempDir()
@@ -58,7 +87,7 @@ func TestCentralClientRefusesSelf(t *testing.T) {
 // again (no fallback) once it stops.
 func TestChatRemoteProves(t *testing.T) {
 	srvID, a := newID(t), newID(t)
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{a.Pin()}})
+	srv, err := newCentral(t, srvID, "", a.Pin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +112,7 @@ func TestChatRemoteProves(t *testing.T) {
 	// A server that names another caller is never ready: B's client
 	// against a server that pins B but with A's expected identity.
 	b := newID(t)
-	srv2, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{b.Pin()}})
+	srv2, err := newCentral(t, srvID, "", b.Pin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +272,7 @@ func TestStartChatCentralUnreachable(t *testing.T) {
 	if _, err := os.Lstat(st.ChatDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a local store: %v", err)
 	}
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: addr, Server: srvID, Pins: []identity.Pin{self.Pin()}})
+	srv, err := newCentral(t, srvID, addr, self.Pin())
 	if err != nil {
 		t.Skip("the port was taken meanwhile:", err)
 	}
@@ -271,86 +300,5 @@ func TestStartChatCentralRefusesOwnCard(t *testing.T) {
 	defer s.stop()
 	if s.cfg.Server != nil || s.cfg.Identity != nil {
 		t.Fatal("chat with the instance's own card pinned as the server")
-	}
-}
-
-// chat.hub.instance that is this instance's own id: no chat, refused at
-// start (config cannot know the id).
-func TestStartChatRefusesSelfAsHub(t *testing.T) {
-	srvID := newID(t)
-	app, st, self := centralState(t, "https://127.0.0.1:1", func(*identity.Identity) identity.Card {
-		return srvID.Card(identity.KindServer, "relay", "")
-	})
-	app.Chat.Hub = &config.ChatHub{Instance: self.ID()}
-	s := startChat(context.Background(), app, st, ServeEnv{})
-	defer s.stop()
-	if s.cfg.Server != nil || s.cfg.Identity != nil {
-		t.Fatal("chat with chat.hub.instance naming this instance")
-	}
-}
-
-// An instance the server does not serve yet sends its card and waits; once
-// the operator approves it, it is proved and ready, with no restart. A card
-// is never sent to a server that is not the pinned one.
-func TestChatRemoteAsksToBeServed(t *testing.T) {
-	srvID, a := newID(t), newID(t)
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Requests: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sctx, stop := context.WithCancel(context.Background())
-	served := make(chan struct{})
-	go func() { _ = srv.Serve(sctx); close(served) }()
-	defer func() { stop(); <-served }()
-	url := "https://" + srv.Addr().String()
-	client, pin, err := centralClient(url, srvID.Card(identity.KindServer, "chat server", ""), a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	card := a.Card(identity.KindInstance, "home", "")
-	r := &chatRemote{client: client, instance: a.ID(), server: pin, card: card.Marshal(), first: 20 * time.Millisecond,
-		most: 50 * time.Millisecond, every: 50 * time.Millisecond, done: make(chan struct{})}
-	err = r.prove(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "waiting for the chat server's operator") || !strings.Contains(err.Error(), card.Fingerprint()) {
-		t.Fatalf("prove = %v", err)
-	}
-	if p := srv.Pending(); len(p) != 1 || p[0].ID != a.ID() {
-		t.Fatalf("pending %+v", p)
-	}
-	// run keeps the reason, for doctor, until the server proves.
-	client2, _, err := centralClient(url, srvID.Card(identity.KindServer, "chat server", ""), a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r2 := &chatRemote{client: client2, instance: a.ID(), server: pin, card: card.Marshal(), first: 20 * time.Millisecond,
-		most: 50 * time.Millisecond, every: 50 * time.Millisecond, done: make(chan struct{})}
-	rctx, rcancel := context.WithCancel(context.Background())
-	go r2.run(rctx)
-	for i := 0; i < 100 && r2.Why() == ""; i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if w := r2.Why(); !strings.Contains(w, "waiting for the chat server's operator") {
-		t.Fatalf("why = %q", w)
-	}
-	rcancel()
-	<-r2.done
-	if err := srv.Approve(a.ID(), card.Fingerprint()); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.prove(context.Background()); err != nil {
-		t.Fatalf("after approval: %v", err)
-	}
-	// A server whose card is not the pinned one is sent nothing.
-	other := newID(t)
-	wrongPin := &chatRemote{client: client, instance: a.ID(), server: other.Pin(), card: card.Marshal()}
-	if err := srv.Revoke(a.ID()); err != nil {
-		t.Fatal(err)
-	}
-	if err := wrongPin.prove(context.Background()); err == nil || !strings.Contains(err.Error(), "pinned card") {
-		t.Fatalf("a wrong server: %v", err)
-	}
-	// A revoked instance is told so, with no card sent.
-	if err := r.prove(context.Background()); err == nil || !strings.Contains(err.Error(), "revoked") {
-		t.Fatalf("revoked: %v", err)
 	}
 }

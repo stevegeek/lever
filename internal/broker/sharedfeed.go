@@ -731,11 +731,16 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		// A person: whether it counts as this instance's operator in this
 		// room was decided once for the message (handleForeign), and the
 		// ledger kind records it.
-		marker = "[lever: shared room " + b.roomName(key) + " from person " + from.Name + of
+		marker = "[lever: shared room " + b.roomName(key) + " from person " + markerLogin(from.Name) + of
 		kind = sentledger.RemotePersonKind(inst, from.Name, operator)
 		info = remotePersonInfoLine
 		if operator {
 			info = remoteOperatorLine
+			if b.recRooms != nil {
+				// One form for a pinned operator, pasted or queued
+				// (remoteOperatorMarker).
+				marker = b.remoteOperatorMarker(key, inst, from.Name)
+			}
 		}
 		if kind == "" {
 			end(msgstore.StateFailed, "the sender's login cannot be recorded")

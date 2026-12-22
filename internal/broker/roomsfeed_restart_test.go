@@ -129,8 +129,12 @@ func TestJoinedFeedAfterRestart(t *testing.T) {
 	a2.b.recRooms.joinPass(ctx)
 	a2.b.roomsFeedPass(ctx)
 	settle(a2.b)
-	if s := a2.rt.sends(); len(s) != 1 || s[0].To != "agent:worker" {
+	if s := a2.rt.sends(); len(s) != 1 || s[0].To != "agent:worker" ||
+		!strings.HasPrefix(s[0].Body, "[lever: room "+foreignRoomName(joint)+" from operator "+opLogin+" of instance ") {
 		t.Fatalf("the row posted while down: %+v", s)
+	}
+	if markerLogin("a]b[c d") != "a_b_c_d" {
+		t.Fatal("a login can close the marker")
 	}
 	if st := x.workerState(t, joint, "while you were down"); st != msgstore.StateDelivered {
 		t.Fatalf("its state %q", st)

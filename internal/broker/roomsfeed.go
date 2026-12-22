@@ -387,8 +387,20 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 // remoteOperatorMarker is the envelope's first line of a pinned operator's
 // message in a remote/ room.
 func (b *Broker) remoteOperatorMarker(key, inst, login string) string {
-	return "[lever: room " + b.roomName(key) + " from operator " + boundedLogin(login) + " of instance " +
+	return "[lever: room " + b.roomName(key) + " from operator " + markerLogin(login) + " of instance " +
 		instanceDigits(inst) + " " + b.recRooms.pins.name(inst) + "]"
+}
+
+// markerLogin is a login of another instance as an envelope's marker shows
+// it: boundedLogin, with no bracket that could close or open a marker (N3
+// of the W9 review: ValidLogin allows brackets).
+func markerLogin(login string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '[' || r == ']' {
+			return '_'
+		}
+		return r
+	}, boundedLogin(login))
 }
 
 // deliverRemoteOperator delivers a pinned operator's message in this

@@ -249,12 +249,13 @@ func TestChatChildEnv(t *testing.T) {
 	t.Setenv("GOMEMLIMIT", "1GiB")
 	t.Setenv("HOME", "/home/x")
 	t.Setenv("ANTHROPIC_API_KEY", "x")
+	t.Setenv("GODEBUG", "x509ignoreCN=0")
 	env := chatChildEnv()
 	if env == nil || !slices.Contains(env, "GOMEMLIMIT=1GiB") {
 		t.Fatalf("env %q", env)
 	}
 	for _, kv := range env {
-		if k, _, _ := strings.Cut(kv, "="); !slices.Contains([]string{"GODEBUG", "GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GORACE", "TZ"}, k) {
+		if k, _, _ := strings.Cut(kv, "="); !slices.Contains([]string{"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "TZ"}, k) {
 			t.Fatalf("the child gets %q", k)
 		}
 	}

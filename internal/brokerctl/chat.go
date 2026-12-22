@@ -86,6 +86,22 @@ type chatSetup struct {
 	child *chatChild
 }
 
+// TODO(W9, design v3 sections 1.5 and 5.1; t2098-w4-w6-review.md, "The W9
+// gap"): chat.instances[] on an instance with agents pins an instance by
+// fingerprint only, while chat.serve.instances[] carries a card. A
+// fingerprint commits to one key (identity/card.go Fingerprint: the id and
+// the key), so W9 resolves the key without a card, and must:
+//   - take a candidate key only from the record's own entry for that
+//     instance (or the server's word), never from elsewhere;
+//   - accept it only when Fingerprint(instance, key) equals the pinned
+//     fingerprint, compared in full, with low-order keys refused;
+//   - treat "no key seen yet" as unpinned: unverified, nothing for an
+//     agent;
+//   - store the resolved key in pins.json (pin history needs the key);
+//   - keep the pin, never the record, as the reason for trust.
+// The other way is a card on chat.instances[], as chat.serve.instances[]
+// has. Nothing here resolves those pins yet.
+
 // startChat takes the identity lock, loads or makes the identity, and
 // starts the chat server child (the local server, or a hub's central one
 // with chat.serve), or connects to the central one pinned in lever.yaml

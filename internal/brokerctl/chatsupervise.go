@@ -360,11 +360,13 @@ func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, er
 	return cmd, stdin, nil
 }
 
-// chatChildEnv is the child's whole environment: the Go runtime's settings
-// and the zone the parent has, nothing else (the child refuses more).
+// chatChildEnv is the child's whole environment: the Go runtime's memory
+// and thread limits and the zone the parent has, nothing else (the child
+// refuses more). GODEBUG, GOTRACEBACK and GORACE, which the child would
+// take, are not passed: they change behaviour the server fixes itself.
 func chatChildEnv() []string {
 	env := []string{}
-	for _, k := range []string{"GODEBUG", "GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GORACE", "TZ"} {
+	for _, k := range []string{"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "TZ"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}

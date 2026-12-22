@@ -359,7 +359,7 @@ func (a *App) validateJoin(p ChatInstancePin) error {
 	what := "config: chat.instances: instance " + p.Instance + ": join"
 	switch {
 	case j.MaxRooms < 0 || j.MaxRooms > MaxJoinRooms:
-		return fmt.Errorf("%s.max_rooms is %d; it must be 1 to %d (unset: %d)", what, j.MaxRooms, MaxJoinRooms, DefaultJoinRooms)
+		return fmt.Errorf("%s.max_rooms is %d; it must be 1 to %d, or 0 or unset for %d", what, j.MaxRooms, MaxJoinRooms, DefaultJoinRooms)
 	case len(j.Agents) == 0:
 		return fmt.Errorf("%s lists no agents; list the agents of this instance that may take part in that instance's rooms", what)
 	case len(j.Operators) > MaxHubOperators:
@@ -500,7 +500,7 @@ func (a *App) validateChatHub(pins map[string]string) error {
 	case pins[h.Instance] == "":
 		return fmt.Errorf("config: chat.hub.instance %s is not in chat.instances; pin its fingerprint there", h.Instance)
 	case h.MaxRooms < 0 || h.MaxRooms > MaxHubRooms:
-		return fmt.Errorf("config: chat.hub.max_rooms is %d; it must be 1 to %d (unset: %d)", h.MaxRooms, MaxHubRooms, DefaultHubRooms)
+		return fmt.Errorf("config: chat.hub.max_rooms is %d; it must be 1 to %d, or 0 or unset for %d", h.MaxRooms, MaxHubRooms, DefaultHubRooms)
 	case len(h.Agents) == 0:
 		return errors.New("config: chat.hub lists no agents; list the agents of this instance that may join the hub's rooms")
 	case len(h.Operators) > MaxHubOperators:

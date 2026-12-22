@@ -15,8 +15,10 @@ package broker
 // in lower case (every method lowercases a user party itself). Room keys
 // are the table's: "dm:<agent>:<login>", "agent:<worker>", "room:<name>"
 // (configured), "page:<id>" (made on the page) and "hub:<id>" (a hub's
-// room). Every method reads the page-room book and the hub list once
-// (one look) and answers on that look; two calls may see different looks.
+// room). Each method that reads the page-room book and the hub list reads
+// them once (one look) and answers on that look; two calls may see
+// different looks. Pin reads neither, and Peers reads the registry before
+// its look.
 // With no rooms (b.rooms nil) every question gets noRooms' answer: false,
 // nil, "" or rooms.ErrNoRoom, as a nil *rooms.Table answers; callers ask
 // through b.roomq(), never b.rooms directly.

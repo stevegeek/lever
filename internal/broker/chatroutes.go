@@ -258,15 +258,16 @@ const (
 )
 
 // roomShape is the shape of a room of the given kind: a room of two is
-// direct, a manager room is agents, a configured, page or hub room is a
-// group; "" for a kind the page does not show.
+// direct, a manager room is agents, a configured or page room is a group
+// (a hub's room reaches here as kind "room"); "" for a kind the page does
+// not show.
 func roomShape(kind string) string {
 	switch kind {
 	case "dm":
 		return ShapeDirect
 	case "agent":
 		return ShapeAgents
-	case "room", "page", "hub":
+	case "room", "page":
 		return ShapeGroup
 	}
 	return ""

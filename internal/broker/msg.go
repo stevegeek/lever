@@ -324,19 +324,19 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	}
 	var req wire.MsgSendRequest
 	if err := decodeBody(w, r, jailBodyLimit, &req); err != nil {
-		b.audit("msg", caller, "deny", "bad body")
+		b.msgDenyAudit(caller, "body", "bad body")
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	// Agent-chosen: bound it before it is echoed or audited.
 	if len(req.To) > maxMsgRecipientLen {
-		b.audit("msg", caller, "deny", "send: recipient longer than the limit")
+		b.msgDenyAudit(caller, "to", "send: recipient longer than the limit")
 		http.Error(w, "recipient is too long", http.StatusBadRequest)
 		return
 	}
 	tgt, rerr := b.resolveMsgTarget(caller, req.To)
 	if rerr != nil {
-		b.audit("msg", caller, "deny", "send->"+req.To+": "+rerr.Error())
+		b.msgDenyAudit(caller, "resolve", "send->"+req.To+": "+rerr.Error())
 		http.Error(w, rerr.Error()+recipientsHint(b.msgRecipients(caller)), http.StatusForbidden)
 		return
 	}
@@ -355,7 +355,12 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A note to oneself is in no room: it goes straight to the caller's own
-	// pane, which runs.
+	// pane, which runs, after the text check and the budgets of a post.
+	if rf := b.selfNoteBudget(caller, req.Body); rf != nil {
+		b.msgDenyAudit(caller, rf.word, "send->"+tgt.to+" (a note to itself): "+rf.word)
+		refuse(w, rf.word, rf.note, rf.status)
+		return
+	}
 	kind, compose := sentledger.KindManager, func(ref string) string { return markedBody(managerMarker, ref, req.Body) }
 	if tgt.relayFrom != "" {
 		kind = sentledger.WorkerKind(tgt.relayFrom)
@@ -379,6 +384,44 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, wire.MsgSendResponse{OK: true})
 }
 
+// selfNoteBudget checks a note to oneself as a post is checked: its text
+// (msgstore.TextReason) and the sender's hourly budgets of an addressed
+// post with one delivery, counted under the sender's lock (room "" keys
+// its bytes apart from every room's). nil when it may be sent; the counts
+// are taken then, whether or not the pane takes the note.
+func (b *Broker) selfNoteBudget(caller, text string) *refusal {
+	self, ok := b.party(caller)
+	if !ok {
+		return refuseChat(http.StatusForbidden, ReasonChatNotAllowed, "not a party")
+	}
+	if word := msgstore.TextReason(text, msgstore.MaxText); word != "" {
+		return refuseChat(http.StatusBadRequest, word, "the text is refused: "+word)
+	}
+	sl := b.lockFor("sender\x00" + self.String())
+	sl.Lock()
+	defer sl.Unlock()
+	now := b.now()
+	a := rooms.Addressing{To: []rooms.Party{self}, Deliver: []rooms.Party{self}}
+	takes, rf := b.postBudget(self, "", "", a, false, jsonSize(text), now)
+	if rf != nil {
+		return rf
+	}
+	for _, t := range takes {
+		t.take(now)
+	}
+	return nil
+}
+
+// msgDenyAudit writes the audit line of a refused msg send at most once
+// each dropAuditEvery for one caller and cause, with the count of such
+// refusals since the start: an agent that sends in a loop must not flood
+// the audit log.
+func (b *Broker) msgDenyAudit(caller, cause, detail string) {
+	if n, ok := b.msgDenials.add(caller+"\x00"+cause, b.now()); ok {
+		b.audit("msg", caller, "deny", detail, "count", n)
+	}
+}
+
 // msgSendRoom is msg send between two agents: a post in the room Between
 // gave, addressed to the target by the broker (never parsed from the text),
 // on the one post path. Others in that room can read it. The answer comes
@@ -400,7 +443,7 @@ func (b *Broker) msgSendRoom(w http.ResponseWriter, r *http.Request, caller stri
 			"chat is unavailable, and messages between agents travel through chat: nothing was sent; try again later, or tell the operator (`lever doctor` names why)")
 	}
 	if rf != nil {
-		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+rf.word)
+		b.msgDenyAudit(caller, rf.word, "send->"+tgt.to+": "+rf.word)
 		refuse(w, rf.word, rf.note, rf.status)
 		return
 	}

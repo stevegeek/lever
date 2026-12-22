@@ -593,7 +593,7 @@ start on it. **The operator moves the old state away and starts again**, and the
   [changelog](https://github.com/stevegeek/lever/blob/main/CHANGELOG.md).
 - **A standalone chat server** is not read by this version: stop its service and remove its unit and
   state. Run the server on a hub instead ([central](#central)), pin the hub's server card on every
-  instance (`lever identity show --server`), and give each instance's card to the hub
+  instance (`lever identity card --server` writes it), and give each instance's card to the hub
   (`chat.serve.instances`). **Upgrade every instance and the hub together**: the protocol changed.
 - **Rooms with other instances** are made again on their owner's page, and each instance that takes
   part gives the owner's pin a `join` block.

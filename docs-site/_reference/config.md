@@ -354,14 +354,14 @@ chat:
   server: local                                # the default
   # server:                                    # opt-in: a central chat server, run by a hub
   #   url: https://relay.example.com:7443
-  #   card: pins/relay-server.card.json        # lever identity show --server, on the hub
+  #   card: pins/relay-server.card.json        # lever identity card --server, on the hub
   #   fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9"
   # instances:                                 # pins of other instances
   #   - instance: "<id: lever identity show on that instance>"
   #     fingerprint: "<its fingerprint>"
-  #     card: pins/relay.card.json             # optional
-  #     name: relay                            # optional label
-  #     url: https://relay-lab.example.com     # optional: its own page
+  #     card: pins/lab.card.json               # optional
+  #     name: lab                              # optional label
+  #     url: https://lab.example.com           # optional: its own page
   #     join:                                  # optional: take part in its rooms
   #       agents: [planner]
   #       operators: [you@example.com]
@@ -373,7 +373,7 @@ chat:
 |---|---|---|---|---|
 | `server` | `local` or object | no | `local` | `local`: a child of the broker on the host, with its store in `.lever-state/chat/store/`. An object names a central server, run by a [hub](/hub/), and all three of its keys are required. The broker never falls back from one to the other. Changing it moves no message: the broker writes this instance's room records to the new server, and the rooms start empty there. A change to any of its keys takes effect at the next `lever apply`, which restarts the broker. |
 | `server.url` | string | yes, central | - | `https://<host>[:<port>]`, no path, query or user. |
-| `server.card` | path | yes, central | - | The hub's chat server card (`lever identity show --server`, or `lever identity card --server`, on the hub). Read at load; it may not be in the tree or reached through a symbolic link, and it must be a card of kind `server` with a valid signature. |
+| `server.card` | path | yes, central | - | The hub's chat server card, written by `lever identity card --server` on the hub (`lever identity show --server` prints it with its fingerprint). Read at load; it may not be in the tree, the file itself may not be a symbolic link, and it must be a card of kind `server` with a valid signature. |
 | `server.fingerprint` | string | yes, central | - | The card's fingerprint, eight groups of four lower-case hex digits, got from the hub's operator by another channel. A card whose fingerprint differs fails the load: this is the pin. |
 | `instances` | list | no | `[]` | Pins of other instances of the central server ([pinning](/chat-server/#pinning-other-instances)). A key is trusted only as this instance's own or a key pinned here: a message signed by any other key is unverified (shown, marked, never for an agent). At most 64, each id once; two ids that share their first 16 hex digits are refused. Needs a central `server`. On a hub with `serve` it is refused: `serve.instances` are the hub's pins. |
 | `instances[].instance` | string | **yes** | - | The instance's id (`lever identity show` on it). |
@@ -388,9 +388,9 @@ chat:
 | `instances[].join.wake` | bool | no | `false` | `true` gives `join.operators` a local operator's wake: their message to a stopped agent in a `remote` room starts it. Off, it is queued until the agent runs. |
 | `serve` | object | hub only | - | This hub runs the central chat server ([a hub](/hub/)). Refused without `hub:` ("config: chat.serve needs hub: (an instance with agents never listens for chat)"); a hub sets exactly one of `serve` and a central `server`. |
 | `serve.listen` | string | **yes**, with `serve` | - | One literal IP address of this host and a port. An unspecified address in any form, an empty host, a host name, or the hub page's own address is refused. |
-| `serve.instances` | list | **yes**, with `serve` | - | The instances served: 1 to 64 entries, each `{instance, card, fingerprint, name, quota}`. The only way in: a key no entry pins fails the handshake. `card` is that instance's card (`lever identity card` on it) and is required. |
+| `serve.instances` | list | no | `[]` | The instances served: at most 64 entries, each `{instance, card, fingerprint, name, url, quota}`. The only way in: a key no entry pins fails the handshake, so with none the server serves no instance. `card` is that instance's card (`lever identity card` on it) and is required. |
 | `serve.instances[].url` | string | no | - | As `instances[].url`: the hub page links that instance's agents to its own page. |
-| `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `rooms` (256), `store_mib` (256). 0 or left out is the default. |
+| `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `store_mib` (256). 0 or left out is the default. `rooms` (256) is accepted but not applied: an owner's rooms are bounded by its 512 live and retired records. |
 
 **Removed keys.** The keys of an earlier pre-release's shared rooms, hub joins and standalone server
 are refused at load, each in one line that names the key, its line and its replacement: make the room

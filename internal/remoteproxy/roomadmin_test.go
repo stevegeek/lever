@@ -238,7 +238,7 @@ func TestRoomAdminRefusalWords(t *testing.T) {
 		{&AdminError{Status: 409, Word: "config-room"}, "/lever/api/rooms", 409, "config-room", ""},
 		{&AdminError{Status: 403, Word: "contact-not-allowed", Confirm: "x"}, "/lever/api/rooms", 403, "contact-not-allowed", ""},
 		{&AdminError{Status: 429, Word: "rate"}, "/lever/api/rooms", 429, "rate", ""},
-		{&AdminError{Status: 409, Word: "no-rooms-admin"}, "/lever/api/rooms", 409, "no-rooms-admin", ""},
+		{&AdminError{Status: 409, Word: "no-rooms-admin"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 403, Word: "the broker's own words"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/agents", 409, "template-full", ""},

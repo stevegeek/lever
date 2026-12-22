@@ -70,7 +70,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
     if (u.pathname === '/lever/api/rooms' && req.method() === 'GET') return json(200, { rooms: s.rooms });
     if (u.pathname === '/lever/api/rooms/candidates') return json(200, { agents: [{ kind: 'agent', name: 'boss' }, { kind: 'agent', name: 'w1', label: 'docs' }], people: [ME, { ...ALICE }] });
     if (u.pathname === '/lever/api/rooms/instances') {
-      if (!s.hub) return json(409, { error: 'no-rooms-admin' });
+      if (!s.hub) return json(200, { instances: [] });
       return json(200, { instances: [{ id: OTHER, name: 'Lab two <img src=x onerror=alert(2)>', fingerprint: '0123456789abcdef0123456789abcdef', pinned: true, agents: ['w1'] }] });
     }
     if (u.pathname === '/lever/api/templates') return json(200, { templates: [{ name: 'bench', maxInstances: 3, instances: 1, memorySizes: [{ name: 'small', bytes: 2 ** 31 }], memoryDefault: 'small' }] });

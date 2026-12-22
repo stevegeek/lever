@@ -136,7 +136,7 @@ func roomsMoveTo(app *config.App) string {
 }
 
 // markChatFormat checks the chat state and writes the format file, before
-// the room book or the chat store is made: from here on chat/store and
+// the room records or the chat store are made: from here on chat/store and
 // rooms/ are this version's. Nothing is written for a state directory
 // inside the tree (it has no chat) or for a hub on another's server (it
 // keeps no chat/).

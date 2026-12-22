@@ -183,7 +183,7 @@ var roomWords = map[int][]string{
 	http.StatusBadRequest: {"bad-request", "bad-name", "bad-member"},
 	http.StatusForbidden:  {"not-allowed", "contact-not-allowed"},
 	http.StatusNotFound:   {"no-room"},
-	http.StatusConflict: {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm", "no-rooms-admin",
+	http.StatusConflict: {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm",
 		"server-ahead", "too-many-deleted"},
 	http.StatusTooManyRequests: {"rate"},
 	http.StatusBadGateway:      {"server-refused"},
@@ -285,9 +285,8 @@ func serveRoomCandidates(g *gate, c *call) {
 	a.answer(http.StatusOK, out, err)
 }
 
-// serveRoomInstances lists the central server's other instances for the
-// new-room form's picker. The broker answers no-rooms-admin on an instance
-// that is not a hub.
+// serveRoomInstances lists the other instances this one pins for the
+// new-room form's picker (none: the form shows no picker).
 func serveRoomInstances(g *gate, c *call) {
 	a := g.roomCall(c)
 	if !a.ready() {

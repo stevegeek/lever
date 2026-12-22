@@ -21,7 +21,7 @@ import (
 
 // A hub's broker (config hub:, lever hub serve). ServeHub runs it in the
 // process that runs the hub's page: the chat identity and the central chat
-// server (startChat), the room book, the rooms table of the hub's operators
+// server (startChat), the room records, the rooms table of the hub's operators
 // and the operator socket with the hub's routes only. There is no CA, no
 // broker key, no backend, no jail or admin listener, no /llm proxy, no tool
 // supervisor and no usage meter.
@@ -31,10 +31,10 @@ var ErrNotHub = errors.New(`this lever.yaml is not a hub (no "hub: {}"); an inst
 
 // hubStateEntries are the names a hub writes in its state directory, and
 // the only ones CheckHubState lets it hold: its identity (identity/,
-// instance-id.json, the chat server key in identity/server/), room book,
-// grants, audit, logs, pid files, operator socket, lifecycle lock, chat
-// records and, with chat.serve only (servesChat), the chat server's
-// directory, socket and socket lock. Anything else (a CA or broker key,
+// instance-id.json, the chat server key in identity/server/), grants,
+// audit, logs, pid files, operator socket, lifecycle lock, chat records
+// and, with chat.serve only (servesChat), the chat server's directory,
+// socket and socket lock. Anything else (a CA or broker key,
 // agent records, push keys, an old instance's ledgers or chat store, a file
 // a later version writes) is refused until it is removed, or listed here. An
 // allowlist, as the config's keys are.

@@ -13,7 +13,7 @@ package broker
 // enforces it, and reconcile tells it from a standing room by it), the
 // operator who made it is its first member, its members are this
 // instance's agents and logins (who may be one is the page's table,
-// mayBeMember), and on a hub other instances it pins, with their agents: the
+// mayBeMember), and other instances it pins, with their agents: the
 // record is the membership, the server checks it at every PUT, and each
 // member instance applies its own rules (W9). The room's key is
 // "page:<hex>", the hex of its id, so the key and the id map both ways.

@@ -215,7 +215,7 @@ type ChatMember struct {
 type ChatRoom struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	Kind   string `json:"kind"`             // dm | agent | room | page; for the room admin routes only
+	Kind   string `json:"kind"`             // dm | agent | room | page: the kind of the room's key
 	Shape  string `json:"shape,omitempty"`  // direct | agents | group: how the page draws the room
 	Source string `json:"source,omitempty"` // config | page | hub | retired; "" for a room of two
 	// Shared says other instances take part in the room; Label is the

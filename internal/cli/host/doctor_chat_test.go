@@ -32,20 +32,20 @@ func TestCheckMessageStore(t *testing.T) {
 	t.Run("remote off still checks the store: msg send uses it", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
 		app.Remote.Enabled = false
-		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
+		if r := checkChatStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
 			t.Fatalf("row = %+v, want a plain pass", r)
 		}
 	})
 	t.Run("state inside the tree fails", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
 		app.Tree = filepath.Dir(st.Dir)
-		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.detail, "no web chat") || !strings.Contains(r.detail, "msg send") {
+		if r := checkChatStore(app, st); r.ok || !strings.Contains(r.detail, "no web chat") || !strings.Contains(r.detail, "msg send") {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
 	t.Run("no message yet", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
-		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
+		if r := checkChatStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
 			t.Fatalf("row = %+v", r)
 		}
 	})
@@ -54,7 +54,7 @@ func TestCheckMessageStore(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(st.ChatStore(), "0123"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "1 rooms") {
+		if r := checkChatStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "1 rooms") {
 			t.Fatalf("row = %+v, want a pass", r)
 		}
 	})
@@ -66,7 +66,7 @@ func TestCheckMessageStore(t *testing.T) {
 		if err := os.Chmod(st.ChatStore(), 0o770); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.fix, "chmod 700") {
+		if r := checkChatStore(app, st); r.ok || !strings.Contains(r.fix, "chmod 700") {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
@@ -78,7 +78,7 @@ func TestCheckMessageStore(t *testing.T) {
 		if err := os.Symlink(t.TempDir(), st.ChatStore()); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkMessageStore(app, st); r.ok {
+		if r := checkChatStore(app, st); r.ok {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})

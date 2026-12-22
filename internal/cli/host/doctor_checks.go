@@ -235,11 +235,11 @@ func checkRemoteExposure(app *config.App) checkResult {
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
 }
 
-// checkMessageStore reports the local chat server's message store (package
+// checkChatStore reports the local chat server's message store (package
 // msgstore), where every room is kept: web chat and every message between
 // agents (msg send). The server refuses a store another user could write,
 // so chat is then off.
-func checkMessageStore(app *config.App, st state.State) checkResult {
+func checkChatStore(app *config.App, st state.State) checkResult {
 	const name = "message store"
 	if inside, what, fix := stateInTree(app, st); inside {
 		return checkResult{name, false, "off: " + what + " (agents mount the tree), so there is no chat: no web chat, and `msg send` between agents is refused", fix}
@@ -356,11 +356,7 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	if resp.Breaches > 0 {
 		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
 	}
-	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms) + joinedDetail(resp)
-	if resp.HubRooms != nil && resp.HubRooms.HubKey == broker.HubKeyMismatch {
-		return checkResult{name, false, "on, but the chat server gives the hub a key that is not the one chat.instances pins: no hub room is joined" + contact,
-			"compare the hub's fingerprint (`lever identity show` on the hub) with chat.instances; if the hub's key changed on purpose, pin the new one"}
-	}
+	contact += joinedDetail(resp)
 	if len(resp.Rooms) == 0 {
 		return checkResult{name, true, "on; no message read from the chat server failed its checks" + contact, ""}
 	}
@@ -380,9 +376,6 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 		"the chat server returned messages that do not verify: its store was changed by something other than lever; see the audit log")
 }
 
-// sharedDetail says how each shared room is doing: delivered and dropped
-// messages from other instances, and a room the server does not list this
-// instance in (nothing is read from it then).
 // joinedDetail is the rooms of other owners the last join pass saw, per
 // pinned owner, and the feed's rows of other instances not delivered, by
 // why (classes unverified and past are page-only; design 1.5).
@@ -417,39 +410,6 @@ func joinedDetail(resp broker.ChatDroppedResponse) string {
 			why = append(why, fmt.Sprintf("%s %d", termsafe.Sanitize(boundedField(w)), byWhy[w]))
 		}
 		parts = append(parts, "rows of other instances not delivered: "+strings.Join(why, ", "))
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "; " + strings.Join(parts, "; ")
-}
-
-func sharedDetail(rooms []broker.ChatSharedStatus) string {
-	var parts []string
-	for _, r := range rooms {
-		var drops uint64
-		for _, n := range r.Dropped {
-			drops += n
-		}
-		what := "shared room"
-		switch r.Source {
-		case "page":
-			what = "shared page room"
-		case "hub":
-			what = "hub room"
-		}
-		s := fmt.Sprintf("%s %s: %d delivered, %d dropped", what, termsafe.Sanitize(boundedField(r.Room)), r.Delivered, drops)
-		if !r.Member {
-			s += ", the server does not list this instance in it"
-			if r.DirError != "" {
-				s += " (directory: " + termsafe.Sanitize(boundedField(r.DirError)) + ")"
-			}
-		}
-		if len(r.Unlisted) > 0 {
-			s += ", and the server does not allow " + termsafe.Sanitize(boundedField(strings.Join(r.Unlisted, ", "))) +
-				" there: posts from or to them are refused (ask the server's operator to list them)"
-		}
-		parts = append(parts, s)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -2081,11 +2041,11 @@ func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResul
 	return checkResult{name, true, detail, ""}
 }
 
-// checkMessageQueue is the doctor row of the persisted message queue
+// checkQueuedMessages is the doctor row of the persisted message queue
 // (design 5.3): what waits, the room posts an earlier 2.0 pre-release
 // queued (dropped at the next start), and posts for a room this instance
 // does not have (dropped at delivery), which fail.
-func checkMessageQueue(app *config.App, st state.State, rep *broker.ChatRecordsReport) checkResult {
+func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecordsReport) checkResult {
 	const name = "message queue"
 	if inside, _, _ := stateInTree(app, st); inside {
 		return checkResult{}

@@ -54,33 +54,6 @@ func hubApp(t *testing.T, server *identity.Identity, extra string) *config.App {
 	return app
 }
 
-// The chat row's words on chat.hub, and a failure when the hub's key does
-// not match its pin.
-func TestDoctorHubRows(t *testing.T) {
-	if got := hubDetail(nil); got != "" {
-		t.Fatalf("no chat.hub: %q", got)
-	}
-	got := hubDetail(&broker.ChatHubStatus{Joined: 2, Ignored: map[string]int{"third-member": 1, "cap": 3}, HubKey: broker.HubKeyMatch})
-	if got != "; hub rooms: 2 joined, not joined: cap 3, third-member 1; the hub's key matches its pin" {
-		t.Fatalf("detail %q", got)
-	}
-	if got := hubDetail(&broker.ChatHubStatus{HubKey: broker.HubKeyAbsent}); !strings.Contains(got, "0 joined; the hub is in no room") {
-		t.Fatalf("absent %q", got)
-	}
-	live := func(resp broker.ChatDroppedResponse) checkResult {
-		return checkChatLive(func(out *broker.ChatDroppedResponse) error { *out = resp; return nil })
-	}
-	r := live(broker.ChatDroppedResponse{On: true, HubRooms: &broker.ChatHubStatus{HubKey: broker.HubKeyMismatch, Ignored: map[string]int{"hub-key": 1}}})
-	if r.ok || !strings.Contains(r.detail, "not the one chat.instances pins") || r.fix == "" {
-		t.Fatalf("mismatch: %+v", r)
-	}
-	r = live(broker.ChatDroppedResponse{On: true, HubRooms: &broker.ChatHubStatus{Joined: 1, HubKey: broker.HubKeyMatch},
-		Shared: []broker.ChatSharedStatus{{Room: "hub-0123456789abcdef0123456789abcdef", Source: "hub", Member: true, Delivered: 4}}})
-	if !r.ok || !strings.Contains(r.detail, "hub room hub-0123456789abcdef0123456789abcdef: 4 delivered") || !strings.Contains(r.detail, "1 joined") {
-		t.Fatalf("joined: %+v", r)
-	}
-}
-
 // The operator record: none yet, private, or one another user may change.
 func TestDoctorOperatorSeen(t *testing.T) {
 	srv := newTestIdentity(t)

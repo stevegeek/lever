@@ -74,7 +74,7 @@ func (f chatStateFixture) post(t *testing.T, room, source string, at time.Time) 
 
 func (f chatStateFixture) rows() (checkResult, checkResult, checkResult) {
 	rep, why := chatRecordsReport(f.app, f.st)
-	return checkChatRooms(f.st, rep, why), checkChatMessages(f.st, rep), checkMessageQueue(f.app, f.st, rep)
+	return checkChatRooms(f.st, rep, why), checkChatMessages(f.st, rep), checkQueuedMessages(f.app, f.st, rep)
 }
 
 // queue writes one queued message for agent w1; a room post when room is

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/proc"
 )
 
 // The test binary is also the child: started again with childEnv set, it
@@ -42,6 +43,9 @@ func TestMain(m *testing.M) {
 	}
 	switch mode {
 	case "":
+		// A descriptor this test process inherited (a runner or a shell leaves
+		// some open) must not reach the children it starts: they refuse it.
+		proc.CloseOnExecInherited()
 		os.Exit(m.Run())
 	case "serve":
 		// Watch fd 4 from outside RunChild: once it is no longer the

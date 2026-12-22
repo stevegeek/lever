@@ -25,6 +25,7 @@ import (
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -41,7 +42,7 @@ import (
 //	fd 5     the TCP listener (a hub with chat.serve only)
 //
 // and no other descriptor: before each start the parent marks every
-// descriptor above 2 close-on-exec (closeOnExecInherited), including any it
+// descriptor above 2 close-on-exec (proc.CloseOnExecInherited), including any it
 // inherited without the flag.
 //
 // with the store as its working directory and none of the parent's
@@ -393,7 +394,7 @@ func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, er
 	}
 	// Nothing this process inherited reaches the child (it refuses any
 	// descriptor it was not given).
-	closeOnExecInherited()
+	proc.CloseOnExecInherited()
 	if err := cmd.Start(); err != nil {
 		hw.Close()
 		return nil, nil, err

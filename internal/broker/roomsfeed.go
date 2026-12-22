@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/mention"
@@ -110,12 +111,35 @@ func (b *Broker) roomsFeedPass(ctx context.Context) {
 	}
 	// A room that left the feed has its first look again if it returns.
 	f.mu.Lock()
-	for id := range f.cursor {
-		if !live[id] {
-			delete(f.cursor, id)
+	for k := range f.cursor {
+		if !live[strings.TrimPrefix(k, feedEpochPrefix)] {
+			delete(f.cursor, k)
 		}
 	}
 	f.mu.Unlock()
+}
+
+// feedEpochPrefix keys, in the feed's cursor map, the numbering (epoch) a
+// room's cursor is in (gate A S2, gate C S10): feedEpochPrefix + id. No
+// room id holds a NUL, so no key of a cursor is one.
+const feedEpochPrefix = "\x00epoch:"
+
+// historyPager is a chat client that answers a page with its epoch
+// (chatclient.Client.HistoryPage). A client that does not (a test fake)
+// gives epoch 0: the cursor is then never reset.
+type historyPager interface {
+	HistoryPage(ctx context.Context, room string, before, after uint64, limit int) (chatserver.Page, error)
+}
+
+// feedHistory is one page of room and the numbering its numbers are in
+// (0: not known).
+func (b *Broker) feedHistory(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, uint64, error) {
+	if hp, ok := b.chat.(historyPager); ok {
+		p, err := hp.HistoryPage(ctx, room, before, after, limit)
+		return p.Messages, p.More, p.Epoch, err
+	}
+	msgs, more, err := b.chat.History(ctx, room, before, after, limit)
+	return msgs, more, 0, err
 }
 
 const (
@@ -141,27 +165,32 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	defer cancel()
 	f.mu.Lock()
 	cur, started := f.cursor[fr.id]
+	epoch := f.cursor[feedEpochPrefix+fr.id]
 	f.mu.Unlock()
 	if !started {
-		top, rows, err := b.firstLook(pctx, fr.id)
-		if err != nil {
-			return
-		}
-		for _, m := range rows {
-			b.handleRecordRow(ctx, fr, m, true)
-		}
-		f.mu.Lock()
-		if f.cursor == nil {
-			f.cursor = map[string]uint64{}
-		}
-		f.cursor[fr.id] = top
-		f.mu.Unlock()
+		b.firstLookAt(ctx, pctx, fr)
 		return
 	}
 	for range 4 { // a few pages a pass; the rest next time
-		msgs, more, err := b.chat.History(pctx, fr.id, 0, cur, sharedPage)
+		msgs, more, got, err := b.feedHistory(pctx, fr.id, 0, cur, sharedPage)
 		if err != nil {
 			return
+		}
+		if got != 0 && epoch != 0 && got != epoch {
+			// The room was numbered again (this instance removed and
+			// added, or the room deleted and made again): the cursor
+			// means nothing there. Look at it as for the first time; rows
+			// handled before keep their states and are left.
+			b.firstLookAt(ctx, pctx, fr)
+			return
+		}
+		if got != 0 && epoch == 0 {
+			epoch = got
+			f.mu.Lock()
+			if f.cursor != nil {
+				f.cursor[feedEpochPrefix+fr.id] = got
+			}
+			f.mu.Unlock()
 		}
 		slices.SortFunc(msgs, func(a, c msgstore.Message) int { return cmp.Compare(a.Seq, c.Seq) })
 		for _, m := range msgs {
@@ -184,17 +213,49 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	}
 }
 
-// firstLook is the room's top row number and its rows under it that the
-// catch-up looks at, oldest first: read back from the top, newer than
-// feedCatchupAge, at most feedCatchupPages pages.
-func (b *Broker) firstLook(ctx context.Context, id string) (uint64, []msgstore.Message, error) {
-	var top, before uint64
+// firstLookAt is the first look at fr (pollRecordRoom): its catch-up
+// rows are handled, and the cursor is set to the top in the numbering the
+// look read.
+func (b *Broker) firstLookAt(ctx, pctx context.Context, fr feedRoom) {
+	f := &b.shared
+	top, epoch, rows, err := b.firstLook(pctx, fr.id)
+	if err != nil {
+		return
+	}
+	for _, m := range rows {
+		b.handleRecordRow(ctx, fr, m, true)
+	}
+	f.mu.Lock()
+	if f.cursor == nil {
+		f.cursor = map[string]uint64{}
+	}
+	f.cursor[fr.id] = top
+	if epoch != 0 {
+		f.cursor[feedEpochPrefix+fr.id] = epoch
+	} else {
+		delete(f.cursor, feedEpochPrefix+fr.id)
+	}
+	f.mu.Unlock()
+}
+
+// firstLook is the room's top row number, the numbering it is in (0: not
+// known) and its rows under it that the catch-up looks at, oldest first:
+// read back from the top, newer than feedCatchupAge, at most
+// feedCatchupPages pages. A page in another numbering than the first
+// ends the look there.
+func (b *Broker) firstLook(ctx context.Context, id string) (uint64, uint64, []msgstore.Message, error) {
+	var top, before, epoch uint64
 	var rows []msgstore.Message
 	oldest := b.now().Add(-feedCatchupAge)
-	for range feedCatchupPages {
-		msgs, more, err := b.chat.History(ctx, id, before, 0, sharedPage)
+	for i := range feedCatchupPages {
+		msgs, more, got, err := b.feedHistory(ctx, id, before, 0, sharedPage)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
+		}
+		if i == 0 {
+			epoch = got
+		} else if got != epoch {
+			break
 		}
 		stop := !more || len(msgs) == 0
 		for _, m := range msgs {
@@ -213,7 +274,7 @@ func (b *Broker) firstLook(ctx context.Context, id string) (uint64, []msgstore.M
 		}
 	}
 	slices.SortFunc(rows, func(a, c msgstore.Message) int { return cmp.Compare(a.Seq, c.Seq) })
-	return top, rows, nil
+	return top, epoch, rows, nil
 }
 
 // handled reports a delivery state the feed wrote: anything but none or

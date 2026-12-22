@@ -475,10 +475,12 @@ this instance or a login in `remote.allowed_users`. Every message is a post in a
 can read it, and its mentions choose the agents it is delivered to (no mention: every agent in the
 room but the sender).
 
-Rooms come from three inputs only: `lever.yaml` as the host loaded it, the broker's own record of
-each spawned agent (template, spawner, sealed), and the rooms operators made on the chat page,
-which only operator-only routes change. Each room is kept as a record this instance signs, in a
-host file only the broker writes (`.lever-state/chat-records/`). No agent tool and no
+Rooms come from these inputs only: `lever.yaml` as the host loaded it (`chat.instances[].join`
+included), the broker's own record of each spawned agent (template, spawner, sealed), the rooms
+operators made on the chat page, which only operator-only routes change, and, for another instance's
+rooms, that owner's signed record, which the join rule checks. Each room this instance owns is
+kept as a record it signs, in a host file only the broker writes (`.lever-state/chat-records/`;
+`lever identity records --keep-local` too, with the broker stopped). No agent tool and no
 contact route takes a room, a member or a tier. The rooms that exist:
 
 | Room | Members | Exists when |

@@ -200,8 +200,9 @@ message's ref); see [verified web chat](/remote-access/#verified-web-chat).
 ### Rooms
 
 Two parties may message each other only if one room holds both. A party is an agent or a login in
-`remote.allowed_users`. Rooms come from three places: `lever.yaml`, the broker's record of each
-spawned agent, and the rooms an operator made on the chat page. Each room has a record its owner
+`remote.allowed_users`. Rooms come from four places: `lever.yaml`, the broker's record of each
+spawned agent, the rooms an operator made on the chat page, and, on a central server, the signed
+records of other instances that this instance's config lets its agents join. Each room has a record its owner
 signs, which lists its members and the time span of each; the room's id starts with the owner's
 instance id. There is a
 room of two for each login and agent it may message, a room for the manager and each worker (and

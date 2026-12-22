@@ -55,7 +55,9 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 
 - **The listeners are the parent's.** The broker (or `lever hub serve`) checks the socket's directory,
   holds `<socket>.lock` for its life, binds the Unix listener and, on a hub with `chat.serve`, the
-  TCP listener, and hands them to the child as descriptors. The child gets no bind or connect right.
+  TCP listener, and hands them to the child as descriptors. Where the sandbox is in force, the child
+  gets no bind or connect right (the seccomp filter on amd64 and arm64; Landlock's network rule, from
+  ABI 4, for TCP).
 - **The local socket.** `.lever-state/chat.sock` is 0600 in the 0700 state directory, outside the
   tree, and no agent mount holds it. The server reads the peer's user before any byte and refuses
   any other user. On top of that, the parent and the child speak TLS 1.3 with pinned keys over the
@@ -72,43 +74,55 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 - **The listen address** must be one literal address: every unspecified form and every host name is
   refused, and so is the page's own address. An agent container of an instance on the hub's host may
   reach the hub's address, as it could reach any host port; without a pinned key its handshake fails
-  and is counted.
+  and is counted, but it can hold its address group's 8 unproved handshake slots for 10 s at a time,
+  which delays other instances that connect from the same address.
 - **The server's identity.** An instance checks the server's key against the server card pinned by
   fingerprint in `lever.yaml`. Host names and certificate authorities play no part. `chat.server`
   defaults to `local`; central needs a URL, a card and a fingerprint, or the load fails, and the
   broker never falls back from one to the other.
-- **The child's sandbox.** The child starts with no environment and only its descriptors, sets
-  no-new-privileges and not-dumpable, and on Linux applies a seccomp filter (no new socket, bind,
-  connect or send call, no `io_uring`, no keyring, no process, no program, no other process) and
-  Landlock (its store read-write, nothing else; with the network rule, no TCP bind or connect). A
-  self-test must fail to open a path outside the store and to bind and connect before it reads its key.
-  Mode `require` (where the kernel has Landlock) refuses to serve without the sandbox; elsewhere mode
-  `best` serves with what there is, and doctor's `chat sandbox` row says which holds.
+- **The child's sandbox.** The child starts with only its descriptors, and of the environment only
+  the Go runtime's limits (`GOGC`, `GOMEMLIMIT`, `GOMAXPROCS`) and the time zone (`TZ`). On Linux it
+  sets no-new-privileges and not-dumpable. On amd64 and arm64 it applies a seccomp filter: no new
+  socket, bind, connect, listen or send call, no `io_uring`, no keyring, no new process or program,
+  and no access to another process. Landlock limits it to its store: it can read and write files only
+  there, though it can still see the metadata (existence, size, mode, times) of any path. With the
+  network rule (ABI 4), Landlock also denies TCP bind and connect; with scoping (ABI 6), signals to
+  processes outside the sandbox. Before it reads its key, a self-test checks each layer in force:
+  opening the root, the parent and the identity file must fail with Landlock; a TCP bind must fail
+  with the filter; a TCP connect must fail with either. Where the kernel and the build can enforce
+  Landlock, the child runs in mode `require` and refuses to serve without a Landlock domain or when a
+  layer the kernel has fails. Elsewhere it runs in mode `best` and serves with what there is.
+  Doctor's `chat sandbox` row says which holds.
 - **What the sandbox does not cover.** Landlock needs kernel support (5.13 or later, in the `lsm=`
-  list) and a static build. **macOS has no sandbox at all.** Without Landlock, a fault in the child can
+  list) and a build without cgo (the release builds), or Landlock ABI 8. The seccomp filter exists on
+  amd64 and arm64 only. **macOS has no sandbox at all.** Without Landlock, a fault in the child can
   reach the instance key through the identity file or through the parent, which runs as the same
   user; not being dumpable is what keeps another process of the user out of the parent's memory, and
   with `kernel.yama.ptrace_scope` 0 that is all there is.
-- **Bounds.** Per instance: 2,000 posts and 16 MiB an hour (charged to the poster), 256 rooms with
-  messages and a 256 MiB store; 3,000 reads a minute in other owners' rooms. In an owner's store, other
+- **Bounds.** Per instance on a central server: 2,000 posts and 16 MiB an hour (charged to the
+  poster) and a 256 MiB store; 3,000 reads a minute in other owners' rooms. In an owner's store, other
   instances hold at most 32 MiB each and 128 MiB together. Per owner: 512 live and retired records,
-  1,024 deleted ones (30 days each), 600 record writes an hour. A full store refuses the post and
+  1,024 deleted ones (30 days each), 600 record writes an hour: these bound an owner's rooms. A full store refuses the post and
   nothing is delivered. The broker's client caps the bytes and messages of every response, closes on a
   breach and backs off.
 
 ### 12.3 Keys
 
 - **The private key** is 0600 in a 0700 directory outside the tree, read through the host-record
-  checks. It is never an argument, an environment value or a log field. Only the broker (or `lever hub
-  serve`) holds it, and that process is not dumpable. The chat server child never holds it.
+  checks. It is never an argument, an environment value or a log field. While it runs, only the broker
+  (or `lever hub serve`) holds it, and on Linux that process is not dumpable. The `lever identity`
+  verbs load it with the broker stopped. The chat server child never holds it.
 - **The hub's server key** is a separate key, 0600 in `.lever-state/identity/server/`, read by `lever
   hub serve` and handed to the child. It signs nothing a broker accepts as a message or a record: it
   only proves the server in the TLS handshake.
 - **Retired keys.** A rotation keeps the old **public** key in `retired.json` (0600), never the private
   key. Messages it signed are class past: shown, never for an agent, whatever tier they carry. A
-  leaked key is rotated with `--forget`: its messages are dropped from the page too.
-- **Pin history.** `pins.json` (0600) keeps the keys config pinned before, at most 4 per instance.
-  Their messages are class past. `lever identity pins --forget` turns them unverified.
+  leaked key is rotated with `--forget`: its messages are dropped from this instance's page too. An
+  instance that pinned the old key shows them as past until its operator runs `lever identity pins
+  --forget`, and as unverified after that.
+- **Pin history.** `pins.json` (0600) keeps every key config has pinned for an instance, at most 4
+  per instance with the current pin included. Messages signed by an old key are class past. Once the
+  oldest key is pushed out, or after `lever identity pins --forget`, its messages are unverified.
 - **`lever doctor`'s `chat keys` row** proves the key files by size and mode only, never by content.
 - **A copied state directory.** The identity records the instance id it was made for; a mismatch
   turns chat off until the operator runs `lever identity new` or `keep`. **This catches a copy on the
@@ -168,7 +182,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 | keep serving the last record a reader saw, delaying a removal for that reader by at most 72 hours | serve two records at one revision, or an older one than the reader's floor |
 | answer in the name of an instance the reader does not pin: such messages are unverified, marked on the page, never for an agent | bring back a deleted room or a message from before a cut |
 | lie about delivery states, read marks and unread counts, which decide nothing in a broker | cause a delivery, a wake or an operator's word |
-| learn when an instance is online | show a past member the later record |
+| learn when an instance is online | |
+| show a past member the room's later record (its members and name), which an honest server withholds: records are signed, not encrypted | |
 
 `lever doctor`'s `chat server` row says this for a central server. An operator who cannot accept it
 keeps the instance local.

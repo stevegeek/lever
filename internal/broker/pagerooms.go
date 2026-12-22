@@ -102,13 +102,35 @@ func (b *Broker) pageInstanceOK(inst string, agents []string) *refusal {
 	return checkInstanceAgents(agents)
 }
 
-// pageRate is the rate check and its commit for a change by login.
-func (b *Broker) pageRate(login string) (*refusal, func()) {
-	key := strings.ToLower(login)
-	if !b.roomChanges.fits(key, b.now(), 0, roomChangesPerHour, 0) {
-		return roomRefusal(http.StatusTooManyRequests, ReasonRoomRate, fmt.Sprintf("at most %d room changes an hour", roomChangesPerHour)), nil
+// rateSlot is one of a login's room changes (roomChangesPerHour). It is
+// taken at the check, under pageMu, so parallel changes cannot pass the
+// rate together, and given back (release) unless the change stood (keep).
+type rateSlot struct {
+	b          *Broker
+	key        string
+	at         time.Time
+	held, kept bool
+}
+
+// take takes one of login's room changes now, or refuses.
+func (s *rateSlot) take(b *Broker, login string) *refusal {
+	s.b, s.key, s.at = b, strings.ToLower(login), b.now()
+	if !b.roomChanges.take(s.key, s.at, 0, roomChangesPerHour, 0) {
+		return roomRefusal(http.StatusTooManyRequests, ReasonRoomRate, fmt.Sprintf("at most %d room changes an hour", roomChangesPerHour))
 	}
-	return nil, func() { b.roomChanges.take(key, b.now(), 0, 0, 0) }
+	s.held = true
+	return nil
+}
+
+// keep counts the change: it stood.
+func (s *rateSlot) keep() { s.kept = true }
+
+// release gives the change back unless it was kept.
+func (s *rateSlot) release() {
+	if s.held && !s.kept {
+		s.b.roomChanges.give(s.key, s.at)
+		s.held = false
+	}
 }
 
 // pageRoomKey is the key of the live room made on the page id; a
@@ -203,7 +225,8 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 		b.writeRoomRefusal(w, req.Login, "create", roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "no room id could be drawn"))
 		return
 	}
-	var commit func()
+	var slot rateSlot
+	defer slot.release()
 	rec, pending, rf := b.recRooms.writePage(r.Context(), id, pageWrite{fresh: true}, func(*identity.Record) (pageWant, *refusal) {
 		if rf := b.pageNameFree(want.name, id); rf != nil {
 			return pageWant{}, rf
@@ -217,8 +240,7 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 		if rf := b.recRooms.tombstoneRoom(); rf != nil {
 			return pageWant{}, rf
 		}
-		var rf *refusal
-		if rf, commit = b.pageRate(req.Login); rf != nil {
+		if rf := slot.take(b, req.Login); rf != nil {
 			return pageWant{}, rf
 		}
 		parties := want.parties()
@@ -226,7 +248,7 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 			return pageWant{}, rf
 		}
 		return want, nil
-	}, func() { commit() })
+	}, slot.keep)
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, "create", rf)
 		return
@@ -276,7 +298,8 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 			return
 		}
 	}
-	var commit func()
+	var slot rateSlot
+	defer slot.release()
 	_, pending, rf := b.recRooms.writePage(r.Context(), id, pageWrite{}, func(prev *identity.Record) (pageWant, *refusal) {
 		cur := b.recRooms.wantOf(prev)
 		next := cur
@@ -324,8 +347,7 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 				return pageWant{}, rf
 			}
 		}
-		var rf *refusal
-		if rf, commit = b.pageRate(req.Login); rf != nil {
+		if rf := slot.take(b, req.Login); rf != nil {
 			return pageWant{}, rf
 		}
 		if len(added) > 0 {
@@ -334,7 +356,7 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 			}
 		}
 		return next, nil
-	}, func() { commit() })
+	}, slot.keep)
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, what, rf)
 		return
@@ -380,7 +402,8 @@ func (b *Broker) handleOperatorRoomsRename(w http.ResponseWriter, r *http.Reques
 	}
 	id, _ := b.recRooms.keyID(key)
 	var old string
-	var commit func()
+	var slot rateSlot
+	defer slot.release()
 	_, pending, rf := b.recRooms.writePage(r.Context(), id, pageWrite{}, func(prev *identity.Record) (pageWant, *refusal) {
 		old = prev.Name // under pageMu: the name this change replaces
 		if rf := b.pageNameFree(req.Name, id); rf != nil {
@@ -389,14 +412,13 @@ func (b *Broker) handleOperatorRoomsRename(w http.ResponseWriter, r *http.Reques
 		if req.Name == prev.Name {
 			return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomNameTaken, "the room is already called "+req.Name)
 		}
-		var rf *refusal
-		if rf, commit = b.pageRate(req.Login); rf != nil {
+		if rf := slot.take(b, req.Login); rf != nil {
 			return pageWant{}, rf
 		}
 		next := b.recRooms.wantOf(prev)
 		next.name = req.Name
 		return next, nil
-	}, func() { commit() })
+	}, slot.keep)
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, "rename", rf)
 		return
@@ -424,15 +446,15 @@ func (b *Broker) pageDelete(ctx context.Context, w http.ResponseWriter, req Room
 	}
 	id, _ := b.recRooms.keyID(key)
 	var name string
-	var commit func()
+	var slot rateSlot
+	defer slot.release()
 	_, pending, rf := b.recRooms.writePage(ctx, id, pageWrite{keepLocal: req.Force}, func(prev *identity.Record) (pageWant, *refusal) {
 		name = prev.Name
-		var rf *refusal
-		if rf, commit = b.pageRate(req.Login); rf != nil {
+		if rf := slot.take(b, req.Login); rf != nil {
 			return pageWant{}, rf
 		}
 		return pageWant{delete: true}, nil
-	}, func() { commit() })
+	}, slot.keep)
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
 		return
@@ -462,8 +484,9 @@ func (b *Broker) orphanDelete(ctx context.Context, w http.ResponseWriter, req Ro
 			return
 		}
 	}
-	rf, commit := b.pageRate(req.Login)
-	if rf != nil {
+	var slot rateSlot
+	defer slot.release()
+	if rf := slot.take(b, req.Login); rf != nil {
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
 		return
 	}
@@ -489,7 +512,7 @@ func (b *Broker) orphanDelete(ctx context.Context, w http.ResponseWriter, req Ro
 			"the room's record cannot be written now; nothing changed"))
 		return
 	}
-	commit()
+	slot.keep()
 	r.serverHas(req.Room, srv, true)
 	_, err = r.syncOwn(ctx, req.Room, srv)
 	b.audit("rooms", chatActor(req.Login), "allow", "deleted a room the chat server held with no record here", "room", req.Room, "pending", err != nil)

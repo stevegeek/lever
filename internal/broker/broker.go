@@ -510,6 +510,9 @@ type Broker struct {
 	drawID func() (string, error)
 	// dropped counts the messages acceptMessage refused, by room.
 	dropped dropCounts
+	// feedDrops throttles the feed's audit lines, by room and reason
+	// (feedAudit).
+	feedDrops dropCounts
 	// chatEvents fans the broker's own chat events out to the streams.
 	chatEvents chatFanout
 	// lostPosts holds the ids of posts whose store failed as far as this

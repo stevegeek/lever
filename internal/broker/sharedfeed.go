@@ -168,6 +168,13 @@ func (f *sharedFeed) firstSight(id string, now time.Time) bool {
 	return true
 }
 
+// unsee forgets id (firstSight): a row that was not delivered after all.
+func (f *sharedFeed) unsee(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.seen, id)
+}
+
 // peerOK takes one message of size from instance's budget, or says no.
 func (f *sharedFeed) peerOK(instance string, size int, now time.Time) bool {
 	f.mu.Lock()
@@ -692,7 +699,7 @@ func (b *Broker) handleForeign(ctx context.Context, key, id string, room chatcli
 func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from ids.Party, operator bool, m msgstore.Message, to rooms.Party) {
 	f := &b.shared
 	end := func(state, why string) {
-		b.audit("chat", "lever", "deny", "shared room "+b.roomName(key)+": "+m.ID+" to "+to.Name+": "+why, "delivery", state)
+		b.feedAudit(id, why, "shared room "+b.roomName(key)+": a row to an agent not delivered: "+why, "delivery", state)
 		b.setState(id, m.ID, rooms.Party{}, to, state)
 	}
 	cn, slug, _, ok := b.identity(to.Name)
@@ -748,7 +755,7 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	recent := b.now().Sub(f.notReady[to.Name]) < sharedNotReadyFor
 	f.mu.Unlock()
 	if recent {
-		b.audit("chat", "lever", "deny", "shared room "+b.roomName(key)+": deliver "+m.ID+" to "+to.Name+": the agent was not ready a moment ago; not waiting again", "delivery", msgstore.StateFailed)
+		b.feedAudit(id, "not ready", "shared room "+b.roomName(key)+": a row to "+to.Name+" not delivered: the agent was not ready a moment ago; not waiting again", "delivery", msgstore.StateFailed)
 		b.setState(id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
 		return
 	}

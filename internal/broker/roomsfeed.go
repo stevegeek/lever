@@ -108,8 +108,7 @@ func (b *Broker) roomsFeedPass(ctx context.Context) {
 		live[fr.id] = true
 		b.pollRecordRoom(ctx, fr)
 	}
-	// A room that left the feed starts at its top again if it returns:
-	// nothing said meanwhile is delivered.
+	// A room that left the feed has its first look again if it returns.
 	f.mu.Lock()
 	for id := range f.cursor {
 		if !live[id] {
@@ -119,9 +118,23 @@ func (b *Broker) roomsFeedPass(ctx context.Context) {
 	f.mu.Unlock()
 }
 
-// pollRecordRoom reads the rows of one room after its cursor: at the first
-// look the cursor is the room's newest row, so nothing from before this
-// broker started (or before the room entered the feed) is delivered.
+const (
+	// feedCatchupPages bounds the pages of rows the first look at a room
+	// reads back from its top; feedCatchupAge how old a row it reads.
+	// Older rows, or rows beyond the pages, get no state from here.
+	feedCatchupPages = 4
+	feedCatchupAge   = identity.RecordMaxAge
+)
+
+// pollRecordRoom reads the rows of one room after its cursor. The cursor
+// is in memory: at the first look at a room (this broker's start, or the
+// room entering the feed) the rows under the top, back to
+// feedCatchupAge and at most feedCatchupPages pages, are looked at once
+// as a catch-up (handleRecordRow): a row posted while this broker was down
+// or before the join pass saw the room is delivered when it is still
+// within the skew, and otherwise gets the expired state, so the sender's
+// page offers a retry (design 4.5, S6). A row already holding a state for
+// an agent was handled before and is left.
 func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	f := &b.shared
 	pctx, cancel := context.WithTimeout(ctx, chatCallTimeout)
@@ -130,13 +143,12 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	cur, started := f.cursor[fr.id]
 	f.mu.Unlock()
 	if !started {
-		msgs, _, err := b.chat.History(pctx, fr.id, 0, 0, 1)
+		top, rows, err := b.firstLook(pctx, fr.id)
 		if err != nil {
 			return
 		}
-		var top uint64
-		for _, m := range msgs {
-			top = max(top, m.Seq)
+		for _, m := range rows {
+			b.handleRecordRow(ctx, fr, m, true)
 		}
 		f.mu.Lock()
 		if f.cursor == nil {
@@ -157,7 +169,7 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 				continue // a server that repeats itself
 			}
 			cur = m.Seq
-			b.handleRecordRow(ctx, fr, m)
+			b.handleRecordRow(ctx, fr, m, false)
 		}
 		f.mu.Lock()
 		f.cursor[fr.id] = cur
@@ -172,10 +184,75 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	}
 }
 
+// firstLook is the room's top row number and its rows under it that the
+// catch-up looks at, oldest first: read back from the top, newer than
+// feedCatchupAge, at most feedCatchupPages pages.
+func (b *Broker) firstLook(ctx context.Context, id string) (uint64, []msgstore.Message, error) {
+	var top, before uint64
+	var rows []msgstore.Message
+	oldest := b.now().Add(-feedCatchupAge)
+	for range feedCatchupPages {
+		msgs, more, err := b.chat.History(ctx, id, before, 0, sharedPage)
+		if err != nil {
+			return 0, nil, err
+		}
+		stop := !more || len(msgs) == 0
+		for _, m := range msgs {
+			top = max(top, m.Seq)
+			if m.Seq == 0 || m.Time.Before(oldest) {
+				stop = true
+				continue
+			}
+			if before == 0 || m.Seq < before {
+				before = m.Seq
+			}
+			rows = append(rows, m)
+		}
+		if stop || before <= 1 {
+			break
+		}
+	}
+	slices.SortFunc(rows, func(a, c msgstore.Message) int { return cmp.Compare(a.Seq, c.Seq) })
+	return top, rows, nil
+}
+
+// handled reports a delivery state the feed wrote: anything but none or
+// the pending the row was posted with.
+func handled(state string) bool { return state != "" && state != msgstore.StatePending }
+
+// feedBound is the read bound of the own agent q in the feed room: the
+// start of its open span (in a room of another owner, the later of that
+// and when this instance first saw the span) and the agent's own bound
+// (readBound). A row at or before it is not for q.
+func (b *Broker) feedBound(fr feedRoom, rec *identity.Record, q rooms.Party) time.Time {
+	r := b.recRooms
+	bound := b.readBound(q.Name, fr.key)
+	later := func(t time.Time) {
+		if t.After(bound) {
+			bound = t
+		}
+	}
+	if isJoinedKey(fr.key) {
+		later(r.joinedBound(fr.key, q))
+		return bound
+	}
+	for _, sp := range rec.PartySpans(r.idParty(q)) {
+		if sp.Open() {
+			later(sp.Since)
+		}
+	}
+	return bound
+}
+
 // handleRecordRow applies every check of the file comment to one row of
 // another instance, and delivers it to the agents of this instance it
 // names. Whatever fails is counted, never delivered.
-func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Message) {
+//
+// catchup is a row of the first look at the room (pollRecordRoom): it is
+// not announced to the page; an agent for which the row already holds a
+// state other than pending is left; and a row to an agent from before its
+// read bound gets the expired state and is never delivered.
+func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Message, catchup bool) {
 	f := &b.shared
 	r := b.recRooms
 	self := r.cfg.Self
@@ -200,7 +277,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		return
 	}
 	// A person may read it on the page: the page hears of it once.
-	if f.firstAnnounce(m.ID, now) {
+	if !catchup && f.firstAnnounce(m.ID, now) {
 		b.publishChat(ChatEvent{Kind: "message", Room: fr.id, ID: m.ID, FromKind: "remote"})
 	}
 	switch {
@@ -227,6 +304,23 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 			to = append(to, q)
 		}
 	}
+	if catchup {
+		var keep []rooms.Party
+		for _, q := range to {
+			switch {
+			case handled(m.States[r.idParty(q).String()]):
+				// Handled before this look: the feed writes a state for
+				// every row to an agent it handles (a queued one is in the
+				// persisted queue).
+			case !m.Time.After(b.feedBound(fr, rec, q)):
+				f.drop(fr.id, "before the reader's bound")
+				b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateExpired)
+			default:
+				keep = append(keep, q)
+			}
+		}
+		to = keep
+	}
 	if len(to) == 0 {
 		return // not for an agent here: read on the page, not delivered
 	}
@@ -249,10 +343,17 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		return
 	}
 	name := b.roomName(fr.key)
+	// A row dropped for a rate leaves the seen set (N4 of the W9 review):
+	// it was not delivered, and a flood of such rows must not push out the
+	// ids that were.
+	overRate := func(why string) {
+		f.unsee(m.ID)
+		f.drop(fr.id, "rate")
+		b.feedAudit(fr.id, why, "room "+name+": "+why+"; dropped", "instance", inst)
+	}
 	switch {
 	case operator && !f.operatorOK(inst, from.Name, len(m.Text), now):
-		f.drop(fr.id, "rate")
-		b.audit("chat", "lever", "deny", "room "+name+": over the operator's rate; dropped", "instance", inst)
+		overRate("over the operator's rate")
 		return
 	case operator:
 		switch b.operatorAdmit(m.ID, m.Time) {
@@ -260,14 +361,17 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 			f.drop(fr.id, "repeat")
 			return
 		case seenNot:
+			// Delivered as information without the instance's rate or the
+			// login bound: the operator's own window above already applied
+			// to it (N7).
 			operator, queues = false, false
-			b.audit("chat", "lever", "deny", "room "+name+": "+m.ID+": the operator record cannot take it; delivered as information", "instance", inst)
+			b.feedAudit(fr.id, "operator record full", "room "+name+": the operator record cannot take a row; delivered as information", "instance", inst)
 		}
 	case !f.peerOK(inst, len(m.Text), now):
-		f.drop(fr.id, "rate")
-		b.audit("chat", "lever", "deny", "room "+name+": over the sender instance's rate; dropped", "instance", inst)
+		overRate("over the sender instance's rate")
 		return
 	case from.Kind == ids.KindUser && !f.loginOK(inst, from.Name, now):
+		f.unsee(m.ID)
 		f.drop(fr.id, "too many different people")
 		return
 	}

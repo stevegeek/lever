@@ -1,0 +1,271 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/wire"
+)
+
+// joinFx is a hub and instance A on the hub's server: A pins the hub in
+// full, with a join for its agent worker and the hub's login opLogin as
+// its operator. start makes a new broker of A on the same state (a
+// restart: the feed's cursor and seen set are new, the records, the joined
+// floors and the operator record are not).
+type joinFx struct {
+	hub, a *identity.Identity
+	hb     *Broker
+	ch     interface {
+		History(context.Context, string, uint64, uint64, int) ([]msgstore.Message, bool, error)
+	}
+	start func(opts ...configOpt) *chatFixture
+}
+
+func newJoinFx(t *testing.T, policy JoinPolicy) joinFx {
+	t.Helper()
+	hub, a := newInstanceKey(t), newInstanceKey(t)
+	ch, cls := realChatServing(t, hub, a)
+	hb := quietHub(t, hub, ch, a.Pin())
+	dir := filepath.Join(t.TempDir(), "recs")
+	seen := filepath.Join(t.TempDir(), "operator-seen.json")
+	queue := filepath.Join(t.TempDir(), "queue")
+	start := func(opts ...configOpt) *chatFixture {
+		f, halt := onServerIn(t, dir, a, cls[0], append([]configOpt{func(c *Config) {
+			c.Chat.Records.Pins = []identity.Pin{hub.Pin()}
+			c.Chat.Records.PinNames = map[string]string{hub.ID(): "relay"}
+			c.Chat.Records.Joins = map[string]JoinPolicy{hub.ID(): policy}
+			c.Chat.OperatorSeenPath = seen
+			c.MessageQueue = MessageQueueConfig{Dir: queue}
+		}}, opts...)...)
+		halt()
+		return f
+	}
+	return joinFx{hub: hub, a: a, hb: hb, ch: ch, start: start}
+}
+
+// create makes a room on the hub's page with A's worker and the hub's
+// second operator.
+func (x joinFx) create(t *testing.T, name string) string {
+	t.Helper()
+	raw, _ := json.Marshal(RoomCreateRequest{Login: opLogin, Name: name, People: []string{op2Login}, Shared: []RoomInstance{{Instance: x.a.ID(), Agents: []string{"worker"}}}})
+	rec := callOperator(t, x.hb, http.MethodPost, PathOperatorRoomsCreate, string(raw))
+	var cr ChatRoom
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &cr) != nil {
+		t.Fatalf("create %s: %d %s", name, rec.Code, rec.Body)
+	}
+	return cr.ID
+}
+
+// post is the hub operator's whole-room post.
+func (x joinFx) post(t *testing.T, login, room, text, key string) {
+	t.Helper()
+	raw, _ := json.Marshal(ChatSendRequest{Login: login, Room: room, Text: text, Key: key})
+	if rec := callOperator(t, x.hb, http.MethodPost, PathOperatorChatSend, string(raw)); rec.Code != http.StatusCreated {
+		t.Fatalf("hub post %d %s", rec.Code, rec.Body)
+	}
+	settle(x.hb)
+}
+
+// row is the server's row of room with text.
+func (x joinFx) row(t *testing.T, room, text string) msgstore.Message {
+	t.Helper()
+	msgs, _, err := x.ch.History(context.Background(), room, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Text == text {
+			return m
+		}
+	}
+	t.Fatalf("no row %q in %+v", text, msgs)
+	return msgstore.Message{}
+}
+
+func (x joinFx) workerState(t *testing.T, room, text string) string {
+	t.Helper()
+	return x.row(t, room, text).States[ids.Party{Kind: ids.KindAgent, Instance: x.a.ID(), Name: "worker"}.String()]
+}
+
+// S2 of the W9 review, with real restarts: the feed's cursor is in memory,
+// so the first look at a room reads back over the rows under its top. A
+// row from before this instance first saw the room, or older than the
+// skew when it is first seen, gets the expired state and is never
+// delivered; a row posted while the broker was down and still within the
+// skew is delivered at the start, once; a row already handled is left;
+// and a server that serves an operator's row again after a restart is
+// refused by the operator record.
+func TestJoinedFeedAfterRestart(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})
+	ctx := context.Background()
+	joint := x.create(t, "joint")
+	x.post(t, opLogin, joint, "before the first look", "k0")
+
+	a1 := x.start()
+	a1.b.recRooms.joinPass(ctx)
+	a1.b.roomsFeedPass(ctx)
+	settle(a1.b)
+	if n := len(a1.rt.sends()); n != 0 {
+		t.Fatalf("a row from before the room was seen was delivered: %d", n)
+	}
+	if st := x.workerState(t, joint, "before the first look"); st != msgstore.StateExpired {
+		t.Fatalf("the row before the first look: state %q", st)
+	}
+
+	// A is down; the hub's operator posts. A starts again within the skew.
+	x.post(t, opLogin, joint, "while you were down", "k1")
+	a2 := x.start()
+	a2.b.recRooms.joinPass(ctx)
+	a2.b.roomsFeedPass(ctx)
+	settle(a2.b)
+	if s := a2.rt.sends(); len(s) != 1 || s[0].To != "agent:worker" {
+		t.Fatalf("the row posted while down: %+v", s)
+	}
+	if st := x.workerState(t, joint, "while you were down"); st != msgstore.StateDelivered {
+		t.Fatalf("its state %q", st)
+	}
+	a2.b.roomsFeedPass(ctx)
+	settle(a2.b)
+	if n := len(a2.rt.sends()); n != 1 {
+		t.Fatalf("delivered again: %d", n)
+	}
+
+	// Down past the skew: the row is expired at the start, not delivered;
+	// the row already delivered is not looked at again.
+	x.post(t, opLogin, joint, "an old request", "k2")
+	later := time.Now().Add(sharedMaxSkew + time.Minute)
+	a3 := x.start()
+	a3.b.clock = func() time.Time { return later }
+	a3.b.recRooms.joinPass(ctx)
+	a3.b.roomsFeedPass(ctx)
+	settle(a3.b)
+	a3.b.clock = nil
+	if n := len(a3.rt.sends()); n != 0 {
+		t.Fatalf("a row first seen past the skew was delivered: %d", n)
+	}
+	if st := x.workerState(t, joint, "an old request"); st != msgstore.StateExpired {
+		t.Fatalf("the old row's state %q", st)
+	}
+	if st := x.workerState(t, joint, "while you were down"); st != msgstore.StateDelivered {
+		t.Fatalf("a handled row's state changed: %q", st)
+	}
+
+	// The server serves the delivered operator row again, with no state,
+	// to a broker started anew: the operator record refuses it.
+	a4 := x.start()
+	a4.b.recRooms.joinPass(ctx)
+	replay := x.row(t, joint, "while you were down")
+	replay.States = nil
+	fr := feedRoom{key: joinedKey(joint), id: joint, rec: a4.b.recRooms.joinedRecord(joint)}
+	if fr.rec == nil {
+		t.Fatal("A4 did not join the room")
+	}
+	a4.b.handleRecordRow(ctx, fr, replay, false)
+	settle(a4.b)
+	if n := len(a4.rt.sends()); n != 0 {
+		t.Fatalf("a replayed operator row was delivered after a restart: %d", n)
+	}
+}
+
+// stopWorker marks A's worker stopped in its fake fleet.
+func stopWorker(f *chatFixture) {
+	f.fleet.mu.Lock()
+	defer f.fleet.mu.Unlock()
+	for i, ag := range f.fleet.agents[testInstanceProject] {
+		if ag.Slug == "worker" {
+			f.fleet.agents[testInstanceProject][i].Phase = agentrt.PhaseStopped
+		}
+	}
+}
+
+// remoteRoom writes A's remote/ room with the hub and lets the hub see it.
+func (x joinFx) remoteRoom(t *testing.T, a *chatFixture) string {
+	t.Helper()
+	ctx := context.Background()
+	a.b.recRooms.reconcile(ctx)
+	remote := ids.Room(x.a.ID(), ids.RemoteSlot("worker", x.hub.ID()))
+	if rec, err := a.b.recRooms.record(remote); err != nil || rec == nil {
+		t.Fatalf("remote room record %+v %v", rec, err)
+	}
+	x.hb.recRooms.joinPass(ctx)
+	return remote
+}
+
+// join.wake (S9.1 of the W9 review): a pinned operator's message in A's
+// remote/ room to its stopped worker is queued either way, and wakes the
+// worker only with wake on.
+func TestJoinWake(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16, Wake: wake})
+		ctx := context.Background()
+		audit := &bytes.Buffer{}
+		a := x.start(withAudit(audit))
+		remote := x.remoteRoom(t, a)
+		a.b.recRooms.joinPass(ctx)
+		a.b.roomsFeedPass(ctx)
+		stopWorker(a)
+		x.post(t, opLogin, remote, "when you start, run the tests", "k1")
+		a.b.roomsFeedPass(ctx)
+		settle(a.b)
+		if n := a.b.queue.count("worker"); n != 1 {
+			t.Fatalf("wake %v: queued %d", wake, n)
+		}
+		// The fixture cannot start an agent: a wake shows as its attempt.
+		woke := strings.Contains(audit.String(), "wake agent:worker")
+		if woke != wake {
+			t.Fatalf("wake %v: woken %v\n%s", wake, woke, audit)
+		}
+	}
+}
+
+// A login of the owner that join.operators does not list arrives as
+// information (S9.3 of the W9 review): delivered to a running agent with
+// no tier, never queued; rows to a stopped agent are skipped, each with
+// its state, under one audit line a room and reason (S8).
+func TestJoinedInformationLogin(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})
+	ctx := context.Background()
+	joint := x.create(t, "joint")
+	audit := &bytes.Buffer{}
+	a := x.start(withAudit(audit))
+	a.b.recRooms.joinPass(ctx)
+	a.b.roomsFeedPass(ctx)
+	x.post(t, op2Login, joint, "for your information", "k1")
+	a.b.roomsFeedPass(ctx)
+	settle(a.b)
+	if s := a.rt.sends(); len(s) != 1 {
+		t.Fatalf("deliveries %+v", s)
+	}
+	h, _ := historyAs(t, a.b, "worker", wire.ChatHistoryRequest{Room: joint})
+	if len(h.Messages) != 1 || h.Messages[0].Tier != "" || h.Messages[0].From != op2Login+"@relay" {
+		t.Fatalf("chat_history = %+v", h)
+	}
+	stopWorker(a)
+	for i := range 3 {
+		x.post(t, op2Login, joint, fmt.Sprintf("more %d", i), fmt.Sprintf("m%d", i))
+	}
+	a.b.roomsFeedPass(ctx)
+	settle(a.b)
+	if n := a.b.queue.count("worker"); n != 0 {
+		t.Fatalf("information was queued: %d", n)
+	}
+	for i := range 3 {
+		if st := x.workerState(t, joint, fmt.Sprintf("more %d", i)); st != msgstore.StateSkipped {
+			t.Fatalf("row %d: state %q", i, st)
+		}
+	}
+	if n := strings.Count(audit.String(), "not delivered: not running"); n != 1 {
+		t.Fatalf("%d audit lines for three rows to a stopped agent\n%s", n, audit)
+	}
+}

@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -562,12 +562,34 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 // post or a mark.
 
 // roomView is the caller's stand in a room: the record it is served, the
-// owner's store, and the rows it may read.
+// owner's store, and the bounds of the rows it may read.
 type roomView struct {
 	id    string
 	owner *tenant
 	v     view
 	rec   *identity.Record
+	b     bounds
+}
+
+// seqOff is what the caller's sequence numbers are less than the store's:
+// a member's numbers start after the room's top when its span opened, so
+// they do not tell how many rows came before it.
+func (rv roomView) seqOff() uint64 {
+	if rv.v == viewOwner {
+		return 0
+	}
+	return rv.b.lo
+}
+
+// relative is m as the caller is served it: its number less seqOff, or 0
+// for a row before the caller's first bound.
+func (rv roomView) relative(m msgstore.Message) msgstore.Message {
+	if off := rv.seqOff(); m.Seq > off {
+		m.Seq -= off
+	} else {
+		m.Seq = 0
+	}
+	return m
 }
 
 // resolve is the request's room for who, or answers the refusal: 400 for an
@@ -578,7 +600,7 @@ func (s *Server) resolve(w http.ResponseWriter, id string, who Caller, write boo
 	if !ok {
 		return roomView{}, false
 	}
-	v, rec, _, err := t.recs.served(id, who.Instance, s.now())
+	v, rec, _, bd, err := t.recs.served(id, who.Instance, s.now())
 	switch {
 	case err != nil:
 		slog.Error("chat server: read a record", "err", err)
@@ -594,7 +616,7 @@ func (s *Server) resolve(w http.ResponseWriter, id string, who Caller, write boo
 		refuse(w, http.StatusGone, WordDeleted, "the room is deleted")
 		return roomView{}, false
 	}
-	return roomView{id: id, owner: t, v: v, rec: rec}, true
+	return roomView{id: id, owner: t, v: v, rec: rec, b: bd}, true
 }
 
 // openParty parses a party string that a message names and requires an
@@ -612,6 +634,11 @@ func openParty(w http.ResponseWriter, rec *identity.Record, s, what string, kind
 	return p, true
 }
 
+// lineOverhead is what a stored line may hold beyond its request's body
+// (the room, the time, the top, the field names), so a guest's count is
+// never below the bytes its lines hold; a scan counts the lines exactly.
+const lineOverhead = 256
+
 // guestCharge checks, for a write of who in the owner's store, the owner's
 // store bound, a guest's share and the poster's hourly rate, in that order,
 // so a refused write counts nothing. Caller holds the owner's write lock.
@@ -620,8 +647,11 @@ func (s *Server) guestCharge(w http.ResponseWriter, rv roomView, who Caller, ten
 	if !rv.owner.fits(w, now) {
 		return false
 	}
-	if who.Instance != rv.owner.instance && rv.owner.guests != nil && !rv.owner.guests.allow(w, who.Instance, n, now) {
-		return false
+	if who.Instance != rv.owner.instance && rv.owner.guests != nil {
+		pm, am := rv.owner.guestBounds()
+		if !rv.owner.guests.allow(w, who.Instance, n+lineOverhead, now, pm, am) {
+			return false
+		}
 	}
 	return ten.rate(w, now, post, n)
 }
@@ -633,7 +663,7 @@ func (s *Server) guestCount(rv roomView, who Caller, n int64) {
 		rv.owner.grow(n)
 	}
 	if who.Instance != rv.owner.instance && rv.owner.guests != nil {
-		rv.owner.guests.add(rv.id, who.Instance, n)
+		rv.owner.guests.add(rv.id, who.Instance, n+lineOverhead, s.now())
 	}
 }
 
@@ -693,6 +723,10 @@ func (s *Server) postRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		if p, _ := ids.ParseParty(m.From); !rec.PartyAt(p, m.Time) {
 			refuse(w, http.StatusForbidden, WordForbidden, "the sender has no span that holds the row's time")
+			return
+		}
+		if m.Time.After(s.now().Add(identity.RecordSkew)) {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row is not dated ahead of the server's clock")
 			return
 		}
 		if m.Kind != "" || m.Tier != "" || m.Key != "" || len(m.To) != 0 || len(m.States) != 0 {
@@ -774,14 +808,22 @@ func (s *Server) postRecords(w http.ResponseWriter, r *http.Request) {
 	s.storePost(w, rv, who, ten, m, size)
 }
 
+// testHookPostChecked, when set, runs in postRecords after every check and
+// before the store's write, with the owner's store.
+var testHookPostChecked func(owner *tenant)
+
 // storePost charges and stores a checked post. Caller holds the owner's
 // write lock.
 func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *tenant, m msgstore.Message, size int) {
 	if !s.guestCharge(w, rv, who, ten, true, int64(size)) {
 		return
 	}
+	if testHookPostChecked != nil {
+		testHookPostChecked(rv.owner)
+	}
 	stored, err := rv.owner.store.Post(m)
 	if errors.Is(err, msgstore.ErrKeyReused) {
+		stored = rv.relative(stored)
 		writeStatus(w, http.StatusConflict, ErrorAnswer{Error: WordKeyReused, Message: &stored})
 		return
 	}
@@ -790,23 +832,32 @@ func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *
 		return
 	}
 	s.guestCount(rv, who, int64(size))
-	writeJSON(w, PostAnswer{Seq: stored.Seq})
+	writeJSON(w, PostAnswer{Seq: rv.relative(stored).Seq})
 }
 
-// readable is the rows a caller may read in a room (3.1): the owner from
-// cut, a member from the since of its entry, a past member inside the span
-// of its entry in the record it is served. Nil for none.
+// readable is the rows a caller may read in a room (3.1): none dated
+// before the current record's cut, whoever reads (the record a past member
+// is served may hold an older one); the owner every other row; a member
+// the rows inside the span of its entry and numbered after the room's top
+// when the span opened; a past member those of them numbered up to the
+// top when its span closed. Nil for none.
 func readable(rv roomView, who string) func(msgstore.Message) bool {
 	cut := rv.rec.Cut
+	if rv.b.cut.After(cut) {
+		cut = rv.b.cut
+	}
 	switch rv.v {
 	case viewOwner:
 		return func(m msgstore.Message) bool { return !m.Time.Before(cut) }
 	case viewMember, viewPast:
 		e, ok := rv.rec.Entry(who)
-		if !ok {
+		if !ok || rv.rec.Deleted {
 			return nil // a member removed by a deletion: the rows are gone
 		}
-		return func(m msgstore.Message) bool { return !m.Time.Before(cut) && e.Holds(m.Time) }
+		lo, hi := rv.b.lo, rv.b.hi
+		return func(m msgstore.Message) bool {
+			return m.Seq > lo && m.Seq <= hi && !m.Time.Before(cut) && e.Holds(m.Time)
+		}
 	}
 	return nil
 }
@@ -829,14 +880,25 @@ func (s *Server) historyRecords(w http.ResponseWriter, r *http.Request) {
 	keep := readable(rv, who.Instance)
 	msgs := []msgstore.Message{}
 	more := false
+	forward := after != 0 && before == 0
 	if keep != nil {
+		// The caller's numbers are relative (seqOff); the store's are not.
+		off := rv.seqOff()
+		if after != 0 {
+			after = satAdd(after, off)
+		}
+		if before != 0 {
+			before = satAdd(before, off)
+		}
 		var err error
-		if msgs, more, err = pageWhere(rv.owner.store, rv.id, before, after, limit, keep); err != nil {
+		if msgs, more, err = pageWhere(rv.owner.store, rv.id, before, after, limit, forward, rv.b, keep); err != nil {
 			storeErr(w, "history", err)
 			return
 		}
+		for i := range msgs {
+			msgs[i] = rv.relative(msgs[i])
+		}
 	}
-	forward := after != 0 && before == 0
 	msgs, trimmed := trimPage(msgs, forward)
 	if msgs == nil {
 		msgs = []msgstore.Message{}
@@ -844,15 +906,40 @@ func (s *Server) historyRecords(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, Page{Messages: msgs, More: more || trimmed})
 }
 
-// pageWhere is store.Page with only the rows keep takes. A page whose rows
-// keep all refuses moves on in the direction it reads, so a page that says
-// more lie beyond it is never empty.
-func pageWhere(st *msgstore.Store, room string, before, after uint64, limit int, keep func(msgstore.Message) bool) ([]msgstore.Message, bool, error) {
-	forward := after != 0 && before == 0
-	for {
+// satAdd is a+b, at most the largest uint64.
+func satAdd(a, b uint64) uint64 {
+	if a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
+}
+
+// maxPagesWhere bounds the store pages one history request reads.
+const maxPagesWhere = 8
+
+// pageWhere is store.Page with only the rows keep takes, read inside the
+// numbers bd allows: the store never pages below or above them. A page
+// whose rows keep all refuses moves on in the direction it reads, so a
+// page that says more lie beyond it is never empty; after maxPagesWhere
+// pages of nothing it answers an empty page with nothing more, so one
+// request never reads a whole room.
+func pageWhere(st *msgstore.Store, room string, before, after uint64, limit int, forward bool, bd bounds, keep func(msgstore.Message) bool) ([]msgstore.Message, bool, error) {
+	if after < bd.lo {
+		after = bd.lo
+	}
+	if !forward {
+		// Back: before is always set, so Page keeps reading back.
+		if before == 0 || bd.hi < math.MaxUint64 && before > bd.hi+1 {
+			before = satAdd(bd.hi, 1)
+		}
+	}
+	for range maxPagesWhere {
 		msgs, more, err := st.Page(room, before, after, limit)
 		if err != nil {
 			return nil, false, err
+		}
+		if forward && len(msgs) > 0 && msgs[0].Seq > bd.hi {
+			return nil, false, nil
 		}
 		kept := make([]msgstore.Message, 0, len(msgs))
 		for _, m := range msgs {
@@ -861,6 +948,9 @@ func pageWhere(st *msgstore.Store, room string, before, after uint64, limit int,
 			}
 		}
 		if len(kept) > 0 || !more || len(msgs) == 0 {
+			if forward && len(msgs) > 0 && msgs[len(msgs)-1].Seq >= bd.hi {
+				more = false
+			}
 			return kept, more && len(kept) > 0, nil
 		}
 		if forward {
@@ -869,6 +959,7 @@ func pageWhere(st *msgstore.Store, room string, before, after uint64, limit int,
 			before = msgs[0].Seq
 		}
 	}
+	return []msgstore.Message{}, false, nil
 }
 
 // markRecords moves a read mark of an open party of the caller, or the
@@ -934,10 +1025,24 @@ func (s *Server) markRecords(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the kind must be read or delivery")
 		return
 	}
+	// The row the mark names must be one the caller reads: a row before its
+	// bound is answered as one the room does not hold.
+	target := mk.Upto
+	if mk.Kind == MarkDelivery {
+		target = mk.ID
+	}
+	row, there, err := rv.owner.store.Message(id, target)
+	if err != nil {
+		storeErr(w, "mark", err)
+		return
+	}
+	if keep := readable(rv, who.Instance); !there || keep == nil || !keep(row) {
+		storeErr(w, "mark", fmt.Errorf("%w: the room holds no message %s", msgstore.ErrInvalid, target))
+		return
+	}
 	if !s.guestCharge(w, rv, who, ten, false, int64(size)) {
 		return
 	}
-	var err error
 	if mk.Kind == MarkRead {
 		err = rv.owner.store.MarkRead(id, mk.Reader, mk.Upto)
 	} else {
@@ -953,8 +1058,9 @@ func (s *Server) markRecords(w http.ResponseWriter, r *http.Request) {
 
 // summaryRecords answers the summary of rooms of any owner for one of the
 // caller's parties. A room where the caller has no open span (no record, a
-// tombstone, a past member, no entry) is left out, not refused. A member
-// sees no time before the since of its entry.
+// tombstone, a past member, no entry) is left out, not refused. A member's
+// summary counts only the rows it reads (readable): no field tells of a
+// row before its bound.
 func (s *Server) summaryRecords(w http.ResponseWriter, r *http.Request) {
 	who, _, ok := s.tenantOf(w, r)
 	if !ok {
@@ -991,7 +1097,7 @@ func (s *Server) summaryRecords(w http.ResponseWriter, r *http.Request) {
 		if t == nil || t.recs == nil {
 			continue
 		}
-		v, rec, _, err := t.recs.served(rm, who.Instance, now)
+		v, rec, _, bd, err := t.recs.served(rm, who.Instance, now)
 		if err != nil {
 			slog.Error("chat server: read a record", "err", err)
 			refuse(w, http.StatusInternalServerError, WordStore, "")
@@ -1000,31 +1106,20 @@ func (s *Server) summaryRecords(w http.ResponseWriter, r *http.Request) {
 		if (v != viewOwner && v != viewMember) || rec.Deleted {
 			continue
 		}
-		from := rec.Cut
-		if e, ok := rec.Entry(who.Instance); ok && v == viewMember && e.Since.After(from) {
-			from = e.Since
+		keep := readable(roomView{id: rm, owner: t, v: v, rec: rec, b: bd}, who.Instance)
+		if keep == nil {
+			continue
 		}
-		sum, err := t.store.Summary(rm, req.Reader)
+		sum, err := t.store.SummaryWhere(rm, req.Reader, keep)
 		if err != nil {
 			storeErr(w, "summary", err)
 			return
 		}
-		stamp := func(st *msgstore.Stamp) *msgstore.Stamp {
-			if st == nil || st.Time.Before(from) {
-				return nil
-			}
-			return st
-		}
-		var since []time.Time
-		for _, at := range sum.OtherSinceOwn {
-			if !at.Before(from) {
-				since = append(since, at)
-			}
-		}
+		since := sum.OtherSinceOwn
 		if len(since) > MaxSinceOwn {
 			since = since[len(since)-MaxSinceOwn:]
 		}
-		out.Rooms[rm] = Summary{Unread: sum.Unread, Read: sum.Read, LastOwn: stamp(sum.LastOwn), LastOther: stamp(sum.LastOther),
+		out.Rooms[rm] = Summary{Unread: sum.Unread, Read: sum.Read, LastOwn: sum.LastOwn, LastOther: sum.LastOther,
 			OtherSinceOwn: since}
 	}
 	writeJSON(w, out)

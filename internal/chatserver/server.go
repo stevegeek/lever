@@ -296,7 +296,10 @@ func Listen(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, cfg.Requests, func(inst string) int { return cfg.quotaOf(inst).Conns }, s.refused.add); err != nil {
+	// With records required no route takes a connection request, so a key
+	// no pin lists fails the handshake, and is counted, as 3.1 says.
+	requests := cfg.Requests && !cfg.RecordsRequired
+	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, requests, func(inst string) int { return cfg.quotaOf(inst).Conns }, s.refused.add); err != nil {
 		_ = s.admin.Close()
 		if s.web != nil {
 			_ = s.web.ln.Close()
@@ -565,6 +568,15 @@ func (s *Server) Close() error {
 		if s.web != nil {
 			_ = s.web.ln.Close()
 		}
+		s.tenantsMu.RLock()
+		for _, t := range s.tenants {
+			if t.guests != nil {
+				t.write.Lock()
+				t.guests.close(s.now())
+				t.write.Unlock()
+			}
+		}
+		s.tenantsMu.RUnlock()
 		s.unlock()
 	})
 	return err

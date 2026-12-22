@@ -786,7 +786,7 @@ for r in "up apply" "up conv" "stop up" "apply wresume" "conv wnew" "wresume wne
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
 done
-for f in "broker start-manager 1" "lever start-manager 3" "guest start-manager 2"; do
+for f in "broker start-manager 1" "lever start-manager 1" "guest start-manager 2"; do
 	# shellcheck disable=SC2086
 	set -- $f
 	if fits 420 "fault $1@$2"; then fault "$1" "$2" "$3"; fi

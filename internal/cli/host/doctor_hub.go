@@ -16,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
@@ -106,13 +107,19 @@ func checkRoomsAdmin(app *config.App, st state.State, stateOf adminStater) check
 		return checkResult{name, false, "the admin socket belongs to another chat server than the pinned chat.server: the broker makes no room through it",
 			"name the admin socket of the pinned server in chat.server.admin_socket"}
 	}
+	// The server records a room's hub by the identity's id (the card's),
+	// not by the state directory's instance id.
 	self, err := st.ReadInstanceID()
+	var id *identity.Identity
+	if err == nil {
+		id, err = identity.Load(identity.Dir(st.Dir), self)
+	}
 	if err != nil {
-		return warnResult(name, "the admin socket answers as the pinned server; this instance's id cannot be read, so its rooms there are not compared with its room book", "")
+		return warnResult(name, "the admin socket answers as the pinned server; this instance's identity cannot be read, so its rooms there are not compared with its room book", "")
 	}
 	var made []string
 	for _, r := range as.Rooms {
-		if r.Hub == self {
+		if r.Hub == id.ID() {
 			made = append(made, r.ID)
 		}
 	}

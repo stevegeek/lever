@@ -34,7 +34,7 @@ version bump moves the block under the new version heading.
 - **A standalone chat server is not read.** Stop its service and remove its unit and its state directory.
   Run the central server on a hub instead: `hub: {}` with `chat.serve` (one literal listen address and the
   card and fingerprint of each instance it serves), started by `lever hub serve`. Pin the hub's server card
-  on every instance (`lever identity show --server` on the hub) as `chat.server`. There are no connection
+  on every instance (`lever identity card --server` on the hub writes it) as `chat.server`. There are no connection
   requests or approvals: the hub serves the instances its `lever.yaml` lists.
 - **Removed config keys fail the load, each in one line that names its replacement:**
   - `config: rooms[].shared was removed (line N): make the room on the owner's page, and give this
@@ -47,7 +47,7 @@ version bump moves the block under the new version heading.
   - `lever chat card was removed: use lever identity show --server on the hub`
   - `lever chat admin was removed: connection requests are gone: a hub serves the instances its lever.yaml
     lists in chat.serve.instances, and rooms with other instances are made on the owner's page` (every
-    command under `lever chat admin` answers the same, with its own name)
+    command under `lever chat admin` answers with this same line)
 - **Rooms with other instances are made again** on their owner's page, and each instance whose agents take
   part gives its pin of the owner a `join` block (`lever identity show --hub` on the owner prints it, with
   `agents` to fill in).
@@ -115,15 +115,16 @@ version bump moves the block under the new version heading.
   with `--room` or a confirmed `--all`). **`lever identity pins`** prints the pin history
   (`.lever-state/identity/pins.json`) and `--forget INSTANCE` removes an instance's old keys.
 - **`lever identity rotate --forget`** records the retired key as forgotten, for a leaked key: the
-  messages it signed are dropped from the page too.
+  messages it signed are dropped from this instance's page too. An instance that pinned the old key shows
+  them as past until its operator runs `lever identity pins --forget`, and as unverified after that.
 - **`lever doctor` rows** `chat sandbox`, `chat server child`, `chat keys` (the key files by size and mode
   only), `chat state`, `chat rooms`, `chat messages` and `message queue`; the `chat` row shows, per pinned
   owner, the rooms listed, joined and shown and the refusals by reason. A hub's doctor has the chat rows
   too.
 - A hub's page showing the terminal and preview of another instance's agents is planned, not built.
 
-- **A hub with no jail** (T2097): a `lever.yaml` with `hub: {}` runs as one foreground process, `lever hub
-  serve [CONFIG]`, on a host with no VM, podman, image, manager, agents or Claude credential. It serves the
+- **A hub with no jail** (T2097): a `lever.yaml` with `hub: {}` runs as one foreground service, `lever hub
+  serve [CONFIG]` (its chat server is a child process), on a host with no VM, podman, image, manager, agents or Claude credential. It serves the
   chat page of its operators and the rooms they make with other instances' agents on a central chat server:
   the hub's broker on a 0600 operator socket with the rooms routes only, and the page on one loopback port
   (loopback in code too), with no agent, terminal, file, voice or push route. Its config allows only `name`,
@@ -170,9 +171,10 @@ version bump moves the block under the new version heading.
 - **The local chat server is a sandboxed child, on a keyed socket** (T2098). The broker starts it as
   `lever broker chat` (hidden), binds its listeners and hands them over, with a new server key at each start
   through a pipe read once; the two speak TLS 1.3 with pinned keys over the Unix socket. On Linux the child
-  applies a seccomp filter and Landlock (its store only; with the network rule, no TCP bind or connect) and
-  refuses to serve where Landlock is available and fails its self-test; elsewhere, macOS included, it runs
-  without a sandbox and `lever doctor`'s `chat sandbox` row warns.
+  applies Landlock (files in its store only; from ABI 4, no TCP bind or connect) and, on amd64 and arm64, a
+  seccomp filter, and refuses to serve where Landlock is available and a layer or its self-test fails;
+  without Landlock (an old kernel, a cgo build below Landlock ABI 8, macOS) it serves with what there is,
+  and `lever doctor`'s `chat sandbox` row warns.
 - **`lever identity rotate` keeps the old public key** in `.lever-state/identity/retired.json`, so messages
   the old key signed stay readable on the page as past messages instead of being hidden; no agent reads
   them. The broker signs the instance's room records again with the new key at its next start.
@@ -241,10 +243,10 @@ version bump moves the block under the new version heading.
   cannot add a member to a room, change a key, serve two records at one revision, or bring back a deleted
   room. A hostile central server can still read every message it stores, drop, delay and reorder them, and
   withhold a record change from a reader for at most 72 hours (owners sign their shared rooms again every 24
-  hours; a room whose owner is away 72 hours goes stale and returns by itself). It can answer in the name
+  hours; a room whose owner is away 72 hours goes stale, leaves the list and returns with the next record). It can answer in the name
   of an instance a reader does not pin: such messages are unverified and never reach an agent.
-- **The chat server holds no instance key.** Only the broker (and `lever hub serve`) holds it, and both set
-  themselves not dumpable. Without Landlock (an old kernel, macOS) a fault in the chat server child can still
+- **The chat server holds no instance key.** Only the broker (and `lever hub serve`) holds it, and on Linux both
+  set themselves not dumpable. Without Landlock (an old kernel, a cgo build below Landlock ABI 8, macOS) a fault in the chat server child can still
   reach the instance key through the identity file or its parent.
 - **A hub's chat listener takes pinned keys only**: a key `chat.serve.instances` does not list fails the
   TLS handshake before any HTTP byte, and the last 16 refused fingerprints are counted. An agent container

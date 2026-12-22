@@ -232,6 +232,9 @@ func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
 	app.Broker.OAuthTokenFile = resolvePath(app.Broker.OAuthTokenFile, app.dir)
 	app.Operator.SigningKey = resolvePath(app.Operator.SigningKey, app.dir)
 	app.Chat.Server.Card = resolvePath(app.Chat.Server.Card, app.dir)
+	for i := range app.Chat.Instances {
+		app.Chat.Instances[i].Card = resolvePath(app.Chat.Instances[i].Card, app.dir)
+	}
 	inputRoots := make([]string, len(app.Templates))
 	for i := range app.Templates {
 		t := &app.Templates[i]
@@ -258,6 +261,9 @@ func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
 		return nil, err
 	}
 	if err := app.loadChatServerCard(); err != nil {
+		return nil, err
+	}
+	if err := app.loadPinCards(); err != nil {
 		return nil, err
 	}
 	return &app, nil

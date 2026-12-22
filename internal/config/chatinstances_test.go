@@ -64,3 +64,65 @@ func TestChatInstancesPins(t *testing.T) {
 		}
 	}
 }
+
+// An optional card on a chat.instances entry is read at load like a
+// chat.serve.instances card: an instance's card, of the entry's id, with
+// the entry's fingerprint. Pin gives its key; an entry without a card is
+// still a pin by fingerprint alone.
+func TestChatInstancesCard(t *testing.T) {
+	server := serverCard(t, identity.KindServer)
+	peer := serverCard(t, identity.KindInstance)
+	other := serverCard(t, identity.KindInstance)
+	load := func(card string, file []byte, entry string) (*App, error) {
+		t.Helper()
+		p := hubConfig(t, server, "", "  instances:\n"+entry+hubPinLn, "")
+		if file != nil {
+			if err := os.WriteFile(filepath.Join(filepath.Dir(p), card), file, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return LoadNoHostChecks(p)
+	}
+	entry := func(id, fp, card string) string {
+		return "    - {instance: " + id + ", fingerprint: \"" + fp + "\", card: " + card + "}\n"
+	}
+	app, err := load("pins/peer.card.json", peer.Marshal(), entry(peer.ID, strings.ToUpper(peer.Fingerprint()), "pins/peer.card.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin, ok := app.Chat.Instances[0].Pin(); !ok || !pin.Equal(peer.Pin()) {
+		t.Fatalf("pin %v %v", pin, ok)
+	}
+	if _, ok := app.Chat.Instances[1].Pin(); ok {
+		t.Fatal("an entry with no card has a pin")
+	}
+	for name, tc := range map[string]struct {
+		file  []byte
+		entry string
+		want  string
+	}{
+		"server card":       {server.Marshal(), entry(server.ID, server.Fingerprint(), "pins/x.card.json"), "not of an instance"},
+		"another instance":  {other.Marshal(), entry(peer.ID, other.Fingerprint(), "pins/x.card.json"), "the card of another instance"},
+		"wrong fingerprint": {peer.Marshal(), entry(peer.ID, otherFP, "pins/x.card.json"), "does not match its fingerprint"},
+		"no file":           {nil, entry(peer.ID, peer.Fingerprint(), "pins/x.card.json"), "no such file"},
+		"not a card":        {[]byte("{}"), entry(peer.ID, peer.Fingerprint(), "pins/x.card.json"), "identity card refused"},
+		"in the tree":       {peer.Marshal(), entry(peer.ID, peer.Fingerprint(), "ws/x.card.json"), "inside the mounted tree"},
+	} {
+		_, err := load(strings.TrimSuffix(strings.SplitN(tc.entry, "card: ", 2)[1], "}\n"), tc.file, tc.entry)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v (want %q)", name, err, tc.want)
+		}
+	}
+	// A card that is a symbolic link is refused, as chat.server.card's is.
+	p := hubConfig(t, server, "", "  instances:\n"+entry(peer.ID, peer.Fingerprint(), "pins/link.card.json"), "")
+	real := filepath.Join(t.TempDir(), "peer.card.json")
+	if err := os.WriteFile(real, peer.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(filepath.Dir(p), "pins", "link.card.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadNoHostChecks(p); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("a linked card: %v", err)
+	}
+}

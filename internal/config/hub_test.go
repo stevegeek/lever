@@ -246,6 +246,31 @@ func TestHubHostPaths(t *testing.T) {
 	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), `no ".."`) {
 		t.Fatalf("dotdot card: %v", err)
 	}
+	// A pin's card on a hub: read and checked, and never a symbolic link.
+	peer := serverCard(t, identity.KindInstance)
+	if err := os.WriteFile(filepath.Join(root, "peer.card.json"), peer.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pin := func(card string) string {
+		return strings.Replace(string(b), "remote:", "  instances: [{instance: "+peer.ID+", fingerprint: \""+peer.Fingerprint()+"\", card: "+card+"}]\nremote:", 1)
+	}
+	write(pin("peer.card.json"))
+	if app, err := LoadHubAware(p); err != nil {
+		t.Fatalf("a pin's card: %v", err)
+	} else if got, ok := app.Chat.Instances[0].Pin(); !ok || !got.Equal(peer.Pin()) {
+		t.Fatalf("a pin's card: pin %v %v", got, ok)
+	}
+	if err := os.Symlink(filepath.Join(root, "peer.card.json"), filepath.Join(root, "link.card.json")); err != nil {
+		t.Fatal(err)
+	}
+	write(pin("link.card.json"))
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.instances[].card") || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("linked pin card: %v", err)
+	}
+	write(pin("d/../peer.card.json"))
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), `no ".."`) {
+		t.Fatalf("dotdot pin card: %v", err)
+	}
 	// An ordinary config still loads through LoadHubAware, with its host checks.
 	c := serverCard(t, identity.KindServer)
 	inst := centralConfig(t, "pins/relay.card.json", c.Marshal(), c.Fingerprint())

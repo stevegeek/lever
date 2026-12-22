@@ -200,23 +200,30 @@ func loadHub(path string, b []byte) (*App, error) {
 	app.dir = filepath.Dir(path)
 	rawCard := app.Chat.Server.Card
 	app.Chat.Server.Card = resolvePath(app.Chat.Server.Card, app.dir)
-	var rawServe []string
+	var rawServe, rawPins []string
 	if s := app.Chat.Serve; s != nil {
 		for i := range s.Instances {
 			rawServe = append(rawServe, s.Instances[i].Card)
 			s.Instances[i].Card = resolvePath(s.Instances[i].Card, app.dir)
 		}
 	}
+	for i := range app.Chat.Instances {
+		rawPins = append(rawPins, app.Chat.Instances[i].Card)
+		app.Chat.Instances[i].Card = resolvePath(app.Chat.Instances[i].Card, app.dir)
+	}
 	if err := app.Validate(); err != nil {
 		return nil, err
 	}
-	if err := app.checkHubHostPaths(rawCard, rawServe); err != nil {
+	if err := app.checkHubHostPaths(rawCard, rawServe, rawPins); err != nil {
 		return nil, err
 	}
 	if err := app.loadChatServerCard(); err != nil {
 		return nil, err
 	}
 	if err := app.loadServeCards(); err != nil {
+		return nil, err
+	}
+	if err := app.loadPinCards(); err != nil {
 		return nil, err
 	}
 	return &app, nil
@@ -274,9 +281,9 @@ func statOwner(fi os.FileInfo) int {
 
 // checkHubHostPaths stands in for checkHostPathsOutsideTree, which needs a
 // tree: the cards and the admin socket are absolute, have no "..", and are
-// not symbolic links themselves. rawServe are the chat.serve cards as
-// written.
-func (a *App) checkHubHostPaths(rawCard string, rawServe []string) error {
+// not symbolic links themselves. rawServe and rawPins are the chat.serve
+// and chat.instances cards as written.
+func (a *App) checkHubHostPaths(rawCard string, rawServe, rawPins []string) error {
 	paths := []struct{ key, raw, path string }{
 		{"chat.server.card", rawCard, a.Chat.Server.Card},
 		{"chat.server.admin_socket", a.Chat.Server.AdminSocket, a.Chat.Server.AdminSocket},
@@ -285,6 +292,9 @@ func (a *App) checkHubHostPaths(rawCard string, rawServe []string) error {
 		for i, in := range a.Chat.Serve.Instances {
 			paths = append(paths, struct{ key, raw, path string }{"chat.serve.instances[].card", rawServe[i], in.Card})
 		}
+	}
+	for i, p := range a.Chat.Instances {
+		paths = append(paths, struct{ key, raw, path string }{"chat.instances[].card", rawPins[i], p.Card})
 	}
 	for _, p := range paths {
 		if p.path == "" {

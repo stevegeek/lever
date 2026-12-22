@@ -52,12 +52,12 @@ type fakeChat struct {
 }
 
 func dmRoom(id, agent, handle, login string) ChatRoom {
-	return ChatRoom{ID: id, Name: "direct", Kind: "dm", CanPost: true,
+	return ChatRoom{ID: id, Name: "direct", Shape: "direct", CanPost: true,
 		Members: []ChatMember{{Kind: "agent", Name: agent}, {Kind: "user", Handle: handle, Tier: "operator", Login: login}}}
 }
 
 func newFakeChat() *fakeChat {
-	core := ChatRoom{ID: roomCore, Name: "core", Kind: "room", Source: "config", CanPost: true, Contacts: true,
+	core := ChatRoom{ID: roomCore, Name: "core", Shape: "group", Source: "config", CanPost: true, Contacts: true,
 		Members: []ChatMember{{Kind: "agent", Name: "w1"}, {Kind: "agent", Name: "w2"},
 			{Kind: "user", Handle: "op", Tier: "operator", Login: chatOp}, {Kind: "user", Handle: "client", Tier: "contact", Login: "c@x"}}}
 	cdm := dmRoom(roomCW1, "w1", "client", "c@x")
@@ -338,7 +338,7 @@ func TestPageJSONIsCamelCase(t *testing.T) {
 	msg := ChatMessage{ID: "m", Seq: 1, Kind: "msg", FromKind: "user", From: "op", Tier: "operator", Mine: true, To: []string{"w1"}, Text: "x",
 		Time: t0, States: map[string]string{"w1": "pending"}, Imported: true}
 	for name, v := range map[string]any{
-		"ChatRoom": ChatRoom{ID: "r", Name: "n", Kind: "page", Source: "page", CanPost: true, CanChange: true, Contacts: true,
+		"ChatRoom": ChatRoom{ID: "r", Name: "n", Shape: "group", Source: "page", CanPost: true, CanChange: true, Contacts: true,
 			Members: []ChatMember{{Kind: "user", Name: "a", Handle: "h", Tier: "operator", Login: "l", State: "running"}}, Unread: 1, Last: &msg},
 		"ChatPage":       ChatPage{Messages: []ChatMessage{msg}, More: true, Read: "m", Unread: 1},
 		"ChatSent":       ChatSent{Message: msg, Unresolved: []string{"x"}, Replay: true},
@@ -511,7 +511,7 @@ func TestRoomsList(t *testing.T) {
 	fc := newFakeChat()
 	rs, _ := fc.Rooms(context.Background(), chatOp)
 	rs[0].Unread = 500
-	rs = append(rs, ChatRoom{ID: "dm:w1:op@x", Name: "x", Kind: "dm"})
+	rs = append(rs, ChatRoom{ID: "dm:w1:op@x", Name: "x", Shape: "direct"})
 	fc.setRooms(chatOp, rs)
 	h := newTestHandler(chatAPIConfig(t, newPageHub(t), fc))
 	list := func(login string) []ChatRoom {
@@ -779,7 +779,7 @@ func TestChatEventsFollowAChangedRoomList(t *testing.T) {
 	// The contact leaves core and joins the operator's room with w2 (a
 	// page room, say); the broker's system line follows the change.
 	cdm, _ := e.fc.Rooms(context.Background(), "c@x")
-	e.fc.setRooms("c@x", []ChatRoom{cdm[0], {ID: roomOpW2, Kind: "page"}})
+	e.fc.setRooms("c@x", []ChatRoom{cdm[0], {ID: roomOpW2, Shape: "group"}})
 	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCore, ID: "m1", FromKind: "system"}
 	if got := nextEvent(t, c, "the reload"); got != "reload" {
 		t.Fatalf("got %q, want a reload and not the system line", got)
@@ -802,7 +802,7 @@ func TestChatEventsReadAnOldListAgain(t *testing.T) {
 	defer closeC()
 	e.subscribed(t, 1)
 	cdm, _ := e.fc.Rooms(context.Background(), "c@x")
-	e.fc.setRooms("c@x", []ChatRoom{cdm[0], {ID: roomOpW2, Kind: "page"}})
+	e.fc.setRooms("c@x", []ChatRoom{cdm[0], {ID: roomOpW2, Shape: "group"}})
 	time.Sleep(60 * time.Millisecond)
 	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW2, ID: "m1", FromKind: "user"}
 	if got := nextEvent(t, c, "the reload"); got != "reload" {

@@ -91,18 +91,18 @@ const UUID = '11111111-2222-4333-8444-555555555555';
 const rid = (n) => `${UUID}.r${n.toString(16).padStart(32, '0')}`;
 const ME = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 const roster = { login: 'op@x', handle: 'op', tier: 'operator' };
-const room = (over = {}) => roomList({ rooms: [{ id: rid(1), name: 'core', kind: 'room', canPost: true, members: [{ kind: 'agent', name: 'boss', state: 'running' }, ME], ...over }] })[0];
+const room = (over = {}) => roomList({ rooms: [{ id: rid(1), name: 'core', shape: 'group', canPost: true, members: [{ kind: 'agent', name: 'boss', state: 'running' }, ME], ...over }] })[0];
 const m = (over = {}) => messageItem({ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'boss', text: 'hi', time: '2026-12-12T10:00:00Z', ...over });
 
 test('roomList keeps well-formed rooms only, and reads every field as data of unknown shape', () => {
   for (const junk of [null, 'x', 7, {}, { rooms: 'x' }]) assert.equal(roomList(junk), null);
   const l = roomList({ rooms: [
-    { id: rid(1), name: 'core\n‮x', kind: 'room', source: 'config', canPost: true, canChange: 'yes', contacts: true, unread: 250,
+    { id: rid(1), name: 'core\n‮x', shape: 'group', source: 'config', canPost: true, canChange: 'yes', contacts: true, unread: 250,
       members: [{ kind: 'agent', name: 'boss', state: 'running' }, { kind: 'agent', name: 'Bad Name', state: 'running' }, { kind: 'agent', name: 'w1', state: '<b>' },
         { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }, { kind: 'user', handle: 'Not A Handle', tier: 'root', login: 7 }, { kind: 'robot' }, null],
       last: { id: 'l', seq: 3, fromKind: 'agent', from: 'boss', text: 'last' } },
-    { id: rid(1), name: 'again', kind: 'room', members: [] },
-    { id: '../x', name: 'bad id', kind: 'room', members: [] },
+    { id: rid(1), name: 'again', shape: 'group', members: [] },
+    { id: '../x', name: 'bad id', shape: 'group', members: [] },
     { id: rid(2), kind: 'weird', canPost: 1, unread: -3, members: 'x' },
     null, 7,
   ] });
@@ -113,9 +113,9 @@ test('roomList keeps well-formed rooms only, and reads every field as data of un
     { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' },
     { kind: 'user', handle: '', tier: '', login: '' },
   ]);
-  assert.deepEqual([l[0].name, l[0].kind, l[0].source, l[0].canPost, l[0].canChange, l[0].contacts, l[0].unread], ['core x', 'room', 'config', true, false, true, 100]);
+  assert.deepEqual([l[0].name, l[0].shape, l[0].source, l[0].canPost, l[0].canChange, l[0].contacts, l[0].unread], ['core x', 'group', 'config', true, false, true, 100]);
   assert.equal(l[0].last.text, 'last');
-  assert.deepEqual([l[1].kind, l[1].source, l[1].canPost, l[1].unread, l[1].members, l[1].last], ['room', '', false, 0, [], null]);
+  assert.deepEqual([l[1].shape, l[1].source, l[1].canPost, l[1].unread, l[1].members, l[1].last], ['group', '', false, 0, [], null]);
   assert.equal(ROOM_ID.test(rid(9)), true);
   for (const bad of [`${rid(9)}x`, rid(9).toUpperCase(), 'room:core', `${UUID}.r${'0'.repeat(31)}`]) assert.equal(ROOM_ID.test(bad), false, bad);
 });
@@ -247,15 +247,15 @@ test('deliveryMarks: the person\'s own message, each recipient not reached now',
 
 test('room names: a room of more by name, a room of two by its agent, another\'s by agent and person', () => {
   assert.equal(roomTitle(room(), roster), '# core');
-  assert.equal(roomTitle(room({ kind: 'page', name: 'plans' }), roster), '# plans');
-  const dm = room({ kind: 'dm', name: 'direct', members: [{ kind: 'agent', name: 'w1', state: 'running' }, ME] });
+  assert.equal(roomTitle(room({ shape: 'group', name: 'plans' }), roster), '# plans');
+  const dm = room({ shape: 'direct', name: 'direct', members: [{ kind: 'agent', name: 'w1', state: 'running' }, ME] });
   assert.equal(roomTitle(dm, roster), 'w1');
   assert.equal(twoAgent(dm), 'w1');
-  const theirs = room({ kind: 'dm', name: 'direct', canPost: false, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'alice', tier: 'contact', login: 'a@x' }] });
+  const theirs = room({ shape: 'direct', name: 'direct', canPost: false, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'alice', tier: 'contact', login: 'a@x' }] });
   assert.equal(roomTitle(theirs, roster), 'w1 · alice (contact)');
   assert.equal(twoAgent(theirs), '', 'files, voice and wake are for the login\'s own rooms of two');
   assert.equal(twoAgent(room()), '');
-  const mgr = room({ kind: 'agent', name: 'manager room', canPost: false, members: [{ kind: 'agent', name: 'boss', state: 'running' }, { kind: 'agent', name: 'w1', state: 'running' }] });
+  const mgr = room({ shape: 'agents', name: 'manager room', canPost: false, members: [{ kind: 'agent', name: 'boss', state: 'running' }, { kind: 'agent', name: 'w1', state: 'running' }] });
   assert.equal(roomTitle(mgr, roster), 'boss · w1');
   assert.equal(placeholder(room(), roster), 'Message # core · no @ = every agent, @name = only that agent');
   assert.equal(placeholder(dm, roster), 'Message');
@@ -889,7 +889,7 @@ test('a shared room: its flag, its label as text, the hub source, other instance
   ]);
   assert.deepEqual(r.members.slice(1).map((x) => memberName(x, roster)), ['w1 (Lab two)', 'w2 (another instance)']);
   // Not an agent of this page: no room of two, no wake, no state.
-  assert.equal(twoAgent(room({ kind: 'dm', members: [ME, { kind: 'agent', name: 'w1', instance: OTHER }] })), '');
+  assert.equal(twoAgent(room({ shape: 'direct', members: [ME, { kind: 'agent', name: 'w1', instance: OTHER }] })), '');
   assert.deepEqual(roomHandles(r, roster), ['w1', 'w2']);
   const odd = room({ source: 'other', shared: 'yes', label: 'a\nb' });
   assert.deepEqual([odd.source, odd.shared, odd.label], ['', false, '']);

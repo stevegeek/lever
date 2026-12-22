@@ -213,7 +213,7 @@ func TestHubRoomJoinedFromDirectory(t *testing.T) {
 			pr = &page.Rooms[i]
 		}
 	}
-	if code != http.StatusOK || pr == nil || pr.Kind != "room" || pr.Source != rooms.SourceHub || pr.Name != name || pr.Label != "Planning" || !pr.Shared {
+	if code != http.StatusOK || pr == nil || pr.Kind != "room" || pr.Shape != ShapeGroup || pr.Source != rooms.SourceHub || pr.Name != name || pr.Label != "Planning" || !pr.Shared {
 		t.Fatalf("page room %d %+v", code, pr)
 	}
 }

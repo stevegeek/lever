@@ -33,7 +33,7 @@ import (
 // The answers' JSON fields, for the page:
 //
 //	{rooms}:     rooms: [ChatRoom]
-//	ChatRoom:    id, name, kind, source, canPost (membership), canChange,
+//	ChatRoom:    id, name, shape, source, canPost (membership), canChange,
 //	             contacts, members: [ChatMember], unread, last: ChatMessage
 //	ChatMember:  kind, name, handle, tier, login (an operator's reading
 //	             only), state
@@ -123,7 +123,7 @@ type ChatMessage struct {
 type ChatRoom struct {
 	ID        string       `json:"id"`
 	Name      string       `json:"name"`
-	Kind      string       `json:"kind"`             // dm | agent | room | page
+	Shape     string       `json:"shape"`            // direct | agents | group: a display hint, read by no access rule
 	Source    string       `json:"source,omitempty"` // config | page | hub; "" for a room of two
 	Shared    bool         `json:"shared,omitempty"` // the room is on the central server
 	Label     string       `json:"label,omitempty"`  // the name the server or the hub gives it

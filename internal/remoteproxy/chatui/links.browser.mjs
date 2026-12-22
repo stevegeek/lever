@@ -34,7 +34,7 @@ const ROOM = '11111111-2222-4333-8444-555555555555.r' + '0'.repeat(31) + '1';
 const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation: false, agents: [
   { name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'idle' },
 ] };
-const rooms = { rooms: [{ id: ROOM, name: 'direct', kind: 'dm', canPost: true,
+const rooms = { rooms: [{ id: ROOM, name: 'direct', shape: 'direct', canPost: true,
   members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }] }] };
 const text = 'read https://example.com/a?b=1, then javascript:alert(1) or mailto:a@b.example or ftp://x.example/f ' +
   'and https://аpple.com/x and https://user:pw@evil.test/p and <b>not markup</b>';

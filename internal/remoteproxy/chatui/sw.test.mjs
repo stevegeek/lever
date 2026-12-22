@@ -6,9 +6,9 @@ const R2 = '3f2a6c1e-8b4d-4a2f-9c3e-1d2b3c4d5e6f.rfedcba9876543210fedcba98765432
 const R3 = '3f2a6c1e-8b4d-4a2f-9c3e-1d2b3c4d5e6f.r00000000000000000000000000000000';
 
 const ROOMS = [
-  { id: R1, name: 'direct', kind: 'dm', members: [{ kind: 'agent', name: 'w1' }, { kind: 'user', handle: 'op' }] },
-  { id: R2, name: 'core', kind: 'room', members: [] },
-  { id: R3, name: '<b>', kind: 'page', members: [] },
+  { id: R1, name: 'direct', shape: 'direct', members: [{ kind: 'agent', name: 'w1' }, { kind: 'user', handle: 'op' }] },
+  { id: R2, name: 'core', shape: 'group', members: [] },
+  { id: R3, name: '<b>', shape: 'group', members: [] },
 ];
 
 let loads = 0;

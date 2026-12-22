@@ -41,9 +41,9 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   const requests = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => { errors.push('native dialog ' + d.message()); d.dismiss(); });
-  const s = { rooms: [{ id: TWO, name: 'direct', kind: 'dm', canPost: true, members: [AG('boss'), ME] },
-    { id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true, members: [AG('boss'), ME] },
-    { id: PAGE, name: 'lab', kind: 'page', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] }], posts: [], hub: false };
+  const s = { rooms: [{ id: TWO, name: 'direct', shape: 'direct', canPost: true, members: [AG('boss'), ME] },
+    { id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true, members: [AG('boss'), ME] },
+    { id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] }], posts: [], hub: false };
   await page.route(`${origin}/lever/api/**`, async (route) => {
     const req = route.request();
     const u = new URL(req.url());
@@ -72,12 +72,12 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
       const b = JSON.parse(req.postData());
       s.posts.push({ path: u.pathname, body: b, ctype: req.headers()['content-type'] });
       const id = b.shared ? JOINT : NEW;
-      s.rooms = [...s.rooms, { id, name: b.name, kind: 'page', source: 'page', shared: !!b.shared, canPost: true, canChange: true, members: [ME] }];
+      s.rooms = [...s.rooms, { id, name: b.name, shape: 'group', source: 'page', shared: !!b.shared, canPost: true, canChange: true, members: [ME] }];
       return json(201, { id, name: b.name });
     }
     if (req.method() === 'POST' && u.pathname === '/lever/api/agents') {
       s.posts.push({ path: u.pathname, body: JSON.parse(req.postData()) });
-      s.rooms = [...s.rooms, { id: W9, name: 'direct', kind: 'dm', canPost: true, members: [AG('w9'), ME] }];
+      s.rooms = [...s.rooms, { id: W9, name: 'direct', shape: 'direct', canPost: true, members: [AG('w9'), ME] }];
       return json(201, { name: 'w9', template: 'bench', phase: 'starting' });
     }
     if (u.pathname === '/lever/api/events') return route.fulfill({ status: 204, body: '' });

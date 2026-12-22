@@ -139,6 +139,9 @@ func TestUnreadStartsAtJoin(t *testing.T) {
 	got := map[string]int{}
 	for _, r := range out.Rooms {
 		got[r.Name] = r.Unread
+		if (r.Name == "club" || r.Name == "plans") && r.Shape != ShapeGroup {
+			t.Fatalf("room %s with a contact: shape %q", r.Name, r.Shape)
+		}
 	}
 	// plans: the "made this room" line and the newest post; the server
 	// counts four.

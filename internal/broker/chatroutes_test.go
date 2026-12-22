@@ -332,8 +332,31 @@ func TestChatRoomsRoute(t *testing.T) {
 	if !sawLogin {
 		t.Fatal("an operator sees no login")
 	}
+	// Every room carries the shape its kind maps to, and the list holds a
+	// room of each shape: rooms of two (an operator's and a contact's),
+	// the manager rooms and the configured room.
+	shapes := map[string]bool{}
+	for _, r := range op.Rooms {
+		if want := map[string]string{"dm": ShapeDirect, "agent": ShapeAgents, "room": ShapeGroup, "page": ShapeGroup}[r.Kind]; r.Shape != want {
+			t.Fatalf("room %s of kind %s has shape %q, want %q", r.Name, r.Kind, r.Shape, want)
+		}
+		shapes[r.Shape] = true
+	}
+	if !shapes[ShapeDirect] || !shapes[ShapeAgents] || !shapes[ShapeGroup] {
+		t.Fatalf("shapes listed %v", shapes)
+	}
 	if _, code := f.roomsOf(t, "nobody@example.org"); code != http.StatusForbidden {
 		t.Fatalf("an unknown login: %d", code)
+	}
+}
+
+// Each kind of room maps to its shape; a kind the page does not show has
+// none.
+func TestRoomShape(t *testing.T) {
+	for kind, want := range map[string]string{"dm": ShapeDirect, "agent": ShapeAgents, "room": ShapeGroup, "page": ShapeGroup, "hub": ShapeGroup, "": "", "other": ""} {
+		if got := roomShape(kind); got != want {
+			t.Errorf("roomShape(%q) = %q, want %q", kind, got, want)
+		}
 	}
 }
 

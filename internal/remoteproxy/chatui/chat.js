@@ -359,7 +359,7 @@ function managerRoom() {
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
-  const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
+  const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
     members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
@@ -957,7 +957,7 @@ function applyView() {
   if (c.agent) {
     v = inputView(a, !!managerRoom(), roster && roster.tier);
     showState(chipText(a), v.input);
-  } else if (r.kind === 'dm' || r.kind === 'agent') {
+  } else if (r.shape === 'direct' || r.shape === 'agents') {
     // A room of two the login reads but is not in: its agents' states.
     const ag = agentsOf(r);
     showState(ag.map((m) => `${m.name} ${chipText(m)}`).join(' · '), ag.every((m) => m.state === 'running'));
@@ -965,7 +965,7 @@ function applyView() {
     showState('', true);
   }
   c.view = v;
-  const many = r.kind === 'room' || r.kind === 'page';
+  const many = r.shape === 'group';
   shown(el.memberline, many ? r.members.map((m) => memberName(m, roster)).join(', ') : '');
   el.roombar.hidden = !many;
   setText(el.rule, many ? RULE : '');
@@ -1917,11 +1917,11 @@ function openRoom(id) {
   document.title = title;
   setText(el.room, title);
   // A room of two's title names its agent (a hook: data-agent).
-  const dmAgent = r.kind === 'dm' ? (agentsOf(r)[0] || {}).name : '';
+  const dmAgent = r.shape === 'direct' ? (agentsOf(r)[0] || {}).name : '';
   if (dmAgent) el.room.setAttribute('data-agent', dmAgent);
   else el.room.removeAttribute('data-agent');
   const agent = twoAgent(r, roster);
-  const a = agentRow(agent || (r.kind === 'dm' ? (agentsOf(r)[0] || {}).name : ''));
+  const a = agentRow(agent || (r.shape === 'direct' ? (agentsOf(r)[0] || {}).name : ''));
   const label = a ? a.label : r.label;
   setText(el.label, label);
   el.label.hidden = !label;

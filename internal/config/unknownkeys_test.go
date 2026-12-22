@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -73,5 +74,31 @@ func TestDocumentedConfigsHaveKnownKeys(t *testing.T) {
 	}
 	if checked < 5 {
 		t.Fatalf("only %d configs found: the walk is broken", checked)
+	}
+}
+
+// A key an instance's config does not have at the top level, or in a
+// rooms[] entry, is refused; a removed key still gets its own line first.
+func TestUnknownTopAndRoomKeysAreRefused(t *testing.T) {
+	rooms := "rooms:\n  - {name: plans, members: [app, scratch], KEY}\n"
+	for name, tc := range map[string]struct{ body, want string }{
+		"top typo":      {templateBase + "romos: []\n", `unknown top-level key "romos"`},
+		"top case":      {templateBase + "Name: x\n", `unknown top-level key "Name"`},
+		"top merged":    {"x-top: &t\n  egres: closed\n" + templateBase + "<<: *t\n", `unknown top-level key "egres"`},
+		"room typo":     {templateBase + strings.Replace(rooms, "KEY", "shard: true", 1), `rooms[plans] has unknown key "shard"`},
+		"room removed":  {templateBase + strings.Replace(rooms, "KEY", "shared: true", 1), "rooms[].shared"},
+		"top removed":   {templateBase + "ssh: {}\n", "ssh was removed"},
+	} {
+		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
+	}
+	// Every key App has loads, and an x- key holds anchors.
+	app := loadTemplates(t, "x-anchors: {a: 1}\n"+templateBase+"status_line: false\n"+strings.Replace(rooms, ", KEY", ", people: []", 1))
+	if len(app.Rooms) != 1 {
+		t.Fatalf("rooms = %+v", app.Rooms)
+	}
+	for _, k := range []string{"name", "chat", "rooms", "remote", "tree_backup", "status_line", "hub"} {
+		if !slices.Contains(appTopKeys, k) {
+			t.Errorf("appTopKeys lacks %q: %v", k, appTopKeys)
+		}
 	}
 }

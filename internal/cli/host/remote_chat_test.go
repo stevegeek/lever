@@ -455,3 +455,42 @@ func TestPageRoomShared(t *testing.T) {
 		t.Fatalf("admin room %+v", ar)
 	}
 }
+
+// Gate C S8: the room lists of one login share calls. While one runs, any
+// number of callers share the one call after it.
+func TestRoomListsOfOneLoginShareCalls(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{})
+	}))
+	ctx := context.Background()
+	first := make(chan error, 1)
+	go func() { _, err := c.Rooms(ctx, "op@x"); first <- err }()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Rooms(ctx, "op@x"); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	// Let the 20 queue behind the running call, then let it finish.
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d broker calls for 21 lists, want 2", n)
+	}
+}

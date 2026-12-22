@@ -278,7 +278,9 @@ func serveRoomCandidates(g *gate, c *call) {
 	if !a.ready() {
 		return
 	}
-	out, err := g.cfg.RoomAdmin.Candidates(c.r.Context(), c.login)
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	out, err := g.cfg.RoomAdmin.Candidates(ctx, c.login)
 	a.answer(http.StatusOK, out, err)
 }
 
@@ -290,7 +292,9 @@ func serveRoomInstances(g *gate, c *call) {
 	if !a.ready() {
 		return
 	}
-	out, err := g.cfg.RoomAdmin.Instances(c.r.Context(), c.login)
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	out, err := g.cfg.RoomAdmin.Instances(ctx, c.login)
 	a.answer(http.StatusOK, out, err)
 }
 
@@ -304,7 +308,9 @@ func serveRoomCreate(g *gate, c *call) {
 		a.refuse(http.StatusBadRequest, "bad-request")
 		return
 	}
-	room, err := g.cfg.RoomAdmin.Create(c.r.Context(), c.login, req)
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	room, err := g.cfg.RoomAdmin.Create(ctx, c.login, req)
 	a.answer(http.StatusCreated, room, err)
 }
 
@@ -322,7 +328,9 @@ func serveRoomMember(add bool) func(g *gate, c *call) {
 		if req.Agent != "" {
 			c.line.Agent = req.Agent
 		}
-		room, err := g.cfg.RoomAdmin.Member(c.r.Context(), c.login, c.params["room"], add, req)
+		ctx, cancel := backendCtx(c)
+		defer cancel()
+		room, err := g.cfg.RoomAdmin.Member(ctx, c.login, c.params["room"], add, req)
 		a.answer(http.StatusOK, room, err)
 	}
 }
@@ -337,7 +345,9 @@ func serveRoomRename(g *gate, c *call) {
 		a.refuse(http.StatusBadRequest, "bad-request")
 		return
 	}
-	room, err := g.cfg.RoomAdmin.Rename(c.r.Context(), c.login, c.params["room"], req.Name)
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	room, err := g.cfg.RoomAdmin.Rename(ctx, c.login, c.params["room"], req.Name)
 	a.answer(http.StatusOK, room, err)
 }
 
@@ -351,6 +361,14 @@ func serveRoomDelete(g *gate, c *call) {
 		a.refuse(http.StatusBadRequest, "bad-request")
 		return
 	}
-	err := g.cfg.RoomAdmin.Delete(c.r.Context(), c.login, c.params["room"])
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	err := g.cfg.RoomAdmin.Delete(ctx, c.login, c.params["room"])
 	a.answer(http.StatusOK, map[string]bool{"deleted": true}, err)
+}
+
+// backendCtx is the request's context bounded by chatBackendWait, as the
+// chat routes bound theirs: a slow broker holds no page request longer.
+func backendCtx(c *call) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(c.r.Context(), chatBackendWait)
 }

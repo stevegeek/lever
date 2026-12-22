@@ -901,7 +901,8 @@ room. The two never mix:
   another instance whose key this instance never pinned is marked unverified.
 - **Rooms another instance owns** appear in the list for the logins its record names, when this
   instance pins the owner: at most 32 rooms of one owner, labelled by the pin's `name`. A room whose
-  owner has not signed it again for 72 hours is marked stale.
+  owner has not signed it again for 72 hours leaves the list, and this instance's agents leave it,
+  until the owner signs it again (an owner signs such a room again every 24 hours).
 - **Each change** writes a line into the room: "op made this room", "op added ci-fixer", "op removed
   alice"; not in a room with other instances, whose member list shows who joined and left when.
 - **Routes.** `GET /lever/api/rooms/candidates`, `GET /lever/api/rooms/instances` (the instances

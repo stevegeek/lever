@@ -2,6 +2,7 @@ package rooms
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -282,5 +283,41 @@ func TestStandingRefuses(t *testing.T) {
 		if _, err := Standing(c, fixtureRegistry()); err == nil {
 			t.Errorf("case %d: accepted", i)
 		}
+	}
+}
+
+// A standing room has at most MaxRoomParties members: config past it is
+// refused, and spawned agents past it are not members (in name order).
+func TestStandingPartiesBound(t *testing.T) {
+	c := StandingConfig{Self: selfUUID, Manager: "mgr"}
+	var ops []string
+	for i := 0; i < MaxRoomParties; i++ {
+		ops = append(ops, fmt.Sprintf("op%02d@x", i))
+	}
+	c.Operators = ops
+	c.Named = []StandingNamed{{Name: "big", Members: []string{"mgr"}, People: ops}}
+	if _, err := Standing(c, nil); err == nil {
+		t.Error("a named room of 65 members was accepted")
+	}
+	c.Named = nil
+	c.Remote = []RemoteJoin{{Instance: hubUUID, Agents: []string{"mgr"}, Operators: ops}}
+	if _, err := Standing(c, nil); err == nil {
+		t.Error("a join of 64 operators was accepted")
+	}
+
+	c.Remote = nil
+	c.Named = []StandingNamed{{Name: "big", Members: []string{"mgr"}, People: ops[:MaxRoomParties-3]}}
+	reg := fakeRegistry{}
+	for i := 0; i < 4; i++ {
+		reg[fmt.Sprintf("s%d", i)] = Spawned{Rooms: []string{"big"}}
+	}
+	s := mustStanding(t, c, reg)
+	ag := func(n string) ids.Party { return ids.Party{Kind: ids.KindAgent, Instance: selfUUID, Name: n} }
+	m, _ := s.Members(ids.Room(selfUUID, ids.NamedSlot("big")))
+	if len(m) != MaxRoomParties {
+		t.Fatalf("%d members", len(m))
+	}
+	if !slices.Contains(m, ag("s1")) || slices.Contains(m, ag("s2")) || slices.Contains(m, ag("s3")) {
+		t.Errorf("spawned members past the bound: %v", m)
 	}
 }

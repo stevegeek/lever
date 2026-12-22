@@ -47,6 +47,11 @@ type RemoteJoin struct {
 	Operators []string // logins of that instance
 }
 
+// MaxRoomParties bounds the members of one standing room: every member is
+// an open party span of its record, and a record holds at most 64
+// (identity.MaxOpenPartySpans; a broker test pins the two).
+const MaxRoomParties = 64
+
 // StandingRoom is one room config wants now.
 type StandingRoom struct {
 	ID      string      // ids.Room(Self, Slot)
@@ -92,6 +97,10 @@ type StandingSet struct {
 //     the room holds a contact;
 //   - remote/<agent>/<instance>: the agent, with the operators the join
 //     lists; none when it lists no operator.
+//
+// A named room or a join with more than MaxRoomParties members is refused.
+// Spawned agents join a named room in name order only while it has fewer
+// than MaxRoomParties members; one past that is not a member.
 func Standing(c StandingConfig, r Registry) (*StandingSet, error) {
 	if !ids.ValidInstance(c.Self) {
 		return nil, fmt.Errorf("rooms: instance %q is not an instance id", c.Self)
@@ -235,11 +244,14 @@ func Standing(c StandingConfig, r Registry) (*StandingSet, error) {
 			people = append(people, user(self, l))
 		}
 		members = append(members, people...)
+		if len(members) > MaxRoomParties {
+			return nil, fmt.Errorf("rooms: room %q has %d members; at most %d", n.Name, len(members), MaxRoomParties)
+		}
 		// A spawned agent is never in a room with a contact: a contact's
 		// reach is only ever agents somebody listed.
 		if !contact {
 			for _, sp := range spawned {
-				if slices.Contains(sp.sp.Rooms, n.Name) {
+				if slices.Contains(sp.sp.Rooms, n.Name) && len(members) < MaxRoomParties {
 					members = append(members, agent(sp.name))
 				}
 			}
@@ -261,6 +273,9 @@ func Standing(c StandingConfig, r Registry) (*StandingSet, error) {
 				return nil, fmt.Errorf("rooms: join of %q: operator %q is not a login or is listed twice", j.Instance, login)
 			}
 			ops = append(ops, user(j.Instance, l))
+		}
+		if len(ops)+1 > MaxRoomParties {
+			return nil, fmt.Errorf("rooms: join of %q lists %d operators; at most %d", j.Instance, len(ops), MaxRoomParties-1)
 		}
 		var joined []string
 		for _, a := range j.Agents {

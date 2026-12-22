@@ -235,7 +235,8 @@ type ChatMember struct {
 type ChatRoom struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	Kind   string `json:"kind"`             // dm | agent | room | page
+	Kind   string `json:"kind"`             // dm | agent | room | page; for the room admin routes only
+	Shape  string `json:"shape,omitempty"`  // direct | agents | group: how the page draws the room
 	Source string `json:"source,omitempty"` // config | page | hub; "" for a room of two
 	// Shared says the room is on the central server; Label is the name the
 	// server or the hub gives it, shown on pages only (its own word).
@@ -247,6 +248,28 @@ type ChatRoom struct {
 	Members   []ChatMember `json:"members"`
 	Unread    int          `json:"unread,omitempty"`
 	Last      *ChatMessage `json:"last,omitempty"`
+}
+
+// The shapes of a room on the page: a display hint, read by no access rule.
+const (
+	ShapeDirect = "direct" // one agent and one person
+	ShapeAgents = "agents" // agents only
+	ShapeGroup  = "group"  // anything else
+)
+
+// roomShape is the shape of a room of the given kind: a room of two is
+// direct, a manager room is agents, a configured, page or hub room is a
+// group; "" for a kind the page does not show.
+func roomShape(kind string) string {
+	switch kind {
+	case "dm":
+		return ShapeDirect
+	case "agent":
+		return ShapeAgents
+	case "room", "page", "hub":
+		return ShapeGroup
+	}
+	return ""
 }
 
 // ChatRoomsResponse answers GET PathOperatorChatRooms.
@@ -543,6 +566,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			// hub's own name for it is the label.
 			cr.Kind, cr.Source, cr.Label = "room", rooms.SourceHub, b.hubRoomLabel(cr.ID)
 		}
+		cr.Shape = roomShape(cr.Kind)
 		for _, m := range members {
 			cm := ChatMember{Kind: string(m.Kind)}
 			if m.Kind == rooms.KindAgent {

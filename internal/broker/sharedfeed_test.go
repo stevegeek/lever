@@ -661,6 +661,9 @@ func TestSharedRoomListLastMessageMayBeForeign(t *testing.T) {
 	for _, r := range rs.Rooms {
 		if r.Name == "ops" {
 			last = r.Last
+			if !r.Shared || r.Shape != ShapeGroup {
+				t.Fatalf("shared room ops %+v", r)
+			}
 		}
 	}
 	if rc != 200 || last == nil || last.FromKind != "remote" || last.ID != good.ID || last.Instance != "acme" {

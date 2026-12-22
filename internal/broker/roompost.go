@@ -122,7 +122,16 @@ func parseLocal(s string) (rooms.Party, bool) {
 
 // roomID is the chat server's id of the local room key.
 // A shared room's id is the central server's, not this instance's.
+//
+// With the standing rooms on records, a standing key's id is the new
+// slot's (ids.DirectSlot, AgentsSlot, NamedSlot), so no id equals one of
+// alpha.6.
 func (b *Broker) roomID(key string) string {
+	if b.recRooms != nil {
+		if id, ok := b.recRooms.standingID(key); ok {
+			return id
+		}
+	}
 	if b.rooms != nil {
 		if id, ok := b.roomq().SharedID(key); ok {
 			return id
@@ -391,6 +400,16 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			return postResult{}, refuseChat(http.StatusForbidden, ReasonChatNotAllowed, errContactOnlyRoom.Error())
 		}
 		return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room changed during the post; send again")
+	}
+	if b.recRooms != nil && isStandingKey(room) {
+		// A standing room's record holds its sender before its first row
+		// (lazy, design 4.3): written, brought in line and put on the
+		// server here, or the post is refused. Before the post's time is
+		// taken, so the row is never before the record's cut.
+		if err := b.recRooms.ensure(b.background(), room); err != nil {
+			b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: the room's record: "+err.Error())
+			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record cannot be written now; send again in a moment")
+		}
 	}
 	now := b.now()
 	takes, r := b.postBudget(sender, tier, room, a, contacts, size, now)
@@ -1026,6 +1045,11 @@ func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 	if _, shared := b.roomq().SharedID(room); shared {
 		return nil // a shared room takes messages only: the server refuses a system line
 	}
+	if b.recRooms != nil && isStandingKey(room) && !b.recRooms.systemOK(room) {
+		// A system line goes only where a record exists and allows it; it
+		// never makes one (design 4.3).
+		return nil
+	}
 	if err := msgstore.CheckText(text, msgstore.MaxText); err != nil {
 		return err
 	}
@@ -1092,6 +1116,11 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		return roomPage{}, errNotAllowed
 	}
 	id := b.roomID(room)
+	if b.recRooms != nil && b.recRooms.noRecord(id) {
+		// A standing room with no record has no row (4.3): it is answered
+		// here, and the server is not asked about an id it does not hold.
+		return roomPage{}, nil
+	}
 	msgs, more, err := b.chat.History(ctx, id, before, 0, limit)
 	if err != nil {
 		return roomPage{}, err
@@ -1115,11 +1144,13 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		if seen[m.ID] {
 			continue
 		}
-		am, ok := b.acceptMessage(id, m)
+		am, forAgents, ok := b.acceptRow(id, m)
 		if !ok && foreign {
 			am, ok = b.shownForeign(id, m)
 		}
-		if !ok {
+		if !ok || !foreign && !forAgents {
+			// An agent's read (foreign false) never takes a row of class
+			// past or unverified, whatever tier it carries (design 1.5).
 			continue
 		}
 		if bound && am.Time.Before(joined) {
@@ -1248,6 +1279,9 @@ func (b *Broker) sweepRooms(keys []string, started time.Time) (failed []string) 
 const sweepPages = 256
 
 func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
+	if b.recRooms != nil && b.recRooms.noRecord(id) {
+		return 0, nil // no record, no row
+	}
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
 	var before uint64

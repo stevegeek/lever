@@ -1,0 +1,696 @@
+package broker
+
+// Standing rooms on room records (design 4.1 to 4.3, package W7a). The
+// rooms config wants (rooms.Standing over config and the registry) are real
+// rooms on the chat server: each has an owner-signed record, written by
+// this broker at the room's first row that is not a system row (lazy) and
+// brought in line with config by a reconcile at start and after every
+// change of the registry; its rows are signed by this broker and read back
+// through verifyMessage against that record.
+//
+// recordRooms answers every room question (roomsiface.go) with the answers
+// of the rooms table for the same config. The standing questions (dm:,
+// agent: and configured room: keys) come from the standing set, rebuilt
+// whenever the registry changed (agentRegistry.gen), so a seal, a destroy or
+// a lost reach takes effect at the next question, as it did in the table.
+// The room keys stay the table's, so no caller changes; only roomID maps a
+// standing key to its new id, ids.Room(self, slot). Page rooms, the config
+// policy (Tier, Handle, Pin) and the joins are still the table's until W8
+// and W9. A config with a shared room or a hub join is not one this type
+// takes (newRecordRooms refuses it): those need a central server, where the
+// table still answers.
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
+)
+
+// errNotPut is a record written here that the chat server did not take
+// (yet): the repair puts it again.
+var errNotPut = errors.New("the record was not put on the chat server")
+
+// recordRooms is the broker's rooms with the standing rooms on records.
+type recordRooms struct {
+	b     *Broker
+	table *rooms.Table // page rooms and the config policy
+	cfg   rooms.StandingConfig
+	rs    *roomSet
+	srv   RecordServer
+	trust identity.Trust
+	cur   atomic.Pointer[standingSnap] // set's cache
+
+	mu sync.Mutex
+	// cache is the verified local record of each id read since its last
+	// write; unsent the ids whose last write did not reach the server.
+	cache  map[string]*identity.Record
+	unsent map[string]bool
+	// failed is the rooms the last reconcile or repair could not bring in
+	// line, with why (audited; a post there syncs the room again first).
+	failed map[string]error
+}
+
+var _ brokerRooms = (*recordRooms)(nil)
+
+// standingConfig is the standing part of a rooms config. It refuses what
+// only a central server has: a shared room, a hub, pins of other instances.
+func standingConfig(self string, c rooms.Config) (rooms.StandingConfig, error) {
+	if c.NoManager || c.Hub != nil || c.SharedServer != "" {
+		return rooms.StandingConfig{}, errors.New("rooms on records: a hub, or a central server's rooms, are the rooms table's until W9")
+	}
+	sc := rooms.StandingConfig{Self: self, Manager: c.Manager, Workers: slices.Clone(c.Workers),
+		Operators: slices.Clone(c.Operators), RoomContacts: slices.Clone(c.RoomContacts)}
+	if len(c.Contacts) > 0 {
+		sc.Contacts = map[string][]string{}
+		for l, a := range c.Contacts {
+			sc.Contacts[l] = slices.Clone(a)
+		}
+	}
+	for _, n := range c.Named {
+		if n.Shared != nil {
+			return rooms.StandingConfig{}, fmt.Errorf("rooms on records: room %q is shared: the rooms table's until W9", n.Name)
+		}
+		sc.Named = append(sc.Named, rooms.StandingNamed{Name: n.Name, Members: slices.Clone(n.Members), People: slices.Clone(n.People)})
+	}
+	return sc, nil
+}
+
+// newRecordRooms builds the rooms of a broker with records: the table for
+// page rooms and policy, and the standing set over the registry. Any error
+// leaves the broker with no rooms (fail closed).
+func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, error) {
+	if b.chatID == nil || cr.Server == nil {
+		return nil, errors.New("rooms on records: no identity or no record server")
+	}
+	sc, err := standingConfig(b.chatID.ID(), c)
+	if err != nil {
+		return nil, err
+	}
+	var book rooms.Book
+	if b.book != nil {
+		book = b.book
+	}
+	t, err := rooms.New(c, spawnedRegistry{b}, book, nil)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := openRoomRecords(cr.Dir)
+	if err != nil {
+		return nil, err
+	}
+	trust := identity.Trust{Self: b.chatID.ID(), SelfKey: b.chatID.PublicKey(), PinHistory: cr.PinHistory}
+	for _, k := range cr.Retired.Keys {
+		// A rotation that stopped between retired.json and the key leaves
+		// the current key listed: it is not retired (t2098-w4-w6-review.md,
+		// S5).
+		if !bytes.Equal(k.Key, trust.SelfKey) {
+			trust.Retired.Keys = append(trust.Retired.Keys, k)
+		}
+	}
+	r := &recordRooms{b: b, table: t, cfg: sc, rs: newRoomSet(nil, recs), srv: cr.Server, trust: trust,
+		cache: map[string]*identity.Record{}, unsent: map[string]bool{}, failed: map[string]error{}}
+	r.rs.fresh = r.set
+	if r.set() == nil {
+		return nil, errors.New("rooms on records: the standing rooms cannot be built")
+	}
+	return r, nil
+}
+
+// standingSnap is a standing set and the registry generation it was built
+// at.
+type standingSnap struct {
+	set *rooms.StandingSet
+	gen uint64
+}
+
+// set is the standing set now: rebuilt when the registry changed since it
+// was built (the generation is read before the build, so a change during
+// it builds again at the next call). nil only when config is one
+// rooms.Standing refuses (brokerctl checked it at start), which refuses
+// every standing question. It takes no lock of the room set, so no
+// question waits for a record write.
+func (r *recordRooms) set() *rooms.StandingSet {
+	g := r.b.workers.gen.Load()
+	if snap := r.cur.Load(); snap != nil && snap.gen == g {
+		return snap.set
+	}
+	s, err := rooms.Standing(r.cfg, spawnedRegistry{r.b})
+	if err != nil {
+		r.b.log.Error("rooms on records: the standing rooms cannot be built; every standing room is refused", "err", err)
+		return nil
+	}
+	r.cur.Store(&standingSnap{set: s, gen: g})
+	return s
+}
+
+// The key of each standing slot: the table's keys stay the broker's.
+
+func (r *recordRooms) standingID(key string) (string, bool) {
+	self := r.cfg.Self
+	switch {
+	case strings.HasPrefix(key, "dm:"):
+		agent, login, ok := rooms.ParseDM(key)
+		if !ok {
+			return "", false
+		}
+		return ids.Room(self, ids.DirectSlot(agent, login)), true
+	case strings.HasPrefix(key, "agent:"):
+		w := strings.TrimPrefix(key, "agent:")
+		if !ids.ValidSlug(w) {
+			return "", false
+		}
+		return ids.Room(self, ids.AgentsSlot(w)), true
+	case strings.HasPrefix(key, "room:"):
+		n := strings.TrimPrefix(key, "room:")
+		if !slices.ContainsFunc(r.cfg.Named, func(x rooms.StandingNamed) bool { return x.Name == n }) {
+			return "", false
+		}
+		return ids.Room(self, ids.NamedSlot(n)), true
+	}
+	return "", false
+}
+
+// isStandingKey says whether key is the standing set's to answer: a dm:,
+// agent: or room: key. One that names no room the set has gets no room.
+func isStandingKey(key string) bool {
+	return strings.HasPrefix(key, "dm:") || strings.HasPrefix(key, "agent:") || strings.HasPrefix(key, "room:")
+}
+
+// keyOf is the table key of a standing room; "" for a remote/ room, which
+// no table key names.
+func keyOf(sr rooms.StandingRoom) string {
+	switch {
+	case strings.HasPrefix(sr.Slot, ids.SlotDirect):
+		rest := strings.TrimPrefix(sr.Slot, ids.SlotDirect)
+		agent, login, ok := strings.Cut(rest, "/")
+		if !ok {
+			return ""
+		}
+		return rooms.DM(agent, login)
+	case strings.HasPrefix(sr.Slot, ids.SlotAgents):
+		return rooms.AgentRoom(strings.TrimPrefix(sr.Slot, ids.SlotAgents))
+	case strings.HasPrefix(sr.Slot, ids.SlotNamed):
+		return rooms.NamedRoom(strings.TrimPrefix(sr.Slot, ids.SlotNamed))
+	}
+	return ""
+}
+
+func (r *recordRooms) idParty(p rooms.Party) ids.Party {
+	switch p.Kind {
+	case rooms.KindAgent:
+		return ids.Party{Kind: ids.KindAgent, Instance: r.cfg.Self, Name: p.Name}
+	case rooms.KindUser:
+		return ids.Party{Kind: ids.KindUser, Instance: r.cfg.Self, Name: strings.ToLower(p.Name)}
+	}
+	return ids.Party{Kind: string(p.Kind), Instance: r.cfg.Self, Name: p.Name}
+}
+
+func (r *recordRooms) localParty(p ids.Party) (rooms.Party, bool) {
+	if p.Instance != r.cfg.Self {
+		return rooms.Party{}, false
+	}
+	switch p.Kind {
+	case ids.KindAgent:
+		return rooms.Agent(p.Name), true
+	case ids.KindUser:
+		return rooms.User(p.Name), true
+	}
+	return rooms.Party{}, false
+}
+
+// standingRoom is the standing room of key now.
+func (r *recordRooms) standingRoom(key string) (rooms.StandingRoom, bool) {
+	id, ok := r.standingID(key)
+	if !ok {
+		return rooms.StandingRoom{}, false
+	}
+	s := r.set()
+	if s == nil {
+		return rooms.StandingRoom{}, false
+	}
+	return s.Room(id)
+}
+
+// The room questions.
+
+func (r *recordRooms) May(p rooms.Party, act rooms.Action, room string) bool {
+	if !isStandingKey(room) {
+		return r.table.May(p, act, room)
+	}
+	id, ok := r.standingID(room)
+	s := r.set()
+	return ok && s != nil && s.May(r.idParty(p), act, id)
+}
+
+func (r *recordRooms) Members(room string) ([]rooms.Party, bool) {
+	if !isStandingKey(room) {
+		return r.table.Members(room)
+	}
+	sr, ok := r.standingRoom(room)
+	if !ok {
+		return nil, false
+	}
+	out := make([]rooms.Party, 0, len(sr.Members))
+	for _, m := range sr.Members {
+		if p, ok := r.localParty(m); ok {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
+// standingKeys is the table keys of the standing rooms, in Standing's
+// order, of those keep says yes to.
+func (r *recordRooms) standingKeys(keep func(rooms.StandingRoom) bool) []string {
+	s := r.set()
+	if s == nil {
+		return nil
+	}
+	var out []string
+	for _, sr := range s.Rooms() {
+		if k := keyOf(sr); k != "" && keep(sr) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// tableOnly is the keys the table answers for: page and hub rooms.
+func tableOnly(keys []string) []string {
+	return slices.DeleteFunc(keys, isStandingKey)
+}
+
+func (r *recordRooms) AllRooms() []string {
+	out := r.standingKeys(func(rooms.StandingRoom) bool { return true })
+	return append(out, tableOnly(r.table.AllRooms())...)
+}
+
+func (r *recordRooms) Rooms(p rooms.Party) []string {
+	ip := r.idParty(p)
+	out := r.standingKeys(func(sr rooms.StandingRoom) bool { return slices.Contains(sr.Members, ip) })
+	return append(out, tableOnly(r.table.Rooms(p))...)
+}
+
+func (r *recordRooms) HoldsContact(room string) bool {
+	if !isStandingKey(room) {
+		return r.table.HoldsContact(room)
+	}
+	sr, ok := r.standingRoom(room)
+	return ok && sr.Contact
+}
+
+// Between is the table's rule (roomsiface.go) over the standing rooms and
+// then the page rooms, in that order.
+func (r *recordRooms) Between(a, b rooms.Party) (string, error) {
+	a, b = normLocal(a), normLocal(b)
+	if a == b {
+		return "", rooms.ErrNoRoom
+	}
+	both := func(k string) bool { return r.May(a, rooms.Post, k) && r.May(b, rooms.Post, k) }
+	switch {
+	case a.Kind == rooms.KindAgent && b.Kind == rooms.KindUser:
+		if k := rooms.DM(a.Name, b.Name); both(k) {
+			return k, nil
+		}
+		return "", rooms.ErrNoRoom
+	case a.Kind == rooms.KindUser && b.Kind == rooms.KindAgent:
+		return r.Between(b, a)
+	case a.Kind != rooms.KindAgent || b.Kind != rooms.KindAgent:
+		return "", rooms.ErrNoRoom
+	}
+	cands := []string{rooms.AgentRoom(a.Name), rooms.AgentRoom(b.Name)}
+	for _, n := range r.cfg.Named {
+		cands = append(cands, rooms.NamedRoom(n.Name))
+	}
+	for _, k := range r.table.AllRooms() {
+		if strings.HasPrefix(k, "page:") {
+			cands = append(cands, k)
+		}
+	}
+	var withPeople []string
+	contactOnly := false
+	for _, k := range cands {
+		if !both(k) {
+			continue
+		}
+		m, _ := r.Members(k)
+		switch {
+		case slices.ContainsFunc(m, func(p rooms.Party) bool {
+			return p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierContact
+		}):
+			contactOnly = true
+		case slices.ContainsFunc(m, func(p rooms.Party) bool { return p.Kind == rooms.KindUser }):
+			withPeople = append(withPeople, k)
+		default:
+			return k, nil
+		}
+	}
+	switch {
+	case len(withPeople) > 0:
+		return withPeople[0], nil
+	case contactOnly:
+		return "", rooms.ErrContactOnly
+	}
+	return "", rooms.ErrNoRoom
+}
+
+func normLocal(p rooms.Party) rooms.Party {
+	if p.Kind == rooms.KindUser {
+		p.Name = strings.ToLower(p.Name)
+	}
+	return p
+}
+
+// Peers is every party of a room p could share by Between, sorted: only a
+// member of some room can be one.
+func (r *recordRooms) Peers(p rooms.Party) []rooms.Party {
+	p = normLocal(p)
+	seen := map[rooms.Party]bool{}
+	var out []rooms.Party
+	for _, k := range r.AllRooms() {
+		m, _ := r.Members(k)
+		for _, q := range m {
+			q = normLocal(q)
+			if q == p || seen[q] {
+				continue
+			}
+			seen[q] = true
+			if _, err := r.Between(p, q); err == nil {
+				out = append(out, q)
+			}
+		}
+	}
+	slices.SortFunc(out, func(x, y rooms.Party) int { return cmp.Compare(x.String(), y.String()) })
+	return out
+}
+
+func (r *recordRooms) Address(sender rooms.Party, room string, names []string, first string) (rooms.Addressing, bool) {
+	if !isStandingKey(room) {
+		return r.table.Address(sender, room, names, first)
+	}
+	if !r.May(sender, rooms.Post, room) {
+		return rooms.Addressing{}, false
+	}
+	members, _ := r.Members(room)
+	return rooms.AddressIn(sender, members, r.table.Handle, names, first), true
+}
+
+func (r *recordRooms) Pin(instance string) (string, bool) { return r.table.Pin(instance) }
+func (r *recordRooms) SharedRooms() []string              { return r.table.SharedRooms() }
+func (r *recordRooms) SharedID(key string) (string, bool) { return r.table.SharedID(key) }
+func (r *recordRooms) SharedKey(id string) string         { return r.table.SharedKey(id) }
+func (r *recordRooms) SharedSource(key string) string     { return r.table.SharedSource(key) }
+func (r *recordRooms) Tier(login string) string           { return r.table.Tier(login) }
+func (r *recordRooms) Handle(p rooms.Party) string        { return r.table.Handle(p) }
+func (r *recordRooms) SharedOperatorPin(id, instance, login string) (string, bool) {
+	return r.table.SharedOperatorPin(id, instance, login)
+}
+
+// The records.
+
+// write is the identity, trust and time of a record write.
+func (r *recordRooms) write(srv serverRec) ownWrite {
+	return ownWrite{Me: r.b.chatID, Trust: r.trust, Server: srv, Now: r.b.now(),
+		IsContact: func(l string) bool { return r.table.Tier(l) == rooms.TierContact }}
+}
+
+// recordCallTimeout bounds one record call to the chat server.
+const recordCallTimeout = 10 * time.Second
+
+// serverRecOf asks the server for its record of id: unknown on any error
+// but its 404 (no record).
+func (r *recordRooms) serverRecOf(ctx context.Context, id string) serverRec {
+	ctx, cancel := context.WithTimeout(ctx, recordCallTimeout)
+	defer cancel()
+	raw, err := r.srv.Record(ctx, id)
+	var ce *chatclient.Error
+	switch {
+	case errors.As(err, &ce) && ce.Status == http.StatusNotFound:
+		return serverRec{Known: true}
+	case err != nil:
+		return serverRec{}
+	}
+	rec, err := identity.ParseRecord(raw)
+	if err != nil {
+		return serverRec{}
+	}
+	return serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}
+}
+
+// record is the verified local record of the own room id; nil when there
+// is none.
+func (r *recordRooms) record(id string) (*identity.Record, error) {
+	r.mu.Lock()
+	if rec, ok := r.cache[id]; ok {
+		r.mu.Unlock()
+		return rec, nil
+	}
+	r.mu.Unlock()
+	rec, err := r.rs.records.ownRecord(r.trust, id)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.cache[id] = rec
+	r.mu.Unlock()
+	return rec, nil
+}
+
+// wrote notes a record just signed: the cache, and whether the server has
+// it.
+func (r *recordRooms) wrote(rec *identity.Record, sent bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cache[rec.ID] = rec
+	if sent {
+		delete(r.unsent, rec.ID)
+	} else {
+		r.unsent[rec.ID] = true
+	}
+}
+
+// forget drops id from the cache, after a write that may have failed half
+// way.
+func (r *recordRooms) forget(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.cache, id)
+}
+
+// put sends the signed record to the server. A refusal by a newer or other
+// record there (409) is a restored state directory: the operator's choice
+// (lever identity records), never this broker's.
+func (r *recordRooms) put(ctx context.Context, raw []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, recordCallTimeout)
+	defer cancel()
+	_, err := r.srv.PutRecord(ctx, raw)
+	return err
+}
+
+// ensure is called just before a row that is not a system row is posted in
+// the standing room key: the room's record is written when it has none
+// (lazy), brought in line with config when its members changed, and put on
+// the server when the server lacks it. Any failure refuses the post: no
+// row goes into a room whose record does not hold its sender.
+func (r *recordRooms) ensure(ctx context.Context, key string) error {
+	id, ok := r.standingID(key)
+	if !ok {
+		return fmt.Errorf("chat records: %s is not a standing room", key)
+	}
+	if r.set() == nil {
+		return errors.New("chat records: no standing rooms")
+	}
+	var srv serverRec
+	if prev, err := r.record(id); err != nil {
+		return err
+	} else if prev == nil {
+		// The first record: its rev and cut need the server's word.
+		if srv = r.serverRecOf(ctx, id); !srv.Known {
+			return fmt.Errorf("%w: %s", errServerUnknown, id)
+		}
+	}
+	rec, raw, wrote, dropped, err := r.rs.syncRecord(r.write(srv), id)
+	if err != nil {
+		r.forget(id)
+		r.fail(id, err)
+		return err
+	}
+	r.mu.Lock()
+	unsent := r.unsent[id]
+	r.mu.Unlock()
+	if wrote {
+		what := "update"
+		if rec.Rev == 1 || srv.Known && rec.Rev == srv.Rev+1 {
+			what = "new"
+		}
+		r.audit(what, id, dropped)
+	}
+	if !wrote && !unsent {
+		r.wrote(rec, true)
+		return nil
+	}
+	if err := r.put(ctx, raw); err != nil {
+		r.wrote(rec, false)
+		r.fail(id, fmt.Errorf("%w: %w", errNotPut, err))
+		return err
+	}
+	r.wrote(rec, true)
+	r.ok(id)
+	return nil
+}
+
+func (r *recordRooms) fail(id string, err error) {
+	r.mu.Lock()
+	r.failed[id] = err
+	r.mu.Unlock()
+	r.b.audit("rooms", "broker", "error", "chat records: "+id+": "+err.Error())
+}
+
+func (r *recordRooms) ok(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.failed, id)
+}
+
+// audit is one record change of a reconcile or a lazy write, with the
+// spans dropped to keep the record in its bounds: their rows are hidden
+// from then on.
+func (r *recordRooms) audit(what, id string, dropped []string) {
+	r.b.audit("rooms", "broker", "allow", "chat records: "+what+" "+id, "dropped", len(dropped))
+	for _, d := range dropped {
+		r.b.audit("rooms", "broker", "allow", "chat records: "+id+": dropped "+d+" (its rows are hidden from now on)")
+	}
+}
+
+// systemOK reports whether a system line may go into the standing room
+// key now: only where a live record exists that allows one (4.3); it never
+// makes a record.
+func (r *recordRooms) systemOK(key string) bool {
+	id, ok := r.standingID(key)
+	if !ok {
+		return false
+	}
+	rec, err := r.record(id)
+	return err == nil && rec != nil && !rec.Deleted && rec.SystemRowAllowed(r.cfg.Self, signedNow(r.b.now()))
+}
+
+// accept checks one row of the standing room id against its record
+// (verifyMessage) and returns it in its local form, and whether an agent
+// may see it (class current, not imported). A room with no record has no
+// row.
+func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, bool, bool) {
+	rec, err := r.record(id)
+	if err != nil || rec == nil {
+		return msgstore.Message{}, false, false
+	}
+	v := verifyMessage(rec, r.trust, m, r.b.now())
+	if !v.shown() {
+		return msgstore.Message{}, false, false
+	}
+	out := m
+	out.Tier = v.Tier // the signed tier of an own current row; else none (1.4, B6)
+	out.From, out.To, out.States = "", nil, map[string]string{}
+	if v.System {
+		out.From = partySystem
+	} else if p, ok := r.localParty(v.From); ok {
+		out.From = p.String()
+	} else {
+		return msgstore.Message{}, false, false
+	}
+	for _, t := range m.To {
+		p, ok := ids.ParseParty(t)
+		lp, local := r.localParty(p)
+		if !ok || !local {
+			return msgstore.Message{}, false, false
+		}
+		out.To = append(out.To, lp.String())
+	}
+	// The states are the server's own records and decide nothing: only
+	// this instance's agents, in a known state, at most MaxParties.
+	for party, st := range m.States {
+		p, ok := ids.ParseParty(party)
+		if !ok || p.Kind != ids.KindAgent || !msgstore.ValidState(st) || len(out.States) >= msgstore.MaxParties {
+			continue
+		}
+		if lp, local := r.localParty(p); local {
+			out.States[lp.String()] = st
+		}
+	}
+	return out, v.forAgents(), true
+}
+
+// joined is the read bound of p in the standing room key: an agent or a
+// contact reads only from the start of its open span in the room's record
+// (a member added again, or a name used again, reads nothing of before);
+// an operator reads the whole room. A member with no open span reads
+// nothing (the bound is now) until the record holds it.
+func (r *recordRooms) joined(key string, p rooms.Party) (time.Time, bool) {
+	if p.Kind == rooms.KindUser && r.table.Tier(p.Name) != rooms.TierContact {
+		return time.Time{}, false
+	}
+	id, ok := r.standingID(key)
+	if !ok {
+		return r.b.now(), true
+	}
+	rec, err := r.record(id)
+	if err != nil {
+		return r.b.now(), true
+	}
+	if rec == nil {
+		return time.Time{}, false // no record, no row
+	}
+	for _, sp := range rec.PartySpans(r.idParty(p)) {
+		if sp.Open() {
+			return sp.Since, true
+		}
+	}
+	return r.b.now(), true
+}
+
+// noRecord reports whether id is a standing room that has no record here
+// yet, so no row: its reads are answered without the server.
+func (r *recordRooms) noRecord(id string) bool {
+	if !r.isStandingRoomID(id) {
+		return false
+	}
+	rec, err := r.record(id)
+	return err == nil && rec == nil
+}
+
+// recordJoins is the join bound with the standing rooms on records: the
+// record's spans for a standing key, the old bound for any other.
+type recordJoins struct {
+	r     *recordRooms
+	other roomJoins
+}
+
+func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
+	if isStandingKey(room) {
+		return j.r.joined(room, p)
+	}
+	return j.other.joined(room, p)
+}
+
+// isStandingRoomID reports whether id is a standing room's id now.
+func (r *recordRooms) isStandingRoomID(id string) bool {
+	s := r.set()
+	if s == nil {
+		return false
+	}
+	_, ok := s.Room(id)
+	return ok
+}

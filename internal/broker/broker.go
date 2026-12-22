@@ -527,6 +527,13 @@ type Broker struct {
 	sweepJob   sync.WaitGroup
 	sweepStop  chan struct{}
 	sweepEvery time.Duration
+	// recRooms is b.rooms when the standing rooms are on records
+	// (roomsnew.go), else nil; recJob is its loop (runRecords), recStop
+	// ends it, and recordEvery is its repair period (0: each minute).
+	recRooms    *recordRooms
+	recJob      sync.WaitGroup
+	recStop     chan struct{}
+	recordEvery time.Duration
 	// webQueue is the in-memory delivery queue (chatdeliver.go), and
 	// chatLocks one mutex per room and per sender (lockFor).
 	webQueue  webQueues
@@ -721,6 +728,7 @@ func New(c Config) *Broker {
 		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, chatWhy: c.Chat.Why, contactSession: c.Chat.ContactSession,
 		central: c.Chat.Central, roomsAdmin: c.Chat.RoomsAdmin, operatorSeenPath: c.Chat.OperatorSeenPath,
 		sweepStop:   make(chan struct{}),
+		recStop:     make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
@@ -732,10 +740,19 @@ func New(c Config) *Broker {
 	}
 	b.roomsCfg = d.Rooms
 	b.openRoomBook(c.Chat.RoomBookDir)
-	b.rooms = b.newRooms(d.Rooms)
+	if c.Chat.Records != nil && b.chat != nil && b.chatID != nil {
+		// The standing rooms on records (roomsnew.go): brokerctl asks for
+		// them where the keyed chat child runs.
+		b.rooms = b.newRoomsOnRecords(d.Rooms, c.Chat.Records)
+	} else {
+		b.rooms = b.newRooms(d.Rooms)
+	}
 	// Always set: with no book (no directory, or one that did not open)
 	// the bound is this start, so it fails closed.
 	b.joins = hubJoins{book: bookJoins{b}, b: b}
+	if b.recRooms != nil {
+		b.joins = recordJoins{r: b.recRooms, other: b.joins}
+	}
 	b.startRoomBook()
 	b.term = newTerminals(d.Terminal)
 	b.activity = d.Activity
@@ -746,6 +763,10 @@ func New(c Config) *Broker {
 	if b.chat != nil && b.chatID != nil && b.rooms != nil {
 		b.sweepJob.Add(1)
 		go b.sweepOldPending(time.Now())
+	}
+	if b.recRooms != nil {
+		b.recJob.Add(1)
+		go b.runRecords()
 	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions

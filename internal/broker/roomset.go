@@ -19,7 +19,7 @@ package broker
 //
 // A standing room's record has no name; a room made on the page always has
 // one, which is how reconcile tells the two apart (standingRecordOf;
-// signOwn enforces it). Not wired yet.
+// signOwn enforces it). The broker's standing rooms (roomsnew.go) use it.
 
 import (
 	"bytes"
@@ -46,6 +46,18 @@ type roomSet struct {
 	mu       sync.Mutex
 	standing *rooms.StandingSet
 	records  *roomRecords
+	// fresh, when set, is the standing set as the registry is now (built
+	// again when it changed). Every write takes it under mu, so no write
+	// builds on a set older than a change that was acknowledged before the
+	// write began (W3 review S2).
+	fresh func() *rooms.StandingSet
+}
+
+// refresh puts the set as it is now in place; the caller holds mu.
+func (rs *roomSet) refresh() {
+	if rs.fresh != nil {
+		rs.standing = rs.fresh()
+	}
 }
 
 func newRoomSet(standing *rooms.StandingSet, records *roomRecords) *roomSet {
@@ -60,6 +72,7 @@ func newRoomSet(standing *rooms.StandingSet, records *roomRecords) *roomSet {
 func (rs *roomSet) ensureRecord(w ownWrite, id string) (*identity.Record, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.refresh()
 	prev, err := rs.records.ownRecord(w.Trust, id)
 	if err != nil {
 		return nil, err
@@ -81,6 +94,48 @@ func (rs *roomSet) ensureRecord(w ownWrite, id string) (*identity.Record, error)
 	w.KeepLocal, w.Page, w.ImportCut = false, false, time.Time{}
 	r, _, err := rs.records.signOwn(w, next)
 	return r, err
+}
+
+// syncRecord makes the record of the standing room id hold what the
+// standing set wants now, the way reconcile would for this one room: it
+// writes the first record (lazy: the caller calls it just before a row
+// that is not a system row), reopens a deleted one, and updates a live one
+// whose members changed. It returns the live record, its signed bytes,
+// whether it wrote, and the spans dropped to keep the record in its bounds
+// (for the caller's audit). A room the set does not want, a member
+// instance with no pin, or a write signOwn refuses is an error: the caller
+// fails closed for the room.
+func (rs *roomSet) syncRecord(w ownWrite, id string) (rec *identity.Record, raw []byte, wrote bool, dropped []string, err error) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.refresh()
+	if rs.standing == nil {
+		return nil, nil, false, nil, fmt.Errorf("chat records: %s: no standing rooms", id)
+	}
+	prev, err := rs.records.ownRecord(w.Trust, id)
+	if err != nil {
+		return nil, nil, false, nil, err
+	}
+	want, ok := rs.standing.Room(id)
+	if !ok {
+		return nil, nil, false, nil, fmt.Errorf("chat records: %s is not a standing room now", id)
+	}
+	next, dropped, unpinned, err := standingRecord(prev, want, w.Trust, w.Now)
+	if err != nil {
+		return nil, nil, false, nil, err
+	}
+	if len(unpinned) > 0 {
+		return nil, nil, false, nil, fmt.Errorf("chat records: %s: member instance %s is not pinned", id, strings.Join(unpinned, ", "))
+	}
+	if prev != nil && !prev.Deleted && sameContent(prev, &next) {
+		return prev, prev.Marshal(), false, nil, nil
+	}
+	w.KeepLocal, w.Page, w.ImportCut = false, false, time.Time{}
+	r, b, err := rs.records.signOwn(w, next)
+	if err != nil {
+		return nil, nil, false, nil, err
+	}
+	return r, b, true, dropped, nil
 }
 
 // systemLineRecord returns the record a system line in id is checked
@@ -125,6 +180,7 @@ type reconcileArgs struct {
 func (rs *roomSet) reconcile(a reconcileArgs) ([]roomFailure, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.refresh()
 	t := a.Write.Trust
 	ownIDs, err := rs.records.ownIDs(t.Self)
 	if err != nil {

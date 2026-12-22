@@ -27,9 +27,33 @@ import (
 // the server's own records and decide nothing. A message that fails is
 // dropped and counted for its room; doctor shows the counts.
 func (b *Broker) acceptMessage(room string, m msgstore.Message) (msgstore.Message, bool) {
+	out, _, ok := b.acceptRow(room, m)
+	return out, ok
+}
+
+// acceptRow is acceptMessage that also says whether an agent may see the
+// row. With the standing rooms on records, a standing room's row is checked
+// against its record (verifyMessage): a row of class past (a retired key)
+// is shown to people only. Any other row is acceptMessage's, and an agent
+// may see it.
+func (b *Broker) acceptRow(room string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	if b.chatID == nil {
-		return msgstore.Message{}, false
+		return msgstore.Message{}, false, false
 	}
+	if b.recRooms != nil && b.recRooms.isStandingRoomID(room) {
+		out, forAgents, ok := b.recRooms.accept(room, m)
+		if !ok {
+			if n, audit := b.dropped.add(room, b.now()); audit {
+				b.audit("chat", "lever", "deny", "messages read from the chat server failed their checks; dropped", "room", room, "dropped", n)
+			}
+		}
+		return out, forAgents, ok
+	}
+	out, ok := b.acceptOld(room, m)
+	return out, ok, ok
+}
+
+func (b *Broker) acceptOld(room string, m msgstore.Message) (msgstore.Message, bool) {
 	if mi, ok := ids.MessageInstance(m.ID); ok && mi != b.chatID.ID() && b.sharedKey(room) != "" {
 		// Another instance's message in a shared room: it is read by the
 		// shared feed (sharedfeed.go) and never shown or counted here.

@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/sentledger"
@@ -56,6 +58,36 @@ type ChatConfig struct {
 	// OperatorSeenPath persists the ids of messages counted as an operator's
 	// across restarts, against a replay. "": memory only.
 	OperatorSeenPath string
+	// Records puts the standing rooms on room records (roomsnew.go); nil:
+	// the rooms table of alpha.6 answers every room question.
+	Records *ChatRecords
+}
+
+// ChatRecords is what standing rooms on records need beside the chat
+// server (design 4.1 to 4.3): the local records directory, the server's
+// record routes and the reader's key history.
+type ChatRecords struct {
+	// Dir is .lever-state/chat-records: own/<id>.json, outside the server's
+	// directory.
+	Dir string
+	// Server is the chat server's record routes (chatclient.Client).
+	Server RecordServer
+	// Retired is retired.json and PinHistory pins.json (identity.ReadRetired,
+	// ReadPins). The current key is never taken as retired: an entry equal
+	// to it (a rotation that stopped half way) is left out.
+	Retired    identity.RetiredKeys
+	PinHistory identity.PinHistory
+}
+
+// RecordServer is the chat server's record routes as the broker uses them
+// (chatclient.Client). Every answer is untrusted: a record is verified
+// against the local file before it counts.
+type RecordServer interface {
+	// Record is the server's record of id, or an *chatclient.Error with
+	// status 404 when it holds none.
+	Record(ctx context.Context, id string) ([]byte, error)
+	PutRecord(ctx context.Context, rec []byte) (uint64, error)
+	Rooms(ctx context.Context, owner, after string) ([]chatclient.RoomTriple, bool, error)
 }
 
 // chatRepeatGrace is how long a verified message still verifies for the same

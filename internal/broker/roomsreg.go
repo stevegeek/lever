@@ -66,6 +66,23 @@ func (b *Broker) newRooms(c rooms.Config) brokerRooms {
 	return t
 }
 
+// newRoomsOnRecords is newRooms with the standing rooms on records
+// (roomsnew.go). Any refusal leaves the broker with no rooms, as newRooms'
+// does.
+func (b *Broker) newRoomsOnRecords(c rooms.Config, cr *ChatRecords) brokerRooms {
+	if c.Manager != b.managerSlug {
+		b.log.Error("rooms: the table's manager is not this broker's; every message between agents is refused", "rooms_manager", c.Manager, "manager", b.managerSlug)
+		return nil
+	}
+	r, err := b.newRecordRooms(c, cr)
+	if err != nil {
+		b.log.Error("rooms on records: every message between agents is refused", "err", err)
+		return nil
+	}
+	b.recRooms = r
+	return r
+}
+
 // party is the rooms party of a certificate CN: the manager's CN maps to
 // its slug, and a worker's CN is its slug. A slug alias of the manager is
 // not a CN, so it is no party.

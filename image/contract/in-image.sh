@@ -165,6 +165,14 @@ for v in init harness; do
     fail "lever-agent $v is not a known verb: the podman runtime starts agents with it"
   fi
 done
+# The managed settings run `lever-agent statusline` as Claude Code's status
+# line (wire.StatusLineCommand, by its absolute path): it must render, and print nothing on bad input.
+if [ "$(printf '%s' '{"model":{"id":"claude-opus-5-5"},"rate_limits":{}}' | lever-agent statusline)" = "opus-5.5" ] &&
+   [ -z "$(lever-agent statusline </dev/null)" ]; then
+  ok "lever-agent statusline renders the status line"
+else
+  fail "lever-agent statusline does not render: Claude Code's status line runs it"
+fi
 # init sets this PATH for itself, tmux and Claude, and runs tmux and Claude
 # by these paths (wire.AgentPATH, AgentTmuxPath, AgentClaudePath); the
 # container's entrypoint is /usr/local/bin/lever-agent, checked above.

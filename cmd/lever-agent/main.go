@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +37,9 @@ var logVerbs = map[string]bool{"boot": true, "serve-capability": true, "renew": 
 func realMain(argv []string, stderr io.Writer) int {
 	if len(argv) > 1 && argv[1] == "hook" {
 		return cmdHook(argv[2:], os.Stdin, os.Getenv("TMUX_PANE"))
+	}
+	if len(argv) > 1 && argv[1] == "statusline" {
+		return cmdStatusLine(os.Stdin, os.Stdout, os.Getenv("COLUMNS"))
 	}
 	if len(argv) > 1 && (argv[1] == "init" || argv[1] == "harness") {
 		l := logging.Install(stderr, "lever-agent").With("cmd", argv[1])
@@ -69,7 +73,7 @@ var errNoIdentity = errors.New("no identity")
 
 func run(argv []string) error {
 	if len(argv) < 2 {
-		return errors.New("usage: lever-agent <init|harness|boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|hook|version>")
+		return errors.New("usage: lever-agent <init|harness|boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|hook|statusline|version>")
 	}
 	if argv[1] == "--version" || argv[1] == "-version" {
 		fmt.Println(agent.BuildLine("lever-agent", agent.Version))
@@ -331,6 +335,22 @@ func cmdHook(args []string, stdin io.Reader, pane string) int {
 		return 0
 	}
 	_ = agent.Hook(context.Background(), args[0], stdin, pane, agent.LocalGatewayURL)
+	return 0
+}
+
+// cmdStatusLine is lever's status line (written by
+// agent.WriteManagedSettings): Claude Code runs `lever-agent statusline` with
+// its status JSON on stdin and shows what it prints. It always exits 0 and
+// ignores its arguments; on any problem it prints nothing (a missing value is
+// left out of the line). It reads only stdin and local files, and gives up
+// after one second.
+func cmdStatusLine(stdin io.Reader, stdout io.Writer, columns string) int {
+	cols, _ := strconv.Atoi(columns)
+	agent.RunStatusLine(stdin, stdout, agent.StatusLineEnv{
+		Now:            time.Now(),
+		Columns:        cols,
+		RateLimitsPath: agent.RateLimitsPath,
+	}, time.Second)
 	return 0
 }
 

@@ -38,11 +38,28 @@ func (r *run) warnManagerClaude(ctx context.Context, jp string) {
 	}
 	want := r.app.ManagerClaude()
 	got, err := r.d.ReadClaudeSettings(ctx, jail.ContainerName(path.Base(jp), r.app.Name))
-	if err != nil || got.Matches(want) {
+	if err != nil {
+		return
+	}
+	r.warnManagerStatusLine(got)
+	if got.Matches(want) {
 		return
 	}
 	r.d.Log("start-manager: warning: manager %q runs with claude settings %s, but the config sets %s; the config's values take effect at its next start (`lever stop && lever up`). If a start does not change them, the image's lever-agent predates them: rebuild it (`make lever-image`), then run `lever stop && lever up` (a start runs the configured image)",
 		r.app.Name, got.Describe(), jail.DescribeClaude(want))
+}
+
+// warnManagerStatusLine: status_line, like the claude block, takes effect at
+// the manager's next start. Silent for a file boot did not write (no agent
+// view switch, which boot writes for every agent) that holds no status line.
+func (r *run) warnManagerStatusLine(got jail.ClaudeDelivered) {
+	on := r.app.StatusLineOn()
+	if got.StatusLine == on || (!got.StatusLine && !got.AgentViewOff) {
+		return
+	}
+	word := map[bool]string{true: "on", false: "off"}
+	r.d.Log("start-manager: warning: manager %q runs with lever's status line %s, but the config turns it %s (status_line); the config takes effect at its next start (`lever stop && lever up`). If a start does not change it, the image's lever-agent predates it: rebuild it (`make lever-image`), then run `lever stop && lever up`",
+		r.app.Name, word[got.StatusLine], word[on])
 }
 
 // TreeMountGaps is how a manager container falls short of its

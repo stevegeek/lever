@@ -33,7 +33,7 @@ func runHubDoctor(cmd *cobra.Command, configPath string) error {
 	}
 	cmd.Println("hub: no jail, manager or agents (lever hub serve)")
 	checks := runHubDoctorChecks(cmd.Context(), app, configPath, stateFor(configPath),
-		productionProbes(nil), roomsAdminState(app.Chat.Server.AdminSocket), os.Geteuid())
+		productionProbes(nil), os.Geteuid())
 	if failed := printDoctorReport(cmd, checks); failed > 0 {
 		return fmt.Errorf("doctor: %d check(s) failed", failed)
 	}
@@ -43,10 +43,11 @@ func runHubDoctor(cmd *cobra.Command, configPath string) error {
 // runHubDoctorChecks are a hub's rows, in the order an operator reads: the
 // files first, then the running process, the page, the chat server and the
 // rooms. uid is the caller's effective uid, as hub serve reads its own.
-func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string, st state.State, probes doctorProbes, stateOf adminStater, uid int) []checkResult {
+func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string, st state.State, probes doctorProbes, uid int) []checkResult {
 	checks := []func() checkResult{
 		func() checkResult { return checkHubConfig(configPath, uid) },
 		func() checkResult { return checkHubState(app, st, uid) },
+		func() checkResult { return checkChatState(app, st) },
 		func() checkResult { return checkHubRunning(st) },
 		func() checkResult { return checkHubRemote(ctx, app, st, probes) },
 		func() checkResult { return checkHubExposure(app) },
@@ -57,8 +58,6 @@ func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string,
 		func() checkResult { return checkChatChild(app, st, processAlive) },
 		func() checkResult { return checkChatKeys(app, st) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, st)) },
-		func() checkResult { return checkHubRoomsAdmin(app, st, stateOf) },
-		func() checkResult { return checkRoomBook(app, st) },
 	}
 	out := make([]checkResult, 0, len(checks))
 	for _, c := range checks {
@@ -179,14 +178,4 @@ func checkHubExposure(app *config.App) checkResult {
 	}
 	return checkResult{name, true, fmt.Sprintf("config: loopback-only listener (%s), identity from %s; every local user can reach a loopback port, "+
 		"so allow only the front's user to it (the hub guide's firewall rule)", app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader()), ""}
-}
-
-// checkHubRoomsAdmin is checkRoomsAdmin, a warning when the hub makes no
-// rooms (no chat.server.admin_socket).
-func checkHubRoomsAdmin(app *config.App, st state.State, stateOf adminStater) checkResult {
-	if app.Chat.Server.AdminSocket == "" {
-		return warnResult("room admin", "chat.server.admin_socket is not set: this hub makes no room on the chat server",
-			"set chat.server.admin_socket to the chat server's admin socket")
-	}
-	return checkRoomsAdmin(app, st, stateOf)
 }

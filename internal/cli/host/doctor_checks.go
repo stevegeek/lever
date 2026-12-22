@@ -230,12 +230,6 @@ func checkRemoteExposure(app *config.App) checkResult {
 	if len(warnings) == 0 {
 		return checkResult{name, true, fmt.Sprintf("loopback-only listener (%s), identity from %s", app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader()), ""}
 	}
-	if app.Chat.Server.AdminSocket != "" {
-		// A hub: whoever sets the identity header is every operator, and
-		// every operator makes rooms with other instances' agents.
-		return checkResult{name, false, strings.Join(warnings, "; ") + "; this instance makes rooms on the chat server (chat.server.admin_socket), so it needs a loopback listener",
-			"set remote.bind to a loopback address and put the authenticating front on this host"}
-	}
 	return warnResult(name, strings.Join(warnings, "; "),
 		"confirm only the authenticating front can reach "+app.RemoteListenAddr()+" and that it overwrites "+
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
@@ -318,7 +312,7 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 		if id, err := identity.Load(identity.Dir(st.Dir), iid); err == nil {
 			if err := id.CheckNotSelf(card.Pin()); err != nil {
 				return checkResult{name, false, "the pinned chat server card carries this instance's own id or key, so the broker refuses chat",
-					"pin the card of the central server itself (`lever chat card` on the server's host), not this instance's"}
+					"pin the card of the central server itself (`lever identity show --server` on the hub that serves it), not this instance's"}
 			}
 		}
 	}
@@ -364,7 +358,7 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	}
 	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms) + joinedDetail(resp)
 	if resp.HubRooms != nil && resp.HubRooms.HubKey == broker.HubKeyMismatch {
-		return checkResult{name, false, "on, but the chat server gives the hub (chat.hub.instance) a key that is not the one chat.instances pins: no hub room is joined" + contact,
+		return checkResult{name, false, "on, but the chat server gives the hub a key that is not the one chat.instances pins: no hub room is joined" + contact,
 			"compare the hub's fingerprint (`lever identity show` on the hub) with chat.instances; if the hub's key changed on purpose, pin the new one"}
 	}
 	if len(resp.Rooms) == 0 {
@@ -1933,11 +1927,17 @@ func lastChatSandbox(st state.State) string {
 // up refuses with the same line.
 func checkChatState(app *config.App, st state.State) checkResult {
 	const name = "chat state"
-	if inside, _, _ := stateInTree(app, st); inside {
-		return checkResult{}
+	if !app.IsHub() {
+		if inside, _, _ := stateInTree(app, st); inside {
+			return checkResult{}
+		}
 	}
 	if err := brokerctl.CheckChatState(app, st); err != nil {
-		return checkResult{name, false, err.Error(), chatStateFix(st)}
+		fix := chatStateFix(st)
+		if app.IsHub() {
+			fix = strings.TrimSuffix(fix, "lever up") + "start the hub (lever hub serve)"
+		}
+		return checkResult{name, false, err.Error(), fix}
 	}
 	if st.ReadChatState(true).Kind == state.ChatStateCurrent {
 		return checkResult{name, true, "format " + state.ChatFormatVersion + " (" + stateRel(st, st.ChatFormat()) + ")", ""}

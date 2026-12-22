@@ -6,18 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -74,159 +70,6 @@ func realPath(p string) string {
 	return abs
 }
 
-// The local chat server, as the broker runs it (plan 1.2): a child process,
-// `lever chat serve --local`, started before the broker binds its listeners
-// and restarted with backoff (1 s doubling to 30 s). While it is down the
-// broker's chat answers 503 and nothing is delivered. The child exits when
-// its standard input closes, so it never outlives the broker.
-
-// chatChild runs one local chat server and keeps it up.
-type chatChild struct {
-	argv     []string // the command line; argv[0] is the binary
-	instance string   // the UUID the server must say it serves the broker as
-	client   *chatclient.Client
-	logPath  string
-
-	first, most time.Duration // backoff
-	helloWait   time.Duration // how long a new child has to answer hello
-	onUp        func()        // run once, when a child first proves itself (nil: none)
-
-	up   atomic.Bool
-	done chan struct{}
-}
-
-const (
-	chatBackoffFirst = time.Second
-	chatBackoffMost  = 30 * time.Second
-	chatHelloWait    = 10 * time.Second
-	chatStopGrace    = 1500 * time.Millisecond
-)
-
-// Ready reports the child up and proved: it answered hello naming this
-// instance as the caller.
-func (c *chatChild) Ready() bool { return c.up.Load() }
-
-// run starts the child, and starts it again each time it ends, until ctx
-// ends; then it stops the child and returns.
-func (c *chatChild) run(ctx context.Context) {
-	defer close(c.done)
-	wait := c.first
-	for ctx.Err() == nil {
-		started := time.Now()
-		err := c.once(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if time.Since(started) >= c.most {
-			wait = c.first // it ran well; start the backoff again
-		}
-		c.log("the chat server stopped; restarting it in " + wait.String() + ": " + boundedReason(err))
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-		wait = min(wait*2, c.most)
-	}
-}
-
-// once runs one child until it exits or ctx ends.
-func (c *chatChild) once(ctx context.Context) error {
-	cmd := exec.Command(c.argv[0], c.argv[1:]...)
-	cmd.Env = []string{"PATH=" + config.ToolSupervisorPATH}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	if c.logPath != "" {
-		if lf, err := os.OpenFile(c.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			defer lf.Close()
-			cmd.Stdout, cmd.Stderr = lf, lf
-		}
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-	stop := func() {
-		c.up.Store(false)
-		_ = stdin.Close() // the child exits when its stdin closes
-		select {
-		case <-exited:
-		case <-time.After(chatStopGrace):
-			_ = cmd.Process.Kill()
-			<-exited
-		}
-		c.client.Close()
-	}
-	if err := c.prove(ctx, exited); err != nil {
-		stop()
-		return err
-	}
-	c.up.Store(true)
-	if c.onUp != nil {
-		c.onUp()
-		c.onUp = nil
-	}
-	c.log("the chat server is up")
-	select {
-	case err := <-exited:
-		c.up.Store(false)
-		c.client.Close()
-		if err == nil {
-			err = errors.New("it exited")
-		}
-		return err
-	case <-ctx.Done():
-		stop()
-		return ctx.Err()
-	}
-}
-
-// prove waits for the new child to answer hello with this instance as the
-// caller. A server that names another caller, speaks another protocol or
-// never answers is stopped.
-func (c *chatChild) prove(ctx context.Context, exited chan error) error {
-	deadline := time.Now().Add(c.helloWait)
-	for {
-		hctx, cancel := context.WithTimeout(ctx, time.Second)
-		h, err := c.client.Hello(hctx)
-		cancel()
-		switch {
-		case err == nil && h.Caller == c.instance:
-			return nil
-		case err == nil:
-			return errors.New("the chat server authenticated this broker as another instance")
-		case errors.Is(err, chatclient.ErrVersion):
-			return err
-		}
-		select {
-		case e := <-exited:
-			exited <- e
-			return fmt.Errorf("it exited before it answered: %v", e)
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("it did not answer within %s: %v", c.helloWait, err)
-		}
-	}
-}
-
-func (c *chatChild) log(msg string) {
-	if c.logPath == "" {
-		return
-	}
-	f, err := os.OpenFile(c.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	logging.New(f, "broker").Info(msg)
-}
-
 // chatBinary is the binary the chat server runs from: this one (a test
 // sets another, never the test binary itself).
 var chatBinary = os.Executable
@@ -239,11 +82,14 @@ type chatSetup struct {
 	// off is why chat is off ("" when it is on): lever hub serve exits
 	// with it, since a hub serves nothing without chat.
 	off string
+	// child is the chat server child's supervisor; nil on a central server.
+	child *chatChild
 }
 
 // startChat takes the identity lock, loads or makes the identity, and
-// starts the local chat server, or connects to the central one pinned in
-// lever.yaml (never one for the other). It holds the lock for the broker's whole
+// starts the chat server child (the local server, or a hub's central one
+// with chat.serve), or connects to the central one pinned in lever.yaml
+// (never one for the other). It holds the lock for the broker's whole
 // life (stop releases it), so the identity never changes under a running
 // broker. Any reason for no chat is logged and leaves cfg without a server:
 // chat answers 503, and the broker serves everything else.
@@ -262,7 +108,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		}
 		return off("the state directory is inside the tree, where agents could reach the chat store")
 	}
-	if !app.Chat.Central() && len(st.ChatSock()) > maxSocketPath {
+	if (app.ServesChat() || !app.Chat.Central()) && len(st.ChatSock()) > maxSocketPath {
 		return off(fmt.Sprintf("the chat socket %s is longer than a UNIX socket path may be (%d bytes); move the state directory to a shorter path", st.ChatSock(), maxSocketPath))
 	}
 	instanceID, err := st.EnsureInstanceID()
@@ -292,7 +138,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		held.Unlock()
 		return off("chat.hub.instance is this instance's own id; name the instance that makes the rooms, or remove chat.hub")
 	}
-	if app.Chat.Central() {
+	if app.Chat.Central() && !app.ServesChat() {
 		card, ok := app.ChatServerCard()
 		if !ok {
 			held.Unlock()
@@ -325,25 +171,118 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 			},
 		}
 	}
+	return startChatChild(ctx, app, st, env, id, held, off)
+}
+
+// startChatChild starts the supervised chat server child (chatsupervise.go):
+// the local server of an instance, or a hub's central one (chat.serve). It
+// is the one path both take. held is released at the stop, or here when
+// chat is off.
+func startChatChild(ctx context.Context, app *config.App, st state.State, env ServeEnv, id *identity.Identity, held *identity.Held, off func(string) chatSetup) chatSetup {
+	fail := func(why string) chatSetup {
+		held.Unlock()
+		return off(why)
+	}
 	self, err := chatBinary()
 	if err != nil {
-		held.Unlock()
-		return off(err.Error())
+		return fail(err.Error())
 	}
 	child := &chatChild{
-		argv:     []string{self, "chat", "serve", "--local", "--state", st.ChatDir(), "--socket", st.ChatSock(), "--instance", id.ID()},
-		instance: id.ID(), client: chatclient.NewLocal(st.ChatSock()), logPath: st.Log(),
+		bin: self, self: id, socket: st.ChatSock(), store: st.ChatStore(), logPath: st.Log(), status: st.ChatChildStatus(),
+		sandbox: ChatSandboxMode(), reuse: chatserver.SandboxSupport().Sockets, client: &swapClient{},
 		first: chatBackoffFirst, most: chatBackoffMost, helloWait: chatHelloWait, done: make(chan struct{}),
+	}
+	if app.ServesChat() {
+		key, served, err := hubServerKey(app, st, id)
+		if err != nil {
+			return fail(err.Error())
+		}
+		child.stable, child.served, child.listen = key, served, app.Chat.Serve.Listen
+	}
+	if err := os.MkdirAll(st.ChatDir(), 0o700); err != nil {
+		return fail(err.Error())
+	}
+	// The broker holds the instance key: no other process of this user
+	// reads its memory (design 3.3; a no-op where the system has no such
+	// setting).
+	if err := chatserver.SetNotDumpable(); err != nil {
+		slog.Warn("chat: not-dumpable", "err", err)
 	}
 	child.onUp = func() { recordChatServer(app, st, st.Log()) }
 	cctx, cancel := context.WithCancel(ctx)
 	go child.run(cctx)
+	cfg := broker.ChatConfig{Server: child.client, Identity: id, Ready: child.Ready, Why: child.Why, ContactSession: env.ContactSession}
+	if app.ServesChat() {
+		// The hub's own broker is a client of the server it runs, on the
+		// socket; its rooms are the hub's.
+		cfg.Central, cfg.OperatorSeenPath = true, OperatorSeenPath(st)
+	}
 	return chatSetup{
-		cfg: broker.ChatConfig{Server: child.client, Identity: id, Ready: child.Ready, ContactSession: env.ContactSession},
+		cfg:   cfg,
+		child: child,
 		stop: func() {
 			cancel()
 			<-child.done
 			held.Unlock()
 		},
 	}
+}
+
+// hubServerKey is a hub's chat server key, the stable one in
+// identity/server/ (made at the first start, replaced by lever identity
+// rotate --server), and its served list from chat.serve. The caller holds
+// the identity lock, so no rotation runs meanwhile.
+func hubServerKey(app *config.App, st state.State, id *identity.Identity) (*identity.Identity, []chatserver.Served, error) {
+	instanceID, err := st.ReadInstanceID()
+	if err != nil {
+		return nil, nil, err
+	}
+	sh, err := identity.Lock(identity.ServerDir(identity.Dir(st.Dir)))
+	if err != nil {
+		return nil, nil, fmt.Errorf("the chat server key: %w", err)
+	}
+	key, err := identity.LoadOrCreate(sh, instanceID)
+	sh.Unlock()
+	if err != nil {
+		return nil, nil, fmt.Errorf("the chat server key: %w", err)
+	}
+	if err := id.CheckNotSelf(key.Pin()); err != nil {
+		return nil, nil, fmt.Errorf("the chat server key: %w", err)
+	}
+	var served []chatserver.Served
+	for _, in := range app.Chat.Serve.Instances {
+		pin, ok := in.Pin()
+		if !ok {
+			return nil, nil, errors.New("the cards of chat.serve.instances are not loaded")
+		}
+		// Config cannot check these: the ids are this state directory's.
+		if id.CheckNotSelf(pin) != nil || key.CheckNotSelf(pin) != nil {
+			return nil, nil, fmt.Errorf("chat.serve.instances: instance %s is this hub itself or its chat server", in.Instance)
+		}
+		var q config.ChatServerQuota
+		if in.Quota != nil {
+			q = *in.Quota
+		}
+		quota := chatQuota(q)
+		served = append(served, chatserver.Served{Pin: pin, Quota: &quota})
+	}
+	return key, served, nil
+}
+
+// chatQuota fills the defaults of the fields config left out.
+func chatQuota(q config.ChatServerQuota) chatserver.Quota {
+	out := chatserver.DefaultQuota
+	if q.Posts > 0 {
+		out.Posts = q.Posts
+	}
+	if q.BytesMiB > 0 {
+		out.Bytes = int64(q.BytesMiB) << 20
+	}
+	if q.Rooms > 0 {
+		out.Rooms = q.Rooms
+	}
+	if q.StoreMiB > 0 {
+		out.Store = int64(q.StoreMiB) << 20
+	}
+	return out
 }

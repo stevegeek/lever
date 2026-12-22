@@ -130,8 +130,14 @@ func (s State) ChatDir() string  { return filepath.Join(s.Dir, "chat") }
 // join times (broker/roombook.go), written only by the broker.
 func (s State) RoomBook() string { return filepath.Join(s.Dir, "rooms") }
 
-// ChatStore is the local chat server's message store (package msgstore).
+// ChatStore is the local chat server's message store (package msgstore):
+// the chat server child's working directory, the one place it may write.
 func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }
+
+// ChatChildStatus is the chat server child's state as its supervisor last
+// wrote it (doctor reads it). It lies outside the store, where the child
+// cannot write.
+func (s State) ChatChildStatus() string { return filepath.Join(s.ChatDir(), "child.json") }
 
 // OperatorSock is the broker's UNIX socket for `lever msg send` (0600,
 // bound only when the state directory is outside the tree).

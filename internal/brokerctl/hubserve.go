@@ -31,16 +31,20 @@ var ErrNotHub = errors.New(`this lever.yaml is not a hub (no "hub: {}"); an inst
 
 // hubStateEntries are the names a hub writes in its state directory, and
 // the only ones CheckHubState lets it hold: its identity (identity/,
-// instance-id.json), room book, grants, audit, logs, pid files, operator
-// socket, lifecycle lock and chat records. Anything else (a CA or broker
-// key, agent records, push keys, an old instance's chat store or ledgers,
-// a file a later version writes) is refused until it is removed, or listed
-// here. An allowlist, as the config's keys are.
+// instance-id.json, the chat server key in identity/server/), room book,
+// grants, audit, logs, pid files, operator socket, lifecycle lock, chat
+// records and, with chat.serve, the chat server's directory and socket.
+// Anything else (a CA or broker key, agent records, push keys, an old
+// instance's ledgers, a file a later version writes) is refused until it is
+// removed, or listed here. An allowlist, as the config's keys are.
 func hubStateEntries(st state.State) []string {
 	return []string{
 		identity.DirName, st.InstanceIDFile(), st.RoomBook(), st.RemoteGrantsFile(), st.RemoteAudit(),
 		st.Log(), st.PID(), st.RemotePID(), st.OperatorSock(), st.ConversationLock(),
 		OperatorSeenPath(st), ChatServerUsedPath(st),
+		// chat.serve: the chat server's directory (its store and status),
+		// socket and socket lock.
+		st.ChatDir(), st.ChatSock(), st.ChatSock() + ".lock",
 	}
 }
 

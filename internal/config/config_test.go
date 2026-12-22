@@ -1442,7 +1442,7 @@ func TestRemoteIdentityHeader(t *testing.T) {
 // header name at all.
 func TestRemoteIdentityHeaderRefusals(t *testing.T) {
 	for _, h := range []string{
-		"Authorization", "cookie", "Host", "Origin", "X-Forwarded-For", "X-Forwarded-Host",
+		"Authorization", "cookie", "Host", "Origin", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Prefix",
 		"Forwarded", "X-Real-IP", "Sec-Fetch-Site", "X-Forwarded-User-Email",
 		"X-API-Key", "X-Goog-IAP-JWT-Assertion", "Proxy-Authorization", "Transfer-Encoding",
 		"\"X Email\"", "\"X-Email:\"", "\"X-Émail\"",

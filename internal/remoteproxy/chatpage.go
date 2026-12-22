@@ -34,7 +34,7 @@ import (
 // page.
 
 //go:generate go run chaticons_gen.go
-//go:embed chatui/chat.html chatui/chat.css chatui/chat.js chatui/chatcore.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
+//go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
 //go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
@@ -53,13 +53,16 @@ const (
 // falls back to 'self'. Opened under any name but base_url's host, the page's
 // own files are blocked; those names are not for a browser.
 //
+// prefix is the front's (frontPrefix), "" for none: the page's files are then
+// at <prefix>/lever/ and nowhere else.
+//
 // With push on, worker-src names /lever/ and Trusted Types allows exactly
 // lever-sw, whose only output is the literal worker URL, because
 // serviceWorker.register is a script-URL sink.
-func chatCSPFor(serveHost string, push bool) string {
+func chatCSPFor(serveHost, prefix string, push bool) string {
 	own, img := "'self'", "'self'"
 	if cspHost(serveHost) {
-		own, img = serveHost+chatPrefix, serveHost+chatPrefix
+		own, img = serveHost+prefix+chatPrefix, serveHost+prefix+chatPrefix
 	}
 	worker, tt := "", "'none'"
 	if push {
@@ -78,10 +81,10 @@ func chatCSPFor(serveHost string, push bool) string {
 // cell sizes with style elements and inline styles; script-src is the chat
 // page's, and Trusted Types still allows no policy, so no markup or script
 // sink works. connect-src names wss://<serve host> as well as 'self'.
-func terminalCSPFor(serveHost string) string {
+func terminalCSPFor(serveHost, prefix string) string {
 	own, img, connect := "'self'", "'self'", "'self'"
 	if cspHost(serveHost) {
-		own, img, connect = serveHost+chatPrefix, serveHost+chatPrefix, "'self' wss://"+serveHost
+		own, img, connect = serveHost+prefix+chatPrefix, serveHost+prefix+chatPrefix, "'self' wss://"+serveHost
 	}
 	return "default-src 'none'; script-src " + own + "; style-src " + own + " 'unsafe-inline'; connect-src " + connect + "; " +
 		"img-src " + img + "; manifest-src " + own + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
@@ -127,14 +130,9 @@ type chatFile struct {
 }
 
 type chatPage struct {
-	csp   string
 	files map[string]chatFile
-	// terminal is the terminal document, the same bytes for every agent,
-	// and termCSP its policy.
+	// terminal is the terminal document, the same bytes for every agent.
 	terminal chatFile
-	termCSP  string
-	// manifests is per tier: a contact's is generic so it names no agent.
-	manifests map[string]chatFile
 
 	mu      sync.Mutex
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
@@ -143,13 +141,8 @@ type chatPage struct {
 
 // newChatPage panics on a missing embedded file: that is a build fault.
 func newChatPage(cfg Config) *chatPage {
-	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil), termCSP: terminalCSPFor(cfg.ServeHost),
-		files: map[string]chatFile{}, manifests: map[string]chatFile{}}
-	file := func(contentType string, body []byte) chatFile {
-		sum := sha256.Sum256(body)
-		return chatFile{contentType: contentType, body: body, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
-	}
-	add := func(route, contentType string, body []byte) { p.files[route] = file(contentType, body) }
+	p := &chatPage{files: map[string]chatFile{}}
+	add := func(route, contentType string, body []byte) { p.files[route] = newChatFile(contentType, body) }
 	for _, assets := range []map[string]pageAsset{chatAssets, terminalAssets} {
 		for route, f := range assets {
 			body, err := chatUI.ReadFile(f.name)
@@ -163,7 +156,7 @@ func newChatPage(cfg Config) *chatPage {
 	if err != nil {
 		panic("remoteproxy: embedded terminal document: " + err.Error())
 	}
-	p.terminal = file("text/html; charset=utf-8", doc)
+	p.terminal = newChatFile("text/html; charset=utf-8", doc)
 	if cfg.Push != nil {
 		body, err := chatUI.ReadFile("chatui/sw.js")
 		if err != nil {
@@ -171,14 +164,16 @@ func newChatPage(cfg Config) *chatPage {
 		}
 		add(chatSWPath, "text/javascript; charset=utf-8", body)
 	}
-	for tier, name := range map[string]string{config.TierOperator: cmp.Or(cfg.ChatAgent, cfg.Hub), config.TierContact: contactAppName} {
-		manifest, err := json.Marshal(chatManifestFor(name))
-		if err != nil {
-			panic("remoteproxy: chat page manifest: " + err.Error())
-		}
-		p.manifests[tier] = file("application/manifest+json", manifest)
-	}
 	return p
+}
+
+func newChatFile(contentType string, body []byte) chatFile {
+	return chatFile{contentType: contentType, body: body, etag: etagOf(body)}
+}
+
+func etagOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
 // contactAppName is generic: the manager may be outside a contact's lists.
@@ -205,18 +200,19 @@ type chatManifestIcon struct {
 
 // chatManifestFor names the app after the instance (a config-validated
 // [a-z0-9-] token). Colours are chat.css's light ones; chat.html sets the
-// dark bar colour, since a manifest has one.
-func chatManifestFor(instance string) chatManifest {
+// dark bar colour, since a manifest has one. Under a front's prefix the app is
+// that prefix's own.
+func chatManifestFor(instance, prefix string) chatManifest {
 	short := instance
 	if r := []rune(short); len(r) > 12 {
 		short = string(r[:12])
 	}
 	icon := func(src, sizes, purpose string) chatManifestIcon {
-		return chatManifestIcon{Src: chatPrefix + src, Sizes: sizes, Type: "image/png", Purpose: purpose}
+		return chatManifestIcon{Src: prefix + chatPrefix + src, Sizes: sizes, Type: "image/png", Purpose: purpose}
 	}
 	return chatManifest{
 		Name: instance + " · lever", ShortName: short,
-		ID: chatPagePath, StartURL: chatPagePath, Scope: chatPrefix, Display: "standalone",
+		ID: prefix + chatPagePath, StartURL: prefix + chatPagePath, Scope: prefix + chatPrefix, Display: "standalone",
 		BackgroundColor: "#f6f6f4", ThemeColor: "#ffffff",
 		Icons: []chatManifestIcon{
 			icon("icon-192.png", "192x192", "any"),
@@ -232,7 +228,14 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 	p := r.URL.Path
 	f, ok := g.chat.files[p]
 	if p == chatManifestPath {
-		f, ok = g.chat.manifests[g.tierFor(login)]
+		// A contact's is generic, so it names no agent.
+		name := contactAppName
+		if g.tierFor(login) == config.TierOperator {
+			name = cmp.Or(g.cfg.ChatAgent, g.cfg.Hub)
+		}
+		prefix, _ := frontPrefix(r)
+		body, err := json.Marshal(chatManifestFor(name, prefix))
+		f, ok = newChatFile("application/manifest+json", body), err == nil
 	}
 	if !ok {
 		g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
@@ -253,24 +256,30 @@ func (g *gate) serveTerminal(w http.ResponseWriter, r *http.Request, line *Audit
 	// A page that opened this one keeps no handle on it.
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	g.serveFile(w, r, line, g.chat.terminal, g.chat.termCSP)
+	prefix, _ := frontPrefix(r)
+	g.serveFile(w, r, line, g.chat.terminal, terminalCSPFor(g.cfg.ServeHost, prefix))
 }
 
 // serveFile answers one embedded file, or 304 for its ETag. csp, when set,
-// replaces the chat page's policy.
+// replaces the chat page's policy. The policy names the front's prefix, so
+// the ETag does too: a stored answer is never confirmed under another policy.
 func (g *gate) serveFile(w http.ResponseWriter, r *http.Request, line *AuditLine, f chatFile, csp string) {
+	etag := f.etag
+	if prefix, _ := frontPrefix(r); prefix != "" {
+		etag = etagOf([]byte(etag + prefix))
+	}
 	hdr := func() {
 		if csp != "" {
 			w.Header().Set("Content-Security-Policy", csp)
 		}
 		w.Header().Set("Content-Type", f.contentType)
-		w.Header().Set("ETag", f.etag)
+		w.Header().Set("ETag", etag)
 		// private: the manifest differs per tier. No Vary: the login comes
 		// from the front's identity header, and each tier's manifest has
 		// its own ETag, so a changed login never gets a stale 304.
 		w.Header().Set("Cache-Control", "private, no-cache")
 	}
-	if etagMatches(r.Header.Get("If-None-Match"), f.etag) {
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
 		g.answerChat(w, line, DecisionAllow, http.StatusNotModified, hdr, nil, r)
 		return
 	}
@@ -288,6 +297,21 @@ func etagMatches(header, etag string) bool {
 	return false
 }
 
+// setPolicy sets the policy of an answer to r: the chat page's, or with no
+// page one that allows nothing. There is no push under a front's prefix, so
+// that policy names no worker. Vary is set only with a prefix.
+func (g *gate) setPolicy(h http.Header, r *http.Request) {
+	csp := "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	if g.chat != nil {
+		prefix, _ := frontPrefix(r)
+		csp = chatCSPFor(g.cfg.ServeHost, prefix, g.cfg.Push != nil && prefix == "")
+		if prefix != "" {
+			h.Set("Vary", prefixHeader)
+		}
+	}
+	h.Set("Content-Security-Policy", csp)
+}
+
 // answerChat audits and writes one of the proxy's own answers. Every answer
 // carries the page's CSP (or, with no page, one that allows nothing), so
 // even a 404 text is inert.
@@ -296,11 +320,7 @@ func (g *gate) answerChat(w http.ResponseWriter, line *AuditLine, decision Decis
 	g.audit(*line)
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
-	csp := "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-	if g.chat != nil {
-		csp = g.chat.csp
-	}
-	h.Set("Content-Security-Policy", csp)
+	g.setPolicy(h, r)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")

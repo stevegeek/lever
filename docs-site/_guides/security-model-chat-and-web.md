@@ -288,6 +288,18 @@ keeps the instance local.
 - **The terminal library** is vendored, embedded, and pinned by SHA-256 with a test. It runs in a
   document of its own: the chat page's policy does not change, `script-src` is never widened, and
   a test fails on any outside URL in a page asset.
+- **A front's path prefix.** With `X-Forwarded-Prefix: /s/lab` from the
+  [front](/remote-access/#under-a-path-prefix), every source of the pages' policies that names
+  `<host>/lever/` names `<host>/s/lab/lever/` instead, and nothing is wider; with no such header
+  the policies are the same as without this feature. The header is no identity and gives no
+  permission. Its value is one path of plain segments, so it cannot name another host or add to the
+  policy; anything else is a `400`, and the value is never logged. A forged header can do little. A
+  page on another site cannot set it on a navigation or a form, and its script's request with it
+  needs a preflight, which Lever refuses. A person who sends it, through a front that
+  passes it on, breaks only their own page: the browser blocks its files. A script on the same origin can
+  send it and read the answer, but it can already call every route. Each prefix has its own `ETag`,
+  with `Vary`, and the pages are `private, no-cache`, so such an answer is not reused for another
+  prefix.
 - **The terminal's audit** records open, take, release and close with counts. What was typed and
   what was shown are never recorded, and the proxy logs one line for the WebSocket, not one per
   frame.

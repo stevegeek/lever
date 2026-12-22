@@ -4364,3 +4364,45 @@ test('reconnect: a hidden page asks nothing until it shows again; after a sleep 
   assert.equal(env.els.conn.textContent, '');
   assert.equal(env.streams.length, 2);
 });
+
+test('under a front\'s path prefix every request, stream and link stays under it', async () => {
+  const AT = '/s/one';
+  const id = 'e'.repeat(32);
+  const inner = hubWith({
+    agents: () => ({ ...withFiles([BOSS(), A('w1')])(), body: { ...withFiles([BOSS(), A('w1')])().body, readAloud: true, speech: SPEECH } }),
+    history: () => ({ status: 200, body: { messages: [msg(1, { text: 'Hello there.' })] } }),
+    files: () => ({ status: 200, body: { files: [{ id, name: 'a.pdf', size: 1, at: '2026-10-07T10:00:00Z', direction: 'received' }] } }),
+  });
+  const outside = [];
+  const hub = (method, path, body) => {
+    if (path.startsWith(`${AT}/lever/`)) return inner(method, path.slice(AT.length), body);
+    outside.push(`${method} ${path}`);
+    return { status: 404, body: 'not found' };
+  };
+  const env = await load(hub, { path: `${AT}/lever/chat`, hash: '#agent=boss', push: {}, audio: {} });
+  assert.equal(env.els.room.textContent, 'boss');
+  assert.deepEqual(env.replaced, [[null, '', `${AT}/lever/chat`]]);
+  assert.deepEqual(env.streams.map((s) => s.url), [`${AT}/lever/api/events`]);
+  env.els.files.dispatch('click');
+  await tick(5);
+  assert.equal(env.els.filelist.children[0].children.find((c) => c.tag === 'a').attrs.href, `https://mac.ts.net${AT}/lever/api/files/boss/${id}`);
+  await env.pick({ name: 'report.pdf', size: 3 });
+  await env.runTimers();
+  speaker(env).dispatch('click');
+  await tick(10);
+  for (const p of ['files/boss', `rooms/${R.boss}/messages`, 'voice/speak']) assert.equal(env.count('POST', `${AT}/lever/api/${p}`), 1, p);
+  assert.deepEqual(outside, []);
+  // The policy cannot name the worker under a prefix: no button, no worker.
+  assert.equal(env.els.push.hidden, true);
+  assert.equal(env.push.registerCalls.length, 0);
+  assert.equal(env.count('GET', `${AT}/lever/api/push`), 0);
+});
+
+test('a crafted address: the page asks nothing of any host', async () => {
+  const env = await load(hubWith(), { path: '//evil.test/lever/chat' });
+  assert.equal(env.els.listnote.textContent, 'This address is not one Lever can use. Open the chat at its usual address.');
+  await env.runTimers();
+  assert.deepEqual(env.calls, []);
+  assert.equal(env.streams.length, 0);
+  assert.doesNotMatch(env.els.listnote.textContent, /Trying again/);
+});

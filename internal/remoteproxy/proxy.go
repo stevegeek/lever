@@ -207,6 +207,9 @@ const (
 	DecisionDenyWrite Decision = "deny-write"
 	// DecisionNotFound: no route; nothing outside /lever/ is served.
 	DecisionNotFound Decision = "not-found"
+	// DecisionDenyPrefix: a repeated or malformed X-Forwarded-Prefix
+	// (frontPrefix). The value is never recorded.
+	DecisionDenyPrefix Decision = "deny-prefix"
 	// DecisionChatUnavailable audits a chat page request the proxy could not
 	// answer.
 	DecisionChatUnavailable Decision = "chat-unavailable"
@@ -421,6 +424,10 @@ func (g *gate) denyNavigation(w http.ResponseWriter, r *http.Request, line *Audi
 	line.Decision, line.Status = decision, status
 	g.audit(*line)
 	h := w.Header()
+	prefix, _ := frontPrefix(r)
+	if prefix != "" {
+		h.Set("Vary", prefixHeader)
+	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -429,14 +436,14 @@ func (g *gate) denyNavigation(w http.ResponseWriter, r *http.Request, line *Audi
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = io.WriteString(w, refusalPage(msg))
+		_, _ = io.WriteString(w, refusalPage(prefix, msg))
 	}
 }
 
-func refusalPage(msg string) string {
+func refusalPage(prefix, msg string) string {
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>Refused</title></head>` +
-		`<body><p>` + html.EscapeString(msg) + `</p><p><a href="/">Open the chat</a></p></body></html>` + "\n"
+		`<body><p>` + html.EscapeString(msg) + `</p><p><a href="` + prefix + `/">Open the chat</a></p></body></html>` + "\n"
 }
 
 func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -448,6 +455,12 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !g.admit(w, r, &line, login) {
+		return
+	}
+	// Refused, not ignored: with two values nothing says which is the front's,
+	// and a page served as if there were no prefix would not load.
+	if _, ok := frontPrefix(r); !ok {
+		g.answerPlain(w, r, &line, DecisionDenyPrefix, http.StatusBadRequest, "bad "+prefixHeader)
 		return
 	}
 	// A login removed while the request is open loses it (gate.track).

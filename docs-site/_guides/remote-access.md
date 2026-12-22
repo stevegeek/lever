@@ -331,6 +331,75 @@ about like a non-loopback `bind`.
 front. A front that does not carry WebSockets gives a page without a working terminal. A
 WebSocket through Tailscale serve was not tested; check it once by hand.
 
+### Under a path prefix
+
+A front may serve an instance under a path, such as `https://relay.example.com/s/lab/`. It needs no
+key in `lever.yaml`: `base_url` stays the origin with no path. The front must do three things:
+
+1. **Strip the prefix**: forward `/s/lab/<path>` as `/<path>`, WebSockets included, and send
+   `/s/lab` (no final `/`) to `/s/lab/`.
+2. **Send the prefix** in `X-Forwarded-Prefix: /s/lab`, on every request, in place of any value the
+   client sent. Lever writes it into the page's policy, its redirects and its manifest.
+3. **Use a plain prefix**: letters, digits and `. _ ~ -` only, in whole segments, none of them `.`
+   or `..`, at most 200 bytes. A final `/` is accepted; an empty value or `/` means no prefix.
+
+Lever answers a repeated or malformed header with `400` and a `deny-prefix` audit line, which does
+not hold the value.
+
+nginx:
+
+```nginx
+# in http { }
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+
+# in the server { } that authenticates the user
+location = /s/lab { return 301 /s/lab/; }
+location /s/lab/ {
+    proxy_pass http://127.0.0.1:8445/;               # the final / strips /s/lab/
+    proxy_set_header X-Forwarded-Prefix /s/lab;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Auth-Email $verified_login;   # your identity_header and its verified value
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+}
+```
+
+Caddy, in the site block that authenticates the user:
+
+```
+redir /s/lab /s/lab/
+handle_path /s/lab/* {
+    reverse_proxy 127.0.0.1:8445 {
+        header_up X-Forwarded-Prefix /s/lab
+        header_up X-Auth-Email {http.auth.user.id}
+    }
+}
+```
+
+These show the prefix part only and were not run against Lever; the rules for the identity header
+[above](#non-tailscale-fronts) still apply. Traefik's `StripPrefix` middleware sends the header by itself.
+
+**A front that cannot send the header is not supported under a prefix.** The page's policy then does
+not name its files, the browser blocks them, and the page shows one line: "This page cannot load its
+files at this address." The same happens when the header and the address differ. Without the header
+Lever's redirects also lead out of the prefix, to `/lever/chat`. This includes `tailscale serve
+--set-path`: by its source code it strips the path and sends no `X-Forwarded-Prefix`. That was read,
+not tested. Give each instance its own port there instead.
+
+What does not work under a prefix:
+
+- **Notifications.** The page shows no button for them, and its policy allows no service worker.
+  Open the instance without a prefix to use them.
+- **Links to an agent of another instance.** `chat.instances[].url` takes no path.
+
+**A prefix does not separate instances.** Every page on one origin can call every other one's
+routes with the same login, and the `Origin` check compares the origin only. Serve together only
+instances with the same operators, and nothing else that an agent can write a script for. The pages
+also share the browser's storage. Drafts, unsent messages and the open room are kept by room id, so
+they do not mix. These settings are shared: the read-aloud voice, "Send dictation at once" and
+"Read new replies aloud" of a login, and the live panel's width.
+
 ### Worked example: exe.dev
 
 exe.dev forwards `https://<vm>.exe.xyz:<port>/` (ports 3000-9999) to the VM, requires an exe.dev
@@ -397,7 +466,8 @@ and the status. The decisions:
 - the gate: `allow`, `deny-host` (the `Host` header does not match `base_url`), `deny-origin`,
   `deny-user` (not in `allowed_users`), `deny-revoked` ([removed](#removing-a-login)),
   `deny-action` (the login's tier may not take the route), `deny-write` (a write that breaks the
-  write rule), `deny-path` (a path not in one spelling), `not-found`, `chat-unavailable`;
+  write rule), `deny-path` (a path not in one spelling), `deny-prefix` (a bad
+  [`X-Forwarded-Prefix`](#under-a-path-prefix)), `not-found`, `chat-unavailable`;
 - rooms and messages: `chat`, `deny-chat`;
 - the live output and the terminal: `live` (with `open` or `close`), `deny-live`,
   `deny-terminal`;
@@ -1246,7 +1316,8 @@ on a real device yet (Linux Chrome, iPhone).
   and its requests. The page registers it only when a login turns notifications on. With push on,
   the page's CSP gains `worker-src` for `/lever/` and allows one Trusted Types policy,
   `lever-sw`, whose only output is the worker's URL (`serviceWorker.register` is a script-URL
-  sink); with push off the CSP is the same as without push.
+  sink); with push off the CSP is the same as without push. Under a front's
+  [path prefix](#under-a-path-prefix) there is no worker and no push.
 - **Egress.** The host process connects out to the push services: `fcm.googleapis.com`,
   `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`, on 443. A
   host firewall must allow that. The proxy accepts a subscription only on those hosts (https,

@@ -185,6 +185,32 @@ func TestStatusLineFIFOHead(t *testing.T) {
 	}
 }
 
+// A HEAD that is a link to a device, or a directory, is refused before it is
+// opened.
+func TestStatusLineSpecialHead(t *testing.T) {
+	for label, plant := range map[string]func(string) error{
+		"device link": func(p string) error { return os.Symlink("/dev/zero", p) },
+		"directory":   func(p string) error { return os.Mkdir(p, 0o755) },
+	} {
+		t.Run(label, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo")
+			if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			head := filepath.Join(repo, ".git", "HEAD")
+			if err := plant(head); err != nil {
+				t.Fatal(err)
+			}
+			if b, ok := readSmall(head); ok || b != nil {
+				t.Fatalf("readSmall = %q, %v; want refused", b, ok)
+			}
+			if got := StatusLine([]byte(statusJSON(repo, "")), StatusLineEnv{Now: statusNow}); got != "opus-5.5" {
+				t.Fatalf("StatusLine = %q, want %q", got, "opus-5.5")
+			}
+		})
+	}
+}
+
 func TestRunStatusLine(t *testing.T) {
 	var out bytes.Buffer
 	RunStatusLine(strings.NewReader(`{"model":{"id":"claude-opus-5-5"}}`+"\n"), &out, StatusLineEnv{Now: statusNow}, time.Second)

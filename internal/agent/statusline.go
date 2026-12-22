@@ -239,10 +239,14 @@ func isHex(s string) bool {
 	return true
 }
 
-// readSmall reads at most statusMaxFile bytes of a regular file. O_NONBLOCK:
-// a FIFO the agent put in place opens without waiting for a writer, and is
-// then refused as not regular.
+// readSmall reads at most statusMaxFile bytes of a regular file. Stat first:
+// a path that is not a regular file (a device, or a link to one) is never
+// opened. O_NONBLOCK: a FIFO swapped in after the Stat opens without waiting
+// for a writer, and is then refused as not regular.
 func readSmall(path string) ([]byte, bool) {
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return nil, false
+	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false

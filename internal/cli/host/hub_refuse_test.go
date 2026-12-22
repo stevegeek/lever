@@ -40,7 +40,7 @@ func writeNoJailHub(t *testing.T, extra string) string {
 // read lever.yaml. Every other command refuses a hub's directory; one
 // added later is covered by default.
 var hubAwareCommands = []string{
-	"help", "completion", "version", "provision", "backends", "chat",
+	"help", "completion", "version", "backends", "chat",
 	"hub serve", "doctor", "identity", "remote status",
 	// A service host's own config, not lever.yaml.
 	"service-host init", "service-host serve",
@@ -59,6 +59,7 @@ var hubWalkArgs = map[string][]string{
 	"manager start":        {"--by", "chat"},
 	"manager suspend":      {"--by", "chat"},
 	"msg send":             {"--to", "x", "x"},
+	"provision":            {"--tree", "x"},
 	"tree diff":            {"latest"},
 	"tree lock":            {"--", "true"},
 	"tree restore":         {"latest", "--to", "restored"},
@@ -147,10 +148,27 @@ func TestEveryCommandRefusesAHub(t *testing.T) {
 }
 
 // up, apply, reload, stop and destroy refuse a hub in one line, and stop
-// and destroy say how a hub stops.
+// and destroy say how a hub stops; with a malformed hub: too, which is a
+// hub by its operator's intent.
 func TestLifecycleCommandsRefuseAHub(t *testing.T) {
-	t.Chdir(writeNoJailHub(t, ""))
-	for _, args := range [][]string{{"up"}, {"apply"}, {"reload"}, {"stop"}, {"destroy"}, {"down"}, {"stop", "--machine", "lever-x"}, {"health"}} {
+	for _, form := range []string{"hub: {}\n", "hub:\n", "hub: true\n", "hub: {x: 1}\n"} {
+		t.Run(form, func(t *testing.T) { lifecycleRefusesAHub(t, form) })
+	}
+}
+
+func lifecycleRefusesAHub(t *testing.T, form string) {
+	dir := writeNoJailHub(t, "")
+	p := filepath.Join(dir, config.CanonicalName)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), "hub: {}\n", form, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, args := range [][]string{{"up"}, {"apply"}, {"reload"}, {"stop"}, {"destroy"}, {"down"}, {"stop", "--machine", "lever-x"},
+		{"destroy", "--machine", "lever-x", "--force"}, {"health"}, {"provision", "--tree", "x"}} {
 		root := newRootWith(func(string, string) (backend.Backend, error) {
 			t.Errorf("lever %v built a backend", args)
 			return nil, errors.New("no")

@@ -75,6 +75,18 @@ func detectHub(b []byte) (bool, error) {
 	return true, nil
 }
 
+// IsHubFile reports whether the config at path has a top-level hub: key,
+// in any form: the commands that read no config but build a jail
+// (provision) refuse such a directory.
+func IsHubFile(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	hub, _ := detectHub(b)
+	return hub
+}
+
 // checkHubTopKeys refuses every top-level key a hub does not have, and
 // every key under remote: but hubRemoteKeys', merge keys included. A key
 // that is not a plain scalar (an alias, whose node carries the anchor's

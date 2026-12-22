@@ -40,6 +40,19 @@ type hubRefusal string
 func (e hubRefusal) Error() string        { return string(e) }
 func (e hubRefusal) Is(target error) bool { return target == config.ErrHubConfig }
 
+// refuseHubDir is errHubNoJail when the current directory's lever.yaml is a
+// hub, in any form: for the commands that read no config but would build
+// a jail (provision).
+func refuseHubDir() error {
+	if p, err := resolveConfigPath(""); err == nil && config.IsHubFile(p) {
+		return errHubNoJail
+	}
+	return nil
+}
+
+// hubEUID is the user hub serve runs as; a test plays root.
+var hubEUID = os.Geteuid
+
 func newHubCmd() *cobra.Command {
 	c := &cobra.Command{Use: "hub", Short: "Run a hub: the chat page and rooms of its operators, with no jail or agents"}
 	c.AddCommand(newHubServeCmd())
@@ -75,11 +88,18 @@ func newHubServeCmd() *cobra.Command {
 	}
 }
 
-// runHub serves the hub until ctx ends or a part stops. It takes the
-// lifecycle lock first, for its whole life, so a second hub on the same
-// directory exits before it touches the first's socket.
+// runHub serves the hub until ctx ends or a part stops. It refuses root:
+// the page's parser, the hub's key and the chat server's admin socket
+// would share one root process. Everything it makes is private (umask
+// 077), whatever the service manager's umask is. It takes the lifecycle
+// lock first, for its whole life, so a second hub on the same directory
+// exits before it touches the first's socket.
 func runHub(ctx context.Context, cmd *cobra.Command, app *config.App, st state.State) error {
-	if err := brokerctl.CheckHubState(st); err != nil {
+	if hubEUID() == 0 {
+		return errors.New("hub serve: refusing to run as root: run the hub as its own user (for example User= in its unit)")
+	}
+	defer syscall.Umask(syscall.Umask(0o077))
+	if err := brokerctl.CheckHubState(st, hubEUID()); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {

@@ -4,11 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/daemon"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -23,18 +29,26 @@ import (
 // ErrNotHub is ServeHub's answer for a config that is not a hub.
 var ErrNotHub = errors.New(`this lever.yaml is not a hub (no "hub: {}"); an instance with agents runs with lever up`)
 
-// hubLeftovers are the state an instance with agents leaves and a hub never
-// writes: a CA or broker key, agent records, a directive socket. A state
-// directory that holds one was an agent instance's and is cleaned first
-// (its identity may stay, so the pins of the instances stay valid).
-func hubLeftovers(st state.State) []string {
-	return []string{st.CAKey(), st.BrokerKey(), st.RuntimeAgents(), st.DirectiveSock()}
+// hubStateEntries are the names a hub writes in its state directory, and
+// the only ones CheckHubState lets it hold: its identity (identity/,
+// instance-id.json), room book, grants, audit, logs, pid files, operator
+// socket, lifecycle lock and chat records. Anything else (a CA or broker
+// key, agent records, push keys, an old instance's chat store or ledgers,
+// a file a later version writes) is refused until it is removed, or listed
+// here. An allowlist, as the config's keys are.
+func hubStateEntries(st state.State) []string {
+	return []string{
+		identity.DirName, st.InstanceIDFile(), st.RoomBook(), st.RemoteGrantsFile(), st.RemoteAudit(),
+		st.Log(), st.PID(), st.RemotePID(), st.OperatorSock(), st.ConversationLock(),
+		OperatorSeenPath(st), ChatServerUsedPath(st),
+	}
 }
 
 // CheckHubState refuses a hub's state directory that is a symbolic link,
-// is open to another user, or holds what an agent instance leaves
-// (hubLeftovers). A missing directory passes: ServeHub makes it 0700.
-func CheckHubState(st state.State) error {
+// is not uid's, is open to another user, or holds an entry the hub does not
+// write (hubStateEntries) or a symbolic link. A missing directory passes:
+// ServeHub makes it 0700.
+func CheckHubState(st state.State, uid int) error {
 	fi, err := os.Lstat(st.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -50,10 +64,42 @@ func CheckHubState(st state.State) error {
 	case fi.Mode().Perm()&0o077 != 0:
 		return fmt.Errorf("hub: the state directory %s is open to other users (%#o); chmod 700 it", st.Dir, fi.Mode().Perm())
 	}
-	for _, p := range hubLeftovers(st) {
-		if _, err := os.Lstat(p); err == nil {
-			return fmt.Errorf("hub: %s is left from an instance with agents; a hub keeps none. Remove it (keep identity/ and instance-id.json to keep this hub's identity)", p)
+	if sys, ok := fi.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != uid {
+		return fmt.Errorf("hub: the state directory %s does not belong to the hub's user (uid %d); run the hub as the user that owns it", st.Dir, uid)
+	}
+	allow := map[string]bool{}
+	for _, p := range hubStateEntries(st) {
+		allow[filepath.Base(p)] = true
+	}
+	entries, err := os.ReadDir(st.Dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		p := filepath.Join(st.Dir, e.Name())
+		if !allow[e.Name()] {
+			return fmt.Errorf("hub: %s is not something a hub keeps (an instance's state, or a stray file); a hub's state directory holds only %s. "+
+				"Remove it (keep identity/ and instance-id.json to keep this hub's identity)", p, strings.Join(slices.Sorted(maps.Keys(allow)), ", "))
 		}
+		if e.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("hub: %s is a symbolic link; a hub writes none", p)
+		}
+	}
+	return nil
+}
+
+// checkHubSocket is CheckHubState with the operator socket bound: the
+// directory is still private and the hub's, and the socket is 0600.
+func checkHubSocket(st state.State) error {
+	if err := CheckHubState(st, os.Geteuid()); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(st.OperatorSock())
+	if err != nil {
+		return fmt.Errorf("hub: operator socket: %w", err)
+	}
+	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
+		return fmt.Errorf("hub: the operator socket %s is %v, not a 0600 socket", st.OperatorSock(), fi.Mode())
 	}
 	return nil
 }
@@ -68,7 +114,7 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	if !app.IsHub() {
 		return ErrNotHub
 	}
-	if err := CheckHubState(st); err != nil {
+	if err := CheckHubState(st, os.Geteuid()); err != nil {
 		return err
 	}
 	instanceID, err := st.EnsureInstanceID()
@@ -102,6 +148,14 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	ln, err := bindSocket(st.OperatorSock())
 	if err != nil {
 		return fmt.Errorf("hub: operator socket: %w", err)
+	}
+	// What keeps another user off the socket between its bind and its
+	// chmod, and after, is the private state directory: check both again
+	// now that the socket is there. (broker.ServeHub also checks each
+	// peer's user.)
+	if err := checkHubSocket(st); err != nil {
+		daemon.CloseListeners(ln)
+		return err
 	}
 	if err := daemon.WritePIDFile(st.PID()); err != nil {
 		daemon.CloseListeners(ln)

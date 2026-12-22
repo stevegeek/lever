@@ -89,7 +89,7 @@ func TestCheckHubConfig(t *testing.T) {
 	if err := os.Chmod(p, 0o664); err != nil {
 		t.Fatal(err)
 	}
-	if r := checkHubConfig(p, os.Getuid()); r.ok || !strings.Contains(r.detail, "another user may change") {
+	if r := checkHubConfig(p, os.Getuid()); r.ok || !strings.Contains(r.detail, "writable by group or others") {
 		t.Fatalf("0664: %+v", r)
 	}
 	if err := os.Chmod(p, 0o444); err != nil {
@@ -98,12 +98,15 @@ func TestCheckHubConfig(t *testing.T) {
 	if r := checkHubConfig(p, os.Getuid()); !r.ok {
 		t.Fatalf("0444: %+v", r)
 	}
-	if r := checkHubConfig(p, os.Getuid()+1); r.ok || !strings.Contains(r.detail, "neither you") {
+	if r := checkHubConfig(p, os.Getuid()+1); r.ok || !strings.Contains(r.detail, "neither the hub's user") {
 		t.Fatalf("another user's: %+v", r)
 	}
-	// A root-owned config, read-only for the hub's user, is accepted.
-	if !hubConfigOwnerOK(0, 1000) || !hubConfigOwnerOK(1000, 1000) || hubConfigOwnerOK(1001, 1000) {
-		t.Fatal("hubConfigOwnerOK")
+	// A directory another user may write: the config could be replaced.
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkHubConfig(p, os.Getuid()); r.ok || !strings.Contains(r.detail, "directory") {
+		t.Fatalf("writable parent: %+v", r)
 	}
 }
 
@@ -116,7 +119,7 @@ func TestCheckHubState(t *testing.T) {
 	if r := checkHubState(st, 0); r.ok || !strings.Contains(r.detail, "root") {
 		t.Fatalf("root: %+v", r)
 	}
-	if r := checkHubState(st, uid+1); r.ok || !strings.Contains(r.detail, "not to you") {
+	if r := checkHubState(st, uid+1); r.ok || !strings.Contains(r.detail, "does not belong to the hub's user") {
 		t.Fatalf("another user's: %+v", r)
 	}
 	key := identity.Path(identity.Dir(st.Dir))
@@ -129,11 +132,27 @@ func TestCheckHubState(t *testing.T) {
 	if err := os.Chmod(key, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(st.CAKey(), nil, 0o600); err != nil {
+	// Anything a hub does not write fails the row: an instance's push keys
+	// or agent registry among them.
+	for _, p := range []string{st.CAKey(), st.Agents(), filepath.Join(st.PushDir(), "vapid.json")} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := checkHubState(st, uid); r.ok || !strings.Contains(r.detail, "is not something a hub keeps") {
+			t.Fatalf("%s: %+v", p, r)
+		}
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(st.PushDir()); err != nil {
 		t.Fatal(err)
 	}
-	if r := checkHubState(st, uid); r.ok || !strings.Contains(r.detail, "left from an instance with agents") {
-		t.Fatalf("ca.key: %+v", r)
+	if r := checkHubState(st, uid); !r.ok {
+		t.Fatalf("cleaned: %+v", r)
 	}
 	if r := checkHubState(state.ForConfig(filepath.Join(dir, "none")), uid); r.ok || !strings.Contains(r.detail, "does not exist") {
 		t.Fatalf("missing: %+v", r)
@@ -167,6 +186,15 @@ func TestCheckHubRunning(t *testing.T) {
 	}
 	if r := checkHubRunning(st); !r.ok {
 		t.Fatalf("running: %+v", r)
+	}
+	// A killed hub leaves its socket file and its pid file, and the pid may
+	// be another process's now: nothing answers on the socket.
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	ln.Close()
+	if r := checkHubRunning(st); r.ok || !strings.Contains(r.detail, "nothing answers") {
+		t.Fatalf("stale socket: %+v", r)
 	}
 }
 

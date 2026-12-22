@@ -7,6 +7,12 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Security
+
+- **`lever hub serve` is strict about what it trusts.** It refuses root, sets umask 077, accepts operator socket
+  connections only from its own user, and refuses a config or state directory another user owns or may write, any
+  key under `remote:` a hub does not have, an alias key, and any state directory entry a hub does not write.
+
 ## [2.0.0-alpha.6] - 2026-12-21
 
 ### Upgrade

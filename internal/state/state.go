@@ -139,6 +139,12 @@ func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }
 // cannot write.
 func (s State) ChatChildStatus() string { return filepath.Join(s.ChatDir(), "child.json") }
 
+// ChatLog is the chat server child's own log, its standard output and
+// error (0600, bounded by its supervisor: at its limit it moves to
+// ChatLog()+".1"). It lies outside the store and is written by the
+// supervisor, so the child can neither truncate it nor reach the broker's.
+func (s State) ChatLog() string { return filepath.Join(s.ChatDir(), "chat.log") }
+
 // OperatorSock is the broker's UNIX socket for `lever msg send` (0600,
 // bound only when the state directory is outside the tree).
 func (s State) OperatorSock() string { return filepath.Join(s.Dir, "operator.sock") }

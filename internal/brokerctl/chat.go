@@ -195,7 +195,8 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 		return fail(err.Error())
 	}
 	child := &chatChild{
-		bin: self, self: id, socket: st.ChatSock(), store: st.ChatStore(), logPath: st.Log(), status: st.ChatChildStatus(),
+		bin: self, self: id, socket: st.ChatSock(), store: st.ChatStore(), logPath: st.Log(), childLog: newBoundedLog(st.ChatLog()),
+		status:  st.ChatChildStatus(),
 		sandbox: ChatSandboxMode(), client: &swapClient{},
 		first: chatBackoffFirst, most: chatBackoffMost, helloWait: chatHelloWait, done: make(chan struct{}),
 	}

@@ -32,7 +32,8 @@ import (
 // the child, `lever broker chat --instance <id>`, gets:
 //
 //	fd 0     a pipe from the parent (end of file ends the child)
-//	fd 1, 2  the broker log
+//	fd 1, 2  a pipe to its own log, chat/chat.log (state.ChatLog), which
+//	         the parent writes and bounds (boundedLog)
 //	fd 3     the Unix listener
 //	fd 4     the handoff (chatserver.WriteHandoff), written and closed
 //	fd 5     the TCP listener (a hub with chat.serve only)
@@ -80,11 +81,12 @@ type chatChild struct {
 	self     *identity.Identity // the supervising instance
 	stable   *identity.Identity // a hub's server key; nil: a new key per start
 	served   []chatserver.Served
-	socket   string // the Unix socket's path
-	listen   string // the TCP address (a hub with chat.serve); "" for none
-	store    string // the child's working directory
-	logPath  string
-	status   string // the status file (ChatChildStatus); "" for none
+	socket   string      // the Unix socket's path
+	listen   string      // the TCP address (a hub with chat.serve); "" for none
+	store    string      // the child's working directory
+	logPath  string      // the broker's log, for the supervisor's lines
+	childLog *boundedLog // the child's standard output and error; nil: none
+	status   string      // the status file (ChatChildStatus); "" for none
 	sandbox  chatserver.SandboxMode
 	reuse    atomic.Bool // the listeners outlive a child (the filter is in force)
 	client   *swapClient
@@ -136,6 +138,9 @@ func (c *chatChild) Why() string {
 func (c *chatChild) run(ctx context.Context) {
 	defer close(c.done)
 	defer c.closeListeners()
+	if c.childLog != nil {
+		defer c.childLog.Close()
+	}
 	defer c.client.swap(nil)
 	wait := c.first
 	for ctx.Err() == nil {
@@ -322,11 +327,12 @@ func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, er
 		hw.Close()
 		return nil, nil, err
 	}
-	if c.logPath != "" {
-		if lf, err := os.OpenFile(c.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			defer lf.Close()
-			cmd.Stdout, cmd.Stderr = lf, lf
-		}
+	if c.childLog != nil {
+		// A pipe, copied by this process: the child gets no descriptor of
+		// the file. Wait closes the pipe a grace after the child ends, even
+		// if a process it left holds the other end.
+		cmd.Stdout, cmd.Stderr = c.childLog, c.childLog
+		cmd.WaitDelay = chatStopGrace
 	}
 	// Nothing this process inherited reaches the child (it refuses any
 	// descriptor it was not given).

@@ -397,7 +397,7 @@ chat:
 | `serve.listen` | string | **yes**, with `serve` | - | One literal IP address of this host and a port. An unspecified address in any form, an empty host, a host name, or the hub page's own address is refused. |
 | `serve.instances` | list | **yes** | - | The instances served: at least 1 and at most 64 entries, each `{instance, card, fingerprint, name, url, quota}`; an empty or missing list fails the load. The only way in: a key no entry pins fails the handshake. `card` is that instance's card (`lever identity card` on it) and is required. |
 | `serve.instances[].url` | string | no | - | As `instances[].url`: the hub page links that instance's agents to its own page. |
-| `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `store_mib` (256), `rooms` (256). 0 or left out is the default. `rooms` bounds the instance's own rooms that are not deleted: a record that would add one more is refused (507 `full`); a new revision of a room it has is accepted, and a deletion frees a place. The cap of 512 live and retired records still applies. |
+| `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `store_mib` (256), `rooms` (512). 0 or left out is the default. `rooms` bounds the instance's own rooms that are not deleted, live and retired together: a record that would add one more is refused (507 `full`); a new revision of a room it has is accepted, and a deletion frees a place. The cap of 512 live and retired records still applies. |
 
 **Removed keys.** The keys of an earlier pre-release's shared rooms, hub joins and standalone server
 are refused at load, each in one line that names the key, its line and its replacement: make the room

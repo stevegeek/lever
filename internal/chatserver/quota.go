@@ -28,8 +28,10 @@ type Quota struct {
 	Conns int
 }
 
-// DefaultQuota is an instance's quota when its entry sets none.
-var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 256, Store: 256 << 20, Conns: 4}
+// DefaultQuota is an instance's quota when its entry sets none. Rooms
+// counts live and retired rooms alike, so its default is MaxLiveRecords:
+// a broker keeps its live rooms and up to 256 retired ones.
+var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 512, Store: 256 << 20, Conns: 4}
 
 // Check refuses a quota with a value below one.
 func (q Quota) Check() error {
@@ -162,11 +164,11 @@ func (h *hour) at(minute int64) *bucket {
 	return b
 }
 
-// Bounds of the records of one owner (design 3.2). They hold in local and
-// central mode alike.
+// Bounds of the records of one owner. They hold in local and central
+// mode alike.
 const (
-	// MaxLiveRecords bounds an owner's records that are not tombstones:
-	// 256 live and 256 retired rooms. The server cannot tell the two
+	// MaxLiveRecords bounds an owner's records that are not tombstones,
+	// live and retired rooms together: the server cannot tell the two
 	// apart, so it bounds their sum.
 	MaxLiveRecords = 512
 	// MaxTombstones bounds an owner's tombstones, counted on their own.

@@ -28,6 +28,14 @@ func TestGuestBoundsDefaults(t *testing.T) {
 	}
 }
 
+// TestDefaultRoomsQuota: the default rooms quota counts live and retired
+// rooms, so it is the record cap, not below what a broker keeps.
+func TestDefaultRoomsQuota(t *testing.T) {
+	if DefaultQuota.Rooms != MaxLiveRecords {
+		t.Fatalf("default rooms %d, record cap %d", DefaultQuota.Rooms, MaxLiveRecords)
+	}
+}
+
 // fillAs posts as by until the server refuses, and answers the refusal.
 func (f *rfix) fillAs(by *identity.Identity, from string) answer {
 	f.t.Helper()

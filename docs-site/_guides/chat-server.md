@@ -341,15 +341,17 @@ remote:
   own identity key. `lever identity show --server` prints the server card and its fingerprint, which
   every served instance pins; `lever identity card --server` writes the card alone.
 - **Quotas**, per instance: `posts` (2,000 an hour), `bytes_mib` (16 MiB an hour), `store_mib`
-  (a 256 MiB store) and `rooms` (256). A value of 0, or one left out, is the default. Posts and
+  (a 256 MiB store) and `rooms` (512). A value of 0, or one left out, is the default. Posts and
   bytes are charged to the poster. Past the posts or bytes the server answers 429; a store at its
   bytes refuses new posts (507) until rooms are deleted. `rooms` bounds the instance's own rooms
   that are not deleted (live and retired; deleted ones do not count): a record that would add one
   more is refused (507 `full`, "the instance's quota of N rooms is used"), while a new revision of
-  a room it has is accepted, and deleting a room frees a place. The cap of 512 below still applies.
+  a room it has is accepted, and deleting a room frees a place. Retired rooms count, so the default
+  equals the cap of 512 below: a broker keeps up to 256 retired rooms on top of its live ones.
   The hub's own rooms on its own server have no quota, and a local server has none.
   A room is kept in its owner's store; another instance's messages there are bounded to 32 MiB per
-  poster instance and 128 MiB for all of them together, so an owner always keeps half of its store
+  poster instance and 128 MiB for all of them together (with a smaller `store_mib`, an eighth and a
+  half of that store), so an owner always keeps half of its store
   for its own posts ("quota: your share of this owner's store is full"). An owner keeps at most 512
   live and retired rooms and 1,024 deleted ones (each removed 30 days after its deletion), and writes
   at most 600 records an hour. Reads in other owners' rooms are bounded to 3,000 a minute per

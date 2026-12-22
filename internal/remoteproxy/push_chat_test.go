@@ -96,7 +96,7 @@ func TestCheckPushesANewMessageWithoutText(t *testing.T) {
 // an imported row.
 // A room of another owner pushes nothing until the login opened it (a read
 // mark): a pinned owner cannot push to a person's devices by listing the
-// login (design 1.3). The mark still moves, so nothing pushes later for
+// login. The mark still moves, so nothing pushes later for
 // what came before.
 func TestCheckNoPushForAnUnopenedForeignRoom(t *testing.T) {
 	e := newTriggerEnv(t)
@@ -109,7 +109,7 @@ func TestCheckNoPushForAnUnopenedForeignRoom(t *testing.T) {
 	if m, _ := e.p.store.Mark(chatOp, roomCore); m.ID != "m1" {
 		t.Fatalf("mark %+v", m)
 	}
-	// The chat server's read mark does not open it (gate C S6): the server
+	// The chat server's read mark does not open it: the server
 	// or the owner could set it.
 	page := unread(agentPost("m2", t0.Add(time.Second)))
 	page.Read = "m1"
@@ -157,8 +157,8 @@ func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 		{"a system line", msg("system", "", nil, func(m *ChatMessage) { m.Kind = "system" }), false},
 		{"an imported row", msg("agent", "w1", nil, func(m *ChatMessage) { m.Kind, m.Imported = "", true }), false},
 		{"another instance's agent", msg("remote", "w9", nil, func(m *ChatMessage) { m.Instance = "lab" }), true},
-		{"a past row (gate C S7)", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Past = "lab", true }), false},
-		{"an unverified row (S4 of the W9 review)", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Unverified = "lab", true }), false},
+		{"a past row", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Past = "lab", true }), false},
+		{"an unverified row", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Unverified = "lab", true }), false},
 	} {
 		e := newTriggerEnv(t)
 		e.p.store.Add(chatOp, sub("op"))

@@ -928,7 +928,7 @@ export function agentList(body) {
   };
 }
 
-// Links to another instance's own page (W14a). The address of each comes
+// Links to another instance's own page. The address of each comes
 // from this instance's config only (chat.instances[].url, on a hub
 // chat.serve.instances[].url), through the agent list's peers: never from a
 // room, a record or a message. The page never calls it; a person opens a

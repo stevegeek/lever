@@ -118,7 +118,7 @@ type ChatMessage struct {
 	// with a key the server gives that is not the pinned one.
 	Unverified bool `json:"unverified,omitempty"`
 	// Past: a remote message signed by a key that is no longer its
-	// instance's (pin history): shown, never pushed (design 1.5). The page
+	// instance's (pin history): shown, never pushed. The page
 	// is not told.
 	Past bool `json:"-"`
 }

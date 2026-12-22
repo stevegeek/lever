@@ -194,7 +194,7 @@ func TestAgentsListNamesTheCentralServer(t *testing.T) {
 	}
 }
 
-// The pinned instances' page addresses (W14a) go to an operator only, and
+// The pinned instances' page addresses go to an operator only, and
 // only what config gives: id, label, url. A contact's answer has none.
 func TestAgentsListPeersOperatorOnly(t *testing.T) {
 	cfg := chatConfig(t, newPageHub(t))

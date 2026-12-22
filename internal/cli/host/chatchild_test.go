@@ -18,6 +18,7 @@ import (
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
 )
@@ -28,6 +29,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == "broker" && os.Args[2] == "chat" {
 		os.Exit(cli.Execute(NewRoot(), os.Stderr))
 	}
+	// Descriptors this process inherited must not reach the chat children it
+	// starts: they refuse any they were not given.
+	proc.CloseOnExecInherited()
 	os.Exit(m.Run())
 }
 

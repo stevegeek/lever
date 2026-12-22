@@ -16,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/proc"
 )
 
 // childEnv starts this test binary as a chat server child (RunChild)
@@ -29,6 +30,9 @@ func TestMain(m *testing.M) {
 	_ = os.Unsetenv(childEnv)
 	_ = os.Unsetenv(childEnv + "_INSTANCE")
 	if mode == "" {
+		// Descriptors this process inherited must not reach the children it
+		// starts: they refuse any they were not given.
+		proc.CloseOnExecInherited()
 		os.Exit(m.Run())
 	}
 	err := chatserver.RunChild(context.Background(), chatserver.ChildOptions{Instance: instance,

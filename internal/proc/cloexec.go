@@ -1,4 +1,4 @@
-package brokerctl
+package proc
 
 import (
 	"os"

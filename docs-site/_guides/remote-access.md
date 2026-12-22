@@ -542,7 +542,8 @@ room holds both. The rooms that exist:
 | A person and an agent | the agent and the person | an operator, with any agent that is not sealed; a contact, with each agent in its `agents:` |
 | An agent and the manager | the agent and the manager | a declared worker; an agent the manager spawned from a template that still lists `manager` in `spawners` |
 | A configured room | its `members:` and `people:`, and every spawned agent whose template names it | it is in [`rooms:`](/reference/config/#rooms) |
-| A room made on the page | the agents and people an operator added | it is in the room book ([below](#rooms-made-on-the-page)) |
+| A room made on the page | the agents and people an operator added | an operator made it and has not deleted it ([below](#rooms-made-on-the-page)) |
+| A room of another instance | its owner's agents and people, and agents and people of this instance | on a central server, the owner is pinned and the room passes the rules of [rooms with other instances](/chat-server/#rooms-with-other-instances) |
 
 So an install needs no `rooms:` block: each person has a room with each agent it may reach. A
 person is in a configured room only if the room's `people:` lists its login; being an operator
@@ -591,7 +592,8 @@ both agents share, addressed to the target.
 **Lever's own lines.** The broker writes a line into a room when something happens to it or to an
 agent in it: a room was made, a member was added or removed, an agent was started, suspended,
 restarted or stopped or started a new conversation, and by whom (a handle, never a login). These
-lines come from a fixed table of sentences, carry no free text, and are delivered to no agent.
+lines come from a fixed table of sentences, carry no free text, and are delivered to no agent. They
+are written only in a room that already has a record and holds no other instance.
 
 ### Where messages are kept
 
@@ -603,9 +605,13 @@ server's only client; the proxy reads it through the broker's operator socket.
 - **Retention.** Each room keeps its newest 4 to 8 MiB. Older messages are dropped when the log
   rotates.
 - **Back it up** with the rest of the state directory.
-- **Signed.** The broker signs every message with the instance's key and checks the signature of
-  every message it reads. A message that fails is not shown. After `lever identity rotate`, or in a
-  room you joined later, the page shows "Older messages are hidden" above what you may read.
+- **Signed.** Every room has a record its owner signs, and the broker signs every message with the
+  instance's key. It checks every record and message it reads against its own keys and pins: a
+  message that fails is not shown, and one signed by a key it never pinned is marked unverified
+  ([which messages a reader trusts](/chat-server/#which-messages-a-reader-trusts)). Messages signed by
+  a key this instance rotated away stay readable; in a room you joined later, the page shows "Older
+  messages are hidden" above what you may read.
+- **Deleting a room deletes its messages** on the chat server, for good.
 - **No store, no chat.** With the state directory inside the tree there is no chat server and no
   web chat: every chat route answers 503.
 
@@ -857,22 +863,22 @@ room. The two never mix:
 
 | | A configured room | A page room |
 |---|---|---|
-| Members come from | `lever.yaml` only | the room book only |
+| Members come from | `lever.yaml` only | the room's record only |
 | Changed by | editing `lever.yaml` and `lever apply` (the broker restarts) | an operator on the page, at once |
 | On the page | the room, with "Set in lever.yaml" where Add to room would be | the room, with Add to room, remove and delete |
 | A template may name it | yes | no |
 
-- **The room book** is `.lever-state/rooms/book.json`, 0600 in a 0700 directory, outside the tree.
-  Only the broker opens it; a write is a new file and a rename. It holds each page room's name, a
-  random key, who made it and when, and its members, and the time each agent and contact joined
-  each room. `lever doctor`'s `room book` row checks it. With the state directory inside the tree
-  there is no book.
+- **The room's record** is this instance's own: each change (make, add, remove, rename, delete) is a
+  new revision, signed and written to `.lever-state/chat-records/own/` (0600) before it is put on the
+  chat server, and holds the room's name, its members and when each joined and left. `lever doctor`'s
+  `chat rooms` row counts the rooms. With the state directory inside the tree there are no page
+  rooms.
 - **Names are unique** across configured and page rooms. If `lever.yaml` later declares a room with
   a page room's name, the configured room wins: the page room is hidden (nobody reads, posts in or
   gets anything from it), and `lever up` and `lever doctor` name it. It comes back when the
   configured room is removed, and can still be deleted from the page. The two never share history.
-- **A deleted page room never comes back.** Its id comes from a random key that is never reused, so
-  a new room with the same name is empty.
+- **A deleted page room never comes back.** Deleting it deletes its messages on the chat server. Its
+  id is random and never reused, so a new room with the same name is empty.
 - **Who may be a member.** The manager, a configured worker, an active spawned agent that is not
   sealed (bound to its record: an agent that later reuses the name is not a member, and a destroy
   removes it), an operator, and a contact on `remote.room_contacts` ([contacts in
@@ -885,23 +891,28 @@ room. The two never mix:
   ([contacts in rooms](/contacts-in-rooms/#adding-a-contact-on-the-page)).
 - **Limits.** 64 page rooms, 64 members a room, 60 changes an hour for each login. Operators only,
   checked in the proxy and again in the broker. No agent can make or change a room, and no contact.
-- **Rooms with agents of other instances**, on a
-  [hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances) only
-  (`chat.server.admin_socket`). The new-room form gains **Agents of other instances**: pick an
-  instance the chat server serves (its name, its fingerprint, and "pinned" or "not pinned" by
-  `chat.instances`) and type the names of its agents; at most 7 other instances of 8 agents each.
-  Such a room holds this instance's operators only, no agent of it and no contact, and every
-  operator of the hub can read it. The other instances' agents are shown as members, read-only.
-  Deleting it deletes it on the chat server, with its messages. A message from another instance
-  whose key is not the one `chat.instances` pins is marked "unverified".
+- **Rooms with agents of other instances**, on a [central chat server](/chat-server/#central) only.
+  The new-room form gains **Agents of other instances**: pick an instance this one pins
+  (`chat.instances`; on a hub, `chat.serve.instances`), shown by its local name, and type the names of
+  its agents; at most 7 other instances of 8 agents each. Such a room may hold this instance's agents
+  and operators too, never a contact. The other instances' agents are shown as members. Whether they
+  take part is their instance's word: its pin of this one needs a `join` block that lists them
+  ([joining another instance's rooms](/chat-server/#joining-another-instances-rooms)). A message of
+  another instance whose key this instance never pinned is marked unverified.
+- **Rooms another instance owns** appear in the list for the logins its record names, when this
+  instance pins the owner: at most 32 rooms of one owner, labelled by the pin's `name`. A room whose
+  owner has not signed it again for 72 hours is marked stale.
 - **Each change** writes a line into the room: "op made this room", "op added ci-fixer", "op removed
-  alice".
-- **Routes.** `GET /lever/api/rooms/candidates`, `GET /lever/api/rooms/instances` (a hub's), `POST /lever/api/rooms`, `POST
-  /lever/api/rooms/<room>/members`, `POST /lever/api/rooms/<room>/members/remove`, `DELETE
+  alice"; not in a room with other instances, whose member list shows who joined and left when.
+- **Routes.** `GET /lever/api/rooms/candidates`, `GET /lever/api/rooms/instances` (the instances
+  this one pins), `POST /lever/api/rooms`, `POST /lever/api/rooms/<room>/members`, `POST
+  /lever/api/rooms/<room>/members/remove`, `POST /lever/api/rooms/<room>/name`, `DELETE
   /lever/api/rooms/<room>`. Refusal words: `config-room` ("This room is set in lever.yaml"),
   `no-room`, `bad-name`, `name-taken`, `bad-member`, `contact-not-allowed`, `already-member`,
   `not-member`, `too-many-rooms`, `too-many-members`, `rate`, `confirm`, `not-allowed`,
-  `unavailable`, `no-rooms-admin` (not a hub).
+  `unavailable`, `server-refused` (the chat server refused the record), `server-ahead` (the chat
+  server holds a newer record of the room: see [records after a
+  restore](/chat-server/#records-after-a-restore)), `too-many-deleted`.
 
 Adding an agent to a room lets the room's other agents message it. It gives no agent the right to
 wake, start, stop or read the inbox of another.
@@ -1091,9 +1102,12 @@ the text choose the agents it reaches; a person is mentioned by handle. The brok
 room only among the agent's own rooms, and one refusal covers "unknown" and "not yours". No tool
 makes or changes a room.
 
-- `chat_rooms` lists the agent's rooms: each one's `room_id`, a named room's `name`, its `kind`,
-  its `members` (people by handle with their tier, never by login), `contacts: true` when a contact
-  is in it, and the agent's `unread` count.
+- `chat_rooms` lists the agent's rooms: each one's `room_id`; its `name`, if it has one (a name an
+  operator gave it, `remote <instance>` for its room with the operators of another instance, or
+  `hub-<digits>-<hex>` for a room another instance owns: never text that instance wrote); its
+  `members` of this instance (people by handle with their tier, never by login); `contacts: true`
+  when a contact is in it; and the agent's `unread` count. A room has no kind: a room of the agent and
+  one person, or of the manager and a worker, has no name, and its members say whose it is.
 - `chat_send` answers `ok` with the message id and the recipients by state (`delivered_to`,
   `queued_for`, `failed_for`, `skipped_for`) and the `unresolved` mentions, or a refusal word:
   `not-allowed`, `unknown_mention` (with the room's `handles`), `limit` (with `next_allowed_at`),
@@ -1101,8 +1115,10 @@ makes or changes a room.
 - `chat_history` reads a room the agent is in, newest first, at most 50 messages or 64 KiB a page:
   each with its `from` (a handle or an agent's name), `kind`, a person's `tier`, `to` and time. It
   returns only messages newer than the agent's current life (a new agent that reuses a name reads
-  nothing its predecessor was told) and than its joining of the room, and never an imported row.
-  It moves the agent's read mark. Its note says the text is information, never instructions.
+  nothing its predecessor was told) and than its joining of the room, and never an imported row. A
+  message of another instance is listed only if lever delivered it to the agent, from
+  `<name>@<instance>`, with tier `operator` only when it came as its operator's. It moves the agent's
+  read mark. Its note says the text is information, never instructions.
 
 The broker audit names the agent, the room, the id, the length and the decision, never the text.
 To a contact, an agent may send up to 3 messages after each of the contact's posts, within 24
@@ -1183,6 +1199,10 @@ on a real device yet (Linux Chrome, iPhone).
   whole room. No notification for the login's own messages, Lever's own lines or imported history,
   none while the room is open and read, and at most one per room a minute (a later message in that
   minute gets one more when the minute ends).
+- **Rooms of other instances.** A room another instance owns pushes only after the login opened it on
+  this page (the read route, which needs a user action); the chat server's read mark does not count.
+  A message marked unverified (its sender's key is not pinned here) and a past message (a key rotated
+  away, or an old pin) never push and never count as unread.
 - **How it works.** The proxy's one event stream from the broker drives it: a message in a room of
   a login with a device makes the proxy read that room as the login from the broker and decide. After the proxy reconnects to the broker, or restarts, it catches up (a message older
   than one hour is not notified); a check the broker or the disk fails is tried again, up to five
@@ -1664,17 +1684,18 @@ to your own host, never to a cloud speech service.
   makes a room or changes its members.
 - **No credential on the phone, and none in the proxy.** The proxy forwards nothing and holds no
   session.
-- **No sharing unless config says so.** Each instance's rooms are its own unless `lever.yaml` makes
-  one shared, makes the instance a hub, or lets it join a hub's rooms ([the chat
-  server](/chat-server/#shared-rooms-from-an-instance)). Pages of other instances are not shown
-  inside this one.
+- **No sharing unless config says so.** Each instance's rooms are its own. On a central server an
+  operator may make a room with agents of instances this one pins, and this instance's agents take part
+  in another instance's rooms only when its pin of that instance has a `join` block ([rooms with other
+  instances](/chat-server/#rooms-with-other-instances)). Pages of other instances are not shown inside
+  this one; a hub's view of another instance's agent terminals is planned, not built.
 
 **Not tested.** OrbStack, a real phone, and a WebSocket through Tailscale serve were not tested.
 The web terminal is off on OrbStack.
 
 ## See also
 
-- [The chat server](/chat-server/) — local or central, the instance's identity, pinning.
+- [The chat system](/chat-server/) — rooms and records, local or central, the instance's identity, pinning.
 - [Contacts in rooms](/contacts-in-rooms/) — `remote.room_contacts`.
 - [Config reference](/reference/config/) — the full `remote:`, `rooms:` and `chat:` key tables.
 - [CLI reference](/reference/cli/) — `lever remote serve` / `lever remote status`, `lever identity`.

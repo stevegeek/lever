@@ -476,8 +476,9 @@ can read it, and its mentions choose the agents it is delivered to (no mention: 
 room but the sender).
 
 Rooms come from three inputs only: `lever.yaml` as the host loaded it, the broker's own record of
-each spawned agent (template, spawner, sealed), and the broker's room book, a host file of the
-rooms operators made on the chat page, which only operator-only routes change. No agent tool and no
+each spawned agent (template, spawner, sealed), and the rooms operators made on the chat page,
+which only operator-only routes change. Each room is kept as a record this instance signs, in a
+host file only the broker writes (`.lever-state/chat-records/`). No agent tool and no
 contact route takes a room, a member or a tier. The rooms that exist:
 
 | Room | Members | Exists when |
@@ -485,7 +486,9 @@ contact route takes a room, a member or a tier. The rooms that exist:
 | A person and an agent | an agent and a login | the login is an operator and the agent is any agent; or the login is a contact whose `agents:` lists the agent |
 | The manager's room with an agent | the agent and the manager | the agent is a declared worker; or the manager spawned it from a template that still lists `manager` in `spawners` |
 | A configured room | its `members:` and `people:`, and every spawned agent whose template names it | the room is in [`rooms:`](/reference/config/#rooms) |
-| A page room | the agents and people an operator added | it is in the room book |
+| A page room | the agents and people an operator added | an operator made it on the page and has not deleted it |
+| A `remote` room | an agent of this instance and logins of another instance | the agent is in that instance's pin's `join.agents`, the logins in its `join.operators` |
+| A room of another instance | the agents of this instance its record lists | the owner is pinned with `join`, the agents are in `join.agents`, and the record passes the [join rule](/chat-server/#joining-another-instances-rooms) |
 
 - **Default deny.** Without a room no two workers, and no two spawned agents, reach each other. An
   agent the operator or an ssh key spawned has no room with the manager.

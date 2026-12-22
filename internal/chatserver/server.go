@@ -5,7 +5,11 @@
 //
 // The server is a store. It decides one thing only: which instance may
 // touch which room. A room belongs to the instance whose UUID starts its
-// id, and only that instance may post to it, read it or mark it. A
+// id. Without records required, only that instance may post to it, read it
+// or mark it. With records required (Config.RecordsRequired, roomrec.go),
+// every room is reached through its owner-signed record, and the matrix of
+// design 3.1 says which instance may do what: the owner and the members
+// with an open span post and mark, a past member reads inside its span. A
 // message's id and sender must carry the caller's UUID too. Who may post or
 // read inside an instance is the broker's rule (package rooms), never the
 // server's.

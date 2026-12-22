@@ -359,6 +359,11 @@ checkx "the hub's peak resident memory is under 64 MiB ($HWM kB)" '[ -n "$HWM" ]
 for p in "${PIDS[@]:1}"; do kill "$p" 2>/dev/null; done
 PIDS=("${PIDS[0]}")
 
+say "doctor counts the rooms the hub made on the server"
+ra=$(cd "$HUB" && "$LEVER" doctor 2>&1 | grep -E "^(✓|✗|!|-) room admin —")
+show "$ra"
+checkx "the room admin row: 3 rooms made by this hub, all in its room book" '[[ "$ra" == "✓ room admin —"* && "$ra" == *"3 rooms made by this instance, all in its room book"* ]]'
+
 say "a second hub serve on the directory"
 hub_once 20
 show "$OUT"

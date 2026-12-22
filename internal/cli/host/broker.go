@@ -20,8 +20,26 @@ import (
 
 func newBrokerCmd() *cobra.Command {
 	c := &cobra.Command{Use: "broker", Short: "Run / control the capability broker"}
-	c.AddCommand(newBrokerServeCmd(), newBrokerBumpEpochCmd())
+	c.AddCommand(newBrokerServeCmd(), newBrokerBumpEpochCmd(), newBrokerChatCmd())
 	return c
+}
+
+// newBrokerChatCmd is the chat server child (design 3.3), hidden: the
+// broker and lever hub serve start it with its listeners and key on
+// descriptors 3 to 5, in the store, with no environment. Its flags are
+// parsed by brokerctl.RunChatChild. --self-test, run in a state
+// directory's chat/store, sandboxes the process as a child and tests that
+// the identity file and a TCP port are refused.
+func newBrokerChatCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:                "chat --instance ID [--tcp] [--sandbox require|best] | --self-test",
+		Short:              "The chat server child (started by the broker or lever hub serve)",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return brokerctl.RunChatChild(cmd.Context(), args, cmd.OutOrStdout())
+		},
+	}
 }
 
 func loadAppArg(args []string) (*config.App, error) {

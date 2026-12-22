@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
@@ -50,13 +51,20 @@ func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string,
 		func() checkResult { return checkHubRemote(ctx, app, st, probes) },
 		func() checkResult { return checkHubExposure(app) },
 		func() checkResult { return checkChatServer(app, st) },
+		func() checkResult {
+			return checkChatSandbox(app, chatserver.SandboxSupport(), brokerctl.ChatSandboxMode(), lastChatSandbox(st))
+		},
+		func() checkResult { return checkChatChild(app, st, processAlive) },
+		func() checkResult { return checkChatKeys(app, st) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, st)) },
 		func() checkResult { return checkHubRoomsAdmin(app, st, stateOf) },
 		func() checkResult { return checkRoomBook(app, st) },
 	}
 	out := make([]checkResult, 0, len(checks))
 	for _, c := range checks {
-		out = append(out, c())
+		if r := c(); r.name != "" {
+			out = append(out, r)
+		}
 	}
 	return out
 }

@@ -571,9 +571,10 @@ func (s *Store) HasRoom(room string) (bool, error) {
 	return true, nil
 }
 
-// Usage counts the store's rooms (its directories) and the bytes of the
-// files in them. It reads the directory itself, not the cache; a quota
-// calls it now and then, never on every write.
+// Usage counts the store's rooms (its directories named as a room's) and
+// the bytes of the files in every directory, a room's or not (a chat
+// server keeps its records in one). It reads the directory itself, not the
+// cache; a quota calls it now and then, never on every write.
 func (s *Store) Usage() (rooms int, bytes int64, err error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -583,7 +584,9 @@ func (s *Store) Usage() (rooms int, bytes int64, err error) {
 		if !e.IsDir() {
 			continue
 		}
-		rooms++
+		if roomDirName(e.Name()) {
+			rooms++
+		}
 		files, err := os.ReadDir(filepath.Join(s.dir, e.Name()))
 		if err != nil {
 			return 0, 0, fmt.Errorf("%s: %w", label, err)
@@ -696,6 +699,15 @@ func (s *Store) Prune(keep func(room string) bool) (removed, unread int, err err
 func (s *Store) roomDir(room string) string {
 	h := sha256.Sum256([]byte(room))
 	return filepath.Join(s.dir, hex.EncodeToString(h[:])[:32])
+}
+
+// roomDirName reports whether name has the form of roomDir's last element.
+func roomDirName(name string) bool {
+	if len(name) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(name)
+	return err == nil && strings.ToLower(name) == name
 }
 
 func lockRoom(d string) (func(), error) {
@@ -1152,6 +1164,13 @@ func (s *Store) MarkRead(room, reader, id string) error {
 // Summary is reader's view of room: what it has not read, and the newest
 // message on each side. Imported rows count for none of it.
 func (s *Store) Summary(room, reader string) (Summary, error) {
+	return s.SummaryWhere(room, reader, nil)
+}
+
+// SummaryWhere is Summary over the messages keep takes (every message when
+// keep is nil): a message keep refuses counts for no field, so a reader
+// never learns how many lie outside what it may read.
+func (s *Store) SummaryWhere(room, reader string, keep func(Message) bool) (Summary, error) {
 	if !validName(reader) {
 		return Summary{}, fmt.Errorf("%w: reader", ErrInvalid)
 	}
@@ -1169,7 +1188,7 @@ func (s *Store) Summary(room, reader string) (Summary, error) {
 		mark = i
 	}
 	for i, m := range rs.msgs {
-		if m.Imported {
+		if m.Imported || keep != nil && !keep(m) {
 			continue
 		}
 		if m.From == reader {

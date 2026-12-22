@@ -1303,57 +1303,8 @@ func (t *Table) Address(sender Party, room string, names []string, first string)
 	if !v.may(sender, Post, room) {
 		return Addressing{}, false
 	}
-	sender = norm(sender)
 	members, _ := v.members(room)
-	byHandle := map[string]Party{}
-	ambiguous := map[string]bool{}
-	for _, m := range members {
-		h := t.Handle(m)
-		if m == sender || h == "" {
-			continue
-		}
-		if _, dup := byHandle[h]; dup {
-			ambiguous[h] = true
-		}
-		byHandle[h] = m
-	}
-	resolve := func(name string) (Party, bool) {
-		h := strings.ToLower(name)
-		p, ok := byHandle[h]
-		return p, ok && !ambiguous[h]
-	}
-	var a Addressing
-	for _, n := range names {
-		p, ok := resolve(n)
-		switch {
-		case !ok:
-			if !slices.ContainsFunc(a.Unresolved, func(u string) bool { return strings.EqualFold(u, n) }) {
-				a.Unresolved = append(a.Unresolved, n)
-			}
-		case !slices.Contains(a.To, p):
-			a.To = append(a.To, p)
-		}
-	}
-	// first resolves only if it is also one of names. A raw token from a
-	// refused candidate is one of names only when the same name appears
-	// later in the text as a valid mention ("\u200d@a hi @a" names a);
-	// otherwise it is unknown even when it spells a member's handle.
-	if first != "" && !strings.EqualFold(first, t.Handle(sender)) {
-		_, ok := resolve(first)
-		if !ok || !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, first) }) {
-			a.UnknownFirst = first
-		}
-	}
-	from := a.To
-	if len(a.To) == 0 || a.UnknownFirst != "" {
-		from = members
-	}
-	for _, p := range from {
-		if p.Kind == KindAgent && p != sender {
-			a.Deliver = append(a.Deliver, p)
-		}
-	}
-	return a, true
+	return AddressIn(sender, members, t.Handle, names, first), true
 }
 
 // Tier is the login's tier from config: TierOperator, TierContact or "".

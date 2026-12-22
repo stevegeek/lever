@@ -275,7 +275,13 @@ keeps the instance local.
   `lever.yaml` is refused on its next request, and its open streams and terminal sessions are cut.
   The broker checks the operator tier itself on every operator-only route, so a wrong row in the
   proxy cannot give a contact a keyboard, a button or a room. Every route that changes something
-  is a same-origin `POST` or `DELETE` with a bounded JSON body.
+  is a same-origin `POST` or `DELETE` with a bounded JSON body, which has 30 seconds to arrive. Each
+  login's writes, and its reads of rooms and history, are bounded in number at once, and those reads
+  in rate.
+- **Headers.** Every answer, a refusal before any route included, carries a Content-Security-Policy,
+  `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
+  `Cross-Origin-Resource-Policy: same-origin`. `script-src` names each script file of the page, so an
+  answer of the API or a downloaded file cannot be loaded as a script.
 - **No forwarding.** The proxy answers every request itself and has no forwarding code.
 - **The live output** is for operators only: text from tmux without colour, cleaned of escape,
   control and format characters, capped, and written as text. One capture loop for each agent,
@@ -294,7 +300,7 @@ keeps the instance local.
   reports stay off; titles and the bell are ignored. Its answers go only to the agent's own pane,
   are dropped in Watch, and never count as a key. Output over the cap closes the session.
 - **The terminal library** is vendored, embedded, and pinned by SHA-256 with a test. It runs in a
-  document of its own: the chat page's policy does not change, `script-src` is never widened, and
+  document of its own: the chat page's policy does not change, `script-src` names only its two scripts, and
   a test fails on any outside URL in a page asset.
 - **The terminal's audit** records open, take, release and close with counts. What was typed and
   what was shown are never recorded, and the proxy logs one line for the WebSocket, not one per

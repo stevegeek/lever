@@ -484,3 +484,36 @@ func (f *chatFixture) recordOf(t *testing.T, cn, ref string) sentledger.Sent {
 	t.Helper()
 	return recorded(t, f.sent, cn, ref)
 }
+
+// A room's shape follows its open members; a room with a name of its own is
+// a group whoever is in it.
+func TestRoomShape(t *testing.T) {
+	for _, tc := range []struct {
+		source         string
+		agents, people int
+		want           string
+	}{
+		{"", 1, 1, ShapeDirect}, {"", 2, 0, ShapeAgents}, {"", 1, 0, ShapeAgents}, {"", 1, 2, ShapeGroup},
+		{"", 2, 1, ShapeGroup}, {"", 0, 1, ShapeGroup}, {"", 0, 0, ShapeGroup},
+		{"config", 1, 1, ShapeGroup}, {"page", 1, 1, ShapeGroup}, {"hub", 1, 1, ShapeGroup}, {"retired", 0, 0, ShapeGroup},
+	} {
+		if got := roomShape(tc.source, tc.agents, tc.people); got != tc.want {
+			t.Errorf("roomShape(%q, %d, %d) = %q, want %q", tc.source, tc.agents, tc.people, got, tc.want)
+		}
+	}
+}
+
+// A remote/ room's people are of the other instance: its shape counts them,
+// from its record.
+func TestRemoteRoomShape(t *testing.T) {
+	for want, ops := range map[string][]string{ShapeDirect: {opLogin}, ShapeGroup: {opLogin, op2Login}} {
+		x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: ops, MaxRooms: 16})
+		a := x.start()
+		remote := x.remoteRoom(t, a)
+		out, code := a.roomsOf(t, opLogin)
+		r, ok := findRoom(out.Rooms, remote)
+		if code != http.StatusOK || !ok || r.Shape != want {
+			t.Errorf("with %d operators: %d, listed %v, shape %q, want %q", len(ops), code, ok, r.Shape, want)
+		}
+	}
+}

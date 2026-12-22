@@ -51,6 +51,11 @@ type pushLogin struct {
 // maxOpened bounds a login's opened rooms; the oldest goes first.
 const maxOpened = 512
 
+// maxSeen bounds a login's push marks, one for each room; the one of the
+// oldest message goes first. A room with no mark is read again, and never
+// pushes on a catch-up.
+const maxSeen = 512
+
 type pushFile struct {
 	V      int                   `json:"v"`
 	Logins map[string]*pushLogin `json:"logins"`
@@ -67,6 +72,7 @@ var (
 	// ErrBadPushStore reports a store file that is not one (truncated or edited).
 	ErrBadPushStore      = errors.New("the push store is not a lever push store")
 	errPushEndpointTaken = errors.New("another login holds this endpoint with other keys")
+	errPushStoreFull     = fmt.Errorf("the push store would be larger than %d bytes", maxPushStore)
 )
 
 // checkPrivateDir: dir must be this user's, private, and not a link.
@@ -121,6 +127,10 @@ func (s *PushStore) save(f pushFile) error {
 	b, err := json.Marshal(f)
 	if err != nil {
 		return err
+	}
+	// OpenPushStore refuses a larger file, and with it every subscription.
+	if len(b) > maxPushStore {
+		return errPushStoreFull
 	}
 	return webpush.WritePrivateFile(s.path, b)
 }
@@ -293,6 +303,17 @@ func (s *PushStore) SetMark(login, agent string, m PushMark) error {
 		e := entry(f, login)
 		if e.Seen == nil {
 			e.Seen = map[string]PushMark{}
+		}
+		if _, had := e.Seen[agent]; !had {
+			for len(e.Seen) >= maxSeen {
+				oldest := ""
+				for k, s := range e.Seen {
+					if o := e.Seen[oldest]; oldest == "" || s.At.Before(o.At) || s.At.Equal(o.At) && k < oldest {
+						oldest = k
+					}
+				}
+				delete(e.Seen, oldest)
+			}
 		}
 		e.Seen[agent] = PushMark{ID: m.ID, At: m.At.UTC()}
 		return nil

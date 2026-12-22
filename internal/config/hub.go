@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -158,7 +159,7 @@ func hubRemoteYAMLKeys() []string {
 // LoadHubAware is Load for the commands that also serve a hub: a hub config
 // is loaded (loadHub) and any other is loaded as Load does.
 func LoadHubAware(path string) (*App, error) {
-	b, err := os.ReadFile(path)
+	b, fi, err := readConfigOnce(path)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +168,7 @@ func LoadHubAware(path string) (*App, error) {
 		return nil, err
 	}
 	if hub {
-		return loadHub(path, b)
+		return loadHub(path, b, fi)
 	}
 	app, err := loadInstance(path, b, false)
 	if err != nil {
@@ -179,17 +180,47 @@ func LoadHubAware(path string) (*App, error) {
 	return app, nil
 }
 
-// loadHub reads a hub config. A hub has no tree, so none of the tree, boot
+// readConfigOnce reads the config at path, and the state of the very file it
+// read, taken from the open descriptor before the read: a hub's checks are of
+// those bytes, whatever path names by then. The file is opened without
+// following a link; a config that is one is read through it, which an
+// instance's may be, with the link's own state, which a hub's check refuses.
+func readConfigOnce(path string) ([]byte, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			return nil, nil, fmt.Errorf("config: %s changed while it was read; run again", path)
+		}
+		b, err := os.ReadFile(path)
+		return b, fi, err
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := io.ReadAll(f)
+	return b, fi, err
+}
+
+// loadHub reads a hub config, b, from the file whose state is fi. A hub has no tree, so none of the tree, boot
 // material, template, image or credential steps of loadInstance apply, nor
 // CheckHost.
-func loadHub(path string, b []byte) (*App, error) {
+func loadHub(path string, b []byte, fi os.FileInfo) (*App, error) {
 	if err := refuseRemovedKeys(b, false); err != nil {
 		return nil, err
 	}
 	if err := checkHubTopKeys(b); err != nil {
 		return nil, err
 	}
-	if err := CheckHubConfigFile(path, os.Geteuid()); err != nil {
+	if err := checkHubConfigFile(path, fi, os.Geteuid()); err != nil {
 		return nil, err
 	}
 	var app App
@@ -241,6 +272,11 @@ func CheckHubConfigFile(path string, uid int) error {
 	if err != nil {
 		return err
 	}
+	return checkHubConfigFile(path, fi, uid)
+}
+
+// checkHubConfigFile is CheckHubConfigFile of the file whose state is fi.
+func checkHubConfigFile(path string, fi os.FileInfo, uid int) error {
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
 		return fmt.Errorf("config: hub: %s is a symbolic link; name the file itself", path)

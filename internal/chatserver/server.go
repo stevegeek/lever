@@ -5,10 +5,9 @@
 //
 // The server is a store. It decides one thing only: which instance may
 // touch which room. A room belongs to the instance whose UUID starts its
-// id, and is reached through its owner-signed record (roomrec.go): the
-// matrix of design 3.1 says which instance may do what. The owner and the
-// members with an open span post and mark, a past member reads inside its
-// span. A message's id and sender must carry the caller's UUID too. Who may
+// id, and is reached through its owner-signed record (roomrec.go). The
+// owner and the members with an open span post and mark, a past member
+// reads inside its span. A message's id and sender must carry the caller's UUID too. Who may
 // post or read inside an instance is the broker's rule, never the server's.
 //
 // Who the caller is comes from the transport only, never from a request.
@@ -78,7 +77,7 @@ type Config struct {
 	// them; 0 keeps none.
 	SupervisorPID int
 	// Store is the server's store directory: "" is the working directory,
-	// which its parent set (design 3.3). A local server's store is the
+	// which its parent set. A local server's store is the
 	// directory itself; a central server keeps one directory per served
 	// instance in it, the supervising instance's included.
 	Store string
@@ -163,7 +162,7 @@ type Listeners struct {
 	TCP net.Listener
 }
 
-// New is a server on ls (design 1.2, 3.3). It serves mutual TLS 1.3
+// New is a server on ls. It serves mutual TLS 1.3
 // with cfg.Server's key on every listener: on Unix (after the peer-user
 // check) to cfg.Local with cfg.SupervisorKey and nobody else, and on TCP
 // (central mode, ls.TCP set) to cfg.Pins and nobody else, so the

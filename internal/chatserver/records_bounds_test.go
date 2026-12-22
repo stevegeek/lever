@@ -14,7 +14,7 @@ import (
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// TestReadableTakesCurrentCut (B1): a past member is served an older
+// TestReadableTakesCurrentCut: a past member is served an older
 // record, but the current record's cut bounds its rows: a row before it is
 // read by no one, the owner included. (Rows before a raised cut are also
 // deleted, TestRaisedCut; this is the bound when they are not yet.)
@@ -45,7 +45,7 @@ func TestReadableTakesCurrentCut(t *testing.T) {
 	}
 }
 
-// TestDatedBackAfterSpanClosed (S2): a row posted after a past member's
+// TestDatedBackAfterSpanClosed: a row posted after a past member's
 // span closed, dated back inside it, is not served to it; a row posted
 // before a late member's span opened, dated ahead inside it, is not served
 // to that member. The bounds survive a restart.
@@ -85,7 +85,7 @@ func TestDatedBackAfterSpanClosed(t *testing.T) {
 	}
 }
 
-// TestSpanNotReopened (S1): a span of another instance that the stored
+// TestSpanNotReopened: a span of another instance that the stored
 // record holds closed is not opened again with its old since, nor moved;
 // no span ends ahead of the server's clock, the owner's own included.
 func TestSpanNotReopened(t *testing.T) {
@@ -121,7 +121,7 @@ func TestSpanNotReopened(t *testing.T) {
 	f.mustPut(f.o, sign(t, f.o, f.room, 3, f.clock, rt0, oe, ent(f.m, f.clock, time.Time{}, "beta")))
 }
 
-// TestPastWriteFailsClosed (S8): a past member's record that cannot be
+// TestPastWriteFailsClosed: a past member's record that cannot be
 // written refuses the PUT and changes nothing; a past member whose record
 // is lost is served nothing, never a later record.
 func TestPastWriteFailsClosed(t *testing.T) {
@@ -176,7 +176,7 @@ func TestPastWriteFailsClosed(t *testing.T) {
 	}
 }
 
-// TestTombstoneServedToPastMembers (N3): a deletion serves the tombstone to
+// TestTombstoneServedToPastMembers: a deletion serves the tombstone to
 // every member, past ones too, and keeps no past record; across a restart.
 func TestTombstoneServedToPastMembers(t *testing.T) {
 	f := newRFix(t, nil)
@@ -243,7 +243,7 @@ func TestUnservedInstanceInRecord(t *testing.T) {
 	f.mustPut(f.o, sign(t, f.o, f.room, 2, f.clock, rt0, oe, ent(f.m, rt0, time.Time{}, "beta"), ent(f.x, rt0, f.clock, "eps")))
 }
 
-// TestRecordRacesPostUnderLock (S9): the owner's lock is held from the
+// TestRecordRacesPostUnderLock: the owner's lock is held from the
 // record check of a post to its store write, so no record write runs in
 // between. Without the lock this test fails.
 func TestRecordRacesPostUnderLock(t *testing.T) {
@@ -267,7 +267,7 @@ func TestRecordRacesPostUnderLock(t *testing.T) {
 	}
 }
 
-// TestGuestMarksCounted (B2): marks hold store bytes and count to the
+// TestGuestMarksCounted: marks hold store bytes and count to the
 // member that writes them, through a rescan too; a member that writes only
 // marks stops at its share, and its real bytes in the store stay inside
 // it, while the owner still posts.
@@ -317,7 +317,7 @@ func TestGuestMarksCounted(t *testing.T) {
 	}
 }
 
-// TestGuestsCleanStop (S5): guests.json is written at a clean stop and read
+// TestGuestsCleanStop: guests.json is written at a clean stop and read
 // at the next start; one not written clean (a crash) is scanned again.
 func TestGuestsCleanStop(t *testing.T) {
 	f := newRFix(t, nil)
@@ -342,7 +342,7 @@ func TestGuestsCleanStop(t *testing.T) {
 	}
 }
 
-// TestGuestBoundsSmallStore (S7): a store configured below the default
+// TestGuestBoundsSmallStore: a store configured below the default
 // bounds its guests at an eighth each and half together.
 func TestGuestBoundsSmallStore(t *testing.T) {
 	f := newRFix(t, nil)
@@ -368,7 +368,7 @@ func TestGuestBoundsSmallStore(t *testing.T) {
 	}
 }
 
-// TestPageWhereBounded (S10): one history request reads a bounded number
+// TestPageWhereBounded: one history request reads a bounded number
 // of store pages, whatever lies before a member's bound.
 func TestPageWhereBounded(t *testing.T) {
 	f := newRFix(t, nil)
@@ -385,7 +385,7 @@ func TestPageWhereBounded(t *testing.T) {
 	}
 }
 
-// TestUnpinnedRefusedWithRecords (S6): a central server refuses an unpinned key at the handshake, and counts it.
+// TestUnpinnedRefusedWithRecords: a central server refuses an unpinned key at the handshake, and counts it.
 func TestUnpinnedRefusedWithRecords(t *testing.T) {
 	srvID, a, stranger := newIdentity(t), newIdentity(t), newIdentity(t)
 	refusedOnce(t, startCentral(t, srvID, nil, a.Pin()), stranger)

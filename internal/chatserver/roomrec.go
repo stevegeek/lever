@@ -1,6 +1,6 @@
 package chatserver
 
-// Room records on the server (design sections 2 and 3). A room is stored in
+// Room records on the server. A room is stored in
 // its owner's store, and its record in records/ there:
 //
 //	records/<id>.json               the current record, as the owner signed it

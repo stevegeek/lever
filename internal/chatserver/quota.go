@@ -187,7 +187,7 @@ var (
 	recordWritesMax = MaxRecordWrites
 )
 
-// The guest bounds of one owner's store (design 3.2, B4): the bytes posts
+// The guest bounds of one owner's store: the bytes posts
 // and marks of other instances hold there, for the default store of
 // 256 MiB. Variables for tests.
 var (

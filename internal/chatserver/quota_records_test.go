@@ -52,7 +52,7 @@ func (f *rfix) guestBytes(inst string) (mine, all int64) {
 	return f.s.tenant(f.o.ID()).guests.totals(inst)
 }
 
-// TestGuestShare (B4): a member that reaches its share of an owner's store
+// TestGuestShare: a member that reaches its share of an owner's store
 // is refused, posts and marks alike, while the owner still posts.
 func TestGuestShare(t *testing.T) {
 	guestBounds(t, 8<<10, 64<<10)
@@ -76,7 +76,7 @@ func TestGuestShare(t *testing.T) {
 	}
 }
 
-// TestGuestsTogether (B4): all guests together stop at their bound, before
+// TestGuestsTogether: all guests together stop at their bound, before
 // each reaches its own.
 func TestGuestsTogether(t *testing.T) {
 	guestBounds(t, 8<<10, 12<<10)
@@ -171,8 +171,8 @@ func recordBounds(t *testing.T, live, tombs, writes int) {
 	t.Cleanup(func() { liveRecordsMax, tombstonesMax, recordWritesMax = l, tb, w })
 }
 
-// TestRecordBoundsDefaults (3.2): the server applies the bounds of the
-// design, and a rotation re-sign of every live and retired record fits
+// TestRecordBoundsDefaults: the server applies the record bounds of an
+// owner, and a rotation re-sign of every live and retired record fits
 // the record writes of one hour.
 func TestRecordBoundsDefaults(t *testing.T) {
 	if liveRecordsMax != 512 || tombstonesMax != 1024 || recordWritesMax != 600 || MaxLiveRecords > MaxRecordWrites {
@@ -180,7 +180,7 @@ func TestRecordBoundsDefaults(t *testing.T) {
 	}
 }
 
-// TestTombstoneFlood (S4): an owner keeps at most its bound of tombstones;
+// TestTombstoneFlood: an owner keeps at most its bound of tombstones;
 // the next is refused until one is 30 days old, and is then removed.
 func TestTombstoneFlood(t *testing.T) {
 	recordBounds(t, 16, 24, 600)

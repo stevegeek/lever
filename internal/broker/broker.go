@@ -7,6 +7,7 @@ package broker
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"maps"
@@ -744,6 +745,8 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.roomsCfg = d.Rooms
+	// crypto/rand.Read never fails (it crashes the program instead).
+	_, _ = rand.Read(b.confirmKey[:])
 	b.policy = b.newPolicy(d.Rooms)
 	if c.Chat.Records != nil && b.chat != nil && b.chatID != nil {
 		// The standing rooms on records (roomsnew.go): brokerctl asks for

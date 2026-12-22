@@ -108,3 +108,12 @@ func TestRoomRateParallel(t *testing.T) {
 		t.Fatalf("made %d, rate-limited %d", made.Load(), limited.Load())
 	}
 }
+
+// Every broker draws its confirm key: a zero key would let anyone make a
+// token for a change no operator was shown.
+func TestRoomConfirmKeyDrawn(t *testing.T) {
+	a, b := pageBroker(t), pageBroker(t)
+	if a.b.confirmKey == [32]byte{} || a.b.confirmKey == b.b.confirmKey {
+		t.Fatal("the confirm key is not drawn at start")
+	}
+}

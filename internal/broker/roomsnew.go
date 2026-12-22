@@ -19,6 +19,30 @@ package broker
 // and W9. A config with a shared room or a hub join is not one this type
 // takes (newRecordRooms refuses it): those need a central server, where the
 // table still answers.
+//
+// Before W9 turns records required on (t2098-w7a-review.md, list at its
+// end), W8 and W9 must still:
+//
+//  1. W8: give page rooms records, then delete acceptOld: until then their
+//     rows are checked by acceptOld (no cut, no spans, no class), and with
+//     records required every post and read there fails.
+//  2. W9: wire SpanOpen, the skew guard and the pin rules for rows of other
+//     instances (hubs and the central-client path still use the table and
+//     the old feed).
+//  3. W9: remote/ rooms (standingConfig sets no Remote, trust.Pins is
+//     empty) and the 24 hour re-sign of rooms with another member.
+//  4. W9: lever identity records (the remedy errServerAhead names) and the
+//     doctor rows over FailedRooms and RoomsOff.
+//  5. W8: list retired rooms on the page for operators (design 4.3): today
+//     nobody reads them, and the cap of 256 then removes history unseen.
+//  6. W8/W9: answer a read mark in a room with no record locally, and
+//     handle a delivery mark for an agent whose span closed: the server
+//     refuses both and the state retry list keeps them.
+//  7. Upgrade (5.3): every standing room has a new id, so rows, marks,
+//     queued deliveries and files of alpha.6 ids are unreachable until
+//     5.3's refusal or import lands; nothing may be released in between.
+//  8. W9: confirm that a key rotation always restarts the broker (trust is
+//     built once, at start).
 
 import (
 	"bytes"

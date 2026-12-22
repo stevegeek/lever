@@ -82,12 +82,12 @@ func TestDocumentedConfigsHaveKnownKeys(t *testing.T) {
 func TestUnknownTopAndRoomKeysAreRefused(t *testing.T) {
 	rooms := "rooms:\n  - {name: plans, members: [app, scratch], KEY}\n"
 	for name, tc := range map[string]struct{ body, want string }{
-		"top typo":      {templateBase + "romos: []\n", `unknown top-level key "romos"`},
-		"top case":      {templateBase + "Name: x\n", `unknown top-level key "Name"`},
-		"top merged":    {"x-top: &t\n  egres: closed\n" + templateBase + "<<: *t\n", `unknown top-level key "egres"`},
-		"room typo":     {templateBase + strings.Replace(rooms, "KEY", "shard: true", 1), `rooms[plans] has unknown key "shard"`},
-		"room removed":  {templateBase + strings.Replace(rooms, "KEY", "shared: true", 1), "rooms[].shared"},
-		"top removed":   {templateBase + "ssh: {}\n", "ssh was removed"},
+		"top typo":     {templateBase + "romos: []\n", `unknown top-level key "romos"`},
+		"top case":     {templateBase + "Name: x\n", `unknown top-level key "Name"`},
+		"top merged":   {"x-top: &t\n  egres: closed\n" + templateBase + "<<: *t\n", `unknown top-level key "egres"`},
+		"room typo":    {templateBase + strings.Replace(rooms, "KEY", "shard: true", 1), `rooms[plans] has unknown key "shard"`},
+		"room removed": {templateBase + strings.Replace(rooms, "KEY", "shared: true", 1), "rooms[].shared"},
+		"top removed":  {templateBase + "ssh: {}\n", "ssh was removed"},
 	} {
 		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
 	}

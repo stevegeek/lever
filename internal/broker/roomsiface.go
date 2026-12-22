@@ -5,8 +5,9 @@ package broker
 // room set (roomset.go, over rooms.Standing) can take the place of the
 // rooms table behind it without touching a caller. Two implementations
 // answer every method: *rooms.Table, and recordRooms (roomsnew.go), which
-// keeps the standing rooms on room records where ChatConfig.Records is set
-// and asks the table for page rooms and policy. This file names the
+// keeps the standing rooms and the rooms made on the page on room records
+// where ChatConfig.Records is set (roomspage.go: the same rules, with the
+// record as the book) and asks the table for policy. This file names the
 // methods and the exact semantics both keep. Tier and Handle are not room
 // questions: they are config policy (who is an operator or a contact, a
 // login's handle), kept on the field beside the seam (brokerRooms) and

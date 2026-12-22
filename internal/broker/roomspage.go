@@ -563,12 +563,14 @@ func (r *recordRooms) prunePages(server func(id string) serverRec) []roomFailure
 	idList, _ := r.pageIDs()
 	var failed []roomFailure
 	for _, id := range idList {
+		// Read under pageMu: a change that ran since the list is built on.
+		r.pageMu.Lock()
 		rec, err := r.record(id)
 		if err != nil || rec == nil || rec.Deleted || rec.Name == "" {
+			r.pageMu.Unlock()
 			continue
 		}
 		want := r.wantOf(rec)
-		r.pageMu.Lock()
 		now := r.b.now()
 		next, _, _ := nextRecord(rec, id, r.wantMap(want), r.trust, now)
 		next.Name = rec.Name

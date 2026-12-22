@@ -219,7 +219,7 @@ func TestPageRoomFileBeforePut(t *testing.T) {
 	if recs.get(t, cr.ID) != nil || f.pageRec(t, cr.ID) == nil {
 		t.Fatal("the record is not local only")
 	}
-	if fr := f.b.FailedRooms(); len(fr) != 1 || fr[0].ID != cr.ID || !strings.Contains(fr[0].Error, "not put") {
+	if fr := f.b.FailedRooms(); len(fr) != 1 || fr[0].ID != cr.ID || fr[0].Room != id2key(f, cr.ID) || !strings.Contains(fr[0].Error, "not put") {
 		t.Fatalf("failed rooms %+v", fr)
 	}
 	recs.mu.Lock()

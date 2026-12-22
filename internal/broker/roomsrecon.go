@@ -372,9 +372,10 @@ func (b *Broker) runRecords() {
 	}
 }
 
-// RecordFailure is one standing room whose record could not be brought in
-// line (FailedRooms): its id, its local key when it is a standing room
-// now ("" for the whole pass, or a room config no longer wants), and why.
+// RecordFailure is one own room whose record could not be brought in line
+// (FailedRooms): its id, its local key when it is a standing room now or a
+// live room made on the page ("" for the whole pass, or a room config no
+// longer wants), and why.
 type RecordFailure struct {
 	ID    string `json:"id"`
 	Room  string `json:"room,omitempty"`
@@ -403,6 +404,9 @@ func (b *Broker) FailedRooms() []RecordFailure {
 		}
 		for _, k := range r.standingKeys(func(sr rooms.StandingRoom) bool { return sr.ID == out[i].ID }) {
 			out[i].Room = k
+		}
+		if _, names := r.pageIDs(); out[i].Room == "" && names[out[i].ID] != "" {
+			out[i].Room = keyPage + r.hexOf(out[i].ID)
 		}
 	}
 	slices.SortFunc(out, func(x, y RecordFailure) int { return strings.Compare(x.ID, y.ID) })

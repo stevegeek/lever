@@ -874,7 +874,7 @@ type recordJoins struct {
 }
 
 func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
-	if isStandingKey(room) || isPageKey(room) || isRetiredKey(room) {
+	if isOwnKey(room) {
 		return j.r.joined(room, p)
 	}
 	return j.other.joined(room, p)

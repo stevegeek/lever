@@ -16,8 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// A third instance in a room of the hub (S9.4, S9.7 and S4 of the W9
-// review). The hub's record lists A (its worker and its login opLogin)
+// A third instance in a room of the hub. The hub's record lists A (its worker and its login opLogin)
 // and Z (its agent bot); Z posts to A's worker.
 //
 //   - A pins only the hub: the room is shown to opLogin, Z's row marked
@@ -94,8 +93,8 @@ func TestJoinedThirdInstance(t *testing.T) {
 	if code != 200 || len(h.Messages) != 1 || !h.Messages[0].Unverified {
 		t.Fatalf("opLogin's history %d %+v", code, h)
 	}
-	// Z dates a row back before opLogin's first sight of the room (gate
-	// B, S3): it is not shown, and it does not cut opLogin's history.
+	// Z dates a row back before opLogin's first sight of the room: it is
+	// not shown, and it does not cut opLogin's history.
 	if _, err := cls[1].Post(ctx, zRow("dated back", now, z.ID())); err != nil {
 		t.Fatalf("Z's dated-back post: %v", err)
 	}
@@ -132,7 +131,7 @@ func TestJoinedThirdInstance(t *testing.T) {
 	if n := len(a2.rt.sends()); n != 1 {
 		t.Fatalf("a hostile row was delivered: %d", n)
 	}
-	// Each hostile row is dropped for its own reason (gate B, N6).
+	// Each hostile row is dropped for its own reason.
 	a2.b.shared.mu.Lock()
 	drops := maps.Clone(a2.b.shared.dropped[room])
 	a2.b.shared.mu.Unlock()

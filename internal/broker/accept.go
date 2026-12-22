@@ -78,8 +78,7 @@ func (d *dropCounts) add(room string, now time.Time) (uint64, bool) {
 // feedAudit writes the audit line of a row the feed of rooms with other
 // instances did not deliver, at most once a room and reason each
 // dropAuditEvery, with the count since the start; every such row is
-// counted (sharedFeed.drop) whether or not a line is written (S8 of the
-// W9 review).
+// counted (sharedFeed.drop) whether or not a line is written.
 func (b *Broker) feedAudit(room, reason, line string, kvs ...any) {
 	if n, ok := b.feedDrops.add(room+" "+reason, b.now()); ok {
 		b.audit("chat", "lever", "deny", line, append(kvs, "room", room, "count", n)...)

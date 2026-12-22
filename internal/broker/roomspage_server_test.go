@@ -201,7 +201,7 @@ func (f *flakyRecords) PutRecord(ctx context.Context, raw []byte) (uint64, error
 	return f.RecordServer.PutRecord(ctx, raw)
 }
 
-// B1 on the real server (records required, its clock rules): an instance
+// On the real server (records required, its clock rules): an instance
 // added, and a room deleted, while the puts fail, put 11 minutes later.
 // The same bytes are refused for ever (the backdating rule, the
 // tombstone's skew); the repair signs them again and the server takes

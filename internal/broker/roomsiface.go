@@ -1,6 +1,6 @@
 package broker
 
-// The broker's seam for room questions (design 4.1). Every question the
+// The broker's seam for room questions. Every question the
 // broker asks of its rooms goes through roomQuestions: recordRooms
 // (roomsnew.go) answers them, the standing rooms and the rooms made on the
 // page on room records (roomspage.go) and the rooms of other owners this

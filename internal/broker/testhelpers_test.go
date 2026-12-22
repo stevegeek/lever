@@ -111,7 +111,7 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 	testIdentity(t)
 	withChat(newFakeChat(t))(&cfg)
 	// Every broker keeps its rooms on records, as production does with
-	// chat on (gate B, S1), over fake record routes. Outside t.TempDir:
+	// chat on, over fake record routes. Outside t.TempDir:
 	// a records loop a test does not stop may still write there when the
 	// test ends; the directory goes when it can.
 	recs, err := os.MkdirTemp("", "lever-test-records")

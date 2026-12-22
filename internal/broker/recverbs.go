@@ -1,6 +1,6 @@
 package broker
 
-// lever identity records (design 4.1, 5.2, threat 8): the own rooms whose
+// lever identity records: the own rooms whose
 // record on the chat server is ahead of the local file (a restored or
 // rolled-back state directory), and the operator's choice between them.
 // The verb runs with the broker stopped, under the identity lock. It never
@@ -216,7 +216,7 @@ type RecordDiff struct {
 // signedRev is the server's rev that --keep-local may sign above: only the
 // rev of a record that verified as this instance's own. A record that does
 // not verify carries a number this instance never signed: a hostile server
-// could serve one at the rev bound and close the id for good (B1), so it
+// could serve one at the rev bound and close the id for good, so it
 // counts as nothing.
 func (d *RecordDiff) signedRev() (uint64, string) {
 	if d.Refused != "" || d.server == nil {
@@ -411,7 +411,7 @@ func (d *RecordDiff) Plan(keep, force bool) string {
 // AcceptServer takes the server's record as the local file for each room
 // of diffs (as RecordsDiff gave them): only a record that verified as this
 // instance's own over the local file. A live room with no local file is
-// taken only with in.Force (design 4.1: a forgotten tombstone must not
+// taken only with in.Force (a forgotten tombstone must not
 // bring rows back by itself).
 func AcceptServer(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 	recs, err := openRoomRecords(in.RecordsDir)

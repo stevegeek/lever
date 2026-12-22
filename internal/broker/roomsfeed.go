@@ -1,6 +1,6 @@
 package broker
 
-// The feed of rooms with other instances, on records (design 4.5): every
+// The feed of rooms with other instances, on records: every
 // 5 s it reads the new rows of each room whose record has another member
 // instance (an own room made on the page with another instance, an own
 // remote/ room, a room of another owner this instance joined or is
@@ -109,7 +109,7 @@ func (b *Broker) roomsFeedPass(ctx context.Context) {
 		b.pollRecordRoom(ctx, fr)
 	}
 	// A room that left the feed has its first look again if it returns,
-	// and its counts go with it (gate B, N4).
+	// and its counts go with it.
 	f.mu.Lock()
 	for k := range f.cursor {
 		if !live[strings.TrimPrefix(k, feedEpochPrefix)] {
@@ -123,7 +123,7 @@ func (b *Broker) roomsFeedPass(ctx context.Context) {
 }
 
 // feedEpochPrefix keys, in the feed's cursor map, the numbering (epoch) a
-// room's cursor is in (gate A S2, gate C S10): feedEpochPrefix + id. No
+// room's cursor is in: feedEpochPrefix + id. No
 // room id holds a NUL, so no key of a cursor is one.
 const feedEpochPrefix = "\x00epoch:"
 
@@ -160,7 +160,7 @@ const (
 // as a catch-up (handleRecordRow): a row posted while this broker was down
 // or before the join pass saw the room is delivered when it is still
 // within the skew, and otherwise gets the expired state, so the sender's
-// page offers a retry (design 4.5, S6). A row already holding a state for
+// page offers a retry. A row already holding a state for
 // an agent was handled before and is left.
 func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	f := &b.shared
@@ -368,7 +368,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 			to = append(to, q)
 		}
 	}
-	// The read bound holds on both paths (N4 of gate C): a live row dated
+	// The read bound holds on both paths: a live row dated
 	// before it, inside the skew, is not for q either.
 	var keep []rooms.Party
 	for _, q := range to {
@@ -395,10 +395,10 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 	queues := operator && remoteRoom && remoteWith == inst
 	if now.Sub(m.Time) > sharedMaxSkew || m.Time.Sub(now) > sharedMaxSkew {
 		// Too old (or new) to deliver as new: the sender's page shows it
-		// expired and offers a retry, which is a new message (S6).
+		// expired and offers a retry, which is a new message.
 		// The row's own states say whether it was marked: a stale row
 		// never enters the seen set, so a flood of old rows cannot push
-		// out the ids that were delivered (N3 of gate C).
+		// out the ids that were delivered.
 		f.drop(fr.id, "stale")
 		for _, q := range to {
 			if !handled(m.States[r.idParty(q).String()]) {
@@ -412,7 +412,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		return
 	}
 	name := b.roomName(fr.key)
-	// A row dropped for a rate leaves the seen set (N4 of the W9 review):
+	// A row dropped for a rate leaves the seen set:
 	// it was not delivered, and a flood of such rows must not push out the
 	// ids that were.
 	overRate := func(why string) {
@@ -432,7 +432,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		case seenNot:
 			// Delivered as information without the instance's rate or the
 			// login bound: the operator's own window above already applied
-			// to it (N7).
+			// to it.
 			operator, queues = false, false
 			b.feedAudit(fr.id, "operator record full", "room "+name+": the operator record cannot take a row; delivered as information", "instance", inst)
 		}
@@ -461,8 +461,8 @@ func (b *Broker) remoteOperatorMarker(key, inst, login string) string {
 }
 
 // markerLogin is a login of another instance as an envelope's marker shows
-// it: boundedLogin, with no bracket that could close or open a marker (N3
-// of the W9 review: ValidLogin allows brackets).
+// it: boundedLogin, with no bracket that could close or open a marker
+// (ValidLogin allows brackets).
 func markerLogin(login string) string {
 	return strings.Map(func(r rune) rune {
 		if r == '[' || r == ']' {
@@ -569,7 +569,7 @@ func (r *recordRooms) recordRecipients(id string) ([]string, bool) {
 }
 
 // recordForeign resolves the mentions @agent@instance of a post in the
-// room id to the agents' parties (design 6: an unlisted @x@y is refused).
+// room id to the agents' parties (an unlisted @x@y is refused).
 // The instance is named by the local name this instance's config gives
 // its pin, or by its id's digits (instanceDigits): never by a word of the
 // other instance or the server. The agent must have an open span in the
@@ -697,7 +697,7 @@ const TierPast = tierPast
 func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bool) {
 	v.Tier, v.Unverified = "", m.Tier == tierUnverified
 	if m.Tier == tierPast {
-		// Past: shown, never pushed or counted (design 1.5); the proxy
+		// Past: shown, never pushed or counted; the proxy
 		// reads the word.
 		v.Tier = TierPast
 	}
@@ -712,7 +712,7 @@ func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bo
 		return v, false
 	}
 	for _, t := range m.To {
-		// An unverified row names no addressee (N9 of gate C): it reaches
+		// An unverified row names no addressee: it reaches
 		// none, and the page must not show it as said to one.
 		if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent && !v.Unverified {
 			v.To = append(v.To, p.Name)

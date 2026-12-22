@@ -1,7 +1,7 @@
 package broker
 
 // The operator routes of rooms made on the page (operator_rooms.go), on
-// records (roomspage.go, design 4.4): make, add or remove a member (an
+// records (roomspage.go): make, add or remove a member (an
 // agent, a login, or another instance with its agents), rename and
 // delete. The checks, in this order: the
 // login is an operator (checked by the caller); the room, when one is
@@ -9,7 +9,7 @@ package broker
 // each party may be a member; the caps and the rate; a contact's new
 // reach is confirmed. Then the record is signed and written here, and put
 // on the chat server. The change counts (the rate, the audit line, the
-// system line; a room with another instance takes none: design 2.4) when
+// system line; a room with another instance takes none) when
 // it stands here: put, or pending a put that failed in a way that passes
 // with time (answered 202 with pending). A create the server refused is
 // undone and counts nothing; any other change it refused stands here and
@@ -369,7 +369,7 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 	by := b.partyWords(rooms.User(req.Login), false)
 	switch {
 	case req.Instance != "":
-		// A room with another instance takes no system line (design 2.4).
+		// A room with another instance takes no system line.
 	case add:
 		b.markJoined(r.Context(), key, p)
 		b.roomSystem(r.Context(), key, by+" added "+b.partyWords(p, false))
@@ -468,7 +468,7 @@ func (b *Broker) pageDelete(ctx context.Context, w http.ResponseWriter, req Room
 }
 
 // orphanDelete deletes a room the chat server holds for this instance with
-// no local record (S1 of t2098-w8-review.md): a tombstone above the
+// no local record: a tombstone above the
 // server's rev, cut at now, written here and put. Only with req.Force: the
 // operator names a room no page lists.
 func (b *Broker) orphanDelete(ctx context.Context, w http.ResponseWriter, req RoomDeleteRequest, rev uint64) {

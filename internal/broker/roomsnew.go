@@ -1,6 +1,6 @@
 package broker
 
-// Standing rooms on room records (design 4.1 to 4.3, package W7a). The
+// Standing rooms on room records. The
 // rooms config wants (rooms.Standing over config and the registry) are real
 // rooms on the chat server: each has an owner-signed record, written by
 // this broker at the room's first row that is not a system row (lazy) and
@@ -13,19 +13,19 @@ package broker
 // set, rebuilt whenever the registry changed (agentRegistry.gen), so a
 // seal, a destroy or a lost reach takes effect at the next question.
 // roomID maps a standing key to its id, ids.Room(self, slot). Rooms made on the page
-// are records too (roomspage.go, W8): keys "page:<hex>" of the ids
+// are records too (roomspage.go): keys "page:<hex>" of the ids
 // ids.Room(self, ids.PageSlot(random)), and a retired standing room, which
 // operators still read, is listed as "rec:<hex>". The remote/ rooms of the
-// joins (design 4.5) are standing rooms with keys
+// joins are standing rooms with keys
 // "remote:<agent>/<instance>", and the rooms of other owners this
-// instance joined or is shown (roomsjoin.go, W9) have keys "hub:<id>". The
+// instance joined or is shown (roomsjoin.go) have keys "hub:<id>". The
 // config policy (Tier, Handle, Pin) is rooms.Policy's, and a key of no
 // kind above is no room. Every room is on records, on the local chat
 // server or a central one, and the chat server requires them. A hub (its
 // own chat server or another's) has no standing rooms, only rooms made on
 // its page, with member instances it pins.
 //
-// What W9 settled of the list W7a left (t2098-w7a-review.md):
+// Where the rest lives:
 //
 //  1. SpanOpen, the skew guard and the pin rules for rows of other
 //     instances are the feed's (roomsfeed.go); the member side of rooms
@@ -34,7 +34,8 @@ package broker
 //  3. lever identity records (recverbs.go, cli/host/identity_records.go);
 //     doctor's rows over FailedRooms, RoomsOff and JoinedRooms read the
 //     dropped route.
-//  4. Upgrade: 5.3's refusal and the importer landed in W7.
+//  4. Upgrade: the refusal of an earlier pre-release's chat state, and
+//     the 1.x importer's records (recimport.go).
 //  5. A key rotation needs the identity lock, which the broker's process
 //     holds for its whole life (brokerctl.startChat), so it never runs
 //     under a running broker: the trust built at start holds, and only a
@@ -102,7 +103,7 @@ type recordRooms struct {
 	// synced is the server's record of each id as this run last learned it
 	// (a listed repair, a fetch, a put that succeeded). An id missing here
 	// is one whose server state is not known since the start: a write or a
-	// post there asks the server first (S3, S8 of t2098-w7a-review.md), so
+	// post there asks the server first, so
 	// a record the server lacks after a crash between the file and the PUT
 	// is put again, and nothing is signed above a server that is ahead.
 	synced map[string]serverRec
@@ -146,7 +147,7 @@ var _ brokerRooms = (*recordRooms)(nil)
 func (r *recordRooms) trustNow() identity.Trust { return r.pins.trust() }
 
 // standingConfig is the standing part of a rooms config, with the
-// remote/ rooms of the joins (design 4.5); a hub has no standing rooms.
+// remote/ rooms of the joins; a hub has no standing rooms.
 func standingConfig(self string, c rooms.Config, joins map[string]JoinPolicy) (rooms.StandingConfig, error) {
 	if c.NoManager {
 		return rooms.StandingConfig{}, errors.New("rooms on records: a hub has no standing rooms")
@@ -194,7 +195,7 @@ func CheckStandingRooms(c rooms.Config, joins map[string]JoinPolicy) error {
 // StandingRooms is the standing set of config c for the instance self,
 // with no spawned agent and no remote/ room: the importer's (upgrade1x)
 // answer to whether a direct room exists and a login's tier, with no rooms
-// table (gate B, S2). A hub has no standing rooms: nil.
+// table. A hub has no standing rooms: nil.
 func StandingRooms(self string, c rooms.Config) (*rooms.StandingSet, error) {
 	if c.NoManager {
 		return nil, nil
@@ -238,8 +239,7 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	trust := identity.Trust{Self: b.chatID.ID(), SelfKey: b.chatID.PublicKey(), PinHistory: cr.PinHistory}
 	for _, k := range cr.Retired.Keys {
 		// A rotation that stopped between retired.json and the key leaves
-		// the current key listed: it is not retired (t2098-w4-w6-review.md,
-		// S5).
+		// the current key listed: it is not retired.
 		if !bytes.Equal(k.Key, trust.SelfKey) {
 			trust.Retired.Keys = append(trust.Retired.Keys, k)
 		}
@@ -353,7 +353,7 @@ func (r *recordRooms) standingID(key string) (string, bool) {
 	return "", false
 }
 
-// keyRemote starts the key of a remote/ room (design 4.5): "remote:" and
+// keyRemote starts the key of a remote/ room: "remote:" and
 // "<agent>/<instance>", the slot's own words.
 const keyRemote = "remote:"
 
@@ -696,7 +696,7 @@ func (r *recordRooms) record(id string) (*identity.Record, error) {
 
 // wrote puts a record just signed or read in the cache, unless the cache
 // holds a higher rev of the id: a repair that read rev N races a write of
-// N+1, and the cache must never go back to N (S2).
+// N+1, and the cache must never go back to N.
 func (r *recordRooms) wrote(rec *identity.Record) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -740,7 +740,7 @@ func (r *recordRooms) serverHas(id string, srv serverRec, exact bool) {
 // instance: what is known of the server becomes the list's word for the
 // ids this instance has a reason to know (a standing room now, a live own
 // record, a tombstone), and nothing for any other id. A hostile server
-// that lists ids by the thousand so grows no map of this run (gate B, S5).
+// that lists ids by the thousand so grows no map of this run.
 func (r *recordRooms) syncedFromList(list map[string]serverRec) {
 	keep := map[string]bool{}
 	if s := r.set(); s != nil {
@@ -801,7 +801,7 @@ func aheadOf(srv serverRec, rec *identity.Record) error {
 
 // aheadFailure is the room's *serverAheadError when the last pass or post
 // found the server ahead of the local file, else nil. Only the operator's
-// choice (lever identity records, W9) signs above it.
+// choice (lever identity records) signs above it.
 func (r *recordRooms) aheadFailure(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -820,7 +820,7 @@ func (r *recordRooms) aheadFailure(id string) error {
 // (chatserver.MaxRecordWrites), as this run counts them: a put of the
 // records loop (backgroundPuts) waits once recordPutsBackground are used,
 // so posts and the page keep the rest; no put is tried once the server's
-// bound is used. Both answers are errRecordBudget (gate B, S7).
+// bound is used. Both answers are errRecordBudget.
 func (r *recordRooms) put(ctx context.Context, raw []byte) error {
 	now := r.b.now()
 	r.mu.Lock()
@@ -855,7 +855,7 @@ func (r *recordRooms) put(ctx context.Context, raw []byte) error {
 // one, in which sender has an open span: the server takes the row on it,
 // and this instance reads the row on its local record. The change the
 // server lacks then only adds or closes other spans; the records loop
-// puts it (gate B, S7).
+// puts it.
 func (r *recordRooms) ensure(ctx context.Context, key string, sender rooms.Party) error {
 	if isPageKey(key) {
 		return r.ensurePage(ctx, key)
@@ -954,7 +954,7 @@ func (r *recordRooms) systemOK(key string) bool {
 }
 
 // Local marks of a row of another instance in its local form: the class
-// of its sender key (design 1.5), kept in Tier, which such a row never
+// of its sender key, kept in Tier, which such a row never
 // carries otherwise (1.4: the signed tier of another instance is
 // ignored). The page marks an unverified row "sender not pinned here".
 const (
@@ -972,7 +972,7 @@ const (
 // instance's operator only when countsAsOperator says so), its class is in
 // Tier (tierUnverified, tierPast; "" when current), and its addressees are
 // this instance's own. An agent learns of it only from the feed, which
-// records each delivery in the sent ledger (design 4.5).
+// records each delivery in the sent ledger.
 func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	rec, err := r.record(id)
 	if err != nil || rec == nil {
@@ -983,7 +983,7 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 		return msgstore.Message{}, false, false
 	}
 	out := m
-	out.Tier = v.Tier // the signed tier of an own current row; else none (1.4, B6)
+	out.Tier = v.Tier // the signed tier of an own current row; else none
 	out.From, out.To, out.States = "", nil, map[string]string{}
 	forAgents := v.forAgents()
 	switch p, local := r.localParty(v.From); {
@@ -1034,7 +1034,7 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 }
 
 // countsAsOperator reports whether login of instance inst counts as this
-// instance's operator in the room of rec (design 1.3): inst's pin has a
+// instance's operator in the room of rec: inst's pin has a
 // join that lists login, and the room is one inst owns that this
 // instance's agents joined, or this instance's remote/ room with inst. The
 // caller has the row's class current and its span open.

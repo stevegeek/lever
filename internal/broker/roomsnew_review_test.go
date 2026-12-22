@@ -21,7 +21,7 @@ import (
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// S1: a room that leaves the standing set keeps being checked against its
+// A room that leaves the standing set keeps being checked against its
 // record: a row before its cut is refused, though the current key signed
 // it. An own id with no record that is not a
 // page room's has no row at all.
@@ -79,7 +79,7 @@ func signedByTestID(m msgstore.Message) bool {
 		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig)
 }
 
-// Rooms made on the page are records (W8): their rows are checked against
+// Rooms made on the page are records: their rows are checked against
 // the record, and they are candidates of Between and Peers after the
 // standing rooms, as in the table.
 func TestRecordRoomsMadeOnThePage(t *testing.T) {
@@ -108,7 +108,7 @@ func TestRecordRoomsMadeOnThePage(t *testing.T) {
 	}
 }
 
-// S2: the cache never goes back to a lower rev. A repair that read rev N
+// The cache never goes back to a lower rev. A repair that read rev N
 // and puts it while a post writes N+1 is refused by the server; the cache
 // then holds N+1 (the file), never N.
 func TestRecordRoomsRepairRacesAWrite(t *testing.T) {
@@ -176,7 +176,7 @@ func aheadServer(t *testing.T, f *recFixture, local *identity.Record) uint64 {
 	return ahead.Rev
 }
 
-// S3: a server ahead of the local file is never signed above without the
+// A server ahead of the local file is never signed above without the
 // operator's choice. After a restart (nothing known of the server), a post
 // asks it, is refused with errServerAhead, and the local file does not
 // move; FailedRooms shows the room. A spawn whose room's record must change
@@ -225,7 +225,7 @@ func TestRecordRoomsServerAheadFailsClosed(t *testing.T) {
 	}
 }
 
-// S8: after a restart nothing is known of the server: a record the server
+// After a restart nothing is known of the server: a record the server
 // lacks (a crash between the file and the PUT) is put at the first post,
 // with no repair first.
 func TestRecordRoomsRestartPutsAnUnsentRecord(t *testing.T) {
@@ -253,7 +253,7 @@ func TestRecordRoomsRestartPutsAnUnsentRecord(t *testing.T) {
 	}
 }
 
-// S4: a config the standing rooms refuse stops the start (CheckStandingRooms), and a broker given one anyway says why it has
+// A config the standing rooms refuse stops the start (CheckStandingRooms), and a broker given one anyway says why it has
 // no rooms in doctor's view.
 func TestRecordRoomsConfigStandingRefuses(t *testing.T) {
 	var workers, members []string
@@ -286,7 +286,7 @@ func TestRecordRoomsConfigStandingRefuses(t *testing.T) {
 	}
 }
 
-// S5, S7: a reconcile that failed is shown (FailedRooms, doctor's view)
+// A reconcile that failed is shown (FailedRooms, doctor's view)
 // and tried again by the records loop with no other change: a retiring
 // room whose file did not read is retired once it reads again, which a
 // repair alone would not do.

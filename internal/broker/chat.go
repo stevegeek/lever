@@ -58,7 +58,7 @@ type ChatConfig struct {
 }
 
 // ChatRecords is what standing rooms on records need beside the chat
-// server (design 4.1 to 4.3): the local records directory, the server's
+// server: the local records directory, the server's
 // record routes and the reader's key history.
 type ChatRecords struct {
 	// Dir is .lever-state/chat-records: own/<id>.json, outside the server's
@@ -86,7 +86,7 @@ type ChatRecords struct {
 	// pinned (its rows are unverified, nothing reaches an agent). Trust
 	// comes from the pin, never from the record.
 	Fingerprints map[string]string
-	// Joins is chat.instances[].join by pinned instance (design 1.3): the
+	// Joins is chat.instances[].join by pinned instance: the
 	// rooms that instance owns in which this one takes part.
 	Joins map[string]JoinPolicy
 	// SavePins writes pins.json (identity.WritePins in the identity

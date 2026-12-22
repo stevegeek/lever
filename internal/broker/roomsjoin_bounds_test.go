@@ -33,7 +33,7 @@ func (c *countRecs) Rooms(ctx context.Context, owner, after string) ([]chatclien
 	return c.fakeRecs.Rooms(ctx, owner, after)
 }
 
-// The join pass's bounds (S5 and S9.6 of the W9 review), against a hub
+// The join pass's bounds, against a hub
 // with records that do not verify listed first: at most maxJoinFetches
 // fetches of one owner a pass, a refused record is not fetched again
 // until its triple changes, an unchanged floor is not written again,
@@ -158,9 +158,8 @@ func TestJoinPassBounds(t *testing.T) {
 	}
 }
 
-// A stale record (design 2.3 rule 9) is not joined, and the room returns
-// with the next fresh record the owner signs, not by itself (S9.8 of the
-// W9 review): a record withheld past the age bound leaves the room until
+// A stale record (rule 9, freshness) is not joined, and the room returns
+// with the next fresh record the owner signs, not by itself: a record withheld past the age bound leaves the room until
 // a fresh one is read.
 func TestJoinedStaleReturnsWithAFreshRecord(t *testing.T) {
 	hub, me := newInstanceKey(t), newInstanceKey(t)
@@ -207,7 +206,7 @@ func TestJoinedStaleReturnsWithAFreshRecord(t *testing.T) {
 	f.b.clock = nil
 }
 
-// Gate B, S6: the joined file keeps the first-seen time only of own spans
+// The joined file keeps the first-seen time only of own spans
 // the record still holds, so an owner that adds this instance again and
 // again cannot grow it past its bound.
 func TestJoinedFileKeepsOnlyHeldSpans(t *testing.T) {

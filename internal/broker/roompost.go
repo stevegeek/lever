@@ -394,7 +394,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	if b.recRooms != nil && isOwnKey(room) {
 		// A standing room's record holds its sender before its first row
-		// (lazy, design 4.3): written, brought in line and put on the
+		// (lazy): written, brought in line and put on the
 		// server here, or the post is refused; a room made on the page has
 		// its record put here when the server lacks it. Before the post's
 		// time is taken, so the row is never before the record's cut.
@@ -993,7 +993,7 @@ func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 	if b.recRooms != nil && isOwnKey(room) {
 		if !b.recRooms.systemOK(room) {
 			// A system line goes only where a record exists and allows it;
-			// it never makes one (design 4.3).
+			// it never makes one.
 			return nil
 		}
 		if isPageKey(room) {
@@ -1102,11 +1102,11 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		am, forAgents, ok := b.acceptRow(id, m)
 		if ok && !forAgents && reader.Kind == rooms.KindAgent {
 			// A row of another instance reaches an agent's reads only as
-			// the feed delivered it to that agent (design 4.5).
+			// the feed delivered it to that agent.
 			am, forAgents = b.deliveredForeign(reader, am)
 		}
 		if !ok || !forAgents && (reader.Kind != rooms.KindUser || !foreign) {
-			// A row of class past or unverified (design 1.5), whatever tier
+			// A row of class past or unverified, whatever tier
 			// it carries, is shown to a person on the page (readRoomShown)
 			// and to no one else: never to an agent, whichever path reads.
 			continue
@@ -1114,7 +1114,7 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		if bound && am.Time.Before(joined) {
 			if mi, _ := ids.MessageInstance(m.ID); mi != b.chatID.ID() {
 				// Another instance's time is its own word: a member may
-				// date a row back as far as it likes (gate B, S3). Such
+				// date a row back as far as it likes. Such
 				// a row is not shown and ends nothing.
 				continue
 			}

@@ -11,7 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/identity"
 )
 
-// A fingerprint pin (design 1.5, the W4 TODO): a key is taken only when
+// A fingerprint pin: a key is taken only when
 // its fingerprint matches the pin in full, never a low-order key, never a
 // second key once one is pinned; it is written to pins.json, and a pin
 // pins.json already holds is resolved at start. Trust never comes from a
@@ -63,7 +63,7 @@ func TestPinSetResolvesFingerprints(t *testing.T) {
 	}
 }
 
-// S6 of the W9 review: a fingerprint pin that commits to the key of
+// A fingerprint pin that commits to the key of
 // another pin, or to this instance's own key, is refused at once and said,
 // so pins.json keeps being written; a pins.json that cannot be written is
 // said too.

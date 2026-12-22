@@ -441,7 +441,7 @@ func TestRecordRoomsPostFailsWithoutRecord(t *testing.T) {
 	}
 }
 
-// B6 on records: rows signed with a retired key, dated inside its span, are
+// On records: rows signed with a retired key, dated inside its span, are
 // shown to the operator on the page and never to an agent: not in
 // chat_history, not counted unread, whatever tier they carry.
 func TestRecordRoomsRetiredKeyRowsArePageOnly(t *testing.T) {

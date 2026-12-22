@@ -1,6 +1,6 @@
 package broker
 
-// Rooms of other owners (design 1.3, 4.1): the member side. Another
+// Rooms of other owners: the member side. Another
 // instance this one pins may own rooms that list this instance: a hub's
 // rooms made on its page, or another instance's remote/ rooms with this
 // hub's operators. Each minute the join pass lists each pinned owner's
@@ -28,7 +28,7 @@ package broker
 // owner's id digits and the id's hex (foreignRoomName), never from
 // anything the owner wrote. An own party reads the room only from the
 // later of its span's start and the time this instance first saw that
-// span (design 2.1, backdating).
+// span (so an owner cannot backdate it).
 
 import (
 	"bytes"
@@ -60,15 +60,15 @@ const (
 	roomRecordsJoined = "joined"
 	// joinEvery is how often the join pass runs.
 	joinEvery = time.Minute
-	// maxJoinedPerOwner bounds the live rooms of one owner a reader keeps
-	// (design 4.1); maxShownPerOwner those shown to people (1.3).
+	// maxJoinedPerOwner bounds the live rooms of one owner a reader keeps;
+	// maxShownPerOwner those shown to people.
 	maxJoinedPerOwner = 64
 	maxShownPerOwner  = 32
 	// maxJoinListPages bounds the list pages read of one owner.
 	maxJoinListPages = 4
 	// joinedTombstoneKeep is how long a tombstone, or any floor no list
 	// names, is kept: a record older than identity.RecordMaxAge is refused
-	// anyway (2.3 rule 9), so a floor older than this protects nothing.
+	// anyway (record rule 9), so a floor older than this protects nothing.
 	joinedTombstoneKeep = 7 * 24 * time.Hour
 	// maxJoinedFile bounds a joined file: a record and its first-seen
 	// times.
@@ -218,7 +218,7 @@ func spanKey(p ids.Party, since time.Time) string {
 }
 
 // joinedFile is joined/<id>.json: the last verified record of the id (the
-// floor of design 2.3) and the first-seen times.
+// rev and cut floor of record rule 8) and the first-seen times.
 type joinedFile struct {
 	V      int               `json:"v"`
 	Record json.RawMessage   `json:"record"`
@@ -322,7 +322,7 @@ func (r *recordRooms) fetchRecord(ctx context.Context, id string, floor *identit
 	if err != nil {
 		return nil, nil, err
 	}
-	// The server answers for the id asked (N1 of the W9 review): another
+	// The server answers for the id asked: another
 	// room's record would be judged under this owner's join and written
 	// as a floor that never reads again.
 	if pre.ID != id {
@@ -493,7 +493,7 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			}
 			// Each own span the record holds keeps its first-seen time; an
 			// open one seen now for the first time gets one. A key of a
-			// span the record no longer holds goes (gate B, S6), so the
+			// span the record no longer holds goes, so the
 			// file stays within the record's bounds and maxJoinedFile.
 			held := map[string]bool{}
 			if self, ok := rec.Entry(r.cfg.Self); ok {
@@ -554,7 +554,7 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 }
 
 // pruneJoined removes the floors no list named whose record is older than
-// joinedTombstoneKeep (design 4.1: a tombstone is kept 7 days).
+// joinedTombstoneKeep (a tombstone is kept 7 days).
 func (r *recordRooms) pruneJoined(dir string, listed map[string]bool, now time.Time) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {

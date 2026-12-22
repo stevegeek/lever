@@ -12,7 +12,7 @@ import (
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// The feed's guards on records (gate B, S1): the rate of a sending
+// The feed's guards on records: the rate of a sending
 // instance, the rate of a pinned operator (its own window), the bound of
 // different people of one instance, and the repeat check, each on rows of
 // a real hub's room to A's worker.
@@ -107,7 +107,7 @@ func TestRecordFeedRates(t *testing.T) {
 	}
 }
 
-// Gate B, S4: a stale row never enters the seen set, so old rows cannot
+// A stale row never enters the seen set, so old rows cannot
 // push out the ids that were delivered; one handled again only gets the
 // expired state again.
 func TestRecordFeedStaleRowsKeepTheSeenSet(t *testing.T) {
@@ -182,7 +182,7 @@ func TestRecordFeedStaleRowsKeepTheSeenSet(t *testing.T) {
 	}
 }
 
-// Gate B, N4: the feed's counts of a room go where its cursor goes, when
+// The feed's counts of a room go where its cursor goes, when
 // the room leaves the feed.
 func TestRecordFeedPrunesItsMaps(t *testing.T) {
 	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})
@@ -220,7 +220,7 @@ func TestRecordFeedPrunesItsMaps(t *testing.T) {
 }
 
 // A pinned operator's row queued for a stopped agent is checked again at
-// delivery (gate B, S1): once join.operators no longer lists the login,
+// delivery: once join.operators no longer lists the login,
 // the queued row is dropped, never pasted.
 func TestRecordFeedQueuedOperatorChecked(t *testing.T) {
 	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})

@@ -270,7 +270,7 @@ func TestChatRoutesFollowTheRooms(t *testing.T) {
 }
 
 // History reads only verified messages, oldest first, by sequence; an
-// operator reads every room (rule 6) but has a mark only where it is a
+// operator reads every room but has a mark only where it is a
 // member; a read mark moves only for a member.
 func TestChatHistoryAndReadMarks(t *testing.T) {
 	f := chatBroker(t)

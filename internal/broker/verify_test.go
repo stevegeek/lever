@@ -286,7 +286,7 @@ func TestVerifyRemoteIsNotLever(t *testing.T) {
 	}
 }
 
-// Gate B, N5: a login of another instance is named in one form in the
+// A login of another instance is named in one form in the
 // envelope, chat_history and message_verify: bounded, with no bracket.
 func TestRemoteLoginOneForm(t *testing.T) {
 	f := verifyBroker(t)

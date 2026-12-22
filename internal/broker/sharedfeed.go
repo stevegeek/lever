@@ -284,7 +284,7 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		return refLine(marker, ref) + "\n" + info + "\n" + neutraliseMarkers(m.Text)
 	}
 	// The ready check comes before the ledger: a begun send is what
-	// chat_history and message_verify take for a delivery (gate B, N1).
+	// chat_history and message_verify take for a delivery.
 	f.mu.Lock()
 	recent := b.now().Sub(f.notReady[to.Name]) < sharedNotReadyFor
 	f.mu.Unlock()

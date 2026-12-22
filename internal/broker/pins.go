@@ -1,6 +1,6 @@
 package broker
 
-// The reader's pins (design 1.5, 5.1): which key of another instance this
+// The reader's pins: which key of another instance this
 // broker trusts. A pin with a card (a hub's chat.serve.instances, or a
 // chat.instances entry with a card) gives the key. A chat.instances entry
 // with a fingerprint only gives a commitment to one key
@@ -116,7 +116,7 @@ func newPinSet(base identity.Trust, full []identity.Pin, fps, names map[string]s
 // (identity.CheckPins), and no pin is this instance's own key. A
 // fingerprint commits to an id and a key, so another instance can pin
 // itself to a key it does not hold; it would sign nothing with it, but
-// the pin history would refuse every later write (S6 of the W9 review).
+// the pin history would refuse every later write.
 func keyTaken(t identity.Trust, instance string, key ed25519.PublicKey) string {
 	if bytes.Equal(key, t.SelfKey) {
 		return "this instance"

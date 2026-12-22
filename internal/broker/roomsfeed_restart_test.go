@@ -98,7 +98,7 @@ func (x joinFx) workerState(t *testing.T, room, text string) string {
 	return x.row(t, room, text).States[ids.Party{Kind: ids.KindAgent, Instance: x.a.ID(), Name: "worker"}.String()]
 }
 
-// S2 of the W9 review, with real restarts: the feed's cursor is in memory,
+// With real restarts: the feed's cursor is in memory,
 // so the first look at a room reads back over the rows under its top. A
 // row from before this instance first saw the room, or older than the
 // skew when it is first seen, gets the expired state and is never
@@ -206,7 +206,7 @@ func (x joinFx) remoteRoom(t *testing.T, a *chatFixture) string {
 	return remote
 }
 
-// join.wake (S9.1 of the W9 review): a pinned operator's message in A's
+// join.wake: a pinned operator's message in A's
 // remote/ room to its stopped worker is queued either way, and wakes the
 // worker only with wake on.
 func TestJoinWake(t *testing.T) {
@@ -234,9 +234,9 @@ func TestJoinWake(t *testing.T) {
 }
 
 // A login of the owner that join.operators does not list arrives as
-// information (S9.3 of the W9 review): delivered to a running agent with
+// information: delivered to a running agent with
 // no tier, never queued; rows to a stopped agent are skipped, each with
-// its state, under one audit line a room and reason (S8).
+// its state, under one audit line a room and reason.
 func TestJoinedInformationLogin(t *testing.T) {
 	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})
 	ctx := context.Background()

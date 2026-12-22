@@ -62,7 +62,7 @@ func openKeyOf(t *testing.T, rec *identity.Record, inst string) []byte {
 	return m.OpenKey()
 }
 
-// The owner's key rotates (S3 and S9.5 of the W9 review). Instance A pins
+// The owner's key rotates. Instance A pins
 // the hub by fingerprint with a join. The hub's record signed with its new
 // key is refused while A's config holds the old fingerprint (the worker
 // leaves); with the new fingerprint, the key is resolved from the hub's
@@ -162,7 +162,7 @@ func TestJoinedOwnerKeyRotation(t *testing.T) {
 	}
 }
 
-// A member's key rotates (S9.5 of the W9 review). Instance A pins the hub
+// A member's key rotates. Instance A pins the hub
 // in full. After A's rotation the hub's record, which still holds A's old
 // key open, is refused by A (rule 6: its own entry) and the worker leaves;
 // A's own remote/ room is signed with its new key, the old one closed, and

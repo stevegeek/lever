@@ -1,6 +1,6 @@
 package broker
 
-// The chat state as lever doctor reads it (design 5.2, rows chat rooms and
+// The chat state as lever doctor reads it (its rows chat rooms and
 // chat messages): the own room records, the local chat server's copies of
 // them, and the rows of the local store, read from disk while the broker
 // and the chat server may run. It writes nothing.
@@ -54,7 +54,7 @@ type ChatRecordsReport struct {
 	Unreadable []string
 	// ServerAhead lists the own rooms whose record on the chat server is
 	// newer than the local file or differs from it at its rev, or that
-	// the server holds with no local file (design 4.1).
+	// the server holds with no local file.
 	ServerAhead []string
 	// NotOnServer counts local records the server lacks or holds at a
 	// lower rev: the broker's repair puts them.

@@ -1,6 +1,6 @@
 package broker
 
-// The record of a direct room the 1.x importer fills (design 5.3, 2.4),
+// The record of a direct room the 1.x importer fills,
 // written while no broker and no chat server run: the importer holds the
 // chat server's lock and the identity lock.
 

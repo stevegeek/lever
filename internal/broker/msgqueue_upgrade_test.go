@@ -27,7 +27,7 @@ func TestQueuedRoomPostHoldsTheRoomID(t *testing.T) {
 	}
 }
 
-// Design 5.3 and section 9, the upgrade row: a non-empty queue left by an
+// The upgrade: a non-empty queue left by an
 // earlier 2.0 pre-release. ReadQueue counts its room posts (the number the
 // start's refusal gives); the first sweep drops them with an audit line
 // that names the agent, the sender and the time, never the text; a note

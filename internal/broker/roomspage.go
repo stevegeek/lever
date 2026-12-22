@@ -1,6 +1,6 @@
 package broker
 
-// Rooms made on the page on room records (design 4.4, package W8). An
+// Rooms made on the page on room records. An
 // operator makes a room with a random id, ids.Room(self, ids.PageSlot(r)),
 // and every change (make, add, remove, rename, delete) is one rev of its
 // record: signed here, written to the local file first (the truth), then
@@ -15,10 +15,10 @@ package broker
 // instance's agents and logins (who may be one is the page's table,
 // mayBeMember), and other instances it pins, with their agents: the
 // record is the membership, the server checks it at every PUT, and each
-// member instance applies its own rules (W9). The room's key is
+// member instance applies its own rules. The room's key is
 // "page:<hex>", the hex of its id, so the key and the id map both ways.
 //
-// A retired standing room (design 4.3: config no longer wants it; its
+// A retired standing room (config no longer wants it; its
 // operators still read it) is listed for operators as "rec:<hex>": they
 // read it and nobody posts in it.
 
@@ -207,7 +207,7 @@ func (r *recordRooms) memberOK(p rooms.Party, since time.Time) bool {
 // ownParties is the parties of rec's own entry with an open span that may
 // be members now, agents then people, each with its span's start. A
 // contact is no member of a room with another open member instance
-// (design 1.4: enforced by every reader too): a login made a contact after
+// (enforced by every reader too): a login made a contact after
 // it joined such a room is left out here, so the next change or prune
 // closes its span.
 func (r *recordRooms) ownParties(rec *identity.Record) ([]rooms.Party, map[rooms.Party]time.Time) {

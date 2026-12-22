@@ -282,7 +282,7 @@ func chatActor(login string) string { return "remote:" + boundedLogin(login) }
 func (b *Broker) readable(login string) []string {
 	if b.roomq().Tier(login) == rooms.TierOperator {
 		// A room of another owner is an operator's to read only when its
-		// record lists the login (design 1.3): an operator of this
+		// record lists the login: an operator of this
 		// instance is not one of the owner's.
 		return slices.DeleteFunc(b.roomq().AllRooms(), func(k string) bool {
 			return isJoinedKey(k) && !b.roomq().May(rooms.User(login), rooms.Read, k)
@@ -394,7 +394,7 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleOperatorChatHistory is a page of a room as login reads it
-// (readRoom): a member, or an operator reading any room (rule 6).
+// (readRoom): a member, or an operator, who may read any room.
 func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	login := q.Get("login")
@@ -484,7 +484,7 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 	}
 	id := b.roomID(room)
 	if b.recRooms != nil && b.recRooms.noRecord(id) {
-		// A room with no record has no row (design 4.3): the mark names no
+		// A room with no record has no row: the mark names no
 		// message, and the server is not asked about an id it does not hold.
 		refuse(w, ReasonChatBadID, "no such message, or before the current mark", http.StatusBadRequest)
 		return
@@ -535,7 +535,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		case "page":
 			cr.Source, cr.CanChange = "page", tier == rooms.TierOperator
 		case "rec":
-			// A retired room (design 4.3): its operators read it; nobody
+			// A retired room: its operators read it; nobody
 			// posts or changes it.
 			cr.Kind, cr.Source = "room", "retired"
 		case "hub":
@@ -547,7 +547,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 				cr.Label = b.recRooms.pins.name(owner)
 			}
 		case "remote":
-			// A remote/ room (design 4.5): an agent and the operators of a
+			// A remote/ room: an agent and the operators of a
 			// pinned instance.
 			cr.Kind = "dm"
 		}
@@ -622,7 +622,7 @@ func (b *Broker) unread(ctx context.Context, reader rooms.Party, roomIDs []strin
 }
 
 // boundedUnread is sum's unread count, for a reader the join bound holds
-// (plan 3.9), or in a room with other instances, never more than the
+// or in a room with other instances, never more than the
 // others' messages it may read after its read mark that are not
 // unverified or past: the server counts from a mark that may be before
 // the join, or from the room's start, and knows no pins. A read that fails
@@ -637,7 +637,7 @@ func (b *Broker) boundedUnread(ctx context.Context, reader rooms.Party, key stri
 	}
 	// In a room with other instances the server also counts rows whose
 	// sender this instance does not pin, or pins no more: they count for
-	// no one (design 1.5).
+	// no one.
 	others := b.recRooms != nil && b.othersIn(key)
 	if !bounded && !others {
 		return sum.Unread

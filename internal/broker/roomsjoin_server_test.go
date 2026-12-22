@@ -102,7 +102,7 @@ func quietHub(t *testing.T, hub *identity.Identity, c *chatclient.Client, pins .
 	return b
 }
 
-// The member side (design 1.3, 4.5, section 9's in-process row): a hub
+// The member side, in process: a hub
 // and two instances on the hub's server. Instance A pins the hub by its
 // fingerprint only, with a join for its agent worker and the hub's login
 // opLogin as its operator; it does not pin instance Z.
@@ -278,7 +278,7 @@ func TestJoinedRoomsOnOneServer(t *testing.T) {
 	}
 
 	// A row first seen past the skew (A's broker was down): not delivered,
-	// and its state is expired, which the hub's page offers to retry (S6).
+	// and its state is expired, which the hub's page offers to retry.
 	raw, _ = json.Marshal(ChatSendRequest{Login: opLogin, Room: joint, Text: "an old request", Key: "k3"})
 	if rec := callOperator(t, hb, http.MethodPost, PathOperatorChatSend, string(raw)); rec.Code != http.StatusCreated {
 		t.Fatalf("hub post %d %s", rec.Code, rec.Body)

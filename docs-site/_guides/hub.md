@@ -24,8 +24,8 @@ inside the hub's page is planned and not built yet.
 
 ## What runs
 
-One service, `lever hub serve [CONFIG]`, in the foreground, for a service manager, with the chat
-server as its child process:
+One service, `lever hub serve [CONFIG]`, in the foreground, for a service manager (with `chat.serve`,
+the chat server runs as its child process):
 
 - **The hub's broker**: the hub's identity and signing key, the records of the rooms made on its
   page, and the feed of the rooms it shares with other instances. It listens only on

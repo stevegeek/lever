@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -492,38 +491,36 @@ func TestLocalRecords(t *testing.T) {
 }
 
 // TestRecordRacesPost: a record change and a post run under the owner's
-// lock: once the PUT that closes a member's span has answered, no post of
-// that member is stored, and every post stored before was checked against
-// a record in which it was open.
+// lock. A PUT that closes the member's span starts after the post's checks
+// and before its store write (testHookPostChecked): it must not answer
+// until the post is stored, and the post stored is one checked against a
+// record in which the member was open. Without the lock the PUT answers in
+// between and this test fails.
 func TestRecordRacesPost(t *testing.T) {
 	f := newRFix(t, nil)
 	f.mustPut(f.o, f.shared(1, rt0))
 	f.clock = rt0.Add(time.Minute)
-	closeAt := f.clock
-	closing := sign(t, f.o, f.room, 2, f.clock, rt0, ent(f.o, rt0, time.Time{}, "alpha", "op@example.com"), ent(f.m, rt0, closeAt, "beta"))
-	posts := make([]msgstore.Message, 200)
-	for i := range posts {
-		posts[i] = f.msg(f.m, f.room, agentP(f.m, "beta"), nil, nil)
-	}
-	var wg sync.WaitGroup
-	for _, m := range posts {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			do(t, f.s, who(f.m), "POST", postPath(m.Room), m)
-		}()
-	}
-	if a := f.put(f.o, closing); a.code != 200 {
-		t.Fatalf("put = %d %s", a.code, a.body)
-	}
-	lateOK := 0
-	for range 20 {
-		if a := f.post(f.m, f.msg(f.m, f.room, agentP(f.m, "beta"), nil, nil)); a.code == 200 {
-			lateOK++
+	closing := sign(t, f.o, f.room, 2, f.clock, rt0, ent(f.o, rt0, time.Time{}, "alpha", "op@example.com"), ent(f.m, rt0, f.clock, "beta"))
+	putDone := make(chan answer, 1)
+	between := false
+	testHookPostChecked = func(*tenant) {
+		testHookPostChecked = nil
+		go func() { putDone <- f.put(f.o, closing) }()
+		select {
+		case <-putDone:
+			between = true
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	wg.Wait()
-	if lateOK != 0 {
-		t.Fatalf("%d posts stored after the member's span closed", lateOK)
+	t.Cleanup(func() { testHookPostChecked = nil })
+	f.mustPost(f.m, f.msg(f.m, f.room, agentP(f.m, "beta"), nil, nil))
+	if between {
+		t.Fatal("a record write answered between a post's checks and its store write")
+	}
+	if a := <-putDone; a.code != 200 {
+		t.Fatalf("put = %d %s", a.code, a.body)
+	}
+	if a := f.post(f.m, f.msg(f.m, f.room, agentP(f.m, "beta"), nil, nil)); a.code != 403 {
+		t.Fatalf("a post after the span closed = %d %s", a.code, a.body)
 	}
 }

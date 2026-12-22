@@ -121,7 +121,7 @@ func TestChatChildThreeKills(t *testing.T) {
 		waitChat(t, "the restart", func() bool { return c.Ready() && c.pid.Load() != pid })
 		pid = c.pid.Load()
 		// A client pinned to the old key: the new child does not have it.
-		old, err := chatclient.NewLocalKeyed(st.ChatSock(), pin, id)
+		old, err := chatclient.NewUnix(st.ChatSock(), pin, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -508,7 +508,7 @@ func TestChatChildProveRefusesAHolderWithoutTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := chatclient.NewLocalKeyed(sock, key.Pin(), self)
+	client, err := chatclient.NewUnix(sock, key.Pin(), self)
 	if err != nil {
 		t.Fatal(err)
 	}

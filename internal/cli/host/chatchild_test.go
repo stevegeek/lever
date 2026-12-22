@@ -109,7 +109,7 @@ func TestBrokerChatCommandServes(t *testing.T) {
 		t.Fatal(err)
 	}
 	hw.Close()
-	c, err := chatclient.NewLocalKeyed(st.ChatSock(), key.Pin(), id)
+	c, err := chatclient.NewUnix(st.ChatSock(), key.Pin(), id)
 	if err != nil {
 		t.Fatal(err)
 	}

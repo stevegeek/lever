@@ -66,36 +66,10 @@ type Hello struct {
 	// Caller is the instance the server authenticated the connection as.
 	Caller string `json:"caller"`
 	// Card is the server's identity card, in the card's own JSON form
-	// (identity.Card.Marshal); absent when the server has no identity (a
-	// local server).
+	// (identity.Card.Marshal).
 	Card json.RawMessage `json:"card,omitempty"`
 	// State is "approved" for an instance a central server serves.
 	State string `json:"state,omitempty"`
-}
-
-// SharedDirectory is the answer to GET /v1/shared: the shared rooms the
-// caller is a member of, with each member's key, so the caller's broker can
-// check a message another instance signed. The server vouches for the
-// members here: a broker takes a foreign key from this answer, over the
-// connection it pinned the server on, and from nowhere else.
-type SharedDirectory struct {
-	Rooms []SharedRoomView `json:"rooms"`
-}
-
-// SharedRoomView is one shared room in the directory.
-type SharedRoomView struct {
-	ID      string             `json:"id"`
-	Name    string             `json:"name"`
-	Members []SharedMemberView `json:"members"`
-}
-
-// SharedMemberView is one member of a shared room: the instance, its name as
-// its card says it, its public key and the agents of it that may be named.
-type SharedMemberView struct {
-	Instance string   `json:"instance"`
-	Name     string   `json:"name,omitempty"`
-	Key      []byte   `json:"key"`
-	Agents   []string `json:"agents"`
 }
 
 // PostAnswer is the answer to a post: the message's sequence number in its

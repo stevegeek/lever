@@ -2,7 +2,6 @@ package chatserver
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -194,7 +193,7 @@ func TestTombstoneServedToPastMembers(t *testing.T) {
 		if a := do(t, f.s, who(f.x), "GET", "/v1/rooms/"+f.room, nil); a.code != 404 {
 			t.Fatalf("a stranger gets %d", a.code)
 		}
-		if left, _ := filepath.Glob(filepath.Join(f.dir, storeDir, f.o.ID(), recordsDir, "*"+pastSuffix)); len(left) != 0 {
+		if left, _ := filepath.Glob(filepath.Join(f.dir, "store", f.o.ID(), recordsDir, "*"+pastSuffix)); len(left) != 0 {
 			t.Fatalf("past records kept: %q", left)
 		}
 		f.start(nil)
@@ -386,22 +385,10 @@ func TestPageWhereBounded(t *testing.T) {
 	}
 }
 
-// TestUnpinnedRefusedWithRecords (S6): with records required, a central
-// server refuses an unpinned key at the handshake, and counts it.
+// TestUnpinnedRefusedWithRecords (S6): a central server refuses an unpinned key at the handshake, and counts it.
 func TestUnpinnedRefusedWithRecords(t *testing.T) {
 	srvID, a, stranger := newIdentity(t), newIdentity(t), newIdentity(t)
-	dir := t.TempDir()
-	srv, err := Listen(Config{StateDir: dir, Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{a.Pin()},
-		RecordsRequired: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = srv.Serve(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done; _ = srv.Close() })
-	f := &centralFixture{srv: srv, addr: srv.Addr().String(), self: srvID, dir: dir}
-	refusedOnce(t, f, stranger)
+	refusedOnce(t, startCentral(t, srvID, nil, a.Pin()), stranger)
 }
 
 // refusedOnce dials f as id until the server has counted id's key as

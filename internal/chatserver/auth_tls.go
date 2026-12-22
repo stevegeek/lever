@@ -37,7 +37,7 @@ import (
 // run in parallel, off http.Server's one accept loop, and only proved
 // connections reach Accept, from a queue: one slow client holds up nobody.
 //
-// A keyed server (New) runs the same transport over its Unix listener
+// The server runs the same transport over its Unix listener
 // (newUnixTLS), behind the peer-user check, with the supervising
 // instance's key as its one pin. There the group is the peer's process id
 // as the kernel reports it, never an address the peer chose: one process
@@ -207,20 +207,6 @@ func pinOfCert(c *x509.Certificate, pins []identity.Pin) (identity.Pin, bool) {
 		return identity.Pin{}, false
 	}
 	return identity.PinByKey(pins, key)
-}
-
-// listenTLS binds addr for the pinned instances (the compat Listen).
-// conns is each instance's connection quota.
-func listenTLS(addr string, self *identity.Identity, src pinSource, conns func(string) int, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
-	conf, err := serverTLSConfig(self, src, refused)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("chatserver: listen: %w", err)
-	}
-	return newTLSTransport(raw, conf, src, conns, false), nil
 }
 
 // newTLSTransport serves TLS on raw, a listener its caller bound: a TCP

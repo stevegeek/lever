@@ -65,8 +65,8 @@ func (f *rfix) text(by *identity.Identity, text, from string, states map[string]
 	return m
 }
 
-// TestMatrix: every cell of the authorisation matrix of design 3.1, with
-// records required. The subtests are named route/caller.
+// TestMatrix: every cell of the authorisation matrix of design 3.1. The
+// subtests are named route/caller.
 func TestMatrix(t *testing.T) {
 	f := newRFix(t, nil)
 	_, rev2, rev3 := matrix(t, f)
@@ -354,10 +354,10 @@ func putRefused(t *testing.T, f *rfix, by *identity.Identity) {
 	}
 }
 
-// TestRecordsRequiredNoRecord (B5): with records required, an id that has
+// TestNoRecord (B5): an id that has
 // no record is not reached by any route, the owner's included: no post,
 // read or mark; a summary leaves it out; the list does not name it.
-func TestRecordsRequiredNoRecord(t *testing.T) {
+func TestNoRecord(t *testing.T) {
 	f := newRFix(t, nil)
 	bare := ids.Room(f.o.ID(), ids.NamedSlot("bare"))
 	m := f.msg(f.o, bare, agentP(f.o, "alpha"), nil, nil)
@@ -384,15 +384,6 @@ func TestRecordsRequiredNoRecord(t *testing.T) {
 	foreign := ids.Room(other, ids.NamedSlot("x"))
 	if a := f.post(f.o, f.msg(f.o, foreign, agentP(f.o, "alpha"), nil, nil)); a.code != 404 {
 		t.Fatalf("post to an unserved owner = %d %s", a.code, a.body)
-	}
-}
-
-// TestRecordsRequiredRemovedRoutes: the routes of the shared book answer
-// 404 with records required.
-func TestRecordsRequiredRemovedRoutes(t *testing.T) {
-	f := newRFix(t, nil)
-	if a := do(t, f.s, who(f.o), "GET", "/v1/shared", nil); a.code != 404 {
-		t.Fatalf("shared = %d %s", a.code, a.body)
 	}
 }
 

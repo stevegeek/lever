@@ -9,31 +9,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// recordsServer is a central server with records required for pins.
-func recordsServer(t *testing.T, self *identity.Identity, pins ...identity.Pin) string {
-	t.Helper()
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: self, Pins: pins, RecordsRequired: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = srv.Serve(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return "https://" + srv.Addr().String()
-}
-
 func member(id *identity.Identity, since time.Time, agents ...string) identity.Member {
 	m := identity.Member{Instance: id.ID(), Span: identity.Span{Since: since},
 		Keys: []identity.KeySpan{{Key: id.PublicKey(), Span: identity.Span{Since: since}}}}
 	for _, a := range agents {
-		m.Agents = append(m.Agents, identity.PartySpan{Name: a, Span: identity.Span{Since: since}})
+		ps := identity.PartySpan{Name: a, Span: identity.Span{Since: since}}
+		if strings.Contains(a, "@") {
+			m.People = append(m.People, ps)
+		} else {
+			m.Agents = append(m.Agents, ps)
+		}
 	}
 	return m
 }
@@ -55,7 +45,7 @@ func signRoom(t *testing.T, owner *identity.Identity, id string, rev uint64, at 
 // an older record is a 409.
 func TestRecordsRoundTrip(t *testing.T) {
 	srvID, o, m, x := newIdentity(t), newIdentity(t), newIdentity(t), newIdentity(t)
-	url := recordsServer(t, srvID, o.Pin(), m.Pin(), x.Pin())
+	url := central(t, srvID, o.Pin(), m.Pin(), x.Pin())
 	client := func(id *identity.Identity) *Client {
 		c, err := NewCentral(url, srvID.Pin(), id)
 		if err != nil {
@@ -138,7 +128,7 @@ func TestRecordsBreaches(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake(t)
-			cl := NewLocal(f.sock)
+			cl := newPlain(f.sock)
 			t.Cleanup(cl.Close)
 			f.answer(c.body)
 			if err := c.call(cl); !errors.Is(err, ErrBreach) {

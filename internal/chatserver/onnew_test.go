@@ -10,10 +10,9 @@ import (
 )
 
 // TestOnNew (gate A S8): the matrix, records, bounds and quota tests again
-// on the production constructor, as a child builds it: New, central, with
-// records required, every request over a real TLS connection with the
-// caller's own key (the hub on the Unix socket, a served instance on TCP),
-// not an injected caller on the compat Listen.
+// served as a child serves them, every request over a real TLS connection
+// with the caller's own key (the hub on the Unix socket, a served instance
+// on TCP), not an injected caller on the handler.
 func TestOnNew(t *testing.T) {
 	rfixOnNew = true
 	t.Cleanup(func() { rfixOnNew = false })
@@ -22,8 +21,7 @@ func TestOnNew(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{"Matrix", TestMatrix},
-		{"RecordsRequiredNoRecord", TestRecordsRequiredNoRecord},
-		{"RecordsRequiredRemovedRoutes", TestRecordsRequiredRemovedRoutes},
+		{"NoRecord", TestNoRecord},
 		{"NoDeleteRoute", TestNoDeleteRoute},
 		{"PastMemberGetsClosingRecord", TestPastMemberGetsClosingRecord},
 		{"PutChecks", TestPutChecks},

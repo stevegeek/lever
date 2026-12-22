@@ -10,18 +10,16 @@
 // counts it for doctor (Stats). What a message says is checked by the broker
 // (acceptMessage), never here.
 //
-// A local client reaches the server over its Unix socket (NewLocal). A
-// central client (NewCentral) reaches it over TLS 1.3, presenting the
+// A local client (NewUnix) reaches the server over TLS 1.3 on its Unix
+// socket, pinned to the key the supervisor handed its child. A central
+// client (NewCentral) reaches it over TLS 1.3 too, presenting the
 // instance's own certificate and accepting only the server key pinned in
-// lever.yaml. A keyed local client (NewLocalKeyed) runs the same TLS over
-// the Unix socket, pinned to the key the supervisor handed its child; the
-// methods are the same.
+// lever.yaml. The methods are the same.
 package chatclient
 
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -88,13 +86,6 @@ type Hello struct {
 // Mark is a read mark or a delivery state (chatserver.Mark).
 type Mark = chatserver.Mark
 
-// SharedRoom is one shared room of the directory (chatserver.SharedRoomView),
-// SharedMember one of its members.
-type (
-	SharedRoom   = chatserver.SharedRoomView
-	SharedMember = chatserver.SharedMemberView
-)
-
 // Summary is one reader's view of one room (chatserver.Summary).
 type Summary = chatserver.Summary
 
@@ -113,6 +104,10 @@ const (
 	callTimeout    = 60 * time.Second
 	maxHeaderBytes = 16 << 10
 	maxConns       = 8
+	// localDials is half the handshakes a local server keeps for its
+	// supervisor (chatserver's maxPerPeer, 4): the server counts a
+	// handshake a moment past its end on the client's side.
+	localDials = 2
 )
 
 // Client calls one chat server. Safe for concurrent use.
@@ -129,29 +124,19 @@ type Client struct {
 	lastOK   time.Time
 }
 
-// NewLocal is a client of the local chat server on the Unix socket.
-func NewLocal(socket string) *Client {
-	d := net.Dialer{Timeout: dialTimeout}
-	return newClient("http://chat", &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return d.DialContext(ctx, "unix", socket)
-		},
-	})
-}
-
-// NewLocalKeyed is a client of a keyed chat server (chatserver.New) on the
+// NewUnix is a client of the local chat server (chatserver.New) on its
 // Unix socket: mutual TLS 1.3 over the socket, presenting self's
 // certificate (the supervising instance's key) and accepting only the
 // server key pinned in server, which the supervisor made or read and handed
 // the child itself. A process that holds the socket without that key
 // cannot complete a handshake. A supervisor makes a new client for each
 // child start, pinned to that start's key, and closes the old one.
-func NewLocalKeyed(socket string, server identity.Pin, self *identity.Identity) (*Client, error) {
+func NewUnix(socket string, server identity.Pin, self *identity.Identity) (*Client, error) {
 	if socket == "" {
-		return nil, errors.New("chatclient: a keyed local client needs the socket")
+		return nil, errors.New("chatclient: a local client needs the socket")
 	}
 	if self == nil {
-		return nil, errors.New("chatclient: a keyed local client needs the instance's identity")
+		return nil, errors.New("chatclient: a local client needs the instance's identity")
 	}
 	if err := identity.CheckPins([]identity.Pin{server}); err != nil {
 		return nil, fmt.Errorf("chatclient: %w", err)
@@ -165,14 +150,24 @@ func NewLocalKeyed(socket string, server identity.Pin, self *identity.Identity) 
 	}
 	d := &net.Dialer{Timeout: dialTimeout}
 	td := &tls.Dialer{NetDialer: d, Config: conf}
+	// The server takes a few unproved handshakes of its supervisor at once
+	// and closes the rest: a burst of calls on new connections waits here
+	// instead (localDials).
+	dials := make(chan struct{}, localDials)
 	return newClient("https://chat", &http.Transport{
 		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			ctx, cancel := context.WithTimeout(ctx, dialTimeout+tlsHandshakeTimeout)
 			defer cancel()
+			select {
+			case dials <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			defer func() { <-dials }()
 			return td.DialContext(ctx, "unix", socket)
 		},
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return nil, errors.New("chatclient: a keyed server is reached over TLS only")
+			return nil, errors.New("chatclient: the server is reached over TLS only")
 		},
 	}), nil
 }
@@ -543,53 +538,6 @@ func (c *Client) Status(ctx context.Context) (chatserver.Status, error) {
 	}
 	err := c.call(ctx, http.MethodGet, "/v1/status", nil, &ans, check)
 	return ans, err
-}
-
-// Directory is the shared rooms this instance is a member of on a central
-// server, with each member's public key: what a foreign message's signature
-// is checked against. The answer is the pinned server's word and nothing
-// else: a shape the server could not have meant is a breach.
-func (c *Client) Directory(ctx context.Context) ([]SharedRoom, error) {
-	var ans chatserver.SharedDirectory
-	check := func() error {
-		if ans.Rooms == nil || len(ans.Rooms) > chatserver.MaxSharedRooms {
-			return fmt.Errorf("%w: a directory out of bounds", ErrBreach)
-		}
-		seen := map[string]bool{}
-		members, agents := 0, 0
-		for _, r := range ans.Rooms {
-			if !ids.ValidRoom(r.ID) || seen[r.ID] || len(r.Members) > chatserver.MaxRoomMembers || r.Members == nil {
-				return fmt.Errorf("%w: a shared room that is not one", ErrBreach)
-			}
-			seen[r.ID] = true
-			// The server's book holds no more than this in all rooms.
-			members += len(r.Members)
-			for _, m := range r.Members {
-				agents += len(m.Agents)
-			}
-			if members > chatserver.MaxBookMembers || agents > chatserver.MaxBookAgents {
-				return fmt.Errorf("%w: a directory with more members or agents than a server keeps", ErrBreach)
-			}
-			in := map[string]bool{}
-			for _, m := range r.Members {
-				if !ids.ValidInstance(m.Instance) || in[m.Instance] || len(m.Key) != ed25519.PublicKeySize ||
-					len(m.Agents) > chatserver.MaxMemberAgents {
-					return fmt.Errorf("%w: a shared room member that is not one", ErrBreach)
-				}
-				in[m.Instance] = true
-				for _, a := range m.Agents {
-					if !ids.ValidSlug(a) {
-						return fmt.Errorf("%w: an agent name that is not one", ErrBreach)
-					}
-				}
-			}
-		}
-		return nil
-	}
-	if err := c.call(ctx, http.MethodGet, "/v1/shared", nil, &ans, check); err != nil {
-		return nil, err
-	}
-	return ans.Rooms, nil
 }
 
 // call makes one request and decodes a 200 answer strictly into out, then

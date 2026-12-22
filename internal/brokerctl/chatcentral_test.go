@@ -17,6 +17,35 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
+// newCentral is a central chat server for pins on addr ("" is any loopback
+// port), supervised by a key of its own; the caller serves it.
+func newCentral(t *testing.T, srvID *identity.Identity, addr string, pins ...identity.Pin) (*chatserver.Server, error) {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "lcs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	sock, err := chatserver.BindSocket(filepath.Join(d, "chat.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sock.Close() })
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	tcp, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	sup, err := identity.NewServerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chatserver.New(chatserver.Config{Server: srvID, Local: sup.ID(), SupervisorKey: sup.PublicKey(),
+		Store: filepath.Join(d, "store"), Pins: pins}, chatserver.Listeners{Unix: sock.Listener(), TCP: tcp})
+}
+
 func newID(t *testing.T) *identity.Identity {
 	t.Helper()
 	dir := t.TempDir()
@@ -58,7 +87,7 @@ func TestCentralClientRefusesSelf(t *testing.T) {
 // again (no fallback) once it stops.
 func TestChatRemoteProves(t *testing.T) {
 	srvID, a := newID(t), newID(t)
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{a.Pin()}})
+	srv, err := newCentral(t, srvID, "", a.Pin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +112,7 @@ func TestChatRemoteProves(t *testing.T) {
 	// A server that names another caller is never ready: B's client
 	// against a server that pins B but with A's expected identity.
 	b := newID(t)
-	srv2, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{b.Pin()}})
+	srv2, err := newCentral(t, srvID, "", b.Pin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +272,7 @@ func TestStartChatCentralUnreachable(t *testing.T) {
 	if _, err := os.Lstat(st.ChatDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a local store: %v", err)
 	}
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: addr, Server: srvID, Pins: []identity.Pin{self.Pin()}})
+	srv, err := newCentral(t, srvID, addr, self.Pin())
 	if err != nil {
 		t.Skip("the port was taken meanwhile:", err)
 	}

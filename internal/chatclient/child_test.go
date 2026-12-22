@@ -60,7 +60,7 @@ func (b *lockedBuffer) String() string {
 // TestSandboxedChildWrites: every store operation of a local server runs
 // inside the child's enforced sandbox: posts, history, both marks, the
 // summary, and a room record written, listed and read back, through
-// NewLocalKeyed as the broker will.
+// NewUnix as the broker will.
 func TestSandboxedChildWrites(t *testing.T) {
 	if !chatserver.SandboxSupport().Enforced() {
 		t.Skip("no Landlock domain here: " + chatserver.SandboxSupport().String())
@@ -132,7 +132,7 @@ func TestSandboxedChildWrites(t *testing.T) {
 	}
 	hw.Close()
 
-	c, err := NewLocalKeyed(sock.Path(), key.Pin(), sup)
+	c, err := NewUnix(sock.Path(), key.Pin(), sup)
 	if err != nil {
 		t.Fatal(err)
 	}

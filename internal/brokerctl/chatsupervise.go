@@ -257,7 +257,7 @@ func (c *chatChild) once(ctx context.Context) error {
 		key = k
 	}
 	pin := key.Pin()
-	client, err := chatclient.NewLocalKeyed(c.socket, pin, c.self)
+	client, err := chatclient.NewUnix(c.socket, pin, c.self)
 	if err != nil {
 		return err
 	}
@@ -611,11 +611,6 @@ func (s *swapClient) Rooms(ctx context.Context, owner, after string) ([]chatclie
 		return nil, false, err
 	}
 	return c.Rooms(ctx, owner, after)
-}
-
-// Directory is empty: a keyed server keeps no shared book.
-func (s *swapClient) Directory(context.Context) ([]chatclient.SharedRoom, error) {
-	return nil, nil
 }
 
 // RunChatChild is the hidden command `lever broker chat`, the chat server

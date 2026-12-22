@@ -12,13 +12,14 @@ import (
 
 // Quota is what one instance may use of a central server (plan 3.6), set
 // for each served instance (chat.serve.instances). Posts and Bytes are per hour;
-// Bytes counts the request bodies of posts and marks. Rooms and Store bound
-// the instance's store: its rooms, and the bytes of their files. Conns
-// bounds its connections at once.
+// Bytes counts the request bodies of posts and marks. Store bounds the bytes
+// of the instance's store's files; the records' bounds (MaxLiveRecords)
+// bound its rooms, and Rooms is checked but not applied. Conns bounds its
+// connections at once.
 //
-// A store that reaches Store or Rooms refuses posts for good: nothing ages
-// out of it, and only its operator can make room. Every accepted write is
-// charged, a client's retry and a post that reuses an earlier key included.
+// A store that reaches Store refuses posts for good: nothing ages out of
+// it, and only its operator can make room. Every accepted write is charged,
+// a client's retry and a post that reuses an earlier key included.
 type Quota struct {
 	Posts int
 	Bytes int64
@@ -29,24 +30,6 @@ type Quota struct {
 
 // DefaultQuota is an instance's quota when its entry sets none.
 var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 256, Store: 256 << 20, Conns: 4}
-
-// DefaultSharedStore is the size of the shared rooms' store when
-// Config.SharedStore is 0.
-const DefaultSharedStore int64 = 1 << 30
-
-// sharedQuotaFor bounds the one store of the shared rooms: its rooms and
-// its bytes (store; 0 is DefaultSharedStore). Deleting a room deletes its
-// messages, so the room bound is twice MaxSharedRooms. Each instance's post
-// rate is held in its own quota; this one's rate limits are out of reach.
-func sharedQuotaFor(store int64) Quota {
-	if store <= 0 {
-		store = DefaultSharedStore
-	}
-	return Quota{Posts: 1 << 30, Bytes: 1 << 50, Rooms: 2 * MaxSharedRooms, Store: store, Conns: 1}
-}
-
-// sharedStoreDir is the shared rooms' store, in the state directory.
-const sharedStoreDir = "shared"
 
 // Check refuses a quota with a value below one.
 func (q Quota) Check() error {
@@ -70,45 +53,22 @@ type tenant struct {
 	recs     *recordSet // nil for a store that holds no records
 	guests   *guestBook
 
-	// write serialises a post's room check, charge and store, so racing
-	// first posts cannot pass the rooms quota together. With records it is
-	// the lock of every room of the owner: a record write and a post, a
-	// mark or a guest count run under it, so none races another.
+	// write is the lock of every room of the owner: a record write and a
+	// post, a mark or a guest count run under it, so none races another.
 	write sync.Mutex
 
 	mu        sync.Mutex
 	buckets   hour      // posts and bytes, one bucket a minute, the last hour
 	recWrites hour      // record writes (in posts), the last hour
 	reads     hour      // reads of other owners' rooms (in posts), this minute counts
-	rooms     int       // the store's rooms, as last read plus those made since
 	bytes     int64     // the store's bytes, as last read plus those charged since
-	read      time.Time // when rooms and bytes were last read from disk
+	read      time.Time // when bytes were last read from disk
 }
 
 type bucket struct {
 	minute int64 // Unix minutes; a bucket of another minute is stale
 	posts  int
 	bytes  int64
-}
-
-// charge counts one write of n body bytes (a post when post is set; newRoom
-// when it makes the room), or answers the refusal and reports false. A
-// refused write counts nothing; an accepted one counts even when the store
-// then refuses it, so a client cannot probe past the quota with bad writes.
-func (t *tenant) charge(w http.ResponseWriter, now time.Time, post bool, n int64, newRoom bool) bool {
-	if t.quota == nil {
-		return true
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if !t.fitsLocked(w, now, newRoom) || !t.rateLocked(w, now, post, n) {
-		return false
-	}
-	t.bytes += n
-	if newRoom {
-		t.rooms++
-	}
-	return true
 }
 
 // fits reports whether the store has room for a write (with records: the
@@ -120,7 +80,7 @@ func (t *tenant) fits(w http.ResponseWriter, now time.Time) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.fitsLocked(w, now, false)
+	return t.fitsLocked(w, now)
 }
 
 // grow adds n bytes to the store's size, as last read.
@@ -141,20 +101,16 @@ func (t *tenant) rate(w http.ResponseWriter, now time.Time, post bool, n int64) 
 	return t.rateLocked(w, now, post, n)
 }
 
-func (t *tenant) fitsLocked(w http.ResponseWriter, now time.Time, newRoom bool) bool {
+func (t *tenant) fitsLocked(w http.ResponseWriter, now time.Time) bool {
 	q := *t.quota
 	if t.read.IsZero() || now.Sub(t.read) >= usageEvery || now.Before(t.read) {
-		rooms, bytes, err := t.store.Usage()
+		_, bytes, err := t.store.Usage()
 		if err != nil {
 			slog.Error("chat server: read a store's size", "instance", t.instance, "err", err)
 			refuse(w, http.StatusInternalServerError, WordStore, "")
 			return false
 		}
-		t.rooms, t.bytes, t.read = rooms, bytes, now
-	}
-	if newRoom && t.rooms >= q.Rooms {
-		refuse(w, http.StatusInsufficientStorage, WordFull, fmt.Sprintf("the instance has its %d rooms", q.Rooms))
-		return false
+		t.bytes, t.read = bytes, now
 	}
 	if t.bytes >= q.Store {
 		refuse(w, http.StatusInsufficientStorage, WordFull, "the instance's store is full")

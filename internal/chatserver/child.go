@@ -364,11 +364,6 @@ func RunChild(ctx context.Context, o ChildOptions) error {
 		return errors.New("chatserver: the handoff names another supervising instance than --instance")
 	}
 	cfg := h.Config()
-	// A child always requires records (design 3, W9): no route reads,
-	// posts or marks an id with no record, and the owner bypass of
-	// accessTo and the removed routes are unreachable. Nothing turns it
-	// off (TestNoCodeTurnsRecordsOff).
-	cfg.RecordsRequired = true
 	cfg.Name, cfg.Description, cfg.Sandbox = o.Name, o.Description, sb.String()
 	cfg.SupervisorPID = os.Getppid()
 	srv, err := New(cfg, Listeners{Unix: unixLn, TCP: tcpLn})

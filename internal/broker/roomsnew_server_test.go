@@ -59,7 +59,7 @@ func realChat(t *testing.T, a, b *identity.Identity) (*chatclient.Client, *chatc
 		t.Fatal(err)
 	}
 	srv, err := chatserver.New(chatserver.Config{Server: key, Local: a.ID(), SupervisorKey: a.PublicKey(),
-		Store: filepath.Join(d, "store"), Pins: []identity.Pin{b.Pin()}, RecordsRequired: true},
+		Store: filepath.Join(d, "store"), Pins: []identity.Pin{b.Pin()}},
 		chatserver.Listeners{Unix: sock.Listener(), TCP: tcp})
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func realChat(t *testing.T, a, b *identity.Identity) (*chatclient.Client, *chatc
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	ca, err := chatclient.NewLocalKeyed(sock.Path(), key.Pin(), a)
+	ca, err := chatclient.NewUnix(sock.Path(), key.Pin(), a)
 	if err != nil {
 		t.Fatal(err)
 	}

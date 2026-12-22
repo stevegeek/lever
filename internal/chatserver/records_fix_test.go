@@ -22,7 +22,7 @@ import (
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// rfix is a central server with records required, its clock in the test's
+// rfix is a central server, its clock in the test's
 // hands, and five served instances: o owns the room, m is a member, p a
 // past member, l a member that joined late, x is served with no entry.
 type rfix struct {
@@ -36,13 +36,14 @@ type rfix struct {
 	seq           int
 	pins          []identity.Pin // the served list at start; nil: all five
 
-	// prod: the server is built as a child builds it (New, central, on
-	// listeners the test bound), and do sends every request over a real
-	// TLS connection as the caller's key: the hub h on the Unix socket,
-	// the others on TCP (gate A S8).
-	prod     bool
-	h        *identity.Identity
-	stopProd func() // stops the running production server
+	// The server is built as a child builds it (New, central, on
+	// listeners the test bound; h is the hub). prod: it serves them, and
+	// do sends every request over a real TLS connection as the caller's
+	// key: the hub on the Unix socket, the others on TCP (gate A S8).
+	prod      bool
+	h         *identity.Identity
+	stopProd  func()       // stops the running production server
+	closeSock func() error // closes the running server's socket
 }
 
 // rt0 is the fixture's start: records and rows are dated from it.
@@ -53,10 +54,10 @@ func newRFix(t *testing.T, quotas map[string]Quota) *rfix {
 	return newRFixOn(t, quotas, rfixOnNew)
 }
 
-// rfixOnNew makes newRFix build the production server (TestOnNew).
+// rfixOnNew makes newRFix serve over real connections (TestOnNew).
 var rfixOnNew bool
 
-// newRFixProd is newRFix on the production constructor (rfix.prod).
+// newRFixProd is newRFix served over real connections (rfix.prod).
 func newRFixProd(t *testing.T, quotas map[string]Quota) *rfix {
 	t.Helper()
 	return newRFixOn(t, quotas, true)
@@ -64,10 +65,7 @@ func newRFixProd(t *testing.T, quotas map[string]Quota) *rfix {
 
 func newRFixOn(t *testing.T, quotas map[string]Quota, prod bool) *rfix {
 	t.Helper()
-	f := &rfix{t: t, srv: newIdentity(t), clock: rt0, dir: shortDir(t), prod: prod}
-	if prod {
-		f.h = newIdentity(t)
-	}
+	f := &rfix{t: t, srv: newIdentity(t), clock: rt0, dir: shortDir(t), prod: prod, h: newIdentity(t)}
 	f.o, f.m, f.p, f.l, f.x = newIdentity(t), newIdentity(t), newIdentity(t), newIdentity(t), newIdentity(t)
 	f.room = ids.Room(f.o.ID(), ids.NamedSlot("plans"))
 	f.start(quotas)
@@ -83,6 +81,9 @@ func (f *rfix) start(quotas map[string]Quota) {
 	} else if f.s != nil {
 		_ = f.s.Close()
 	}
+	if f.closeSock != nil {
+		_ = f.closeSock()
+	}
 	pins := f.pins
 	if pins == nil {
 		pins = []identity.Pin{f.o.Pin(), f.m.Pin(), f.p.Pin(), f.l.Pin(), f.x.Pin()}
@@ -91,17 +92,47 @@ func (f *rfix) start(quotas map[string]Quota) {
 		f.startProd(pins, quotas)
 		return
 	}
-	if f.stopProd != nil {
-		f.stopProd()
-		f.stopProd = nil
+	// The server as a hub's child builds it, its handler called directly:
+	// it never serves its listeners.
+	s, _ := f.newServer(pins, quotas)
+	f.s = s
+	f.t.Cleanup(func() { _ = s.Close() })
+}
+
+// storeDir is the fixture's store root, in its directory.
+const storeDir = "store"
+
+// newServer is New, central, on a socket and a TCP listener bound here,
+// its store in the fixture's directory and its clock the fixture's.
+func (f *rfix) newServer(pins []identity.Pin, quotas map[string]Quota) (*Server, *prodPath) {
+	f.t.Helper()
+	sock, err := BindSocket(filepath.Join(f.dir, "c.sock"))
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	s, err := Listen(Config{StateDir: f.dir, Listen: "127.0.0.1:0", Server: f.srv, Pins: pins, Quotas: quotas, RecordsRequired: true})
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	root := filepath.Join(f.dir, storeDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	cfg := Config{Server: f.srv, Local: f.h.ID(), SupervisorKey: f.h.PublicKey(), SupervisorPID: os.Getpid(),
+		Store: root, Pins: pins, Quotas: quotas, Name: "hub"}
+	s, err := New(cfg, Listeners{Unix: sock.Listener(), TCP: tcp})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	s.now = func() time.Time { return f.clock }
-	f.s = s
-	f.t.Cleanup(func() { _ = s.Close() })
+	// Close leaves the socket, which its holder unlinks.
+	f.t.Cleanup(func() { _ = sock.Close() })
+	f.closeSock = sock.Close
+	byID := map[string]*identity.Identity{}
+	for _, id := range []*identity.Identity{f.o, f.m, f.p, f.l, f.x} {
+		byID[id.ID()] = id
+	}
+	return s, &prodPath{sock: sock.Path(), tcp: tcp.Addr().String(), server: f.srv.Pin(), hub: f.h, ids: byID, close: sock.Close}
 }
 
 func who(id *identity.Identity) *Caller { return &Caller{Instance: id.ID(), Key: id.PublicKey()} }
@@ -237,44 +268,20 @@ func digest(t *testing.T, b []byte) string {
 	return r.DigestHex()
 }
 
-// startProd runs the server as RunChild does: New, central, with records
-// required, on a socket and a TCP listener bound here, its store the
-// directory the compat Listen would use.
+// startProd runs the server as RunChild does (newServer), and do sends
+// every request to it over a real connection.
 func (f *rfix) startProd(pins []identity.Pin, quotas map[string]Quota) {
 	f.t.Helper()
-	sock, err := BindSocket(filepath.Join(f.dir, "c.sock"))
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	tcp, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	root := filepath.Join(f.dir, storeDir)
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		f.t.Fatal(err)
-	}
-	cfg := Config{Server: f.srv, Local: f.h.ID(), SupervisorKey: f.h.PublicKey(), SupervisorPID: os.Getpid(),
-		Store: root, Pins: pins, Quotas: quotas, RecordsRequired: true, Name: "hub"}
-	s, err := New(cfg, Listeners{Unix: sock.Listener(), TCP: tcp})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	s.now = func() time.Time { return f.clock }
+	s, pp := f.newServer(pins, quotas)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = s.Serve(ctx); close(done) }()
-	byID := map[string]*identity.Identity{}
-	for _, id := range []*identity.Identity{f.o, f.m, f.p, f.l, f.x} {
-		byID[id.ID()] = id
-	}
-	pp := &prodPath{sock: sock.Path(), tcp: tcp.Addr().String(), server: f.srv.Pin(), hub: f.h, ids: byID}
 	prodPaths.Store(s, pp)
 	stop := func() {
 		cancel()
 		<-done
 		prodPaths.Delete(s)
-		_ = sock.Close()
+		_ = pp.close()
 	}
 	f.s = s
 	f.t.Cleanup(stop)
@@ -290,6 +297,7 @@ type prodPath struct {
 	server    identity.Pin
 	hub       *identity.Identity
 	ids       map[string]*identity.Identity
+	close     func() error // closes the socket
 }
 
 // do sends one request as who over a new connection: the hub on the

@@ -3,7 +3,9 @@ package broker
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -50,9 +52,26 @@ type centralWorld struct {
 
 func centralBrokers(t *testing.T, opts ...configOpt) *centralWorld {
 	t.Helper()
-	w := &centralWorld{server: newInstanceIdentity(t), ida: newInstanceIdentity(t), idb: newInstanceIdentity(t), stateDir: t.TempDir()}
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: w.stateDir, Listen: "127.0.0.1:0", Server: w.server,
-		Pins: []identity.Pin{w.ida.Pin(), w.idb.Pin()}})
+	d, err := os.MkdirTemp("", "lv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	w := &centralWorld{server: newInstanceIdentity(t), ida: newInstanceIdentity(t), idb: newInstanceIdentity(t), stateDir: d}
+	sock, err := chatserver.BindSocket(filepath.Join(d, "chat.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sock.Close() })
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A hub supervises it; the two instances are its served list.
+	hub := newInstanceIdentity(t)
+	srv, err := chatserver.New(chatserver.Config{Server: w.server, Local: hub.ID(), SupervisorKey: hub.PublicKey(),
+		Store: filepath.Join(d, "store"), Pins: []identity.Pin{w.ida.Pin(), w.idb.Pin()}},
+		chatserver.Listeners{Unix: sock.Listener(), TCP: tcp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,14 +145,14 @@ func TestCentralTwoInstances(t *testing.T) {
 	}
 	ctx := context.Background()
 	var e *chatclient.Error
-	if _, _, err := w.ca.History(ctx, w.b.id(room), 0, 0, 0); !errors.As(err, &e) || e.Status != 403 {
+	if _, _, err := w.ca.History(ctx, w.b.id(room), 0, 0, 0); !errors.As(err, &e) || e.Status != 404 {
 		t.Fatalf("A reads B's room: %v", err)
 	}
 	mid, _ := ids.NewMessage(w.idb.ID())
 	m := msgstore.Message{ID: mid, Room: w.b.id(room), From: "user:" + w.idb.ID() + "/" + opLogin, Kind: msgstore.KindMsg,
 		Text: "planted", Time: time.Now().UTC(), Tier: rooms.TierOperator}
 	m.Sig = w.ida.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
-	if _, err := w.ca.Post(ctx, m); !errors.As(err, &e) || e.Status != 403 {
+	if _, err := w.ca.Post(ctx, m); !errors.As(err, &e) || e.Status != 404 {
 		t.Fatalf("A posts in B's room: %v", err)
 	}
 	for _, id := range []*identity.Identity{w.ida, w.idb} {

@@ -23,17 +23,14 @@ import (
 // it is accepted, and any user but the server's own is closed before a byte
 // is read.
 //
-// On a keyed server (New, design 1.2) the peer check is followed by mutual
-// TLS 1.3 with pinned keys (newUnixTLS): the server presents the key its
-// parent handed it, and only the supervising instance's key is accepted.
-// The peer check alone proves "the same host user", not "the broker"; the
-// handshake proves the key. The plain transport of the compat Listen has
-// the peer check only: there the barrier is that no agent mount holds the
-// socket's path, read marks and delivery states are unauthenticated beyond
-// that, and the broker verifies every message it reads back.
+// The peer check is followed by mutual TLS 1.3 with pinned keys
+// (newUnixTLS, design 1.2): the server presents the key its parent handed
+// it, and only the supervising instance's key is accepted. The peer check
+// alone proves "the same host user", not "the broker"; the handshake proves
+// the key.
 //
-// The socket is bound by its holder (BindSocket): on a keyed server, the
-// parent, which keeps it across the child's restarts.
+// The socket is bound by its holder (BindSocket): the parent, which keeps
+// it across the child's restarts.
 
 // MaxSocketPath is the longest Unix socket path every host platform binds
 // (macOS's sun_path holds 104 bytes with the NUL; Linux's 108).
@@ -61,20 +58,11 @@ func PeerUID(c *net.UnixConn) (int, error) {
 // ownUID is the server's own user id; a variable for tests.
 var ownUID = os.Getuid
 
-// unixTransport is the plain local transport of the compat Listen: the
-// peer check and nothing else. A keyed server (New) runs TLS over the
-// socket instead (newUnixTLS).
-type unixTransport struct {
-	ln       *peerListener
-	instance string
-	sock     *Socket
-}
-
 // Socket is a Unix socket bound by the process that holds its lock: in
 // the design's model the parent of the chat server (the broker, or the
 // hub), which hands the listener to its child as a descriptor and keeps it
 // across the child's restarts (design 3.3). The server itself never binds
-// one: only the compat Listen calls BindSocket for it.
+// one.
 type Socket struct {
 	ln     *net.UnixListener
 	path   string
@@ -189,29 +177,7 @@ func (s *Socket) Close() error {
 	return s.err
 }
 
-// listenUnix binds socket for the one instance, with the peer check and no
-// TLS (the compat Listen).
-func listenUnix(socket, instance string) (*unixTransport, error) {
-	sock, err := BindSocket(socket)
-	if err != nil {
-		return nil, err
-	}
-	return &unixTransport{ln: newPeerListener(sock.ln), instance: instance, sock: sock}, nil
-}
-
-func (t *unixTransport) Listener() net.Listener { return t.ln }
-
-func (t *unixTransport) Caller(c net.Conn) (Caller, bool) {
-	if _, ok := c.(*provedConn); !ok {
-		return Caller{}, false
-	}
-	return Caller{Instance: t.instance, Unix: true}, true
-}
-
-// Close closes the socket (Socket.Close).
-func (t *unixTransport) Close() error { return t.sock.Close() }
-
-// newUnixTLS is the keyed local transport (design 1.2): over the inherited
+// newUnixTLS is the local transport (design 1.2): over the inherited
 // Unix listener ln, each connection's peer user is checked first, before a
 // byte is read, and then it must complete mutual TLS 1.3 with the
 // supervising instance's key and no other. A pinned instance's key (the

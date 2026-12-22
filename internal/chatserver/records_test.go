@@ -8,10 +8,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -413,80 +411,50 @@ func keyDigest(k ed25519.PublicKey) string {
 	return rk.list()[0].Key
 }
 
-// localRecords is a local server with records required and the supervising
-// key, on a socket.
-func localRecords(t *testing.T) (*Server, *identity.Identity, Config) {
-	t.Helper()
-	id := newIdentity(t)
-	dir := shortDir(t)
-	cfg := Config{StateDir: filepath.Join(dir, "state"), Socket: filepath.Join(dir, "c.sock"), Local: id.ID(),
-		SupervisorKey: id.PublicKey(), RecordsRequired: true}
-	s, err := Listen(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = s.Serve(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return s, id, cfg
-}
-
 // TestStatusSupervisorOnly: GET /v1/status answers the supervising
 // instance on the Unix listener, and nobody else: not that instance over
 // another listener, not another instance on the Unix listener.
 func TestStatusSupervisorOnly(t *testing.T) {
-	s, id, cfg := localRecords(t)
-	resp, err := socketClient(cfg.Socket).Get("http://chat/v1/status")
-	if err != nil {
-		t.Fatal(err)
+	f := startKeyed(t, false)
+	if st := statusOf(t, f); st.Refused == nil {
+		t.Fatalf("status = %+v", st)
 	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	var st Status
-	if resp.StatusCode != 200 || json.Unmarshal(body, &st) != nil || st.Refused == nil {
-		t.Fatalf("status = %d %s", resp.StatusCode, body)
-	}
-	if a := do(t, s, &Caller{Instance: id.ID(), Key: id.PublicKey()}, "GET", "/v1/status", nil); a.code != 404 {
+	if a := do(t, f.srv, &Caller{Instance: f.sup.ID(), Key: f.sup.PublicKey()}, "GET", "/v1/status", nil); a.code != 404 {
 		t.Fatalf("status not over the Unix listener = %d", a.code)
 	}
-	if a := do(t, s, &Caller{Instance: other, Unix: true}, "GET", "/v1/status", nil); a.code == 200 {
+	if a := do(t, f.srv, &Caller{Instance: other, Unix: true}, "GET", "/v1/status", nil); a.code == 200 {
 		t.Fatalf("status for another instance = %d", a.code)
 	}
 }
 
-// TestLocalRecords: a local server with records required verifies its
-// instance's records and posts with the supervising key.
+// TestLocalRecords: a local server verifies its instance's records and
+// posts with the supervising key, and keeps them in the store it was given.
 func TestLocalRecords(t *testing.T) {
-	_, id, cfg := localRecords(t)
+	f := startKeyed(t, false)
+	id := f.sup
 	room := ids.Room(id.ID(), ids.DirectSlot("alpha", "op@example.com"))
 	now := time.Now().UTC()
 	b := sign(t, id, room, 1, now, now, ent(id, now, time.Time{}, "alpha", "op@example.com"))
-	hc := socketClient(cfg.Socket)
-	req, _ := http.NewRequest("PUT", "http://chat/v1/rooms/"+room, bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := hc.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("put = %d", resp.StatusCode)
+	if code, body := f.ask(t, "PUT", "/v1/rooms/"+room, b); code != 200 {
+		t.Fatalf("put = %d %s", code, body)
 	}
 	// A record whose signature does not verify with that key is refused.
 	bad := bytes.Replace(b, []byte(`"rev":1`), []byte(`"rev":2`), 1)
-	req, _ = http.NewRequest("PUT", "http://chat/v1/rooms/"+room, bytes.NewReader(bad))
-	req.Header.Set("Content-Type", "application/json")
-	if resp, err = hc.Do(req); err != nil {
-		t.Fatal(err)
+	if code, body := f.ask(t, "PUT", "/v1/rooms/"+room, bad); code != 403 {
+		t.Fatalf("a record that does not verify = %d %s", code, body)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 403 {
-		t.Fatalf("a record that does not verify = %d", resp.StatusCode)
+	m := msgstore.Message{ID: msgID(id.ID(), 1), Room: room, From: "user:" + id.ID() + "/op@example.com",
+		Kind: msgstore.KindMsg, Text: "hello", Time: now}
+	m.Sig = id.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Time: m.Time, Text: m.Text})
+	mb, _ := json.Marshal(m)
+	if code, body := f.ask(t, "POST", postPath(room), mb); code != 200 {
+		t.Fatalf("post = %d %s", code, body)
 	}
-	// Without the supervising key, records required does not start.
-	if _, err := Listen(Config{StateDir: t.TempDir(), Socket: filepath.Join(shortDir(t), "x.sock"), Local: id.ID(), RecordsRequired: true}); err == nil {
-		t.Fatal("records required started with no supervising key")
+	if code, body := f.ask(t, "GET", postPath(room), nil); code != 200 || !strings.Contains(body, `"hello"`) {
+		t.Fatalf("history = %d %s", code, body)
+	}
+	if ents, err := os.ReadDir(f.storeRoot); err != nil || len(ents) == 0 {
+		t.Fatalf("store: %v %v", ents, err)
 	}
 }
 

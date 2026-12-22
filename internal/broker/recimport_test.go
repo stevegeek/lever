@@ -124,7 +124,7 @@ func TestImportedHistoryOnTheRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv, err := chatserver.New(chatserver.Config{Server: key, Local: me.ID(), SupervisorKey: me.PublicKey(),
-		Store: storeDir, RecordsRequired: true},
+		Store: storeDir},
 		chatserver.Listeners{Unix: sock.Listener()})
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestImportedHistoryOnTheRealServer(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	c, err := chatclient.NewLocalKeyed(sock.Path(), key.Pin(), me)
+	c, err := chatclient.NewUnix(sock.Path(), key.Pin(), me)
 	if err != nil {
 		t.Fatal(err)
 	}

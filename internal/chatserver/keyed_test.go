@@ -2,6 +2,7 @@ package chatserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -30,7 +31,7 @@ func memID(t *testing.T) *identity.Identity {
 	return id
 }
 
-// keyedFixture is a keyed server on listeners the test bound, as a parent
+// keyedFixture is a server on listeners the test bound, as a parent
 // would.
 type keyedFixture struct {
 	srv       *Server
@@ -333,53 +334,36 @@ func TestKeyedCentralKeySeparation(t *testing.T) {
 	}
 }
 
-// TestKeyedOldRoutes: a keyed local server with records off runs the old
-// room model for its caller: post, history, marks and summary.
-func TestKeyedOldRoutes(t *testing.T) {
-	f := startKeyed(t, false)
-	hc := &http.Client{Transport: &http.Transport{
+// client is an HTTP client of f's socket as f's supervisor.
+func (f *keyedFixture) client(t *testing.T) *http.Client {
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return f.dialUnix(t, f.sup)
 		},
 	}}
-	defer hc.CloseIdleConnections()
-	do := func(method, path, body string) (int, string) {
-		req, _ := http.NewRequest(method, "https://chat"+path, strings.NewReader(body))
-		req.Header.Set(ProtocolHeader, fmt.Sprint(Protocol))
-		if body != "" {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, string(b)
-	}
-	// The caller's key is known: the post must carry its signature.
-	m := message(1)
-	m.Sig = f.sup.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind,
-		Tier: m.Tier, Time: m.Time, Text: m.Text})
-	b, _ := json.Marshal(m)
-	if code, body := do("POST", postPath(rm), string(b)); code != 200 {
-		t.Fatalf("post: %d %s", code, body)
-	}
-	if code, body := do("GET", postPath(rm), ""); code != 200 || !strings.Contains(body, "message 1") {
-		t.Fatalf("history: %d %s", code, body)
-	}
-	// The book has no route on a keyed server.
-	if code, body := do("GET", "/v1/shared", ""); code != 404 {
-		t.Fatalf("shared: %d %s", code, body)
-	}
-	// The store is the directory the caller gave, and nothing else.
-	if ents, err := os.ReadDir(f.storeRoot); err != nil || len(ents) == 0 {
-		t.Fatalf("store: %v %v", ents, err)
-	}
+	t.Cleanup(hc.CloseIdleConnections)
+	return hc
 }
 
-// TestNewRefuses: New takes no state directory, socket or address, requires its key, the supervisor's id and key, and keeps
-// the keys apart.
+// ask sends method path with body (none: "") as f's supervisor.
+func (f *keyedFixture) ask(t *testing.T, method, path string, body []byte) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(method, "https://chat"+path, bytes.NewReader(body))
+	req.Header.Set(ProtocolHeader, fmt.Sprint(Protocol))
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := f.client(t).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// TestNewRefuses: New requires its key, the supervisor's id and key, and
+// keeps the keys apart.
 func TestNewRefuses(t *testing.T) {
 	srv, sup, a := memID(t), memID(t), memID(t)
 	base := func() Config {
@@ -390,9 +374,6 @@ func TestNewRefuses(t *testing.T) {
 		cfg     func() Config
 		central bool
 	}{
-		"state dir":             {func() Config { c := base(); c.StateDir = store; return c }, false},
-		"socket":                {func() Config { c := base(); c.Socket = sock.Path(); return c }, false},
-		"listen":                {func() Config { c := base(); c.Listen = "127.0.0.1:0"; return c }, true},
 		"no server key":         {func() Config { c := base(); c.Server = nil; return c }, false},
 		"no supervisor":         {func() Config { c := base(); c.Local = ""; return c }, false},
 		"no supervisor key":     {func() Config { c := base(); c.SupervisorKey = nil; return c }, false},

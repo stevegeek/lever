@@ -389,3 +389,24 @@ func TestChatSandboxModeFollowsSupport(t *testing.T) {
 		t.Fatalf("ChatSandboxMode %s, want %s", got, want)
 	}
 }
+
+// A descriptor the broker inherited without close-on-exec does not reach
+// the child (which refuses any it was not given): chat comes up.
+func TestChatChildInheritedDescriptor(t *testing.T) {
+	fd, err := syscall.Open(os.DevNull, syscall.O_RDONLY, 0) // no O_CLOEXEC
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	app, st := localChat(t)
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	if s.off != "" {
+		t.Fatalf("chat off: %s", s.off)
+	}
+	defer s.stop()
+	waitChat(t, "the child with an inherited descriptor open in its parent", s.child.Ready)
+	h, err := s.child.client.Client().Hello(context.Background())
+	if err != nil || h.Caller != s.cfg.Identity.ID() {
+		t.Fatalf("hello %+v %v", h, err)
+	}
+}

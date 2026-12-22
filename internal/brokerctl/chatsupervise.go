@@ -36,6 +36,10 @@ import (
 //	fd 4     the handoff (chatserver.WriteHandoff), written and closed
 //	fd 5     the TCP listener (a hub with chat.serve only)
 //
+// and no other descriptor: before each start the parent marks every
+// descriptor above 2 close-on-exec (closeOnExecInherited), including any it
+// inherited without the flag.
+//
 // with the store as its working directory and none of the parent's
 // environment. A local server gets a new key at each start; a hub's key is
 // the stable one in identity/server/. The supervisor makes a new client
@@ -315,6 +319,9 @@ func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, er
 			cmd.Stdout, cmd.Stderr = lf, lf
 		}
 	}
+	// Nothing this process inherited reaches the child (it refuses any
+	// descriptor it was not given).
+	closeOnExecInherited()
 	if err := cmd.Start(); err != nil {
 		hw.Close()
 		return nil, nil, err

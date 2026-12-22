@@ -28,6 +28,10 @@ func TestRoomAdminInChromium(t *testing.T) { runPageInChromium(t, "roomadmin.bro
 // message opens only through the "leaves Lever" dialog.
 func TestChatLinksInChromium(t *testing.T) { runPageInChromium(t, "links.browser.mjs") }
 
+// TestChatReconnectInChromium runs chatui/reconnect.browser.mjs: the chat
+// page loses its server, reconnects and sends a kept message once.
+func TestChatReconnectInChromium(t *testing.T) { runPageInChromium(t, "reconnect.browser.mjs") }
+
 func runPageInChromium(t *testing.T, script string) {
 	nodePath := os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
 	if nodePath == "" {

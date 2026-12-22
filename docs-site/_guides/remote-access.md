@@ -633,8 +633,28 @@ for each recipient agent that did not get it at once (in a room of two the agent
   take it now.
 
 When the broker starts it marks failed every delivery an earlier broker left pending: the
-in-memory queue did not survive it. A network fault or a server error keeps your draft and its
-idempotency key, so sending again cannot store the post twice.
+in-memory queue did not survive it. A failed send keeps your draft and its idempotency key, so
+sending again cannot store the post twice.
+
+### When the connection is lost
+
+When the server does not answer (no network, a 502, 503 or 504: the host slept, or lever is
+restarting), the page says "Reconnecting…" over the message box and tries again by itself for about
+3 minutes, at growing intervals and never before a `Retry-After`. It tries at once when the network
+returns or the page shows again. A machine that slept gets the full 3 minutes from its waking.
+
+- **A message you sent** stays in the box and goes when the server answers, under the key of the
+  first attempt: it is stored once even if that attempt arrived. A reload carries on (after 10
+  minutes it asks first), and two tabs with the same message store it once.
+- **You can type on, or use another room.** Send rests in that room until the message has gone;
+  what you typed after it stays in the box.
+- **After 3 minutes** the page says "Couldn't reach the session" with a **Retry** button. Your
+  message is kept and is not sent until you press Retry or Send. If you typed another text in its
+  place, the page quotes the unsent one, and Send sends that one first. Editing it makes it a new
+  message.
+- **Any other answer is not tried again**: a refusal, a rate limit (429) and a server error (500)
+  show their reason, and the draft stays. When a front asks for a new sign-in, the page says to
+  reload it.
 
 ### Imported history
 
@@ -680,7 +700,7 @@ In a room of two with an agent, the message box follows it:
 | stopped, a worker, for a contact | no | a button **Ask the manager to start &lt;name&gt;** |
 | error, no record, not fresh, a worker | no | a button **Ask the manager to start &lt;name&gt;** |
 | the manager not running | no | "the assistant is offline" |
-| unknown (the broker cannot be read) | no | "state unknown – retrying" |
+| unknown (the broker does not know it) | no | "state unknown – retrying" |
 
 A contact never wakes a stopped worker: suspended is the state an idle worker sleeps in, but
 stopped is a decision the operator made. "Not fresh" is for a contact only: the agent's session
@@ -696,7 +716,8 @@ may message it, a stopped one only for an operator. The page keeps your text, as
 the worker, shows "waking &lt;name&gt;…", and reads the list every 3 seconds for up to 90. When the
 worker runs, the message goes through the normal send, under the same idempotency key it was given
 before the wake, so a reload during the wake cannot store it twice. When the wake is refused or
-the worker is not running after 90 seconds, the page says why and keeps the text.
+the worker is not running after 90 seconds, the page says why and keeps the text. When the
+connection is lost during a wake, the page [reconnects](#when-the-connection-is-lost) and goes on.
 
 The wake (`POST /lever/api/agents/<name>/wake`) is accepted only:
 

@@ -444,3 +444,33 @@ func TestSkillsTeachTheRoomTools(t *testing.T) {
 		t.Error("the sealed block does not refuse chat_history")
 	}
 }
+
+// Every render describes rooms one way (design 4.6): no room kind, the
+// names of other instances' rooms, @agent@instance, and the remote result's
+// instance and pinned-operator tier.
+func TestSkillsDescribeRoomsUniformly(t *testing.T) {
+	var renders []string
+	for _, am := range []bool{false, true} {
+		for _, f := range []Files{{}, {On: true}} {
+			renders = append(renders, string(OperatorFor("1", true, am, f, true, true, true)), string(OperatorFor("1", true, am, f, false, false, false)),
+				string(AgentFor("1", true, am, f, false)))
+		}
+	}
+	for i, got := range renders {
+		flat := strings.Join(strings.Fields(got), " ")
+		for _, want := range []string{
+			"every room looks the same to you", "a name if it has one", "A room named `hub-`", "`remote <instance>`",
+			"`@<agent>@<instance>`", "`<name>@<instance>`", "`instance` (its id)",
+			"lists that person as its operator for their instance",
+		} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("render %d: missing %q", i, want)
+			}
+		}
+		for _, gone := range []string{"`dm`", "(kind ", "`kind`, `members`", "shared room", "32 hex digits is one", "(`room`, `page`)"} {
+			if strings.Contains(flat, gone) {
+				t.Errorf("render %d: still says %q", i, gone)
+			}
+		}
+	}
+}

@@ -153,10 +153,19 @@ type RecordsInput struct {
 	// Source is the chat server's records.
 	Source RecordSource
 	Now    time.Time
-	// Force lets AcceptServer take a live room the server holds with no
-	// local file (errServerOnlyLive).
+	// Force lets AcceptServer take, and KeepLocal delete, a live room the
+	// server holds with no local file (errServerOnlyLive,
+	// errServerOnlyDelete).
 	Force bool
 }
+
+// The tombstones KeepLocal signs: at most keepLocalDeletesPerRun in one
+// run, and none once keepLocalDeletesPerDay own tombstones were signed in
+// the last 24 hours. A tombstone deletes the room's rows on the server.
+const (
+	keepLocalDeletesPerRun = 16
+	keepLocalDeletesPerDay = 64
+)
 
 func (in RecordsInput) trust() identity.Trust {
 	t := identity.Trust{Self: in.Identity.ID(), SelfKey: in.Identity.PublicKey()}
@@ -354,7 +363,50 @@ var errLocalChanged = errors.New("chat records: the local record changed since t
 
 // errServerOnlyLive is --accept-server of a live room the server holds
 // with no local file, without --force.
-var errServerOnlyLive = errors.New("the server holds this live room and no local record exists: it may be a room deleted here more than 30 days ago (its local tombstone is gone), and taking it brings the room and its old messages back; --keep-local deletes it instead, --force takes it")
+var errServerOnlyLive = errors.New("the server holds this live room and no local record exists: it may be a room deleted here more than 30 days ago (its local tombstone is gone), and taking it brings the room and its old messages back; --force takes it")
+
+// errServerOnlyDelete is --keep-local of a live room the server holds with
+// no local file, without --force: keeping "no record" deletes the room.
+var errServerOnlyDelete = errors.New("the server holds this live room and no local record exists: keep-local deletes this room and its messages on the server; --force deletes it")
+
+// errServerOnlyUnsigned is --keep-local of an id the server lists with a
+// record that does not verify as this instance's own: nothing is written.
+// A first record of the id sets its cut to now whatever the server holds,
+// so a tombstone protects nothing, and each one fills own/.
+var errServerOnlyUnsigned = errors.New("the server's record of this id does not verify as this instance's own: nothing is written (a room made here later with this id starts its history at that time)")
+
+// Plan says what the choice (keep: --keep-local, else --accept-server)
+// does for d, in words, before anything is written.
+func (d *RecordDiff) Plan(keep, force bool) string {
+	liveServerOnly := d.local == nil && d.server != nil && !d.server.Deleted
+	if !keep {
+		switch {
+		case d.server == nil:
+			return "nothing: the server's record is refused"
+		case liveServerOnly && !force:
+			return "nothing without --force: taking it brings the room and its messages back"
+		case liveServerOnly:
+			return "takes the server's record: the room and its messages since its cut come back"
+		}
+		return fmt.Sprintf("takes the server's record (rev %d) as the local record", d.server.Rev)
+	}
+	serverLive := d.server != nil && !d.server.Deleted
+	switch {
+	case d.local == nil && d.server == nil:
+		return "nothing: the server's record does not verify as this instance's"
+	case liveServerOnly && !force:
+		return "nothing without --force: keep-local deletes this room and its messages on the server"
+	case liveServerOnly:
+		return "deletes this room and its messages on the server (a tombstone)"
+	case d.local == nil || d.local.Deleted && !serverLive:
+		return "signs a tombstone above the server's record: the room stays deleted"
+	case d.local.Deleted:
+		return "signs the local tombstone above the server's record: deletes this room and its messages on the server"
+	case d.server == nil:
+		return "signs the local record above the local rev (the server's record does not verify, its rev is not used)"
+	}
+	return "signs the local record above the server's rev"
+}
 
 // AcceptServer takes the server's record as the local file for each room
 // of diffs (as RecordsDiff gave them): only a record that verified as this
@@ -417,30 +469,52 @@ func (s *roomRecords) replaceOwn(t identity.Trust, d RecordDiff) error {
 // its cut is later, the cut rises to it, so a reader whose floor is the
 // server's record accepts the new one; spans that ended by then are
 // dropped and the others start no earlier. An id with no local file has no
-// local content: it is deleted (a tombstone, cut now), so the server's old
-// rows never come back.
+// local content: when the server's record verified it is deleted (a
+// tombstone, cut now, only with in.Force for a live room), so the server's
+// old rows never come back; when it did not, nothing is written
+// (errServerOnlyUnsigned). Tombstones are bounded per run and per day.
 func KeepLocal(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 	recs, err := openRoomRecords(in.RecordsDir)
 	if err != nil {
 		return nil, err
 	}
 	t := in.trust()
+	recent, err := recs.recentTombstones(t, in.Now)
+	if err != nil {
+		return nil, err
+	}
+	deletes := 0
 	out := make([]RecordResult, 0, len(diffs))
 	for _, d := range diffs {
 		res := RecordResult{ID: d.ID}
 		rev, digest := d.signedRev()
+		if d.local == nil && d.server == nil {
+			res.Err = fmt.Errorf("chat records: %s: %w", d.ID, errServerOnlyUnsigned)
+			out = append(out, res)
+			continue
+		}
+		if d.local == nil && !d.server.Deleted && !in.Force {
+			res.Err = fmt.Errorf("chat records: %s: %w", d.ID, errServerOnlyDelete)
+			out = append(out, res)
+			continue
+		}
 		if d.server == nil {
 			res.Note = "the server's rev is not used, its record is refused (" + d.Refused + "); the rev rises from the local record's"
 		}
 		var r identity.Record
 		switch {
-		case d.local == nil:
-			r = identity.NewTombstone(d.ID, 1, signedNow(in.Now), in.Identity.PublicKey())
-			if res.Note == "" {
-				res.Note = "no local record: the room is deleted"
+		case d.local == nil || d.local.Deleted:
+			if deletes >= keepLocalDeletesPerRun || recent+deletes >= keepLocalDeletesPerDay {
+				res.Err = fmt.Errorf("chat records: %s: not deleted: at most %d tombstones in one run and %d in 24 hours (%d signed in the last 24 hours); run it again later",
+					d.ID, keepLocalDeletesPerRun, keepLocalDeletesPerDay, recent)
+				out = append(out, res)
+				continue
 			}
-		case d.local.Deleted:
+			deletes++
 			r = identity.NewTombstone(d.ID, 1, signedNow(in.Now), in.Identity.PublicKey())
+			if d.local == nil && res.Note == "" {
+				res.Note = "no local record: the room and its messages on the server are deleted"
+			}
 		default:
 			r = cloneRecord(d.local)
 			if d.server != nil && d.server.Cut.After(r.Cut) {
@@ -460,6 +534,26 @@ func KeepLocal(in RecordsInput, diffs []RecordDiff) ([]RecordResult, error) {
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+// recentTombstones counts the own tombstones signed in the 24 hours
+// before now.
+func (s *roomRecords) recentTombstones(t identity.Trust, now time.Time) (int, error) {
+	all, err := s.ownIDs(t.Self)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range all {
+		r, err := s.ownRecord(t, id)
+		if err != nil {
+			return 0, err
+		}
+		if r != nil && r.Deleted && now.Sub(r.Time) < 24*time.Hour {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // signOwnOver is signOwn when the local file is still prev (nil: still

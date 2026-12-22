@@ -42,17 +42,60 @@ func refuseRemovedKeys(b []byte, lever1x bool) error {
 	if _, rooms := keyIn(top, "rooms"); rooms != nil && rooms.Kind == yaml.SequenceNode {
 		for _, r := range rooms.Content {
 			if k, _ := keyIn(r, "shared"); k != nil {
-				return fmt.Errorf("config: rooms[].shared was removed (line %d): make the room on the owner's page, and give this instance chat.instances[].join on the others", k.Line)
+				return removedKeyErr(keyShared, k.Line)
 			}
 		}
 	}
 	_, chat := keyIn(top, "chat")
 	if k, _ := keyIn(chat, "hub"); k != nil {
-		return fmt.Errorf("config: chat.hub was removed (line %d): use chat.instances[].join", k.Line)
+		return removedKeyErr(keyChatHub, k.Line)
 	}
 	_, server := keyIn(chat, "server")
 	if k, _ := keyIn(server, "admin_socket"); k != nil {
-		return fmt.Errorf("config: chat.server.admin_socket was removed (line %d): use chat.serve on a hub", k.Line)
+		return removedKeyErr(keyAdminSocket, k.Line)
+	}
+	return nil
+}
+
+// The keys of an earlier 2.0 pre-release that are still fields of App until
+// W11 deletes them. Their decoders refuse them too (removedKeyErr), so no
+// form of the document the scan above misses (an alias as a key, a merge)
+// sets one, and Validate refuses an App that has one.
+const (
+	keyShared      = "rooms[].shared"
+	keyChatHub     = "chat.hub"
+	keyAdminSocket = "chat.server.admin_socket"
+)
+
+var removedKeyHelp = map[string]string{
+	keyShared:      "make the room on the owner's page, and give this instance chat.instances[].join on the others",
+	keyChatHub:     "use chat.instances[].join",
+	keyAdminSocket: "use chat.serve on a hub",
+}
+
+// removedKeyErr is the one-line refusal of a removed key; line 0 when it is
+// not known.
+func removedKeyErr(key string, line int) error {
+	at := ""
+	if line > 0 {
+		at = fmt.Sprintf(" (line %d)", line)
+	}
+	return fmt.Errorf("config: %s was removed%s: %s", key, at, removedKeyHelp[key])
+}
+
+// refuseRemovedFields refuses an App in which a removed key's field is set,
+// however it was set.
+func (a *App) refuseRemovedFields() error {
+	switch {
+	case a.Chat.Hub != nil:
+		return removedKeyErr(keyChatHub, 0)
+	case a.Chat.Server.AdminSocket != "":
+		return removedKeyErr(keyAdminSocket, 0)
+	}
+	for _, r := range a.Rooms {
+		if r.Shared != nil {
+			return removedKeyErr(keyShared, 0)
+		}
 	}
 	return nil
 }
@@ -61,12 +104,23 @@ func refuseRemovedKeys(b []byte, lever1x bool) error {
 // returns its key node and its value (dereferenced); nil when m is not a
 // mapping or has no such key.
 func keyIn(m *yaml.Node, key string) (k, v *yaml.Node) {
+	return keyInDepth(m, key, 0)
+}
+
+// maxMergeDepth bounds the merge keys keyIn follows, so a merge that names
+// its own mapping cannot recurse without end.
+const maxMergeDepth = 16
+
+func keyInDepth(m *yaml.Node, key string, depth int) (k, v *yaml.Node) {
 	m = deref(m)
+	if depth > maxMergeDepth {
+		return nil, nil
+	}
 	if m == nil || m.Kind != yaml.MappingNode {
 		return nil, nil
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key && m.Content[i].Tag != "!!merge" {
+		if kn := deref(m.Content[i]); kn != nil && kn.Value == key && kn.Tag != "!!merge" {
 			return m.Content[i], deref(m.Content[i+1])
 		}
 	}
@@ -79,7 +133,7 @@ func keyIn(m *yaml.Node, key string) (k, v *yaml.Node) {
 			src = d.Content
 		}
 		for _, s := range src {
-			if k, v := keyIn(s, key); k != nil {
+			if k, v := keyInDepth(s, key, depth+1); k != nil {
 				return k, v
 			}
 		}

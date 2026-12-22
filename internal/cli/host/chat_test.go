@@ -20,9 +20,9 @@ func TestChatCommandsRemoved(t *testing.T) {
 		{[]string{"chat", "serve", "--config", "chat-server.yaml"}, "lever chat serve was removed: " + chatServeReplacement},
 		{[]string{"chat", "serve", "--local", "--state", "/s", "--socket", "/s.sock", "--instance", "x"}, "lever chat serve was removed: run the chat server on a hub"},
 		{[]string{"chat", "card", "--config", "chat-server.yaml"}, "lever chat card was removed: use lever identity show --server on the hub"},
-		{[]string{"chat", "admin", "list"}, "lever chat admin list was removed: " + chatServeReplacement},
-		{[]string{"chat", "admin", "approve"}, "lever chat admin approve was removed: " + chatServeReplacement},
-		{[]string{"chat", "admin", "room", "create", "ops", "--help"}, "lever chat admin room create was removed: " + chatServeReplacement},
+		{[]string{"chat", "admin", "list"}, "lever chat admin list was removed: " + chatAdminReplacement},
+		{[]string{"chat", "admin", "approve"}, "lever chat admin approve was removed: " + chatAdminReplacement},
+		{[]string{"chat", "admin", "room", "create", "ops", "--help"}, "lever chat admin room create was removed: " + chatAdminReplacement},
 	} {
 		root := newRootWith(defaultFactory)
 		var out bytes.Buffer

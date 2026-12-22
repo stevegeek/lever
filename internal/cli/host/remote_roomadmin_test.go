@@ -158,7 +158,7 @@ func TestRoomAdminClientAnswersInThePagesNames(t *testing.T) {
 		return string(raw)
 	}
 	room, err := c.Create(t.Context(), "op@x", remoteproxy.RoomCreate{Name: "plans"})
-	wantRoom := `{"id":"r1","name":"plans","kind":"page","source":"page","canPost":true,"canChange":true,"contacts":true,` +
+	wantRoom := `{"id":"r1","name":"plans","source":"page","canPost":true,"canChange":true,"contacts":true,` +
 		`"members":[{"kind":"agent","name":"w1"},{"kind":"user","handle":"alice","tier":"contact","login":"a@x"}]}`
 	if err != nil || page(room) != wantRoom {
 		t.Errorf("create: %v\n got %s\nwant %s", err, page(room), wantRoom)

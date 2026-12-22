@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -292,9 +293,9 @@ func TestRecordsAcceptRefusesForeignSignature(t *testing.T) {
 	}
 }
 
-// keep-local of an id the server holds with no local file deletes it: a
-// tombstone above the server's verified rev, cut now, so the server's old
-// rows never come back (S7).
+// keep-local of an id the server holds with no local file deletes it, with
+// --force only: a tombstone above the server's verified rev, cut now, so
+// the server's old rows never come back (S7, gate C S1).
 func TestRecordsKeepLocalServerOnlyDeletes(t *testing.T) {
 	f := newRvFx(t)
 	id := f.direct().ID
@@ -302,7 +303,16 @@ func TestRecordsKeepLocalServerOnlyDeletes(t *testing.T) {
 	f.src[id] = signIn(t, f.srv, f.me, f.me.ID(), f.wider(), rcAt(time.Hour))
 	now := rcAt(2 * time.Hour)
 	in := f.input(now)
+	// Without --force nothing is written: keeping "no record" deletes it.
 	res, err := KeepLocal(in, diffsOf(t, in))
+	if err != nil || len(res) != 1 || !errors.Is(res[0].Err, errServerOnlyDelete) {
+		t.Fatalf("keep-local without force: %+v %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "own", id+".json")); err == nil {
+		t.Fatal("a refused keep-local wrote the local file")
+	}
+	in.Force = true
+	res, err = KeepLocal(in, diffsOf(t, in))
 	if err != nil || len(res) != 1 || res[0].Err != nil || res[0].Rev != 3 {
 		t.Fatalf("keep-local: %+v %v", res, err)
 	}
@@ -431,5 +441,93 @@ func TestFirstRecordNeedsSignedServerRev(t *testing.T) {
 	r, _, err := f.recs.signOwn(w, next)
 	if err != nil || r.Rev != 2 {
 		t.Fatalf("over a signed rev: %+v %v", r, err)
+	}
+}
+
+// Gate C S1, hostile server: it lists own ids with records this instance
+// never signed. keep-local writes nothing for them, so own/ does not fill.
+func TestRecordsKeepLocalServerOnlyUnsignedWritesNothing(t *testing.T) {
+	f := newRvFx(t)
+	genuine, err := identity.ParseRecord(signIn(t, f.srv, f.me, f.me.ID(), f.direct(), rcT0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		forged := *genuine
+		forged.ID = ids.Room(f.me.ID(), fmt.Sprintf("forged%02d", i))
+		forged.Sig = bytes.Repeat([]byte{7}, 64)
+		f.src[forged.ID] = forged.Marshal()
+	}
+	in := f.input(rcAt(time.Hour))
+	in.Force = true
+	d := diffsOf(t, in)
+	if len(d) != 40 {
+		t.Fatalf("diffs %d", len(d))
+	}
+	if p := d[0].Plan(true, true); !strings.HasPrefix(p, "nothing") {
+		t.Fatalf("plan %q", p)
+	}
+	res, err := KeepLocal(in, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range res {
+		if !errors.Is(r.Err, errServerOnlyUnsigned) {
+			t.Fatalf("%+v", r)
+		}
+	}
+	if n, err := f.recs.countFiles(); err != nil || n != 0 {
+		t.Fatalf("own/ holds %d files: %v", n, err)
+	}
+}
+
+// Gate C S1: keep-local deletes at most keepLocalDeletesPerRun rooms in
+// one run, and none once keepLocalDeletesPerDay tombstones are recent.
+func TestRecordsKeepLocalDeleteBounds(t *testing.T) {
+	f := newRvFx(t)
+	base := f.direct()
+	for i := range keepLocalDeletesPerRun + 4 {
+		r := base
+		r.Slot = ids.NamedSlot(fmt.Sprintf("room%02d", i))
+		r.ID = ids.Room(f.me.ID(), r.Slot)
+		f.src[r.ID] = signIn(t, f.srv, f.me, f.me.ID(), r, rcT0)
+	}
+	in := f.input(rcAt(time.Hour))
+	in.Force = true
+	res, err := KeepLocal(in, diffsOf(t, in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, refused := 0, 0
+	for _, r := range res {
+		switch {
+		case r.Err == nil:
+			done++
+		case strings.Contains(r.Err.Error(), "not deleted: at most"):
+			refused++
+		default:
+			t.Fatalf("%+v", r)
+		}
+	}
+	if done != keepLocalDeletesPerRun || refused != 4 {
+		t.Fatalf("done %d refused %d", done, refused)
+	}
+	// The day's bound counts the tombstones already signed.
+	tr := f.trust()
+	for i := range keepLocalDeletesPerDay {
+		id := ids.Room(f.me.ID(), fmt.Sprintf("gone%02d", i))
+		if _, _, err := f.recs.signOwn(ownWrite{Me: f.me, Trust: tr, Now: rcAt(time.Hour), Server: serverRec{Known: true}},
+			identity.NewTombstone(id, 1, signedNow(rcAt(time.Hour)), f.me.PublicKey())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err = KeepLocal(in, diffsOf(t, in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range res {
+		if r.Err == nil || !strings.Contains(r.Err.Error(), "in 24 hours") {
+			t.Fatalf("over the day's bound: %+v", r)
+		}
 	}
 }

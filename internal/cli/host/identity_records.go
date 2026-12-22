@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -20,39 +21,66 @@ import (
 // recordsCallWait bounds the calls to a central chat server.
 const recordsCallWait = 2 * time.Minute
 
+// recordsOpts is the choice of lever identity records.
+type recordsOpts struct {
+	accept, keep, force, all, yes bool
+	rooms                         []string
+}
+
 func newIdentityRecordsCmd() *cobra.Command {
-	var diff, accept, keep, force bool
+	var diff bool
+	var o recordsOpts
 	c := &cobra.Command{
 		Use:   "records [config]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Show where the chat server's room records differ from the local ones, and choose",
 		Long: "Show each room of this instance whose record on the chat server is ahead of the local record\n" +
 			"(after a restore or a rollback of the state directory): a higher rev, the same rev with other content,\n" +
-			"or a room the server holds with no local record. For each it prints both revs and the members\n" +
-			"(instances, agents, logins) taking the server's record would add or remove.\n\n" +
+			"or a room the server holds with no local record. For each it prints both revs, the members\n" +
+			"(instances, agents, logins) taking the server's record would add or remove, and what each choice does.\n\n" +
+			"A choice names its rooms: --room <id> (repeatable), or --all, which asks for confirmation\n" +
+			"(--yes answers it; without a terminal --all needs --yes).\n\n" +
 			"With --accept-server the server's record becomes the local record (only one that verifies as this\n" +
 			"instance's own, at or above the local rev). A live room the server holds with no local record also needs\n" +
 			"--force: it may be a room deleted here long ago, and taking it brings the room and its messages back.\n" +
 			"With --keep-local the local record is signed again above the server's rev (only a rev this instance\n" +
-			"signed counts); a room with no local record is deleted. The broker puts it on the server at its next\n" +
-			"start. Either prints the difference first.\n\n" +
+			"signed counts). For a live room the server holds with no local record, keep-local deletes the room and\n" +
+			"its messages on the server, and needs --force; an id whose server record does not verify is left as it\n" +
+			"is. At most 16 rooms are deleted in one run and 64 in 24 hours. The broker puts the local records on the\n" +
+			"chat server at its next start.\n\n" +
 			"Run it with the broker stopped (lever stop; on a hub, stop its service).",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if force && !accept {
-				return cli.WithExitCode(errors.New("identity records: --force goes with --accept-server"), 2)
+			choice := o.accept || o.keep
+			switch {
+			case o.force && !choice:
+				return cli.WithExitCode(errors.New("identity records: --force goes with --accept-server or --keep-local"), 2)
+			case (o.all || len(o.rooms) > 0 || o.yes) && !choice:
+				return cli.WithExitCode(errors.New("identity records: --room, --all and --yes go with --accept-server or --keep-local"), 2)
+			case choice && !o.all && len(o.rooms) == 0:
+				return cli.WithExitCode(errors.New("identity records: name the rooms: --room <id> (repeatable) or --all"), 2)
+			case o.all && len(o.rooms) > 0:
+				return cli.WithExitCode(errors.New("identity records: --room and --all are exclusive"), 2)
 			}
-			return runIdentityRecords(cmd, args, accept, keep, force)
+			for _, r := range o.rooms {
+				if !ids.ValidRoom(r) {
+					return cli.WithExitCode(fmt.Errorf("identity records: %q is not a room id", r), 2)
+				}
+			}
+			return runIdentityRecords(cmd, args, o)
 		},
 	}
 	c.Flags().BoolVar(&diff, "diff", false, "print the difference only (the default)")
-	c.Flags().BoolVar(&accept, "accept-server", false, "take the server's record as the local record")
-	c.Flags().BoolVar(&keep, "keep-local", false, "sign the local record above the server's rev")
-	c.Flags().BoolVar(&force, "force", false, "with --accept-server: also take live rooms that have no local record")
+	c.Flags().BoolVar(&o.accept, "accept-server", false, "take the server's record as the local record")
+	c.Flags().BoolVar(&o.keep, "keep-local", false, "sign the local record above the server's rev")
+	c.Flags().BoolVar(&o.force, "force", false, "also act on live rooms that have no local record (accept: take them; keep-local: delete them)")
+	c.Flags().StringArrayVar(&o.rooms, "room", nil, "a room to act on (repeatable)")
+	c.Flags().BoolVar(&o.all, "all", false, "act on every room that differs (asks for confirmation)")
+	c.Flags().BoolVar(&o.yes, "yes", false, "with --all: do not ask")
 	c.MarkFlagsMutuallyExclusive("accept-server", "keep-local")
 	return c
 }
 
-func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep, force bool) error {
+func runIdentityRecords(cmd *cobra.Command, args []string, o recordsOpts) error {
 	const verb = "records"
 	app, st, dir, err := identityEnv(verb, args)
 	if err != nil {
@@ -89,7 +117,7 @@ func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep, force b
 	default:
 		src = broker.StoreRecordSource{Dir: st.ChatStore()}
 	}
-	in := broker.RecordsInput{RecordsDir: st.ChatRecords(), Identity: id, Retired: retired, Source: src, Now: time.Now(), Force: force}
+	in := broker.RecordsInput{RecordsDir: st.ChatRecords(), Identity: id, Retired: retired, Source: src, Now: time.Now(), Force: o.force}
 	ctx, cancel := context.WithTimeout(cmd.Context(), recordsCallWait)
 	defer cancel()
 	diffs, err := broker.RecordsDiff(ctx, in)
@@ -102,17 +130,39 @@ func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep, force b
 		fmt.Fprintln(w, "No difference: the chat server holds no room record of this instance ahead of the local records.")
 		return nil
 	}
-	printRecordDiffs(w, diffs)
-	if !accept && !keep {
-		fmt.Fprintln(w, "Choose with --accept-server (take the server's records) or --keep-local (sign the local records above them).")
+	if !o.accept && !o.keep {
+		printRecordDiffs(w, diffs, o.force)
+		fmt.Fprintln(w, "Choose with --accept-server (take the server's records) or --keep-local (sign the local records above them),")
+		fmt.Fprintln(w, "naming the rooms with --room <id> or --all.")
 		return nil
+	}
+	chosen, err := chosenDiffs(diffs, o)
+	if err != nil {
+		return err
+	}
+	printRecordDiffs(w, chosen, o.force)
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Plan:")
+	for i := range chosen {
+		fmt.Fprintf(w, "  %s: %s\n", chosen[i].ID, chosen[i].Plan(o.keep, o.force))
+	}
+	if o.all && !o.yes {
+		which := "--accept-server"
+		if o.keep {
+			which = "--keep-local"
+		}
+		fmt.Fprintf(w, "apply %s to %d room(s)? [y/N] ", which, len(chosen))
+		line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+			return cli.WithExitCode(errors.New("identity records: not confirmed (without a terminal, --all needs --yes); nothing written"), 1)
+		}
 	}
 	fmt.Fprintln(w)
 	var res []broker.RecordResult
-	if accept {
-		res, err = broker.AcceptServer(in, diffs)
+	if o.accept {
+		res, err = broker.AcceptServer(in, chosen)
 	} else {
-		res, err = broker.KeepLocal(in, diffs)
+		res, err = broker.KeepLocal(in, chosen)
 	}
 	if err != nil {
 		return cli.WithExitCode(fmt.Errorf("identity records: %w", err), 1)
@@ -120,13 +170,13 @@ func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep, force b
 	failed := 0
 	for _, r := range res {
 		if r.Err == nil && r.Note != "" {
-			fmt.Fprintf(w, "%s: warning: %s\n", r.ID, r.Note)
+			fmt.Fprintf(w, "%s: warning: %s\n", r.ID, termsafe.Sanitize(r.Note))
 		}
 		switch {
 		case r.Err != nil:
 			failed++
 			fmt.Fprintf(w, "%s: not done: %s\n", r.ID, termsafe.Sanitize(r.Err.Error()))
-		case accept:
+		case o.accept:
 			fmt.Fprintf(w, "%s: the local record is now the server's (rev %d)\n", r.ID, r.Rev)
 		default:
 			fmt.Fprintf(w, "%s: the local record is signed at rev %d; the broker puts it on the chat server at its next start\n", r.ID, r.Rev)
@@ -138,27 +188,59 @@ func runIdentityRecords(cmd *cobra.Command, args []string, accept, keep, force b
 	return nil
 }
 
-// printRecordDiffs writes each difference: the id, both revs, why, what
-// each side is, and the members taking the server's record would add or
-// remove.
-func printRecordDiffs(w io.Writer, diffs []broker.RecordDiff) {
+// chosenDiffs is the differences o names: every one with --all, else the
+// --room ids, each of which must differ.
+func chosenDiffs(diffs []broker.RecordDiff, o recordsOpts) ([]broker.RecordDiff, error) {
+	if o.all {
+		return diffs, nil
+	}
+	byID := map[string]broker.RecordDiff{}
 	for _, d := range diffs {
+		byID[d.ID] = d
+	}
+	var out []broker.RecordDiff
+	seen := map[string]bool{}
+	for _, r := range o.rooms {
+		d, ok := byID[r]
+		if !ok {
+			return nil, cli.WithExitCode(fmt.Errorf("identity records: %s does not differ; nothing written", r), 2)
+		}
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// printRecordDiffs writes each difference: the id, both revs, why, what
+// each side is, the members taking the server's record would add or
+// remove, and what each choice does. Nothing taken from a record that did
+// not verify is printed but the reason.
+func printRecordDiffs(w io.Writer, diffs []broker.RecordDiff, force bool) {
+	for i := range diffs {
+		d := &diffs[i]
 		local := "none"
 		if d.HasLocal {
 			local = fmt.Sprintf("rev %d", d.Local)
 		}
-		fmt.Fprintf(w, "%s: local %s, chat server rev %d (%s)\n", d.ID, local, d.Server, d.Why)
+		if d.Refused != "" {
+			fmt.Fprintf(w, "%s: local %s; the chat server holds a record this instance cannot take\n", d.ID, local)
+		} else {
+			fmt.Fprintf(w, "%s: local %s, chat server rev %d (%s)\n", d.ID, local, d.Server, d.Why)
+		}
 		if d.HasLocal {
 			fmt.Fprintf(w, "  local:  %s\n", recordKind(d.LocalDeleted, d.LocalName))
 		}
 		if d.Refused == "" {
 			fmt.Fprintf(w, "  server: %s\n", recordKind(d.ServerDeleted, d.ServerName))
-		}
-		fmt.Fprintf(w, "  taking the server's record adds:    %s\n", listOrNone(d.Adds))
-		fmt.Fprintf(w, "  taking the server's record removes: %s\n", listOrNone(d.Removes))
-		if d.Refused != "" {
+			fmt.Fprintf(w, "  taking the server's record adds:    %s\n", listOrNone(d.Adds))
+			fmt.Fprintf(w, "  taking the server's record removes: %s\n", listOrNone(d.Removes))
+		} else {
 			fmt.Fprintf(w, "  the server's record cannot be taken: %s\n", termsafe.Sanitize(d.Refused))
 		}
+		fmt.Fprintf(w, "  --accept-server: %s\n", d.Plan(false, force))
+		fmt.Fprintf(w, "  --keep-local:    %s\n", d.Plan(true, force))
 	}
 	fmt.Fprintf(w, "%d room(s) differ.\n", len(diffs))
 }
@@ -189,7 +271,9 @@ func newIdentityPinsCmd() *cobra.Command {
 		Long: "Print every key config ever pinned for another instance (.lever-state/identity/pins.json): the instance,\n" +
 			"the key's fingerprint, and since when and until when it was the pin (\"current\" for the pin now).\n" +
 			"Messages signed by an old pin's key stay readable on the page as past messages; no agent reads them.\n\n" +
-			"With --forget <instance>, the old keys of that instance are removed: their messages are no longer shown.\n" +
+			"With --forget <instance>, the old keys of that instance are removed from the history: their messages are\n" +
+			"still shown on the page, marked as from a sender not pinned here (unverified); no agent reads them,\n" +
+			"and they neither push nor count as unread.\n" +
 			"Its current pin stays (config pins it). Run it with the broker stopped.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, _, dir, err := identityEnv("pins", args)
@@ -233,6 +317,9 @@ func newIdentityPinsCmd() *cobra.Command {
 				}
 			}
 			fmt.Fprintf(w, "Forgot %d old key(s) of %s.\n", closed, forget)
+			if closed > 0 {
+				fmt.Fprintln(w, "Their messages are now shown as unverified (sender not pinned here).")
+			}
 			if current {
 				fmt.Fprintln(w, "Its current pin stays: config pins it.")
 			}

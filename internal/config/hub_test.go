@@ -149,7 +149,7 @@ func TestValidateHubStructural(t *testing.T) {
 		"operator":       {func(a *App) { a.Operator.SigningKey = "k" }, "operator is not allowed"},
 		"tree_backup":    {func(a *App) { a.TreeBackup.Enabled = true }, "tree_backup is not allowed"},
 		"cpus":           {func(a *App) { a.CPUs = 2 }, "cpus is not allowed"},
-		"chat.hub":       {func(a *App) { a.Chat.Hub = &ChatHub{} }, "chat.hub is for an agent instance"},
+		"chat.hub":       {func(a *App) { a.Chat.Hub = &ChatHub{} }, "chat.hub was removed"},
 		"local chat":     {func(a *App) { a.Chat.Server = ChatServer{} }, "a hub needs chat.serve"},
 		"remote off":     {func(a *App) { a.Remote.Enabled = false }, "needs remote.enabled: true"},
 		"room_contacts":  {func(a *App) { a.Remote.RoomContacts = []string{"x"} }, "remote.room_contacts is not available"},

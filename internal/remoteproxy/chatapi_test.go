@@ -343,7 +343,7 @@ func TestPageJSONIsCamelCase(t *testing.T) {
 		"ChatPage":       ChatPage{Messages: []ChatMessage{msg}, More: true, Read: "m", Unread: 1},
 		"ChatSent":       ChatSent{Message: msg, Unresolved: []string{"x"}, Replay: true},
 		"ChatPost":       ChatPost{Text: "x", Key: "k", WholeRoom: true},
-		"AdminRoom":      AdminRoom{ID: "r", Name: "n", Kind: "page", Source: "page", CanPost: true, CanChange: true, Contacts: true, Members: []AdminMember{{Kind: "user", Name: "a", Handle: "h", Tier: "t", Login: "l"}}},
+		"AdminRoom":      AdminRoom{ID: "r", Name: "n", Source: "page", CanPost: true, CanChange: true, Contacts: true, Members: []AdminMember{{Kind: "user", Name: "a", Handle: "h", Tier: "t", Login: "l"}}},
 		"RoomCandidates": RoomCandidates{Agents: []RoomCandidate{{Kind: "agent", Name: "a", Label: "l", Role: "worker", Handle: "h", Tier: "t", Login: "l"}}},
 		"RoomCreate":     RoomCreate{Name: "n", Agents: []string{"a"}, People: []string{"p"}, Token: "t"},
 		"RoomMember":     RoomMember{Agent: "a", Person: "p", Token: "t"},

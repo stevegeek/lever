@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -338,6 +340,15 @@ func TestChatServeListenRefused(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "name one address of this host") {
 			t.Errorf("%q: %v", listen, err)
 		}
+	}
+}
+
+// N8 of gate C: chat.serve.listen may not be the hub page's own address.
+func TestChatServeListenIsNotThePage(t *testing.T) {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(DefaultRemotePort))
+	p, _ := serveHub(t, serveBlock(addr), hubRemote)
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "the hub page's own address") {
+		t.Fatalf("%s: %v", addr, err)
 	}
 }
 

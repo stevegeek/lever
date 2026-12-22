@@ -594,6 +594,20 @@ test('a draft survives a reload', async () => {
   assert.equal(env.els.text.value, 'half a thought');
 });
 
+// Design 5.3 (gate C S9): a tab whose keys are of another format, or of
+// none (a page before the key), starts with every lever-chat key cleared.
+for (const format of [null, '1']) {
+  test(`keys of format ${format} are cleared at start`, async () => {
+    // undefined: no key (the fake's store reads it as absent).
+    const store = { [DRAFT('boss')]: 'an old draft', 'lever-chat-unsent:x:y': '{}', 'other-key': 'kept', 'lever-chat-format': format ?? undefined };
+    const env = await loadChat(hubWith(), { store });
+    assert.equal(env.store['lever-chat-format'], '2');
+    assert.equal(env.store['other-key'], 'kept');
+    assert.equal(env.store['lever-chat-unsent:x:y'], undefined);
+    assert.equal(env.els.text.value, '');
+  });
+}
+
 test('the stream coming back after an error reads the history again', async () => {
   const env = await loadChat(hubWith());
   const reads = () => env.count('GET', HISTORY);
@@ -3390,7 +3404,7 @@ test('S2: drafts and unsent records are kept by login and room; another login cl
   const store = { ...env.store };
   const other = await load(hubWith({ agents: () => roster([BOSS()], { login: 'op2@x', handle: 'op2' }) }), { store });
   assert.equal(other.els.text.value, '');
-  assert.equal(Object.keys(other.store).filter((k) => k.startsWith('lever-chat-') && k !== 'lever-chat-login' && k !== 'lever-chat-open').length, 0, JSON.stringify(other.store));
+  assert.equal(Object.keys(other.store).filter((k) => k.startsWith('lever-chat-') && k !== 'lever-chat-login' && k !== 'lever-chat-open' && k !== 'lever-chat-format').length, 0, JSON.stringify(other.store));
   assert.equal(other.store['lever-chat-login'], 'op2@x');
   // The same login keeps them.
   const same = await load(hubWith(), { store: { ...env.store } });

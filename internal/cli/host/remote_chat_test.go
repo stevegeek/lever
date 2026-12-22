@@ -414,6 +414,12 @@ func TestPageMessageRemote(t *testing.T) {
 	if got, _ := pageMessage(local); got.Unverified {
 		t.Fatalf("a local message is marked unverified: %+v", got)
 	}
+	// A past remote row reaches the push check as past, with no tier for
+	// the page (gate C S7).
+	m.Unverified, m.Tier = false, broker.TierPast
+	if got, ok := pageMessage(m); !ok || !got.Past || got.Tier != "" {
+		t.Fatalf("a past row: %+v", got)
+	}
 }
 
 // A shared room reaches the page with its flag, its label when it is text
@@ -447,5 +453,55 @@ func TestPageRoomShared(t *testing.T) {
 	ar := adminRoom(r)
 	if !ar.Shared || len(ar.Members) != 3 || ar.Members[1].Instance != inst || ar.Members[1].InstanceName != "Other one" {
 		t.Fatalf("admin room %+v", ar)
+	}
+	// The room-admin answer passes the room list's field checks (N9 of
+	// gate C).
+	r.Name, r.Source = "<b>x</b>", "elsewhere"
+	r.Members = append(r.Members, broker.ChatMember{Kind: "user", Handle: "<i>", Tier: "boss", Login: "Not A Login"}, broker.ChatMember{Kind: "other"})
+	ar = adminRoom(r)
+	if ar.Name != "" || ar.Source != "" || len(ar.Members) != 4 {
+		t.Fatalf("admin room %+v", ar)
+	}
+	if m := ar.Members[3]; m.Kind != "user" || m.Handle != "" || m.Tier != "" || m.Login != "" {
+		t.Fatalf("admin member %+v", m)
+	}
+}
+
+// Gate C S8: the room lists of one login share calls. While one runs, any
+// number of callers share the one call after it.
+func TestRoomListsOfOneLoginShareCalls(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{})
+	}))
+	ctx := context.Background()
+	first := make(chan error, 1)
+	go func() { _, err := c.Rooms(ctx, "op@x"); first <- err }()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Rooms(ctx, "op@x"); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	// Let the 20 queue behind the running call, then let it finish.
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d broker calls for 21 lists, want 2", n)
 	}
 }

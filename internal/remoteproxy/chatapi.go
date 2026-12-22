@@ -117,6 +117,10 @@ type ChatMessage struct {
 	// Unverified: a remote message whose instance chat.instances pins, sent
 	// with a key the server gives that is not the pinned one.
 	Unverified bool `json:"unverified,omitempty"`
+	// Past: a remote message signed by a key that is no longer its
+	// instance's (pin history): shown, never pushed (design 1.5). The page
+	// is not told.
+	Past bool `json:"-"`
 }
 
 // ChatRoom is one room a login may read.
@@ -485,6 +489,9 @@ func (g *gate) serveRoomRead(c *call) {
 	if err := g.cfg.Chat.MarkRead(ctx, c.login, room, in.ID); err != nil {
 		g.refuseBackend(c, err)
 		return
+	}
+	if g.push != nil {
+		g.push.opened(c.login, room)
 	}
 	g.answerChatJSON(c.w, c.r, c.line, DecisionChat, http.StatusNoContent, nil)
 }

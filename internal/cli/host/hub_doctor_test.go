@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
@@ -28,10 +27,6 @@ func loadNoJailHub(t *testing.T, dir string) *config.App {
 	return app
 }
 
-func noAdminState(context.Context) (chatserver.AdminState, error) {
-	return chatserver.AdminState{}, errors.New("no admin socket")
-}
-
 func hubProbes() doctorProbes {
 	return doctorProbes{dial: func(string) error { return errors.New("refused") },
 		remoteHealthz: func(healthzProbe) (int, error) { return 0, errors.New("refused") }}
@@ -42,10 +37,10 @@ func TestHubDoctorRows(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)
 	app := loadNoJailHub(t, dir)
 	var names []string
-	for _, c := range runHubDoctorChecks(context.Background(), app, filepath.Join(dir, config.CanonicalName), st, hubProbes(), noAdminState, os.Getuid()) {
+	for _, c := range runHubDoctorChecks(context.Background(), app, filepath.Join(dir, config.CanonicalName), st, hubProbes(), os.Getuid()) {
 		names = append(names, c.name)
 	}
-	want := []string{"hub config", "hub state", "hub", "remote access", "remote exposure", "chat server", "chat keys", "chat", "room admin", "room book"}
+	want := []string{"hub config", "hub state", "chat state", "hub", "remote access", "remote exposure", "chat server", "chat keys", "chat"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("rows %q, want %q", names, want)
 	}
@@ -226,14 +221,19 @@ func TestCheckHubRemoteFix(t *testing.T) {
 	}
 }
 
-func TestCheckHubRoomsAdmin(t *testing.T) {
+// Gate C S3: the hub's chat state row fails as hub serve would on a chat
+// store with no format file, and names the hub's start, not lever up.
+func TestCheckHubChatState(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)
 	app := loadNoJailHub(t, dir)
-	if r := checkHubRoomsAdmin(app, st, noAdminState); !r.ok || r.fix == "" {
-		t.Fatalf("no admin socket is a warning: %+v", r)
+	if r := checkChatState(app, st); !r.ok {
+		t.Fatalf("no chat state: %+v", r)
 	}
-	app.Chat.Server.AdminSocket = filepath.Join(t.TempDir(), "admin", "admin.sock")
-	if r := checkHubRoomsAdmin(app, st, noAdminState); r.ok {
-		t.Fatalf("a missing admin socket: %+v", r)
+	if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := checkChatState(app, st)
+	if r.ok || !strings.Contains(r.fix, "lever hub serve") || strings.Contains(r.fix, "lever up") {
+		t.Fatalf("a store with no format: %+v", r)
 	}
 }

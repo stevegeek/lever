@@ -112,21 +112,49 @@ func pageCandidates(in []broker.RoomCandidate) []remoteproxy.RoomCandidate {
 // adminRoom is the broker's room as the page's AdminRoom. An agent of
 // another instance keeps its instance's id and its name made safe to show
 // (foreignMember).
+//
+// The fields pass the same checks as the room list's (pageRoom): a name,
+// source, handle or tier the page could not show is left out, and a
+// member that is neither is dropped (N9 of gate C).
 func adminRoom(r broker.ChatRoom) remoteproxy.AdminRoom {
-	out := remoteproxy.AdminRoom{ID: r.ID, Name: r.Name, Kind: r.Kind, Source: r.Source, Shared: r.Shared, CanPost: r.CanPost, CanChange: r.CanChange,
+	out := remoteproxy.AdminRoom{ID: r.ID, Shared: r.Shared, CanPost: r.CanPost, CanChange: r.CanChange,
 		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members)), Pending: r.Pending}
+	if roomName.MatchString(r.Name) {
+		out.Name = r.Name
+	}
+	switch r.Source {
+	case "config", "page", "hub", "retired":
+		out.Source = r.Source
+	}
 	switch r.Failed {
 	case broker.FailureRefused, broker.FailureAhead:
 		out.Failed = r.Failed
 	}
 	for _, m := range r.Members {
-		if m.Instance != "" {
+		if len(out.Members) >= maxPageNames {
+			break
+		}
+		switch {
+		case m.Instance != "":
 			if inst, name, ok := foreignMember(m); ok {
 				out.Members = append(out.Members, remoteproxy.AdminMember{Kind: "agent", Name: m.Name, Instance: inst, InstanceName: name})
 			}
-			continue
+		case m.Kind == "agent" && pageName.MatchString(m.Name):
+			out.Members = append(out.Members, remoteproxy.AdminMember{Kind: "agent", Name: m.Name})
+		case m.Kind == "user":
+			am := remoteproxy.AdminMember{Kind: "user"}
+			if ids.ValidLogin(m.Login) {
+				am.Login = m.Login
+			}
+			if pageName.MatchString(m.Handle) {
+				am.Handle = m.Handle
+			}
+			switch m.Tier {
+			case config.TierOperator, config.TierContact:
+				am.Tier = m.Tier
+			}
+			out.Members = append(out.Members, am)
 		}
-		out.Members = append(out.Members, remoteproxy.AdminMember{Kind: m.Kind, Name: m.Name, Handle: m.Handle, Tier: m.Tier, Login: m.Login})
 	}
 	return out
 }

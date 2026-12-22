@@ -78,8 +78,6 @@ func SharedOperatorFingerprint(fp string) string {
 	return b.String()
 }
 
-var roomSharedKeys = []string{"id", "operators"}
-
 var sharedOperatorKeys = []string{"instance", "login", "fingerprint"}
 
 // UnmarshalYAML refuses unknown keys, as the room's does.
@@ -94,13 +92,10 @@ func (o *SharedOperator) UnmarshalYAML(n *yaml.Node) error {
 // MaxSharedOperators bounds one shared room's operators.
 const MaxSharedOperators = 32
 
-// UnmarshalYAML refuses unknown keys: a misspelt key must not pass.
+// UnmarshalYAML refuses the block: rooms[].shared was removed
+// (removedKeyErr), whatever form of the document reaches it.
 func (s *RoomShared) UnmarshalYAML(n *yaml.Node) error {
-	if err := strictKeys(n, "rooms[].shared", roomSharedKeys); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	type plain RoomShared
-	return n.Decode((*plain)(s))
+	return removedKeyErr(keyShared, n.Line)
 }
 
 // MaxSharedRooms bounds the rooms of this instance that are shared.

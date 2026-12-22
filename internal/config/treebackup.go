@@ -60,9 +60,14 @@ func strictKeys(n *yaml.Node, block string, keys []string) error {
 		return fmt.Errorf("line %d: %s must be a mapping", n.Line, block)
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
+		// The decoder reads an alias used as a key as the anchor's value:
+		// compare that, never the alias's name.
 		k := n.Content[i]
-		if !slices.Contains(keys, k.Value) {
-			return fmt.Errorf("line %d: %s: unknown key %q (keys are %s)", k.Line, block, k.Value, strings.Join(keys, ", "))
+		if d := deref(k); d != nil {
+			k = d
+		}
+		if k.Kind != yaml.ScalarNode || !slices.Contains(keys, k.Value) {
+			return fmt.Errorf("line %d: %s: unknown key %q (keys are %s)", n.Content[i].Line, block, k.Value, strings.Join(keys, ", "))
 		}
 	}
 	return nil

@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/mention"
@@ -110,12 +111,35 @@ func (b *Broker) roomsFeedPass(ctx context.Context) {
 	}
 	// A room that left the feed has its first look again if it returns.
 	f.mu.Lock()
-	for id := range f.cursor {
-		if !live[id] {
-			delete(f.cursor, id)
+	for k := range f.cursor {
+		if !live[strings.TrimPrefix(k, feedEpochPrefix)] {
+			delete(f.cursor, k)
 		}
 	}
 	f.mu.Unlock()
+}
+
+// feedEpochPrefix keys, in the feed's cursor map, the numbering (epoch) a
+// room's cursor is in (gate A S2, gate C S10): feedEpochPrefix + id. No
+// room id holds a NUL, so no key of a cursor is one.
+const feedEpochPrefix = "\x00epoch:"
+
+// historyPager is a chat client that answers a page with its epoch
+// (chatclient.Client.HistoryPage). A client that does not (a test fake)
+// gives epoch 0: the cursor is then never reset.
+type historyPager interface {
+	HistoryPage(ctx context.Context, room string, before, after uint64, limit int) (chatserver.Page, error)
+}
+
+// feedHistory is one page of room and the numbering its numbers are in
+// (0: not known).
+func (b *Broker) feedHistory(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, uint64, error) {
+	if hp, ok := b.chat.(historyPager); ok {
+		p, err := hp.HistoryPage(ctx, room, before, after, limit)
+		return p.Messages, p.More, p.Epoch, err
+	}
+	msgs, more, err := b.chat.History(ctx, room, before, after, limit)
+	return msgs, more, 0, err
 }
 
 const (
@@ -141,27 +165,32 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	defer cancel()
 	f.mu.Lock()
 	cur, started := f.cursor[fr.id]
+	epoch := f.cursor[feedEpochPrefix+fr.id]
 	f.mu.Unlock()
 	if !started {
-		top, rows, err := b.firstLook(pctx, fr.id)
-		if err != nil {
-			return
-		}
-		for _, m := range rows {
-			b.handleRecordRow(ctx, fr, m, true)
-		}
-		f.mu.Lock()
-		if f.cursor == nil {
-			f.cursor = map[string]uint64{}
-		}
-		f.cursor[fr.id] = top
-		f.mu.Unlock()
+		b.firstLookAt(ctx, pctx, fr)
 		return
 	}
 	for range 4 { // a few pages a pass; the rest next time
-		msgs, more, err := b.chat.History(pctx, fr.id, 0, cur, sharedPage)
+		msgs, more, got, err := b.feedHistory(pctx, fr.id, 0, cur, sharedPage)
 		if err != nil {
 			return
+		}
+		if got != 0 && epoch != 0 && got != epoch {
+			// The room was numbered again (this instance removed and
+			// added, or the room deleted and made again): the cursor
+			// means nothing there. Look at it as for the first time; rows
+			// handled before keep their states and are left.
+			b.firstLookAt(ctx, pctx, fr)
+			return
+		}
+		if got != 0 && epoch == 0 {
+			epoch = got
+			f.mu.Lock()
+			if f.cursor != nil {
+				f.cursor[feedEpochPrefix+fr.id] = got
+			}
+			f.mu.Unlock()
 		}
 		slices.SortFunc(msgs, func(a, c msgstore.Message) int { return cmp.Compare(a.Seq, c.Seq) })
 		for _, m := range msgs {
@@ -184,17 +213,49 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 	}
 }
 
-// firstLook is the room's top row number and its rows under it that the
-// catch-up looks at, oldest first: read back from the top, newer than
-// feedCatchupAge, at most feedCatchupPages pages.
-func (b *Broker) firstLook(ctx context.Context, id string) (uint64, []msgstore.Message, error) {
-	var top, before uint64
+// firstLookAt is the first look at fr (pollRecordRoom): its catch-up
+// rows are handled, and the cursor is set to the top in the numbering the
+// look read.
+func (b *Broker) firstLookAt(ctx, pctx context.Context, fr feedRoom) {
+	f := &b.shared
+	top, epoch, rows, err := b.firstLook(pctx, fr.id)
+	if err != nil {
+		return
+	}
+	for _, m := range rows {
+		b.handleRecordRow(ctx, fr, m, true)
+	}
+	f.mu.Lock()
+	if f.cursor == nil {
+		f.cursor = map[string]uint64{}
+	}
+	f.cursor[fr.id] = top
+	if epoch != 0 {
+		f.cursor[feedEpochPrefix+fr.id] = epoch
+	} else {
+		delete(f.cursor, feedEpochPrefix+fr.id)
+	}
+	f.mu.Unlock()
+}
+
+// firstLook is the room's top row number, the numbering it is in (0: not
+// known) and its rows under it that the catch-up looks at, oldest first:
+// read back from the top, newer than feedCatchupAge, at most
+// feedCatchupPages pages. A page in another numbering than the first
+// ends the look there.
+func (b *Broker) firstLook(ctx context.Context, id string) (uint64, uint64, []msgstore.Message, error) {
+	var top, before, epoch uint64
 	var rows []msgstore.Message
 	oldest := b.now().Add(-feedCatchupAge)
-	for range feedCatchupPages {
-		msgs, more, err := b.chat.History(ctx, id, before, 0, sharedPage)
+	for i := range feedCatchupPages {
+		msgs, more, got, err := b.feedHistory(ctx, id, before, 0, sharedPage)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
+		}
+		if i == 0 {
+			epoch = got
+		} else if got != epoch {
+			break
 		}
 		stop := !more || len(msgs) == 0
 		for _, m := range msgs {
@@ -213,7 +274,7 @@ func (b *Broker) firstLook(ctx context.Context, id string) (uint64, []msgstore.M
 		}
 	}
 	slices.SortFunc(rows, func(a, c msgstore.Message) int { return cmp.Compare(a.Seq, c.Seq) })
-	return top, rows, nil
+	return top, epoch, rows, nil
 }
 
 // handled reports a delivery state the feed wrote: anything but none or
@@ -304,23 +365,25 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 			to = append(to, q)
 		}
 	}
-	if catchup {
-		var keep []rooms.Party
-		for _, q := range to {
-			switch {
-			case handled(m.States[r.idParty(q).String()]):
-				// Handled before this look: the feed writes a state for
-				// every row to an agent it handles (a queued one is in the
-				// persisted queue).
-			case !m.Time.After(b.feedBound(fr, rec, q)):
-				f.drop(fr.id, "before the reader's bound")
+	// The read bound holds on both paths (N4 of gate C): a live row dated
+	// before it, inside the skew, is not for q either.
+	var keep []rooms.Party
+	for _, q := range to {
+		switch {
+		case catchup && handled(m.States[r.idParty(q).String()]):
+			// Handled before this look: the feed writes a state for every
+			// row to an agent it handles (a queued one is in the persisted
+			// queue).
+		case !m.Time.After(b.feedBound(fr, rec, q)):
+			f.drop(fr.id, "before the reader's bound")
+			if !handled(m.States[r.idParty(q).String()]) {
 				b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateExpired)
-			default:
-				keep = append(keep, q)
 			}
+		default:
+			keep = append(keep, q)
 		}
-		to = keep
 	}
+	to = keep
 	if len(to) == 0 {
 		return // not for an agent here: read on the page, not delivered
 	}
@@ -330,9 +393,12 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 	if now.Sub(m.Time) > sharedMaxSkew || m.Time.Sub(now) > sharedMaxSkew {
 		// Too old (or new) to deliver as new: the sender's page shows it
 		// expired and offers a retry, which is a new message (S6).
+		// The row's own states say whether it was marked: a stale row
+		// never enters the seen set, so a flood of old rows cannot push
+		// out the ids that were delivered (N3 of gate C).
 		f.drop(fr.id, "stale")
-		if f.firstSight(m.ID, now) {
-			for _, q := range to {
+		for _, q := range to {
+			if !handled(m.States[r.idParty(q).String()]) {
 				b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateExpired)
 			}
 		}
@@ -615,6 +681,10 @@ func (b *Broker) instanceLabel(inst string) string {
 	return instanceDigits(inst)
 }
 
+// TierPast is the Tier of a ChatMessage of another instance signed by a
+// key that is no longer its instance's (class past).
+const TierPast = tierPast
+
 // viewForeign is a row of another instance (recordRooms.accept's local
 // form) as the page shows it: the instance by the local name of its pin
 // (or its id's digits), the person's login as text, operator only when
@@ -622,6 +692,11 @@ func (b *Broker) instanceLabel(inst string) string {
 // class. false for a row of this instance.
 func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bool) {
 	v.Tier, v.Unverified = "", m.Tier == tierUnverified
+	if m.Tier == tierPast {
+		// Past: shown, never pushed or counted (design 1.5); the proxy
+		// reads the word.
+		v.Tier = TierPast
+	}
 	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
 		v.FromKind, v.Person, v.Instance = "remote", login, b.instanceLabel(inst)
 		if operator {
@@ -633,7 +708,9 @@ func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bo
 		return v, false
 	}
 	for _, t := range m.To {
-		if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
+		// An unverified row names no addressee (N9 of gate C): it reaches
+		// none, and the page must not show it as said to one.
+		if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent && !v.Unverified {
 			v.To = append(v.To, p.Name)
 		}
 	}

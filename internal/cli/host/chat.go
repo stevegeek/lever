@@ -31,14 +31,17 @@ import (
 const (
 	chatServeReplacement = "run the chat server on a hub: hub: with chat.serve in its lever.yaml, started by lever hub serve"
 	chatCardReplacement  = "use lever identity show --server on the hub"
+	chatAdminReplacement = "connection requests are gone: a hub serves the instances its lever.yaml lists in chat.serve.instances, " +
+		"and rooms with other instances are made on the owner's page"
 )
 
 func newChatCmd() *cobra.Command {
 	c := &cobra.Command{Use: "chat", Short: "Removed: the standalone chat server", Hidden: true}
-	card := newChatCardCmd()
-	c.AddCommand(newChatServeCmd(), card, newChatAdminCmd())
+	card, admin := newChatCardCmd(), newChatAdminCmd()
+	c.AddCommand(newChatServeCmd(), card, admin)
 	refuseCmd(c, chatServeReplacement)
 	refuseCmd(card, chatCardReplacement)
+	refuseCmd(admin, chatAdminReplacement)
 	return c
 }
 
@@ -48,7 +51,9 @@ func newChatCmd() *cobra.Command {
 func refuseCmd(c *cobra.Command, replacement string) {
 	c.Args = cobra.ArbitraryArgs
 	c.DisableFlagParsing = true
-	c.PreRunE, c.PersistentPreRunE = nil, nil
+	c.PreRun, c.PreRunE, c.PersistentPreRun, c.PersistentPreRunE = nil, nil, nil, nil
+	c.PostRun, c.PostRunE, c.PersistentPostRun, c.PersistentPostRunE = nil, nil, nil, nil
+	c.Run = nil
 	c.RunE = func(cmd *cobra.Command, _ []string) error {
 		return cli.WithExitCode(fmt.Errorf("%s was removed: %s", cmd.CommandPath(), replacement), 2)
 	}

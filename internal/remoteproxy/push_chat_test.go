@@ -109,10 +109,27 @@ func TestCheckNoPushForAnUnopenedForeignRoom(t *testing.T) {
 	if m, _ := e.p.store.Mark(chatOp, roomCore); m.ID != "m1" {
 		t.Fatalf("mark %+v", m)
 	}
+	// The chat server's read mark does not open it (gate C S6): the server
+	// or the owner could set it.
 	page := unread(agentPost("m2", t0.Add(time.Second)))
 	page.Read = "m1"
-	if err := e.check(chatOp, roomCore, page, false); err != nil || len(e.fs.all()) != 1 {
+	if err := e.check(chatOp, roomCore, page, false); err != nil || len(e.fs.all()) != 0 {
+		t.Fatalf("pushed on the server's read mark: %v %v", err, e.fs.all())
+	}
+	// The login's own read route on this page does.
+	e.p.opened(chatOp, roomCore)
+	if !e.p.store.Opened(chatOp, roomCore) {
+		t.Fatal("the opened mark is not stored")
+	}
+	if err := e.check(chatOp, roomCore, unread(agentPost("m3", t0.Add(2*time.Second))), false); err != nil || len(e.fs.all()) != 1 {
 		t.Fatalf("no push once opened: %v %v", err, e.fs.all())
+	}
+	// A room no longer listed forgets it; a room not of another owner is
+	// never recorded.
+	e.p.setForeign(chatOp, map[string]bool{})
+	e.p.opened(chatOp, roomCore)
+	if e.p.store.Opened(chatOp, roomCore) {
+		t.Fatal("an opened mark outlived its listing, or a room of this instance was recorded")
 	}
 }
 
@@ -140,6 +157,7 @@ func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 		{"a system line", msg("system", "", nil, func(m *ChatMessage) { m.Kind = "system" }), false},
 		{"an imported row", msg("agent", "w1", nil, func(m *ChatMessage) { m.Kind, m.Imported = "", true }), false},
 		{"another instance's agent", msg("remote", "w9", nil, func(m *ChatMessage) { m.Instance = "lab" }), true},
+		{"a past row (gate C S7)", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Past = "lab", true }), false},
 		{"an unverified row (S4 of the W9 review)", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Unverified = "lab", true }), false},
 	} {
 		e := newTriggerEnv(t)

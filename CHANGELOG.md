@@ -7,6 +7,23 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Changed
+
+- **Web front limits.** A request's body has 30 seconds to arrive (408 `timeout`), and each login has at
+  most 32 writes and 64 room and history reads at once, and 1200 such reads a minute (429 `rate`).
+- **Web front headers.** Every answer, a refusal included, carries the hardening headers and
+  `Cross-Origin-Resource-Policy: same-origin`; `script-src` and `worker-src` name the page's script files
+  instead of all of `/lever/`.
+- The chat page draws a room of two or a room of agents from the room's open members, not from its kind.
+
+### Fixed
+
+- A dictation clip whose upload stalled held its connection open after its deadline.
+- Every text field of a `remote-audit.jsonl` line is cut at 200 bytes.
+- The push store refuses a change that would make it larger than the 1 MiB the next start accepts, and
+  keeps at most 512 push marks for each login.
+- A hub's `lever.yaml` is checked on the open file that is read, not by its name afterwards.
+
 ## [2.0.0-alpha.7] - 2026-12-22
 
 ### Upgrade

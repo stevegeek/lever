@@ -371,3 +371,52 @@ func TestCheckHubConfigFile(t *testing.T) {
 		t.Fatalf("link: %v", err)
 	}
 }
+
+// The hub's checks are of the file that was read: LoadHubAware takes the
+// state from the open file, and a link is never followed to a hub.
+func TestHubConfigCheckedAsRead(t *testing.T) {
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	link := filepath.Join(filepath.Dir(p), "link.yaml")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHubAware(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("a link to a hub's config: %v", err)
+	}
+	if err := os.Chmod(p, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	b, fi, err := readConfigOnce(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another file takes the name after the read: the state stays the read
+	// file's.
+	other := p + ".new"
+	if err := os.WriteFile(other, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadHub(p, b, fi); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Fatalf("the bytes of a file others may write: %v", err)
+	}
+}
+
+// An instance's lever.yaml may be a link, as before.
+func TestInstanceConfigMayBeALink(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "real.yaml")
+	if err := os.WriteFile(p, []byte("name: demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "lever.yaml")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := readConfigOnce(link)
+	if err != nil || string(b) != "name: demo\n" {
+		t.Fatalf("%q %v", b, err)
+	}
+}

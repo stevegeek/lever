@@ -59,7 +59,6 @@ const (
 	speakCharsPerHour = 40000
 	speakCharsPerDay  = 200000
 	speakTriesPerHour = 1200
-	speakBodyWait     = 30 * time.Second
 	maxMessageRef     = 128
 )
 
@@ -226,8 +225,6 @@ func (g *gate) serveSpeak(w http.ResponseWriter, r *http.Request, line *AuditLin
 		g.refuseSpeak(w, r, line, http.StatusRequestEntityTooLarge, "too-long")
 		return
 	}
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(speakBodyWait))
 	var req struct {
 		Agent string `json:"agent"`
 		ID    string `json:"id"`
@@ -237,13 +234,9 @@ func (g *gate) serveSpeak(w http.ResponseWriter, r *http.Request, line *AuditLin
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, speakBody))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(&req)
-	_ = rc.SetReadDeadline(time.Time{})
 	switch {
 	case tooLarge(err):
 		g.refuseSpeak(w, r, line, http.StatusRequestEntityTooLarge, "too-long")
-		return
-	case timedOut(err):
-		g.refuseSpeak(w, r, line, http.StatusRequestTimeout, "timeout")
 		return
 	case err != nil:
 		g.refuseSpeak(w, r, line, http.StatusBadRequest, "bad-request")

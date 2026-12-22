@@ -3155,7 +3155,7 @@ test('the hidden-history line: the server has older messages the page will never
   // The oldest given is not the first: the line, in the reader's words.
   env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(40), msg(41)] } }) }));
   assert.equal(env.els.hiddennote.hidden, false);
-  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they were signed with a key this instance no longer uses, or are no longer kept.');
+  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.');
   const contact = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' }), history: () => ({ status: 200, body: { messages: [msg(40, { from: 'w1' })] } }) }),
     { store: { 'lever-chat-open': R.w1 } });
   assert.match(contact.els.hiddennote.textContent, /sent before you joined/);

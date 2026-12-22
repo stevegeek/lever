@@ -340,8 +340,9 @@ test('the words around a post: the whole-room question, unresolved names, the hi
   assert.equal(unresolvedNote({ unresolved: ['property'] }), 'No member is called property: it was sent as plain text.');
   assert.equal(unresolvedNote({ unresolved: ['a', 'b'] }), 'No member is called a, b: they were sent as plain text.');
   for (const junk of [null, {}, { unresolved: 'x' }, { unresolved: [7, ''] }]) assert.equal(unresolvedNote(junk), '');
-  assert.match(hiddenNote('operator'), /^Older messages are hidden: they were signed with a key this instance no longer uses/);
+  assert.match(hiddenNote('operator'), /^Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten/);
   assert.match(hiddenNote('contact'), /before you joined/);
+  for (const tier of ['operator', 'contact']) assert.doesNotMatch(hiddenNote(tier), /no longer uses/);
 });
 
 test('hashRoom takes only a room id', () => {

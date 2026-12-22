@@ -25,6 +25,7 @@ type rfix struct {
 	o, m, p, l, x *identity.Identity
 	room          string
 	seq           int
+	pins          []identity.Pin // the served list at start; nil: all five
 }
 
 // rt0 is the fixture's start: records and rows are dated from it.
@@ -45,7 +46,10 @@ func (f *rfix) start(quotas map[string]Quota) {
 	if f.s != nil {
 		_ = f.s.Close()
 	}
-	pins := []identity.Pin{f.o.Pin(), f.m.Pin(), f.p.Pin(), f.l.Pin(), f.x.Pin()}
+	pins := f.pins
+	if pins == nil {
+		pins = []identity.Pin{f.o.Pin(), f.m.Pin(), f.p.Pin(), f.l.Pin(), f.x.Pin()}
+	}
 	s, err := Listen(Config{StateDir: f.dir, Listen: "127.0.0.1:0", Server: f.srv, Pins: pins, Quotas: quotas, RecordsRequired: true})
 	if err != nil {
 		f.t.Fatal(err)

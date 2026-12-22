@@ -220,8 +220,17 @@ const (
 	MaxRecordWrites = 600
 )
 
+// The bounds above as the server applies them: variables, so a test
+// reaches them with fewer writes.
+var (
+	liveRecordsMax  = MaxLiveRecords
+	tombstonesMax   = MaxTombstones
+	recordWritesMax = MaxRecordWrites
+)
+
 // The guest bounds of one owner's store (design 3.2, B4): the bytes posts
-// and marks of other instances hold there. Variables for tests.
+// and marks of other instances hold there, for the default store of
+// 256 MiB. Variables for tests.
 var (
 	// guestPosterMax is one poster instance's share.
 	guestPosterMax int64 = 32 << 20
@@ -230,14 +239,25 @@ var (
 	guestAllMax int64 = 128 << 20
 )
 
+// guestBounds is the share of one poster and of all posters together in
+// t's store: the bounds above, and for a store configured smaller, an
+// eighth and a half of it, so the owner always keeps half.
+func (t *tenant) guestBounds() (poster, all int64) {
+	poster, all = guestPosterMax, guestAllMax
+	if t.quota != nil {
+		poster, all = min(poster, t.quota.Store/8), min(all, t.quota.Store/2)
+	}
+	return poster, all
+}
+
 // chargeRecord counts one record write of the owner, or answers the
 // refusal and reports false.
 func (t *tenant) chargeRecord(w http.ResponseWriter, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	minute := now.Unix() / 60
-	if n, _ := t.recWrites.sum(minute); n >= MaxRecordWrites {
-		refuse(w, http.StatusTooManyRequests, WordQuota, fmt.Sprintf("the instance's %d record writes this hour are used", MaxRecordWrites))
+	if n, _ := t.recWrites.sum(minute); n >= recordWritesMax {
+		refuse(w, http.StatusTooManyRequests, WordQuota, fmt.Sprintf("the instance's %d record writes this hour are used", recordWritesMax))
 		return false
 	}
 	t.recWrites.at(minute).posts++

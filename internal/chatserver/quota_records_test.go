@@ -51,7 +51,7 @@ func TestGuestShare(t *testing.T) {
 	f := newRFix(t, nil)
 	f.mustPut(f.o, f.shared(1, rt0))
 	a := f.fillAs(f.m, agentP(f.m, "beta"))
-	if a.code != 507 || a.word() != WordQuota || !strings.Contains(string(a.body), "your share of this owner's store is full") {
+	if a.code != 507 || a.word() != WordFull || !strings.Contains(string(a.body), "your share of this owner's store is full") {
 		t.Fatalf("at the share = %d %s", a.code, a.body)
 	}
 	if mine, _ := f.guestBytes(f.m.ID()); mine > guestPosterMax || mine < guestPosterMax-2<<10 {
@@ -77,7 +77,7 @@ func TestGuestsTogether(t *testing.T) {
 		ent(f.l, rt0, time.Time{}, "delta")))
 	f.fillAs(f.m, agentP(f.m, "beta"))
 	a := f.fillAs(f.l, agentP(f.l, "delta"))
-	if a.code != 507 || a.word() != WordQuota {
+	if a.code != 507 || a.word() != WordFull {
 		t.Fatalf("the second guest = %d %s", a.code, a.body)
 	}
 	mine, all := f.guestBytes(f.l.ID())
@@ -154,21 +154,37 @@ func (f *rfix) solo(n int, rev uint64) []byte {
 	return sign(f.t, f.o, id, rev, f.clock, rt0, ent(f.o, rt0, time.Time{}, "alpha"))
 }
 
-// TestTombstoneFlood (S4): an owner keeps at most 1024 tombstones; the
-// next is refused until one is 30 days old, and is then removed.
+// recordBounds sets the record bounds for a test, so it reaches them with
+// few synced writes; TestRecordBoundsDefaults checks the real ones.
+func recordBounds(t *testing.T, live, tombs, writes int) {
+	t.Helper()
+	l, tb, w := liveRecordsMax, tombstonesMax, recordWritesMax
+	liveRecordsMax, tombstonesMax, recordWritesMax = live, tombs, writes
+	t.Cleanup(func() { liveRecordsMax, tombstonesMax, recordWritesMax = l, tb, w })
+}
+
+// TestRecordBoundsDefaults (3.2): the server applies the bounds of the
+// design, and a rotation re-sign of every live and retired record fits
+// the record writes of one hour.
+func TestRecordBoundsDefaults(t *testing.T) {
+	if liveRecordsMax != 512 || tombstonesMax != 1024 || recordWritesMax != 600 || MaxLiveRecords > MaxRecordWrites {
+		t.Fatalf("bounds %d live, %d tombstones, %d writes", liveRecordsMax, tombstonesMax, recordWritesMax)
+	}
+}
+
+// TestTombstoneFlood (S4): an owner keeps at most its bound of tombstones;
+// the next is refused until one is 30 days old, and is then removed.
 func TestTombstoneFlood(t *testing.T) {
+	recordBounds(t, 16, 24, 600)
 	f := newRFix(t, nil)
-	for i := 0; i < MaxTombstones; i++ {
-		if i > 0 && i%500 == 0 {
-			f.clock = f.clock.Add(time.Hour)
-		}
+	for i := 0; i < tombstonesMax; i++ {
 		id := ids.Room(f.o.ID(), ids.NamedSlot(fmt.Sprintf("t%d", i)))
 		f.mustPut(f.o, tombstone(t, f.o, id, 1, f.clock))
 	}
 	f.clock = f.clock.Add(time.Hour)
 	next := ids.Room(f.o.ID(), ids.NamedSlot("next"))
 	if a := f.put(f.o, tombstone(t, f.o, next, 1, f.clock)); a.code != 507 {
-		t.Fatalf("tombstone %d = %d %s", MaxTombstones+1, a.code, a.body)
+		t.Fatalf("tombstone %d = %d %s", tombstonesMax+1, a.code, a.body)
 	}
 	// Live rooms are counted apart.
 	f.mustPut(f.o, f.solo(0, 1))
@@ -177,53 +193,53 @@ func TestTombstoneFlood(t *testing.T) {
 	if live, tombs := f.s.tenant(f.o.ID()).recs.counts(f.clock); live != 1 || tombs != 1 {
 		t.Fatalf("after 30 days: %d live, %d tombstones", live, tombs)
 	}
-	left, err := os.ReadDir(filepath.Join(f.dir, storeDir, f.o.ID(), recordsDir))
+	left, err := filepath.Glob(filepath.Join(f.dir, storeDir, f.o.ID(), recordsDir, "*"+recSuffix))
 	if err != nil || len(left) != 2 {
 		t.Fatalf("records left on disk: %d %v", len(left), err)
 	}
+	views, _ := filepath.Glob(filepath.Join(f.dir, storeDir, f.o.ID(), recordsDir, "*"+viewsSuffix))
+	if len(views) != 2 {
+		t.Fatalf("views left on disk: %d", len(views))
+	}
 }
 
-// TestRecordWriteRate (3.2): a rotation re-sign of 512 records fits the
-// 600 record writes of an hour; the 601st write of an hour is refused.
+// TestRecordWriteRate (3.2): a rotation re-sign of every live record fits
+// the record writes of an hour; the next write of the hour is refused.
 func TestRecordWriteRate(t *testing.T) {
+	recordBounds(t, 20, 1024, 25)
 	f := newRFix(t, nil)
-	for i := 0; i < MaxLiveRecords; i++ {
-		if i > 0 && i%500 == 0 {
-			f.clock = f.clock.Add(time.Hour)
-		}
+	for i := 0; i < liveRecordsMax; i++ {
 		f.mustPut(f.o, f.solo(i, 1))
 	}
 	f.clock = f.clock.Add(time.Hour)
-	for i := 0; i < MaxLiveRecords; i++ {
+	for i := 0; i < liveRecordsMax; i++ {
 		f.mustPut(f.o, f.solo(i, 2))
 	}
-	for i := MaxLiveRecords; i < MaxRecordWrites; i++ {
-		f.mustPut(f.o, f.solo(i%MaxLiveRecords, uint64(3+i)))
+	for i := liveRecordsMax; i < recordWritesMax; i++ {
+		f.mustPut(f.o, f.solo(i%liveRecordsMax, uint64(3+i)))
 	}
 	if a := f.put(f.o, f.solo(0, 9999)); a.code != 429 || a.word() != WordQuota {
-		t.Fatalf("write %d of the hour = %d %s", MaxRecordWrites+1, a.code, a.body)
+		t.Fatalf("write %d of the hour = %d %s", recordWritesMax+1, a.code, a.body)
 	}
 }
 
-// TestRoomCapsUnderChurn (3.2): at 512 rooms a new one is refused; a
+// TestRoomCapsUnderChurn (3.2): at the room bound a new one is refused; a
 // deleted room frees its place, worker after worker.
 func TestRoomCapsUnderChurn(t *testing.T) {
+	recordBounds(t, 24, 1024, 600)
 	f := newRFix(t, nil)
-	for i := 0; i < MaxLiveRecords; i++ {
-		if i > 0 && i%500 == 0 {
-			f.clock = f.clock.Add(time.Hour)
-		}
+	for i := 0; i < liveRecordsMax; i++ {
 		f.mustPut(f.o, f.solo(i, 1))
 	}
 	f.clock = f.clock.Add(time.Hour)
-	if a := f.put(f.o, f.solo(MaxLiveRecords, 1)); a.code != 507 || a.word() != WordFull {
-		t.Fatalf("room %d = %d %s", MaxLiveRecords+1, a.code, a.body)
+	if a := f.put(f.o, f.solo(liveRecordsMax, 1)); a.code != 507 || a.word() != WordFull {
+		t.Fatalf("room %d = %d %s", liveRecordsMax+1, a.code, a.body)
 	}
 	for w := 0; w < 20; w++ {
 		old := ids.Room(f.o.ID(), ids.NamedSlot(fmt.Sprintf("s%d", w)))
 		f.mustPut(f.o, tombstone(t, f.o, old, 2, f.clock))
-		f.mustPut(f.o, f.solo(MaxLiveRecords+w, 1))
-		if a := f.put(f.o, f.solo(MaxLiveRecords+w+1, 1)); a.code != 507 {
+		f.mustPut(f.o, f.solo(liveRecordsMax+w, 1))
+		if a := f.put(f.o, f.solo(liveRecordsMax+w+1, 1)); a.code != 507 {
 			t.Fatalf("churn %d: a room past the cap = %d", w, a.code)
 		}
 	}

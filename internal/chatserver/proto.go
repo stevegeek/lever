@@ -56,7 +56,7 @@ const (
 	WordFinal           = "final"           // 409: the delivery state is final
 	WordStore           = "store"           // 500: the store failed
 	WordQuota           = "quota"           // 429: the instance used its posts or bytes this hour
-	WordFull            = "full"            // 507: the instance's store holds its rooms or its bytes
+	WordFull            = "full"            // 507: the instance's store holds its rooms or its bytes, or a guest's share of an owner's store is full: waiting an hour does not help, only rotation or the owner's deletion frees it
 	WordProtocol        = "protocol"        // 426: the call carries another protocol version, or none
 	WordDeleted         = "deleted"         // 410: the room's record is a tombstone
 )

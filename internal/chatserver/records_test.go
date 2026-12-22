@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -251,9 +253,9 @@ func TestTombstoneAndReopen(t *testing.T) {
 	}
 }
 
-// TestRaisedCut: a record made again with its cut at now (after lost
-// state) drops every row before it; a cut raised into the rows hides the
-// rows before it.
+// TestRaisedCut (3.1): rows before a raised cut are deleted, into the rows
+// or past every one (a record made again after lost state); the room
+// keeps its numbers.
 func TestRaisedCut(t *testing.T) {
 	f := newRFix(t, nil)
 	f.mustPut(f.o, f.shared(1, rt0))
@@ -268,11 +270,18 @@ func TestRaisedCut(t *testing.T) {
 	if got, _ := f.history(f.o, f.room); len(got) != 1 {
 		t.Fatalf("after a cut into the rows: %q", got)
 	}
-	// Past every row: they are deleted.
+	st := f.s.tenant(f.o.ID()).store
+	if rows, _, _ := st.Page(f.room, 0, 0, 0); len(rows) != 1 {
+		t.Fatalf("the store keeps %d rows after a cut into them", len(rows))
+	}
+	// Past every row: they are deleted, and the next row is numbered on.
 	f.clock = rt0.Add(5 * time.Minute)
 	f.mustPut(f.o, sign(t, f.o, f.room, 3, f.clock, f.clock, ent(f.o, f.clock, time.Time{}, "alpha")))
-	if has, _ := f.s.tenant(f.o.ID()).store.HasRoom(f.room); has {
-		t.Fatal("rows before a raised cut were kept")
+	if rows, _, _ := st.Page(f.room, 0, 0, 0); len(rows) != 0 {
+		t.Fatalf("the store keeps %d rows before a raised cut", len(rows))
+	}
+	if top, _ := st.Top(f.room); top != 3 {
+		t.Fatalf("top = %d", top)
 	}
 }
 
@@ -354,36 +363,49 @@ func TestProtocolHeader(t *testing.T) {
 }
 
 // TestUnpinnedKeyCounted (N4): a handshake with a key no pin lists fails
-// before any HTTP byte, and is counted; the last 16 keys are kept, newest
-// first.
+// and is counted; the last 16 keys are kept, newest first; a pinned key is
+// not counted. The handshake check is called directly, so no dial can
+// race it; one real handshake shows the server wires it.
 func TestUnpinnedKeyCounted(t *testing.T) {
 	srvID, a := newIdentity(t), newIdentity(t)
-	f := startCentral(t, srvID, nil, a.Pin())
+	rk := &refusedKeys{}
+	conf, err := serverTLSConfig(srvID, staticPins{a.Pin()}, false, rk.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(id *identity.Identity) error {
+		cert, err := id.TLSCertificate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conf.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}})
+	}
+	if err := verify(a); err != nil {
+		t.Fatalf("a pinned key: %v", err)
+	}
 	strangers := make([]*identity.Identity, MaxRefusedKeys+1)
 	for i := range strangers {
 		strangers[i] = newIdentity(t)
 		for range 2 {
-			if c, err := f.dial(t, strangers[i], nil, nil); err == nil {
-				if _, code, err := hello(c); err == nil {
-					t.Fatalf("an unpinned key got an answer %d", code)
-				}
-				c.Close()
+			if verify(strangers[i]) == nil {
+				t.Fatal("an unpinned key passed")
 			}
 		}
 	}
-	waitFor(t, func() bool {
-		l := f.srv.refused.list()
-		return len(l) == MaxRefusedKeys && l[0].Count == 2
-	})
-	l := f.srv.refused.list()
-	if l[0].Key != keyDigest(strangers[MaxRefusedKeys].PublicKey()) {
-		t.Fatal("the newest refused key is not first")
+	l := rk.list()
+	if len(l) != MaxRefusedKeys || l[0].Count != 2 || l[0].Key != keyDigest(strangers[MaxRefusedKeys].PublicKey()) {
+		t.Fatalf("refused %+v", l)
 	}
 	for _, k := range l {
-		if k.Key == keyDigest(strangers[0].PublicKey()) {
-			t.Fatal("the oldest of 17 refused keys is still kept")
+		if k.Key == keyDigest(strangers[0].PublicKey()) || k.Key == keyDigest(a.PublicKey()) {
+			t.Fatal("the oldest of 17 refused keys, or the pinned key, is kept")
 		}
 	}
+	refusedOnce(t, startCentral(t, srvID, nil, a.Pin()), newIdentity(t))
 }
 
 func keyDigest(k ed25519.PublicKey) string {

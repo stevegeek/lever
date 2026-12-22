@@ -15,6 +15,9 @@ func TestGroupCommandsRefuseUnknownSubcommands(t *testing.T) {
 	var groups []*cobra.Command
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
+		if c.CommandPath() == "lever chat" {
+			return // removed, every command refused: TestChatCommandsRemoved
+		}
 		if c.HasParent() && c.HasSubCommands() {
 			groups = append(groups, c)
 		}

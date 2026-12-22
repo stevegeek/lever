@@ -40,9 +40,6 @@ func NewPolicy(c Config) (*Policy, error) {
 		return nil, fmt.Errorf("rooms: manager %q must match %s", c.Manager, nameRE)
 	}
 	p := &Policy{operators: map[string]bool{}, contacts: map[string]bool{}, handles: map[string]string{}, pins: map[string]string{}}
-	if c.SharedServer != "" && !ids.ValidInstance(c.SharedServer) {
-		return nil, fmt.Errorf("rooms: shared server %q is not an instance id", c.SharedServer)
-	}
 	for inst, fp := range c.Pins {
 		if !ids.ValidInstance(inst) || !hex32RE.MatchString(fp) {
 			return nil, fmt.Errorf("rooms: pin of %q must be an instance id and 32 lower-case hex digits", inst)

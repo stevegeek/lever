@@ -26,14 +26,13 @@ import (
 // hubWorld is a hub's broker (NewHub) over a fake central chat server and
 // its records, with two operators and a pinned peer instance.
 type hubWorld struct {
-	b               *Broker
-	chat            *fakeChat
-	srv, self, peer string
+	b          *Broker
+	chat       *fakeChat
+	self, peer string
 }
 
-// The hub world's server and peer, and the peer's pinned fingerprint.
+// The hub world's peer, and the peer's pinned fingerprint.
 const (
-	hubWorldServer  = "5a0c2f7e-1b3d-4e6f-8a9b-0c1d2e3f4a5b"
 	hubWorldPeer    = "6b1d3a8f-2c4e-4f70-9bac-1d2e3f4a5b6c"
 	hubWorldPeerKey = "00112233445566778899aabbccddeeff"
 )
@@ -45,13 +44,13 @@ func hubChat(t *testing.T, w *hubWorld) ChatConfig {
 
 func hubRoomsConfig(w *hubWorld) rooms.Config {
 	return rooms.Config{NoManager: true, Operators: []string{opLogin, op2Login}, Handles: map[string]string{opLogin: "op"},
-		SharedServer: w.srv, Pins: map[string]string{w.peer: hubWorldPeerKey}}
+		Pins: map[string]string{w.peer: hubWorldPeerKey}}
 }
 
 func newHubWorld(t *testing.T) *hubWorld {
 	t.Helper()
 	testIdentity(t)
-	w := &hubWorld{srv: hubWorldServer, self: testID.ID(), peer: hubWorldPeer, chat: newFakeChat(t)}
+	w := &hubWorld{self: testID.ID(), peer: hubWorldPeer, chat: newFakeChat(t)}
 	b, err := NewHub(HubConfig{Chat: hubChat(t, w), Rooms: hubRoomsConfig(w)})
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +275,7 @@ func TestHubKnowsNoAgent(t *testing.T) {
 // non-zero; NewHub refuses a rooms table with a manager.
 func TestHubChatOffIsAnError(t *testing.T) {
 	testIdentity(t)
-	w := &hubWorld{srv: hubWorldServer, self: testID.ID(), peer: hubWorldPeer, chat: newFakeChat(t)}
+	w := &hubWorld{self: testID.ID(), peer: hubWorldPeer, chat: newFakeChat(t)}
 	for name, tc := range map[string]struct {
 		edit func(*HubConfig)
 		want string

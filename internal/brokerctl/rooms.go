@@ -58,15 +58,13 @@ func RoomsConfig(app *config.App) rooms.Config {
 	return c
 }
 
-// chatPins fills the central server's id and the pins of chat.instances.
-// The server's id is the verified card's; with no card (local chat, or an
-// App not loaded from a file) there is no central server.
+// chatPins fills the pins of chat.instances when chat is on a central
+// server with a verified card; with no card (local chat, or an App not
+// loaded from a file) there are none.
 func chatPins(app *config.App, c *rooms.Config) {
-	card, ok := app.ChatServerCard()
-	if !ok {
+	if _, ok := app.ChatServerCard(); !ok {
 		return
 	}
-	c.SharedServer = card.ID
 	for _, p := range app.Chat.Instances {
 		if c.Pins == nil {
 			c.Pins = map[string]string{}

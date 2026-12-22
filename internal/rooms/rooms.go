@@ -85,8 +85,6 @@ type Config struct {
 	RoomContacts []string            `json:",omitempty"` // contacts that may be members of a configured or page room
 	Handles      map[string]string   `json:",omitempty"` // login -> handle; absent = no handle
 	Named        []Named
-	// SharedServer is the pinned central server's instance id.
-	SharedServer string `json:",omitempty"`
 	// Pins are other instances' keys (config's chat.instances): instance id
 	// -> fingerprint as 32 lower-case hex digits.
 	Pins map[string]string `json:",omitempty"`

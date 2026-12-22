@@ -51,8 +51,8 @@ func TestRoomsConfigHub(t *testing.T) {
 	if strings.Join(c.Operators, ",") != "boss@example.com,other@example.com" || c.Handles["other@example.com"] != "other" {
 		t.Fatalf("operators %v handles %v", c.Operators, c.Handles)
 	}
-	if c.SharedServer == "" || c.Pins[hubTestID] == "" {
-		t.Fatalf("server %q pins %v", c.SharedServer, c.Pins)
+	if c.Pins[hubTestID] == "" {
+		t.Fatalf("pins %v", c.Pins)
 	}
 	if err := checkRooms(c); err != nil {
 		t.Fatal(err)

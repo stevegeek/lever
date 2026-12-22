@@ -15,8 +15,11 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/stevegeek/lever/internal/identity"
 )
@@ -34,8 +37,18 @@ import (
 //	working directory: the store, the one place the child may write
 //
 // Nothing secret is in the argument list or the environment. The child
-// takes its descriptors, sets no-new-privileges and not-dumpable, applies
-// its sandbox to the store and tests it, reads fd 4, and serves (RunChild).
+// refuses an environment or a descriptor beyond these, takes its
+// descriptors, sets no-new-privileges and not-dumpable, applies its
+// sandbox to the store and tests it, reads fd 4 (watching fd 0 from the
+// start), and serves (RunChild).
+//
+// The filter (sandbox_linux.go) keeps a compromised child from leaving a
+// process behind that keeps fds 3 and 5 (and, on a hub, serves with the
+// stable key). Where there is none (no seccomp, another arch, another
+// system; the status says so) that is the parent's to stop before it
+// starts another child on the same listeners: a process group is not
+// enough (setsid leaves it), so it ends the child's whole cgroup, or
+// binds new listeners rather than reuse ones another process may hold.
 
 // The descriptors a child gets.
 const (
@@ -66,33 +79,55 @@ type SandboxStatus struct {
 	// Scoped: signals and abstract Unix sockets outside the domain are
 	// out of reach.
 	Scoped bool
-	// Sockets: the process can make no socket (a seccomp filter), so no
-	// bind or connect of any protocol.
+	// Sockets: the seccomp filter is in force. The process can make no
+	// socket (so no bind or connect of any protocol), use no io_uring,
+	// reach no other process, make no process and run no program.
 	Sockets bool
+	// Missing says why a layer is not in force: absent here, or the
+	// error it failed with. "" when every layer is.
+	Missing string
 }
 
-// Enforced reports a sandbox in force.
+// Enforced reports a sandbox in force: a Landlock domain.
 func (s SandboxStatus) Enforced() bool { return s.ABI > 0 }
 
 // String is the status as doctor and GET /v1/status show it.
 func (s SandboxStatus) String() string {
-	if !s.Enforced() {
-		if s.Sockets {
-			return "unavailable (no Landlock); no new sockets"
+	out := "unavailable"
+	if s.Enforced() {
+		out = "landlock " + strconv.Itoa(s.ABI) + ": the store only"
+		if s.Net {
+			out += ", no TCP bind or connect"
 		}
-		return "unavailable"
 	}
-	out := "landlock " + strconv.Itoa(s.ABI) + ": the store only"
-	if s.Net {
-		out += ", no TCP connect"
+	switch {
+	case s.Sockets:
+		out += ", no new sockets or processes"
+	case s.Enforced() && !s.Net:
+		out += ", network open"
 	}
-	if s.Sockets {
-		out += ", no new sockets"
+	if s.Enforced() {
+		if s.Scoped {
+			out += ", signals scoped"
+		} else {
+			out += ", signals not scoped"
+		}
 	}
-	if s.Scoped {
-		out += ", signals scoped"
+	if s.Missing != "" {
+		out += " (" + s.Missing + ")"
 	}
 	return out
+}
+
+// joinWhy joins two of Missing's causes.
+func joinWhy(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	return a + "; " + b
 }
 
 // Served is one instance a hub's child serves on its TCP listener.
@@ -143,7 +178,10 @@ func pinOfJSON(p pinJSON) (identity.Pin, error) {
 }
 
 // WriteHandoff writes h to w, the parent's end of the child's fd 4. The
-// parent closes w after it.
+// parent closes w after it. It clears the copies it can; encoding/json and
+// the base64 string keep others until they are collected, so a local
+// parent drops the server's private key after the handoff (it needs the
+// pin only).
 func WriteHandoff(w io.Writer, h Handoff) error {
 	if h.Server == nil {
 		return errors.New("chatserver: a handoff needs the server's key")
@@ -242,16 +280,50 @@ type ChildOptions struct {
 	RecordsRequired bool
 	// Name and Description are the text of the server's card.
 	Name, Description string
+	// Probes are files outside the store the sandbox must refuse to open
+	// (the identity file), each of which must exist: SandboxSelfTest.
+	Probes []string
 	// Stdin is fd 0; nil is os.Stdin. Its end of file ends the child.
 	Stdin io.Reader
 }
 
-// RunChild is the chat server child: it takes the descriptors its parent
-// passed, hardens and sandboxes itself, reads its key, and serves until ctx
-// ends or its standard input closes. It refuses to serve when the sandbox
-// mode requires a sandbox that is not enforced, or one that fails its
+// handoffWait bounds the read of fd 4: a parent that keeps the pipe's
+// write end open does not hold the child at the read.
+const handoffWait = 5 * time.Second
+
+// childEnvAllowed are the environment variables a child may have: the Go
+// runtime's own settings and the zone. Nothing else of its parent's
+// environment reaches it.
+var childEnvAllowed = map[string]bool{
+	"GODEBUG": true, "GOGC": true, "GOMEMLIMIT": true, "GOMAXPROCS": true, "GOTRACEBACK": true, "GORACE": true, "TZ": true,
+}
+
+// checkChildEnv refuses an environment with anything outside
+// childEnvAllowed, naming the variable and never its value.
+func checkChildEnv() error {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !childEnvAllowed[name] {
+			return fmt.Errorf("chatserver: the environment holds %q; a child is started with none of its parent's environment", name)
+		}
+	}
+	return nil
+}
+
+// RunChild is the chat server child: it checks it was given its
+// descriptors and nothing else (checkChildFDs) and no environment, takes
+// the descriptors, hardens and sandboxes itself and tests the sandbox
+// against o.Probes, reads its key, and serves until ctx ends or its
+// standard input closes. It refuses to serve when the sandbox mode
+// requires a sandbox that is not enforced, or one that fails its
 // self-test.
 func RunChild(ctx context.Context, o ChildOptions) error {
+	if err := checkChildEnv(); err != nil {
+		return err
+	}
+	if err := checkChildFDs(o.TCP); err != nil {
+		return err
+	}
 	unixLn, tcpLn, handoff, err := childFiles(o.TCP)
 	if err != nil {
 		return err
@@ -262,12 +334,26 @@ func RunChild(ctx context.Context, o ChildOptions) error {
 			_ = tcpLn.Close()
 		}
 	}
-	sb, err := SandboxSelfTest(o.Sandbox)
+	sb, err := SandboxSelfTest(o.Sandbox, o.Probes...)
 	if err != nil {
 		_ = handoff.Close()
 		closeAll()
 		return err
 	}
+	// The parent's end of file ends the child from here on, the read of
+	// the handoff included.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stdin := o.Stdin
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	go func() {
+		_, _ = io.Copy(io.Discard, stdin)
+		cancel()
+		_ = handoff.SetReadDeadline(time.Now())
+	}()
+	_ = handoff.SetReadDeadline(time.Now().Add(handoffWait))
 	h, err := ReadHandoff(handoff)
 	// fd 4 is read once: closed whatever it held.
 	_ = handoff.Close()
@@ -286,25 +372,19 @@ func RunChild(ctx context.Context, o ChildOptions) error {
 		closeAll()
 		return err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stdin := o.Stdin
-	if stdin == nil {
-		stdin = os.Stdin
-	}
-	go func() {
-		_, _ = io.Copy(io.Discard, stdin)
-		cancel()
-	}()
 	slog.Info("chat server: serving", "sandbox", sb.String(), "central", tcpLn != nil)
 	return srv.Serve(ctx)
 }
 
-// childFiles takes fds 3, 4 and, with tcp, 5. Each listener must be of its
-// kind. The descriptors themselves are closed: the listeners hold
-// duplicates, and the handoff is the returned file.
+// childFiles takes fds 3, 4 and, with tcp, 5. Each listener must be a
+// listening socket of its kind. The descriptors themselves are closed: the
+// listeners hold duplicates, and the handoff is the returned file, made
+// non-blocking so its read takes a deadline.
 func childFiles(tcp bool) (unixLn, tcpLn net.Listener, handoff *os.File, err error) {
 	take := func(fd int, name string) (net.Listener, error) {
+		if v, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ACCEPTCONN); err != nil || v == 0 {
+			return nil, fmt.Errorf("chatserver: descriptor %d (%s) is not a listening socket", fd, name)
+		}
 		f := os.NewFile(uintptr(fd), name)
 		if f == nil {
 			return nil, fmt.Errorf("chatserver: descriptor %d (%s) is not open", fd, name)
@@ -334,26 +414,27 @@ func childFiles(tcp bool) (unixLn, tcpLn net.Listener, handoff *os.File, err err
 			return nil, nil, nil, errors.New("chatserver: descriptor 5 is not a TCP listener")
 		}
 	}
-	handoff = os.NewFile(ChildHandoffFD, "handoff")
-	if handoff == nil {
+	if err := unix.SetNonblock(ChildHandoffFD, true); err != nil {
 		_ = unixLn.Close()
 		if tcpLn != nil {
 			_ = tcpLn.Close()
 		}
 		return nil, nil, nil, errors.New("chatserver: descriptor 4 (the handoff) is not open")
 	}
-	return unixLn, tcpLn, handoff, nil
+	return unixLn, tcpLn, os.NewFile(ChildHandoffFD, "handoff"), nil
 }
 
 // SandboxSelfTest hardens this process (no new privileges, not dumpable)
 // and sandboxes it to the working directory (applySandbox), then tests
 // what it claims, on several threads at once: with Landlock, opening the
 // root, the parent of the working directory and each of probes (the
-// identity file, for `lever broker chat --self-test`) must be refused;
-// with the socket filter, a TCP bind; with either, a TCP connect. With
-// SandboxRequire (or ""), a sandbox that is not enforced or cannot be
-// applied is an error; with SandboxBest it is the status that says so. A
-// sandbox that fails a test is an error in both modes.
+// identity file) must be refused with a permission error, so a probe that
+// does not exist fails the test; with the filter, every thread has it and
+// it refuses a socket, io_uring, a process and a program (probeThread) and
+// a TCP bind; with either, a TCP connect. With SandboxRequire (or ""), a
+// sandbox that is not enforced, or a layer the kernel has and refused, is
+// an error; with SandboxBest it is the status that says so. A sandbox that
+// fails a test is an error in both modes.
 func SandboxSelfTest(mode SandboxMode, probes ...string) (SandboxStatus, error) {
 	if mode != SandboxRequire && mode != SandboxBest && mode != "" {
 		return SandboxStatus{}, fmt.Errorf("chatserver: sandbox mode %q is not require or best", mode)
@@ -364,22 +445,21 @@ func SandboxSelfTest(mode SandboxMode, probes ...string) (SandboxStatus, error) 
 	// One thread sets no-new-privileges and installs the filters, which
 	// carry both to every thread.
 	runtime.LockOSThread()
-	err := harden()
-	var sb SandboxStatus
-	if err == nil {
-		sb, err = applySandbox(".")
-	}
+	herr := harden()
+	sb, err := applySandbox(".")
 	runtime.UnlockOSThread()
-	if err != nil {
-		if mode == SandboxBest {
-			// What did apply stays in force; none of it is claimed.
-			slog.Warn("chat server: no sandbox", "err", err)
-			return SandboxStatus{}, nil
+	if herr != nil {
+		sb.Missing = joinWhy(sb.Missing, herr.Error())
+	}
+	if err := errors.Join(herr, err); err != nil {
+		if mode != SandboxBest {
+			return SandboxStatus{}, err
 		}
-		return SandboxStatus{}, err
+		// What did apply stays in force, and the status says what.
+		slog.Warn("chat server: a sandbox layer failed", "err", err)
 	}
 	if !sb.Enforced() && mode != SandboxBest {
-		return sb, errors.New("chatserver: sandbox: unavailable (this kernel has no Landlock), and the mode requires one")
+		return sb, errors.New("chatserver: sandbox: " + sb.String() + ", and the mode requires one")
 	}
 	if err := probeSandbox(sb, probes); err != nil {
 		return SandboxStatus{}, err
@@ -409,29 +489,26 @@ func probeSandbox(sb SandboxStatus, probes []string) error {
 }
 
 func probeOnce(sb SandboxStatus, probes []string) error {
+	if err := probeThread(sb); err != nil {
+		return err
+	}
 	if sb.Enforced() {
-		for _, p := range []string{"/", ".."} {
+		for _, p := range append([]string{"/", ".."}, probes...) {
 			f, err := os.Open(p)
 			if err == nil {
 				_ = f.Close()
 				return fmt.Errorf("chatserver: sandbox self-test: %s could be opened", p)
 			}
+			// Only a refusal proves the sandbox: a probe that does not
+			// exist proves nothing, and fails.
 			if !errors.Is(err, fs.ErrPermission) {
 				return fmt.Errorf("chatserver: sandbox self-test: %s: %w", p, err)
-			}
-		}
-		// A probe that does not exist proves nothing; the caller names
-		// one that does.
-		for _, p := range probes {
-			if f, err := os.Open(p); err == nil {
-				_ = f.Close()
-				return fmt.Errorf("chatserver: sandbox self-test: %s could be opened", p)
 			}
 		}
 	}
 	if sb.Sockets {
 		// Go listens with MPTCP where it can, which Landlock's TCP rule
-		// does not cover; the socket filter covers both.
+		// does not cover; the filter covers both.
 		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
 			_ = ln.Close()
 			return errors.New("chatserver: sandbox self-test: a TCP port could be bound")

@@ -1896,12 +1896,36 @@ func checkChatState(app *config.App, st state.State) checkResult {
 		return checkResult{}
 	}
 	if err := brokerctl.CheckChatState(app, st); err != nil {
-		return checkResult{name, false, err.Error(), "move " + st.ChatDir() + " and " + st.RoomBook() + " away, then lever up"}
+		return checkResult{name, false, err.Error(), chatStateFix(st)}
 	}
 	if st.ReadChatState(true).Kind == state.ChatStateCurrent {
 		return checkResult{name, true, "format " + state.ChatFormatVersion + " (" + stateRel(st, st.ChatFormat()) + ")", ""}
 	}
 	return checkResult{name, true, "no chat state yet", ""}
+}
+
+// chatStateFix is the fix column of a refused chat state: what to move away
+// is what the refusal found. Only rooms/ when the store is this version's
+// (moving chat/ would move a current store aside), else each of chat/ and
+// rooms/ that is there.
+func chatStateFix(st state.State) string {
+	cs := st.ReadChatState(true)
+	if cs.Kind == state.ChatStateOther && cs.Err != nil {
+		return "check " + filepath.Join(st.Dir, cs.Path) + ": a file or directory of yours, then lever up"
+	}
+	if st.ReadChatState(false).Kind == state.ChatStateCurrent {
+		return "move " + st.RoomBook() + " away, then lever up"
+	}
+	var move []string
+	for _, p := range []string{st.ChatDir(), st.RoomBook()} {
+		if _, err := os.Lstat(p); err == nil {
+			move = append(move, p)
+		}
+	}
+	if len(move) == 0 {
+		move = []string{st.ChatDir()}
+	}
+	return "move " + strings.Join(move, " and ") + " away, then lever up"
 }
 
 // chatRecordsReport is the chat state of an instance on its local chat

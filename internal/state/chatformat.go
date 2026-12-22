@@ -54,8 +54,10 @@ type ChatState struct {
 	// directory: "chat/store", "rooms/".
 	Found []string
 	// Err is why the format file or a path could not be read
-	// (ChatStateOther).
-	Err error
+	// (ChatStateOther), and Path names it, relative to the state
+	// directory: "rooms/", "chat/format" or "chat/store".
+	Err  error
+	Path string
 }
 
 // ReadChatState says which chat state the directory holds. withBook says
@@ -70,7 +72,7 @@ func (s State) ReadChatState(withBook bool) ChatState {
 		case err == nil:
 			return ChatState{Kind: ChatStateEarlier, Found: s.earlierFound()}
 		case !errors.Is(err, fs.ErrNotExist):
-			return ChatState{Kind: ChatStateOther, Err: err}
+			return ChatState{Kind: ChatStateOther, Err: err, Path: "rooms/"}
 		}
 	}
 	b, err := fsutil.ReadRegularFile(s.ChatFormat(), chatFormatMax+1)
@@ -85,13 +87,13 @@ func (s State) ReadChatState(withBook bool) ChatState {
 		}
 		return ChatState{Kind: ChatStateOther, Format: line}
 	case !errors.Is(err, fs.ErrNotExist):
-		return ChatState{Kind: ChatStateOther, Err: err}
+		return ChatState{Kind: ChatStateOther, Err: err, Path: "chat/format"}
 	}
 	switch _, err := os.Lstat(s.ChatStore()); {
 	case err == nil:
 		return ChatState{Kind: ChatStateEarlier, Found: []string{"chat/store"}}
 	case !errors.Is(err, fs.ErrNotExist):
-		return ChatState{Kind: ChatStateOther, Err: err}
+		return ChatState{Kind: ChatStateOther, Err: err, Path: "chat/store"}
 	}
 	return ChatState{Kind: ChatStateNew}
 }

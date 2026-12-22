@@ -87,6 +87,10 @@ func CheckHubState(st state.State, servesChat bool, uid int) error {
 	}
 	for _, e := range entries {
 		p := filepath.Join(st.Dir, e.Name())
+		if !allow[e.Name()] && p == st.RoomBook() {
+			return fmt.Errorf("hub: %s is the room book of an earlier 2.0 pre-release, which this version does not read (rooms made on the page are room records now): "+
+				"move it out of the state directory, which holds nothing else on a hub, and run again", p)
+		}
 		if !allow[e.Name()] {
 			return fmt.Errorf("hub: %s is not something a hub keeps (an instance's state, or a stray file); a hub's state directory holds only %s. "+
 				"Remove it (keep identity/ and instance-id.json to keep this hub's identity)", p, strings.Join(slices.Sorted(maps.Keys(allow)), ", "))

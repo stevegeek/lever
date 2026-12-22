@@ -132,7 +132,7 @@ func TestCheckHubState(t *testing.T) {
 	}
 	// With chat.serve the rooms made on the page are records: a room book
 	// is not a hub's then.
-	if err := CheckHubState(st, true, uid); err == nil || !strings.Contains(err.Error(), "rooms is not something a hub keeps") {
+	if err := CheckHubState(st, true, uid); err == nil || !strings.Contains(err.Error(), "rooms is the room book of an earlier 2.0 pre-release") {
 		t.Fatalf("a room book with chat.serve: %v", err)
 	}
 	if err := os.Remove(st.RoomBook()); err != nil {

@@ -124,6 +124,22 @@ func TestCheckChatStateRow(t *testing.T) {
 	if r.ok || !strings.Contains(r.detail, "earlier 2.0 pre-release") || !strings.Contains(r.detail, "1 queued chat messages will be dropped") {
 		t.Fatalf("earlier: %+v", r)
 	}
+	// The fix names what is there: chat/ alone here.
+	if !strings.Contains(r.fix, st.ChatDir()) || strings.Contains(r.fix, st.RoomBook()) {
+		t.Fatalf("earlier store fix: %q", r.fix)
+	}
+	// A current store and a room book: only rooms/ is moved, never the
+	// current store.
+	app, st = messageStoreFixture(t, "op@example.com")
+	if err := st.WriteChatFormat(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatState(app, st); r.ok || r.fix != "move "+st.RoomBook()+" away, then lever up" {
+		t.Fatalf("rooms only: %+v", r)
+	}
 	// Inside the tree: no row.
 	app.Tree = filepath.Dir(st.Dir)
 	if r := checkChatState(app, st); r.name != "" {

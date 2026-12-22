@@ -309,3 +309,19 @@ func TestHidden(t *testing.T) {
 		}
 	}
 }
+
+// A page slot holds 32 lower-case hex digits and nothing else, and its id
+// is no earlier page key's.
+func TestPageSlot(t *testing.T) {
+	if got := PageSlot(hex32s); got != "page/"+hex32s {
+		t.Fatalf("PageSlot = %q", got)
+	}
+	for _, bad := range []string{"", hex32s[:31], strings.ToUpper(hex32s), hex32s + "0", "../" + hex32s[3:]} {
+		if PageSlot(bad) != "" {
+			t.Errorf("PageSlot(%q) built a slot", bad)
+		}
+	}
+	if Room(inst, PageSlot(hex32s)) == Room(inst, "page:"+hex32s) {
+		t.Fatal("a page slot's id equals an earlier page key's")
+	}
+}

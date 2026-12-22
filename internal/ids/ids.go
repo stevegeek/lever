@@ -262,6 +262,7 @@ const (
 	SlotAgents = "agents/" // agents/<worker>: the manager and one worker
 	SlotNamed  = "named/"  // named/<name>: a rooms[] entry
 	SlotRemote = "remote/" // remote/<agent>/<instance>: an agent and the operators of a pinned instance
+	SlotPage   = "page/"   // page/<32 hex>: a room an operator made on the page, the hex drawn at random
 )
 
 // DirectSlot is "direct/<agent>/<login>", the login lower-cased.
@@ -299,6 +300,15 @@ func RemoteSlot(agent, instance string) string {
 		return ""
 	}
 	return SlotRemote + agent + "/" + instance
+}
+
+// PageSlot is "page/<32 hex>": a room made on the page, the hex 128 random
+// bits the caller drew (never reused).
+func PageSlot(random string) string {
+	if !hex32.MatchString(random) {
+		return ""
+	}
+	return SlotPage + random
 }
 
 // RoomOwner returns the instance that owns a room id.

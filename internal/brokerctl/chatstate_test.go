@@ -93,7 +93,7 @@ func TestCheckChatStateOtherFormat(t *testing.T) {
 }
 
 // A new state directory passes; the broker writes chat/format before any
-// store or room book exists, and the next start passes with both.
+// store exists, and the next start passes with it, never with a room book.
 func TestMarkChatFormatOrder(t *testing.T) {
 	app, st := instanceApp(t)
 	if err := CheckChatState(app, st); err != nil {
@@ -108,10 +108,8 @@ func TestMarkChatFormatOrder(t *testing.T) {
 	if _, err := os.Lstat(st.ChatStore()); err == nil {
 		t.Fatal("the store was made by the format write")
 	}
-	for _, p := range []string{st.ChatStore(), st.RoomBook()} {
-		if err := os.MkdirAll(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	writeQueued(t, st, "scratch", 1, "dm:scratch/op@x")
 	if err := CheckChatState(app, st); err != nil {
@@ -119,6 +117,19 @@ func TestMarkChatFormatOrder(t *testing.T) {
 	}
 	if err := markChatFormat(app, st); err != nil {
 		t.Fatal(err)
+	}
+	// A room book beside a current store is an earlier pre-release's: this
+	// version keeps rooms made on the page as records and makes no book.
+	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := ".lever-state holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read " +
+		"(rooms made on the page are room records now): move it away (for example to rooms.old) and run again"
+	if err := CheckChatState(app, st); err == nil || err.Error() != want {
+		t.Fatalf("got %v\nwant %s", err, want)
+	}
+	if err := markChatFormat(app, st); err == nil {
+		t.Fatal("markChatFormat passed with a room book")
 	}
 }
 

@@ -72,14 +72,15 @@ func realPath(p string) string {
 
 // CheckChatState refuses a state directory whose chat state this version
 // does not read (design 5.3), with one line that says what to do: chat
-// state an earlier 2.0 pre-release left (chat/store or rooms/ with no
-// chat/format), with the count of queued room posts the first start will
-// drop, or a format file of another format. lever up, apply, reload and
-// hub serve call it before anything starts; the broker calls it again
-// before it writes the format file. A state directory inside the tree has
-// no chat state; a hub on another's server keeps no chat/, and its rooms/
-// is still the room book this version reads (until page rooms move to
-// records).
+// state an earlier 2.0 pre-release left (chat/store with no chat/format,
+// or rooms/ at any time: this version keeps rooms made on the page as
+// records and never makes a room book), with the count of queued room
+// posts the first start will drop, or a format file of another format.
+// lever up, apply, reload and hub serve call it before anything starts;
+// the broker calls it again before it writes the format file. A state
+// directory inside the tree has no chat state; a hub on another's server
+// keeps no chat/, and its rooms/ is still the room book of its rooms on
+// that server (the old path, until W9 moves it to records).
 func CheckChatState(app *config.App, st state.State) error {
 	if !app.IsHub() && StateInsideTree(app, st) {
 		return nil
@@ -92,6 +93,11 @@ func CheckChatState(app *config.App, st state.State) error {
 	}
 	switch cs.Kind {
 	case state.ChatStateEarlier:
+		if st.ReadChatState(false).Kind == state.ChatStateCurrent {
+			// The store is this version's: only the room book is not.
+			return fmt.Errorf("%s holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read "+
+				"(rooms made on the page are room records now): move it away (%s) and run again", state.DirName, roomsMoveTo(app))
+		}
 		q, err := broker.ReadQueue(st.MessageQueue())
 		if err != nil {
 			return fmt.Errorf("%s holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read, "+
@@ -107,6 +113,14 @@ func CheckChatState(app *config.App, st state.State) error {
 			"or move chat and rooms away (%s) and run again", state.DirName, cs.Format, state.ChatFormatVersion, moveTo)
 	}
 	return nil
+}
+
+// roomsMoveTo is where CheckChatState says to move rooms/ alone.
+func roomsMoveTo(app *config.App) string {
+	if app.IsHub() {
+		return "out of the state directory, which holds nothing else on a hub"
+	}
+	return "for example to rooms.old"
 }
 
 // markChatFormat checks the chat state and writes the format file, before

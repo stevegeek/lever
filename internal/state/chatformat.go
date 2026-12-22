@@ -14,7 +14,7 @@ import (
 // ChatFormatVersion is the chat state format this version writes and
 // reads (design 5.3): rooms on owner-signed records. Chat state of an
 // earlier 2.0 pre-release (the room model of chat/store before records,
-// the room book in rooms/) has no format file and is not read.
+// with no format file; the room book in rooms/, at any time) is not read.
 const ChatFormatVersion = "2"
 
 // chatFormatMax bounds the read of the format file.
@@ -35,8 +35,9 @@ const (
 	ChatStateNew ChatStateKind = iota
 	// ChatStateCurrent: the format file holds ChatFormatVersion.
 	ChatStateCurrent
-	// ChatStateEarlier: chat/store or rooms/ with no format file, left by
-	// an earlier 2.0 pre-release.
+	// ChatStateEarlier: chat/store with no format file, or rooms/ (the room
+	// book, which this version never makes), left by an earlier 2.0
+	// pre-release.
 	ChatStateEarlier
 	// ChatStateOther: the format file holds another value, or cannot be
 	// read.
@@ -58,10 +59,20 @@ type ChatState struct {
 }
 
 // ReadChatState says which chat state the directory holds. withBook says
-// whether rooms/ counts as chat state (false for a hub on another's chat
-// server, which keeps no chat/ to hold a format file in). It reads and
-// writes nothing else.
+// whether rooms/ counts as chat state: true for every instance but a hub on
+// another's chat server, whose room book is still read until its rooms move
+// to records. This version keeps no room book (rooms made on the page are
+// records), so rooms/ is an earlier pre-release's whether or not the format
+// file is there. It reads and writes nothing else.
 func (s State) ReadChatState(withBook bool) ChatState {
+	if withBook {
+		switch _, err := os.Lstat(s.RoomBook()); {
+		case err == nil:
+			return ChatState{Kind: ChatStateEarlier, Found: s.earlierFound()}
+		case !errors.Is(err, fs.ErrNotExist):
+			return ChatState{Kind: ChatStateOther, Err: err}
+		}
+	}
 	b, err := fsutil.ReadRegularFile(s.ChatFormat(), chatFormatMax+1)
 	switch {
 	case err == nil:
@@ -76,24 +87,24 @@ func (s State) ReadChatState(withBook bool) ChatState {
 	case !errors.Is(err, fs.ErrNotExist):
 		return ChatState{Kind: ChatStateOther, Err: err}
 	}
-	var found []string
-	paths := []struct{ p, name string }{{s.ChatStore(), "chat/store"}}
-	if withBook {
-		paths = append(paths, struct{ p, name string }{s.RoomBook(), "rooms/"})
-	}
-	for _, x := range paths {
-		_, err := os.Lstat(x.p)
-		switch {
-		case err == nil:
-			found = append(found, x.name)
-		case !errors.Is(err, fs.ErrNotExist):
-			return ChatState{Kind: ChatStateOther, Err: err}
-		}
-	}
-	if len(found) > 0 {
-		return ChatState{Kind: ChatStateEarlier, Found: found}
+	switch _, err := os.Lstat(s.ChatStore()); {
+	case err == nil:
+		return ChatState{Kind: ChatStateEarlier, Found: []string{"chat/store"}}
+	case !errors.Is(err, fs.ErrNotExist):
+		return ChatState{Kind: ChatStateOther, Err: err}
 	}
 	return ChatState{Kind: ChatStateNew}
+}
+
+// earlierFound is what ReadChatState names when rooms/ is there: rooms/,
+// after chat/store when a store with no format file is there too.
+func (s State) earlierFound() []string {
+	if _, err := os.Lstat(s.ChatFormat()); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(s.ChatStore()); err == nil {
+			return []string{"chat/store", "rooms/"}
+		}
+	}
+	return []string{"rooms/"}
 }
 
 // WriteChatFormat makes chat/ (0700) and writes the format file by rename

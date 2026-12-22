@@ -53,14 +53,14 @@ func sessionStartCommands(t *testing.T, m map[string]any) map[string]string {
 
 // assertOnlyAgentViewOff fails unless the file at path holds exactly what
 // lever writes with no claude config: agent view off, the claude-ready
-// hook and the five status hooks, nothing else.
+// hook, the five status hooks and the status line, nothing else.
 func assertOnlyAgentViewOff(t *testing.T, path string) {
 	t.Helper()
 	m := readManaged(t, path)
 	env, _ := m["env"].(map[string]any)
 	hooks, _ := m["hooks"].(map[string]any)
 	cmds := sessionStartCommands(t, m)
-	if len(m) != 3 || m[DisableAgentViewSetting] != true || len(env) != 1 || env[DisableAgentViewEnv] != "1" ||
+	if len(m) != 4 || !isLeverStatusLine(m) || m[DisableAgentViewSetting] != true || len(env) != 1 || env[DisableAgentViewEnv] != "1" ||
 		len(hooks) != 5 || len(statusCommands(m)) != 5 || len(cmds) != 1 || cmds[ReadyHookCommand] != "" {
 		t.Fatalf("managed settings = %v, want only %s=1, %s: true and the claude-ready hook", m, DisableAgentViewEnv, DisableAgentViewSetting)
 	}
@@ -413,5 +413,66 @@ func TestMergeManagedSettingsStatusHooks(t *testing.T) {
 		if isLeverStatusGroup(g) != strings.Contains(fmt.Sprint(g), wire.StatusHookPrefix) {
 			t.Errorf("isLeverStatusGroup(%v) wrong", g)
 		}
+	}
+}
+
+func isLeverStatusLine(m map[string]any) bool {
+	sl, _ := m["statusLine"].(map[string]any)
+	return len(sl) == 3 && sl["type"] == "command" && sl["command"] == wire.StatusLineCommand && fmt.Sprint(sl["padding"]) == "0"
+}
+
+// The status line is on for every agent (nil config included) unless the
+// instance turns it off; turned off, only lever's own goes.
+func TestMergeManagedSettingsStatusLine(t *testing.T) {
+	own := map[string]any{"type": "command", "command": "my-line", "padding": float64(2)}
+	lever := map[string]any{"type": "command", "command": wire.StatusLineCommand, "padding": float64(0)}
+	// The bare form an earlier boot wrote, found through PATH.
+	bare := map[string]any{"type": "command", "command": "lever-agent statusline", "padding": float64(0)}
+	if wire.StatusLineCommand != "/usr/local/bin/lever-agent statusline" {
+		t.Fatalf("StatusLineCommand = %q, want lever-agent's absolute path", wire.StatusLineCommand)
+	}
+	for _, c := range []struct {
+		label    string
+		existing any // the statusLine already in the file; nil for none
+		claude   *wire.Claude
+		want     string // "lever", "own" or "none"
+	}{
+		{"nil config", nil, nil, "lever"},
+		{"empty config", nil, &wire.Claude{}, "lever"},
+		{"other keys", nil, &wire.Claude{AutoCompactWindow: 400000}, "lever"},
+		{"replaces lever's", lever, nil, "lever"},
+		{"replaces a wrong type", "echo hi", nil, "lever"},
+		{"replaces another when on", own, nil, "lever"},
+		{"replaces lever's bare form", bare, nil, "lever"},
+		{"off removes lever's", lever, &wire.Claude{StatusLineOff: true}, "none"},
+		{"off removes lever's bare form", bare, &wire.Claude{StatusLineOff: true}, "none"},
+		{"off keeps another", own, &wire.Claude{StatusLineOff: true}, "own"},
+		{"off with none", nil, &wire.Claude{StatusLineOff: true}, "none"},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			settings := map[string]any{"model": "opus", "permissions": map[string]any{"allow": []any{"Bash"}}}
+			if c.existing != nil {
+				settings["statusLine"] = c.existing
+			}
+			mergeManagedSettings(settings, c.claude)
+			if settings["model"] != "opus" || settings["permissions"] == nil {
+				t.Fatalf("settings = %v, want the other keys kept", settings)
+			}
+			sl, present := settings["statusLine"]
+			switch c.want {
+			case "lever":
+				if !isLeverStatusLine(settings) {
+					t.Fatalf("statusLine = %v, want lever's", sl)
+				}
+			case "own":
+				if fmt.Sprint(sl) != fmt.Sprint(own) {
+					t.Fatalf("statusLine = %v, want the agent's own kept", sl)
+				}
+			case "none":
+				if present {
+					t.Fatalf("statusLine = %v, want none", sl)
+				}
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -168,7 +170,7 @@ func Gateway(ctx context.Context, c GatewayConfig) error {
 	if err := requireLoopback(c.Listen); err != nil {
 		return err
 	}
-	proxy, err := newGatewayProxy(c.BrokerURL, c.CAPEM, c.IDDir)
+	proxy, err := newGatewayProxy(c.BrokerURL, c.CAPEM, c.IDDir, RateLimitsPath)
 	if err != nil {
 		return err
 	}
@@ -207,8 +209,10 @@ func requireLoopback(listenAddr string) error {
 }
 
 // newGatewayProxy passes headers through unscrubbed: it is the agent's own
-// proxy, and the broker gateway scrubs forwarding and X-Lever-* headers.
-func newGatewayProxy(brokerURL string, caPEM []byte, idDir string) (*httputil.ReverseProxy, error) {
+// proxy, and the broker gateway scrubs forwarding and X-Lever-* headers. It
+// records the rate-limit headers of /llm responses at rateLimitsPath ("" for
+// none).
+func newGatewayProxy(brokerURL string, caPEM []byte, idDir, rateLimitsPath string) (*httputil.ReverseProxy, error) {
 	target, err := url.Parse(brokerURL)
 	if err != nil {
 		return nil, fmt.Errorf("gateway: parse broker URL %q: %w", brokerURL, err)
@@ -223,5 +227,97 @@ func newGatewayProxy(brokerURL string, caPEM []byte, idDir string) (*httputil.Re
 	// MCP tool responses stream over SSE; buffering stalls streaming tool
 	// calls.
 	proxy.FlushInterval = -1
+	if rateLimitsPath != "" {
+		proxy.ModifyResponse = recordRateLimits(rateLimitsPath, time.Now)
+	}
 	return proxy, nil
+}
+
+// The unified rate-limit headers of a Claude subscription. They reach the
+// gateway only in api-key mode with broker.oauth_token_file, where the broker
+// passes them through (keepOAuthResponseHeaders); with broker.api_key_file
+// the API sends none. Under llm_auth: subscription Claude Code calls
+// api.anthropic.com directly and never passes the gateway: its own
+// rate_limits on the status line's stdin carry the figures.
+const (
+	hdrFiveHourUtil  = "Anthropic-Ratelimit-Unified-5h-Utilization"
+	hdrFiveHourReset = "Anthropic-Ratelimit-Unified-5h-Reset"
+	hdrSevenDayUtil  = "Anthropic-Ratelimit-Unified-7d-Utilization"
+	hdrSevenDayReset = "Anthropic-Ratelimit-Unified-7d-Reset"
+	// rateHeaderMax bounds each recorded value, so the file has a fixed
+	// maximum size.
+	rateHeaderMax = 64
+)
+
+// recordRateLimits returns the gateway's ModifyResponse: it copies the four
+// unified rate-limit headers of an /llm response into path, for the status
+// line. A response with none of them writes nothing. It never changes the
+// response and never fails it: a failed write is ignored. The write is a
+// temporary file (0600) renamed over path, so a reader never sees half a
+// file and a link planted at path is replaced, not followed.
+func recordRateLimits(path string, now func() time.Time) func(*http.Response) error {
+	// One write at a time: each removes the temporary files a gateway that
+	// died mid-write left, which must not be a concurrent write's own.
+	var mu sync.Mutex
+	return func(resp *http.Response) error {
+		if resp.Request == nil || resp.Request.URL == nil || !strings.HasPrefix(resp.Request.URL.Path, "/llm/") {
+			return nil
+		}
+		get := func(k string) string {
+			v := resp.Header.Get(k)
+			if len(v) > rateHeaderMax {
+				v = v[:rateHeaderMax]
+			}
+			return v
+		}
+		rec := rateLimitsFile{
+			At:       now().Unix(),
+			FiveHour: rateWindow{Utilization: get(hdrFiveHourUtil), Reset: get(hdrFiveHourReset)},
+			SevenDay: rateWindow{Utilization: get(hdrSevenDayUtil), Reset: get(hdrSevenDayReset)},
+		}
+		if rec.FiveHour == (rateWindow{}) && rec.SevenDay == (rateWindow{}) {
+			return nil
+		}
+		b, err := json.Marshal(rec)
+		if err != nil {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		removeStaleTemps(path)
+		_ = writeFileAtomic(path, b)
+		return nil
+	}
+}
+
+// removeStaleTemps removes the temporary files writeFileAtomic makes beside
+// path (".<base>.<random>"), left when a gateway died mid-write. In a shared
+// directory with the sticky bit, another user's file stays, harmlessly.
+func removeStaleTemps(path string) {
+	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".*"))
+	for _, p := range stale {
+		_ = os.Remove(p)
+	}
+}
+
+// writeFileAtomic writes b to a new 0600 file beside path and renames it
+// over path.
+func writeFileAtomic(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(b)
+	cerr := f.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
 }

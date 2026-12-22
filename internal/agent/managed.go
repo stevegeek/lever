@@ -58,7 +58,7 @@ const AfterCompactMarker = "[after compaction: note from this instance's lever.y
 // always disables agent view, sets the shell prefix when the image has
 // lever-toolshell, and adds the claude-ready hook, so the file is
 // written for every agent, nil c included. It adds lever's status hooks
-// (statusHookGroups) too. Keys and hooks lever does not own
+// (statusHookGroups) and, unless c turns it off, lever's status line too. Keys and hooks lever does not own
 // are kept; lever's are replaced, or removed when c no longer sets them. An
 // empty path is a no-op.
 //
@@ -120,8 +120,23 @@ func WriteManagedSettings(path string, c *wire.Claude) error {
 func mergeManagedSettings(settings map[string]any, c *wire.Claude) {
 	var window int
 	var note string
+	var statusLineOff bool
 	if c != nil {
-		window, note = c.AutoCompactWindow, c.AfterCompactNote
+		window, note, statusLineOff = c.AutoCompactWindow, c.AfterCompactNote, c.StatusLineOff
+	}
+
+	// Lever's status line (wire.StatusLineCommand). Turned off, only lever's
+	// own is removed: a status line the agent or its image set stays.
+	if !statusLineOff {
+		settings["statusLine"] = map[string]any{
+			"type":    "command",
+			"command": wire.StatusLineCommand,
+			"padding": 0,
+		}
+	} else if sl, _ := settings["statusLine"].(map[string]any); sl != nil {
+		if cmd, _ := sl["command"].(string); wire.IsStatusLineCommand(cmd) {
+			delete(settings, "statusLine")
+		}
 	}
 
 	env, _ := settings["env"].(map[string]any)

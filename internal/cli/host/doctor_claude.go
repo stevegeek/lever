@@ -147,10 +147,24 @@ const claudeSettingsFix = "start the agent again: `lever stop && lever up` for t
 	"with `lever worker purge <name>` or a recycle. The manager can also have rewritten its own .lever/bootstrap.json; " +
 	"`lever reload` stages a fresh one"
 
+// claudeAgents leaves the status line out of each want: the row reads back
+// the window and the note only.
 func claudeAgents(manager string, managerWant *wire.Claude, workers []string, workerWant map[string]*wire.Claude) []claudeAgent {
-	out := []claudeAgent{{manager, managerWant}}
+	out := []claudeAgent{{manager, withoutStatusLine(managerWant)}}
 	for _, w := range workers {
-		out = append(out, claudeAgent{w, workerWant[w]})
+		out = append(out, claudeAgent{w, withoutStatusLine(workerWant[w])})
 	}
 	return out
+}
+
+func withoutStatusLine(c *wire.Claude) *wire.Claude {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.StatusLineOff = false
+	if cp.IsZero() {
+		return nil
+	}
+	return &cp
 }

@@ -691,6 +691,78 @@ mpanehas() { MG tmux capture-pane -p -J -t lever:agent -S -2000 2>/dev/null | gr
 checkx "the note is in the manager's pane" 'waitfor 30 "mpanehas $HMK"'
 
 if [ "$FOCUS" = 0 ]; then
+say "the statusline and the model on the real Claude Code (T2086)"
+# What the unit tests cannot: the baked Claude Code's version, the settings
+# boot wrote in a running container, lever-agent statusline as Claude Code
+# runs it, and the claude process's argv. On the manager and a worker; the
+# worker is started here when an earlier section did not (E2E_ONLY).
+# status_line: false is not run here: it needs another config and a restart
+# of each agent, and the unit tests cover what boot writes for it.
+CC_VERSION="$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$REPO_ROOT/image/lever-claude/Dockerfile")"
+DEF_MODEL="$(sed -n 's/^const DefaultModel = "\(.*\)"/\1/p' "$REPO_ROOT/internal/config/model.go")"
+if ! X ps -a --format '{{.Names}}' | grep -qx lever--worker; then
+	mgr agent start worker --task probe | tail -1 | sed 's/^/      | /'
+elif ! X ps --format '{{.Names}}' | grep -qx lever--worker; then
+	mgr agent resume worker | tail -1 | sed 's/^/      | /'
+fi
+checkx "the worker runs" 'await_agent worker'
+# AE <container> <args...>: a command in the container as the agent user,
+# with its home.
+AE() { local c=$1; shift; WP exec --user lever -e HOME=/home/lever "$c" "$@"; }
+# clargv <container>: the claude process's command line (the harness's, with
+# its fixed flags), "" when none runs.
+clargv() { local c; c=$(AE "$1" sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null) || :; grep -E "(^|[/ ])claude " <<<"$c" | grep -m1 -- "--dangerously-skip-permissions" || :; }
+# slrun <container> <stdin>: lever-agent statusline as Claude Code runs it,
+# by the managed settings' absolute path; prints its output, then rc=<status>.
+slrun() { AE "$1" sh -c 'printf "%s" "$1" | /usr/local/bin/lever-agent statusline; echo "rc=$?"' _ "$2" 2>/dev/null; }
+# sljson <dir> <rates 0|1>: Claude Code's statusLine stdin, with the workspace
+# at dir, 42% of the context used, and with rates 1 the 5h and 7d windows at
+# 18% and 63%, resetting ahead of now.
+sljson() {
+	python3 -c 'import json, sys, time
+d = {"model": {"id": "claude-opus-5-6", "display_name": "Opus"}, "workspace": {"current_dir": sys.argv[1]},
+     "context_window": {"used_percentage": 42, "context_window_size": 200000}}
+if sys.argv[2] == "1":
+    n = int(time.time())
+    d["rate_limits"] = {"five_hour": {"used_percentage": 18, "resets_at": n + 3600}, "seven_day": {"used_percentage": 63, "resets_at": n + 5 * 86400}}
+print(json.dumps(d))' "$1" "$2"
+}
+SLB=stack-e2e-sl
+for sl_c in "lever--$NAME" lever--worker; do
+	case $sl_c in lever--worker) sl_who=worker; sl_dir=/workspace/stack-e2e-sl ;; *) sl_who=manager; sl_dir=/workspace/free/stack-e2e-sl ;; esac
+	sl_ver=$(AE "$sl_c" /usr/local/share/npm-global/bin/claude --version 2>&1 | head -1)
+	checkx "$sl_who: claude --version prints $CC_VERSION (Claude Code) ($sl_ver)" '[ "$sl_ver" = "$CC_VERSION (Claude Code)" ]'
+	checkx "$sl_who: the managed settings run lever's status line (statusLine, padding 0, with disableAgentView)" 'AE "$sl_c" python3 -c "import json, sys
+d = json.load(open(\"/etc/claude-code/managed-settings.json\"))
+s = d.get(\"statusLine\") or {}
+sys.exit(0 if s.get(\"type\") == \"command\" and s.get(\"command\") == \"/usr/local/bin/lever-agent statusline\" and s.get(\"padding\") == 0 and d.get(\"disableAgentView\") is True else 1)" 2>/dev/null'
+	# skipDangerousModePermissionPrompt is boot's user setting, not a managed one.
+	checkx "$sl_who: and the user settings keep skipDangerousModePermissionPrompt" 'AE "$sl_c" python3 -c "import json, sys; sys.exit(0 if json.load(open(\"/home/lever/.claude/settings.json\")).get(\"skipDangerousModePermissionPrompt\") is True else 1)" 2>/dev/null'
+	AE "$sl_c" sh -c 'rm -rf "$1" && git init -q -b "$2" "$1"' _ "$sl_dir" "$SLB" >/dev/null 2>&1
+	sl_out=$(slrun "$sl_c" "$(sljson "$sl_dir" 1)")
+	echo "      | $sl_out" | tr '\n' ' ' | cut -c1-200; echo
+	checkx "$sl_who: the full line: model, branch, context and both windows" '[ "$sl_out" = "opus-5.6 · $SLB · ctx 42% · 5h 18% · 7d 63%
+rc=0" ]'
+	# The gateway writes its file only from a response that carries the
+	# unified headers; with broker.api_key_file none does.
+	checkx "$sl_who: no gateway rate-limit file under broker.api_key_file" '! AE "$sl_c" test -e /tmp/lever-ratelimits.json'
+	sl_out=$(slrun "$sl_c" "$(sljson "$sl_dir" 0)")
+	checkx "$sl_who: with no rate_limits and no file: no 5h or 7d, status 0 ($(head -1 <<<"$sl_out"))" '[ "$sl_out" = "opus-5.6 · $SLB · ctx 42%
+rc=0" ]'
+	sl_out=$(slrun "$sl_c" "not json")
+	checkx "$sl_who: garbage stdin prints nothing, status 0 ($(tr '\n' ' ' <<<"$sl_out"))" '[ "$sl_out" = rc=0 ]'
+	AE "$sl_c" rm -rf "$sl_dir" >/dev/null 2>&1
+	# No agent here sets a model, so each runs on Lever's default; no
+	# config in this run names one, so the configured case is the unit tests'.
+	checkx "$sl_who: a claude process runs" 'waitfor 30 "[ -n \"\$(clargv $sl_c)\" ]"'
+	sl_argv=$(clargv "$sl_c")
+	echo "      | $sl_argv" | cut -c1-200
+	checkx "$sl_who: claude runs with --model $DEF_MODEL (no model in the config)" 'grep -qE -- "--model $DEF_MODEL( |\$)" <<<"$sl_argv"'
+done
+
+fi # FOCUS
+
+if [ "$FOCUS" = 0 ]; then
 say "worker sessions (T0666)"
 # wt: the worker home's top-level transcripts, one per line. Claude Code
 # writes the task's turn there even though the fake API key fails it.
@@ -1780,7 +1852,9 @@ say "the subscription token stays on the host (broker.oauth_token_file, T2012)"
 # the token must be in no byte of the jail.
 (cd "$REPO_ROOT" && go build -o "$WORK/bin/fakeupstream" ./tools/test/fakeupstream) || bad "build the fake upstream"
 FP=$(pick)
-"$WORK/bin/fakeupstream" -addr "127.0.0.1:$FP" -log "$WORK/fake-up.log" > /dev/null 2>&1 &
+# -ratelimits: its answers carry the unified rate-limit headers, for the
+# gateway's status line file (T2086).
+"$WORK/bin/fakeupstream" -addr "127.0.0.1:$FP" -log "$WORK/fake-up.log" -ratelimits > /dev/null 2>&1 &
 FAKE_UP=$!
 OTOK="sk-ant-oat01-FAKE-stack-$$"
 (umask 077 && printf '%s' "$OTOK" > "$INST/oauth-token")
@@ -1825,6 +1899,22 @@ checkx "with the OAuth beta, after the agent's own" '[[ "$oline" == *"e2e-agent-
 checkx "and no x-api-key" '[[ "$oline" == *"x-api-key=\"\""* ]]'
 checkx "the token is in no file of the manager's home" '[ "$(P exec --user lever "lever--$NAME" sh -c "grep -rl -- \"$OTOK\" /home/lever 2>/dev/null | wc -l")" = 0 ]'
 checkx "the token is in no environment variable of the manager" '[ "$(P exec "lever--$NAME" sh -c "env | grep -c -- \"$OTOK\"")" = 0 ]'
+# The status line's gateway file (T2086): with broker.oauth_token_file the
+# broker passes the upstream's unified rate-limit headers through, and the
+# manager's gateway records the four of them, alone, in a 0600 file.
+checkx "the manager's gateway records the rate-limit headers (/tmp/lever-ratelimits.json)" 'waitfor 15 "MG test -s /tmp/lever-ratelimits.json"'
+checkx "the file is mode 600 ($(MG stat -c %a /tmp/lever-ratelimits.json 2>/dev/null))" '[ "$(MG stat -c %a /tmp/lever-ratelimits.json 2>/dev/null)" = 600 ]'
+checkx "it holds only the four headers' values" 'MG python3 -c "import json, sys
+d = json.load(open(\"/tmp/lever-ratelimits.json\"))
+w5, w7 = d.get(\"five_hour\"), d.get(\"seven_day\")
+ok = set(d) == {\"at\", \"five_hour\", \"seven_day\"} and isinstance(d[\"at\"], int)
+ok = ok and isinstance(w5, dict) and isinstance(w7, dict) and set(w5) == set(w7) == {\"utilization\", \"reset\"}
+ok = ok and w5[\"utilization\"] == \"0.18\" and w7[\"utilization\"] == \"0.63\" and w5[\"reset\"].isdigit() and w7[\"reset\"].isdigit()
+sys.exit(0 if ok else 1)" 2>/dev/null'
+# Claude Code's own rate_limits null: the status line falls back to the file.
+sl_out=$(slrun "lever--$NAME" '{"model":{"id":"claude-opus-5-6"},"rate_limits":null}')
+checkx "the manager's status line shows the file's windows ($(head -1 <<<"$sl_out"))" '[ "$sl_out" = "opus-5.6 · 5h 18% · 7d 63%
+rc=0" ]'
 # The worker on the same instance: it starts with no model credential.
 mgr agent resume worker | tail -1 | sed 's/^/      | /'
 checkx "the worker runs after the switch" 'waitfor 60 "X ps --format {{.Names}} | grep -qx lever--worker"'

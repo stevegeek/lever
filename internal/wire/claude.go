@@ -21,6 +21,9 @@ type Claude struct {
 	// AfterCompactNote is the operator's note Claude Code receives as
 	// SessionStart context right after a compaction. "" means unset.
 	AfterCompactNote string `json:"after_compact_note,omitempty"`
+	// StatusLineOff leaves lever's status line (StatusLineCommand) out of
+	// the managed settings. The zero value is on, so a nil block means on.
+	StatusLineOff bool `json:"status_line_off,omitempty"`
 }
 
 const (
@@ -118,6 +121,27 @@ const (
 // replace its hook, and the gate uses it to tell an image that writes no
 // marker from a claude that has not started yet.
 const ReadyHookCommand = "lever-agent claude-ready"
+
+// StatusLineCommand is the command of the status line boot writes into the
+// managed settings (Claude Code's statusLine). It names lever-agent by its
+// absolute path, so nothing earlier in Claude Code's PATH stands in for it.
+const StatusLineCommand = AgentInitPath + " statusline"
+
+// statusLineCommandBare is the form an earlier boot wrote, found through
+// PATH.
+const statusLineCommandBare = "lever-agent statusline"
+
+// IsStatusLineCommand reports whether cmd is lever's status line, in the
+// absolute form boot writes or the bare form an earlier boot wrote. Boot
+// uses it to tell lever's status line from one an agent or an image set.
+func IsStatusLineCommand(cmd string) bool {
+	return cmd == StatusLineCommand || cmd == statusLineCommandBare
+}
+
+// RateLimitsPath is where the in-jail gateway records the subscription's
+// unified rate-limit headers of the last /llm response, for the status line.
+// The agent can write it: it is the agent's own view, never read by the host.
+const RateLimitsPath = "/tmp/lever-ratelimits.json"
 
 // ReadyMarkerPath is in /tmp, not the agent home: the home outlives the
 // container, and the marker means nothing outside the run that wrote it.

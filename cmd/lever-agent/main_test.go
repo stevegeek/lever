@@ -622,3 +622,18 @@ func TestClaudeMCPAtRunsTheGivenBinary(t *testing.T) {
 		t.Fatalf("ran %q", names)
 	}
 }
+
+// The status line always exits 0; on bad input it prints nothing. The last
+// case carries rate_limits, so the machine's own rate-limits file is not read.
+func TestCmdStatusLine(t *testing.T) {
+	var out strings.Builder
+	if code := cmdStatusLine(strings.NewReader(""), &out, ""); code != 0 || out.Len() != 0 {
+		t.Fatalf("empty stdin: code %d, output %q; want 0 and nothing", code, out.String())
+	}
+	if code := cmdStatusLine(strings.NewReader("\x1b[2J garbage"), &out, "x"); code != 0 || out.Len() != 0 {
+		t.Fatalf("garbage stdin: code %d, output %q; want 0 and nothing", code, out.String())
+	}
+	if code := cmdStatusLine(strings.NewReader(`{"model":{"id":"claude-opus-5-5"},"context_window":{"used_percentage":42},"rate_limits":{}}`), &out, "80"); code != 0 || out.String() != "opus-5.5 · ctx 42%\n" {
+		t.Fatalf("code %d, output %q; want 0 and %q", code, out.String(), "opus-5.5 · ctx 42%\n")
+	}
+}

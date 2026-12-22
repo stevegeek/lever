@@ -29,6 +29,9 @@ type ClaudeDelivered struct {
 	// disableAgentView true, or wire.DisableAgentViewEnv truthy (Claude
 	// documents the two as equivalent). Boot writes both for every agent.
 	AgentViewOff bool
+	// StatusLine is set when the file's statusLine is lever's
+	// (wire.IsStatusLineCommand). Matches does not compare it.
+	StatusLine bool
 }
 
 // NoteSum is the sum ClaudeDelivered.NoteSum holds for note ("" ⇒ zero).
@@ -80,6 +83,7 @@ func parseClaudeDelivered(out string) (ClaudeDelivered, error) {
 	var f struct {
 		Env              map[string]any `json:"env"`
 		DisableAgentView any            `json:"disableAgentView"`
+		StatusLine       any            `json:"statusLine"`
 		Hooks            struct {
 			SessionStart []struct {
 				Hooks []struct {
@@ -107,6 +111,11 @@ func parseClaudeDelivered(out string) (ClaudeDelivered, error) {
 	}
 	if v, ok := f.Env[wire.DisableAgentViewEnv].(string); ok && envTruthy(v) {
 		d.AgentViewOff = true
+	}
+	// Of any shape: the status line is read, not validated.
+	if sl, ok := f.StatusLine.(map[string]any); ok {
+		c, _ := sl["command"].(string)
+		d.StatusLine = wire.IsStatusLineCommand(c)
 	}
 	for _, g := range f.Hooks.SessionStart {
 		for _, h := range g.Hooks {

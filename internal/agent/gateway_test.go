@@ -254,7 +254,7 @@ func TestGatewayProxyPresentsRotatingCert(t *testing.T) {
 	t0 := time.Now().Add(-time.Hour)
 	serial1 := writeLeaf(t, dir, caInst, t0)
 
-	proxy, err := newGatewayProxy(fake.URL, caInst.CertPEM(), dir)
+	proxy, err := newGatewayProxy(fake.URL, caInst.CertPEM(), dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestGatewayProxyIdleConnTimeout(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeLeaf(t, dir, caInst, time.Now())
-	proxy, err := newGatewayProxy("https://broker.example", caInst.CertPEM(), dir)
+	proxy, err := newGatewayProxy("https://broker.example", caInst.CertPEM(), dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -153,6 +153,57 @@ func TestGatewayRateLimitsUnwritable(t *testing.T) {
 	}
 }
 
+// A directory planted at the path: the write fails silently and the call
+// still succeeds.
+func TestGatewayRateLimitsDirectoryPlanted(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rl.json")
+	if err := os.MkdirAll(filepath.Join(path, "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	front := rateProxy(t, rateUpstream(t, map[string]string{hdrFiveHourUtil: "0.5"}).URL, path)
+	resp, err := http.Get(front.URL + "/llm/v1/messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(b) != "ok" {
+		t.Fatalf("status %d body %q, want 200 ok", resp.StatusCode, b)
+	}
+	if fi, err := os.Stat(filepath.Join(path, "inside")); err != nil || !fi.IsDir() {
+		t.Fatalf("the planted directory was changed (%v)", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".rl.json.*")); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
+}
+
+// A temporary file a gateway that died mid-write left is removed by the next
+// write; another file in the directory stays.
+func TestGatewayRateLimitsRemovesStaleTemp(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rl.json")
+	stale := filepath.Join(dir, ".rl.json.123456")
+	other := filepath.Join(dir, "rl.json.keep")
+	for _, p := range []string{stale, other} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	front := rateProxy(t, rateUpstream(t, map[string]string{hdrFiveHourUtil: "0.5"}).URL, path)
+	getBody(t, front.URL+"/llm/v1/messages")
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temporary file still there (%v)", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("another file was removed: %v", err)
+	}
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("no record written (%v)", err)
+	}
+}
+
 // A symbolic link planted at the path is replaced, never written through.
 func TestGatewayRateLimitsReplacesLink(t *testing.T) {
 	dir := t.TempDir()

@@ -256,6 +256,9 @@ const (
 // temporary file (0600) renamed over path, so a reader never sees half a
 // file and a link planted at path is replaced, not followed.
 func recordRateLimits(path string, now func() time.Time) func(*http.Response) error {
+	// One write at a time: each removes the temporary files a gateway that
+	// died mid-write left, which must not be a concurrent write's own.
+	var mu sync.Mutex
 	return func(resp *http.Response) error {
 		if resp.Request == nil || resp.Request.URL == nil || !strings.HasPrefix(resp.Request.URL.Path, "/llm/") {
 			return nil
@@ -279,8 +282,21 @@ func recordRateLimits(path string, now func() time.Time) func(*http.Response) er
 		if err != nil {
 			return nil
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		removeStaleTemps(path)
 		_ = writeFileAtomic(path, b)
 		return nil
+	}
+}
+
+// removeStaleTemps removes the temporary files writeFileAtomic makes beside
+// path (".<base>.<random>"), left when a gateway died mid-write. In a shared
+// directory with the sticky bit, another user's file stays, harmlessly.
+func removeStaleTemps(path string) {
+	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".*"))
+	for _, p := range stale {
+		_ = os.Remove(p)
 	}
 }
 

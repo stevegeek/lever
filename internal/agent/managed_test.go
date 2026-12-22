@@ -426,6 +426,11 @@ func isLeverStatusLine(m map[string]any) bool {
 func TestMergeManagedSettingsStatusLine(t *testing.T) {
 	own := map[string]any{"type": "command", "command": "my-line", "padding": float64(2)}
 	lever := map[string]any{"type": "command", "command": wire.StatusLineCommand, "padding": float64(0)}
+	// The bare form an earlier boot wrote, found through PATH.
+	bare := map[string]any{"type": "command", "command": "lever-agent statusline", "padding": float64(0)}
+	if wire.StatusLineCommand != "/usr/local/bin/lever-agent statusline" {
+		t.Fatalf("StatusLineCommand = %q, want lever-agent's absolute path", wire.StatusLineCommand)
+	}
 	for _, c := range []struct {
 		label    string
 		existing any // the statusLine already in the file; nil for none
@@ -438,7 +443,9 @@ func TestMergeManagedSettingsStatusLine(t *testing.T) {
 		{"replaces lever's", lever, nil, "lever"},
 		{"replaces a wrong type", "echo hi", nil, "lever"},
 		{"replaces another when on", own, nil, "lever"},
+		{"replaces lever's bare form", bare, nil, "lever"},
 		{"off removes lever's", lever, &wire.Claude{StatusLineOff: true}, "none"},
+		{"off removes lever's bare form", bare, &wire.Claude{StatusLineOff: true}, "none"},
 		{"off keeps another", own, &wire.Claude{StatusLineOff: true}, "own"},
 		{"off with none", nil, &wire.Claude{StatusLineOff: true}, "none"},
 	} {

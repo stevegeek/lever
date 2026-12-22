@@ -134,7 +134,7 @@ func mergeManagedSettings(settings map[string]any, c *wire.Claude) {
 			"padding": 0,
 		}
 	} else if sl, _ := settings["statusLine"].(map[string]any); sl != nil {
-		if cmd, _ := sl["command"].(string); cmd == wire.StatusLineCommand {
+		if cmd, _ := sl["command"].(string); wire.IsStatusLineCommand(cmd) {
 			delete(settings, "statusLine")
 		}
 	}

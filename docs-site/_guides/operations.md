@@ -1598,7 +1598,7 @@ opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%
   value that is not known is left out: the context share right after a start, the branch outside a
   repository, and the 5h and 7d figures when neither source below has them.
 - **Where it comes from.** Boot writes Claude Code's `statusLine` into the managed-settings file
-  of every agent, running `lever-agent statusline`. That command reads the JSON Claude Code gives
+  of every agent, running `/usr/local/bin/lever-agent statusline`. That command reads the JSON Claude Code gives
   it, reads `.git/HEAD` itself (it runs no `git` and makes no network call) and prints one line.
   The 5h and 7d figures come from Claude Code when it supplies them: under
   `llm_auth: subscription` Claude Code calls `api.anthropic.com` directly, never through the

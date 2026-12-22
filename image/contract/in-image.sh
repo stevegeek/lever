@@ -166,7 +166,7 @@ for v in init harness; do
   fi
 done
 # The managed settings run `lever-agent statusline` as Claude Code's status
-# line (wire.StatusLineCommand): it must render, and print nothing on bad input.
+# line (wire.StatusLineCommand, by its absolute path): it must render, and print nothing on bad input.
 if [ "$(printf '%s' '{"model":{"id":"claude-opus-5-5"},"rate_limits":{}}' | lever-agent statusline)" = "opus-5.5" ] &&
    [ -z "$(lever-agent statusline </dev/null)" ]; then
   ok "lever-agent statusline renders the status line"

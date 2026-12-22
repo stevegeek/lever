@@ -362,7 +362,7 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	if resp.Breaches > 0 {
 		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
 	}
-	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms)
+	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms) + joinedDetail(resp)
 	if resp.HubRooms != nil && resp.HubRooms.HubKey == broker.HubKeyMismatch {
 		return checkResult{name, false, "on, but the chat server gives the hub (chat.hub.instance) a key that is not the one chat.instances pins: no hub room is joined" + contact,
 			"compare the hub's fingerprint (`lever identity show` on the hub) with chat.instances; if the hub's key changed on purpose, pin the new one"}
@@ -389,6 +389,44 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 // sharedDetail says how each shared room is doing: delivered and dropped
 // messages from other instances, and a room the server does not list this
 // instance in (nothing is read from it then).
+// joinedDetail is the rooms of other owners the last join pass saw, per
+// pinned owner, and the feed's rows of other instances not delivered, by
+// why (classes unverified and past are page-only; design 1.5).
+func joinedDetail(resp broker.ChatDroppedResponse) string {
+	var parts []string
+	for _, o := range resp.Joined {
+		s := fmt.Sprintf("instance %s: %d rooms listed, %d joined, %d shown", termsafe.Sanitize(boundedField(o.Instance)), o.Listed, o.Joined, o.Shown)
+		if o.Error != "" {
+			s += " (list: " + termsafe.Sanitize(boundedField(o.Error)) + ")"
+		}
+		if len(o.Refused) > 0 {
+			var why []string
+			for _, w := range slices.Sorted(maps.Keys(o.Refused)) {
+				why = append(why, fmt.Sprintf("%s %d", termsafe.Sanitize(boundedField(w)), o.Refused[w]))
+			}
+			s += ", refused: " + strings.Join(why, ", ")
+		}
+		parts = append(parts, s)
+	}
+	byWhy := map[string]uint64{}
+	for _, m := range resp.Feed {
+		for w, n := range m {
+			byWhy[w] += n
+		}
+	}
+	if len(byWhy) > 0 {
+		var why []string
+		for _, w := range slices.Sorted(maps.Keys(byWhy)) {
+			why = append(why, fmt.Sprintf("%s %d", termsafe.Sanitize(boundedField(w)), byWhy[w]))
+		}
+		parts = append(parts, "rows of other instances not delivered: "+strings.Join(why, ", "))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "; " + strings.Join(parts, "; ")
+}
+
 func sharedDetail(rooms []broker.ChatSharedStatus) string {
 	var parts []string
 	for _, r := range rooms {

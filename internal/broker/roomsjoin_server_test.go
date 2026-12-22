@@ -284,6 +284,50 @@ func TestJoinedRoomsOnOneServer(t *testing.T) {
 		t.Fatalf("the expired row's state %+v %v", msgs, err)
 	}
 
+	// A hostile owner: a record of the hub that lists A's worker and a
+	// contact of A is refused whole (1.4); the read bound of A's worker in
+	// the joint room is when A first saw its span, never the record's
+	// since alone.
+	now := time.Now().UTC().Round(0)
+	span := identity.Span{Since: now}
+	hostile := ids.Room(hub.ID(), ids.PageSlot("00112233445566778899aabbccddeeff"))
+	members := []identity.Member{
+		{Instance: a.ID(), Span: span, Keys: []identity.KeySpan{{Key: a.PublicKey(), Span: span}},
+			Agents: []identity.PartySpan{{Name: "worker", Span: span}}, People: []identity.PartySpan{{Name: contactLogin, Span: span}}},
+		{Instance: hub.ID(), Span: span, Keys: []identity.KeySpan{{Key: hub.PublicKey(), Span: span}},
+			People: []identity.PartySpan{{Name: opLogin, Span: span}}}}
+	slices.SortFunc(members, func(x, y identity.Member) int { return strings.Compare(x.Instance, y.Instance) })
+	hraw, err := hub.SignRoom(identity.Record{ID: hostile, Rev: 1, Time: now, Cut: now, Name: "bait", Members: members})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ch.PutRecord(ctx, hraw); err != nil {
+		t.Fatalf("put %v", err)
+	}
+	ab.recRooms.joinPass(ctx)
+	if ab.roomq().May(rooms.Agent("worker"), rooms.Read, joinedKey(hostile)) || ab.roomq().May(rooms.User(contactLogin), rooms.Read, joinedKey(hostile)) {
+		t.Fatal("a record of another owner that lists a contact was joined")
+	}
+	if js := ab.JoinedRooms(); len(js) != 1 || js[0].Refused["contact"] != 1 || js[0].Refused["unpinned member"] != 1 {
+		t.Fatalf("joined rooms %+v", js)
+	}
+	jr := ab.recRooms.joinedRoomOf(joinedKey(joint))
+	sp := jr.rec.PartySpans(ids.Party{Kind: ids.KindAgent, Instance: a.ID(), Name: "worker"})
+	if b := ab.recRooms.joinedBound(joinedKey(joint), rooms.Agent("worker")); len(sp) != 1 || b.Before(sp[0].Since) ||
+		!b.Equal(jr.first[spanKey(ids.Party{Kind: ids.KindAgent, Instance: a.ID(), Name: "worker"}, sp[0].Since)]) {
+		t.Fatalf("read bound %v, span %+v, first %v", b, sp, jr.first)
+	}
+	// A record the server withholds goes stale after 72 hours: the room
+	// is not joined then, and returns with the next fresh record.
+	ab.clock = func() time.Time { return time.Now().Add(identity.RecordMaxAge + time.Hour) }
+	if ab.roomq().May(rooms.Agent("worker"), rooms.Read, joinedKey(joint)) {
+		t.Fatal("a stale record is still joined")
+	}
+	ab.clock = nil
+	if !ab.roomq().May(rooms.Agent("worker"), rooms.Read, joinedKey(joint)) {
+		t.Fatal("the room did not return")
+	}
+
 	// The hub deletes the joint room: A leaves it.
 	raw, _ = json.Marshal(RoomDeleteRequest{Login: opLogin, Room: joint})
 	if rec := callOperator(t, hb, http.MethodPost, PathOperatorRoomsDelete, string(raw)); rec.Code != http.StatusNoContent {

@@ -45,7 +45,7 @@ func TestHubDoctorRows(t *testing.T) {
 	for _, c := range runHubDoctorChecks(context.Background(), app, filepath.Join(dir, config.CanonicalName), st, hubProbes(), noAdminState, os.Getuid()) {
 		names = append(names, c.name)
 	}
-	want := []string{"hub config", "hub state", "hub", "remote access", "remote exposure", "chat server", "chat", "room admin", "room book"}
+	want := []string{"hub config", "hub state", "hub", "remote access", "remote exposure", "chat server", "chat keys", "chat", "room admin", "room book"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("rows %q, want %q", names, want)
 	}

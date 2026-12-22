@@ -44,6 +44,8 @@ var hubAwareCommands = []string{
 	"hub serve", "doctor", "identity", "remote status",
 	// A service host's own config, not lever.yaml.
 	"service-host init", "service-host serve",
+	// The chat server child: it reads no config, only its descriptors.
+	"broker chat",
 }
 
 // hubWalkArgs get a command past its own argument and flag checks, so that

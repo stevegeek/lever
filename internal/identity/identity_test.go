@@ -249,8 +249,9 @@ func TestRotate(t *testing.T) {
 			t.Fatalf("%s still holds the old key", e.Name())
 		}
 	}
-	// The identity file and the lock file, nothing else.
-	if len(entries) != 2 || string(oldFile) == "" {
+	// The identity file, the lock file and retired.json (the old public
+	// key), nothing else.
+	if len(entries) != 3 || string(oldFile) == "" {
 		t.Fatalf("the directory holds %d entries", len(entries))
 	}
 	if mm := mode(t, Path(dir)); mm != 0o600 {

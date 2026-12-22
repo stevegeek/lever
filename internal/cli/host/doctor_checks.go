@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
@@ -22,6 +23,7 @@ import (
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -284,6 +286,12 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 	change := brokerctl.ChatServerChange(app, st)
 	if change == "" {
 		change = brokerctl.ChatServerRecentChange(app, st, time.Now())
+	}
+	if app.ServesChat() {
+		return warnResult(name, fmt.Sprintf("central, run by this hub (chat.serve): it listens on %s for %d instance(s), "+
+			"its key in %s/; the hub reads every room of its own and keeps every instance's messages in %s/",
+			termsafe.Sanitize(app.Chat.Serve.Listen), len(app.Chat.Serve.Instances),
+			stateRel(st, identity.ServerDir(identity.Dir(st.Dir))), stateRel(st, st.ChatStore())), "")
 	}
 	if !app.Chat.Central() {
 		if change != "" {
@@ -1709,4 +1717,108 @@ func checkVMSize(app *config.App, vm *backend.VMSize, vmErr error) checkResult {
 		cfg = "the same as lever.yaml"
 	}
 	return checkResult{name, true, fmt.Sprintf("VM has %s memory and %d cpus (%s)", fmtBytes(vm.MemoryBytes), vm.CPUs, cfg), ""}
+}
+
+// chatChildRuns reports an instance or hub that runs the chat server child:
+// local chat, or a hub with chat.serve. An instance on another's central
+// server runs none.
+func chatChildRuns(app *config.App) bool { return app.ServesChat() || !app.Chat.Central() }
+
+// checkChatSandbox reports what confines the chat server child on this
+// host (design 3.3, 8 threat 2): Landlock (the store only) and its network
+// rule, the seccomp filter, or nothing, and what the child does without
+// them (mode). On Linux a child that cannot sandbox itself refuses to run.
+func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode chatserver.SandboxMode, last string) checkResult {
+	const name = "chat sandbox"
+	if !chatChildRuns(app) {
+		return checkResult{}
+	}
+	detail := support.String() + " (mode " + string(mode) + ")"
+	if last != "" {
+		detail += "; the running child says: " + termsafe.Sanitize(boundedField(last))
+	}
+	switch {
+	case !support.Enforced() && mode != chatserver.SandboxBest:
+		return checkResult{name, false, detail + ": the chat server child refuses to run without its sandbox, so chat is off",
+			"run lever on a Linux kernel with Landlock (5.13 or later, enabled in the lsm= boot list)"}
+	case !support.Enforced():
+		return warnResult(name, detail+": nothing confines the chat server child; a fault in it can reach the instance key through the "+
+			"identity file or the broker, which run as the same user", "")
+	case !support.Sockets:
+		return warnResult(name, detail+": without the seccomp filter the broker binds the chat listeners again at each restart", "")
+	}
+	return checkResult{name, true, detail, ""}
+}
+
+// checkChatChild reports the chat server child as its supervisor last
+// wrote it (brokerctl.ReadChatChildState): up with its process, or why it
+// is down. alive says whether a process id still runs.
+func checkChatChild(app *config.App, st state.State, alive func(pid int) bool) checkResult {
+	const name = "chat server child"
+	if !chatChildRuns(app) {
+		return checkResult{}
+	}
+	s, ok := brokerctl.ReadChatChildState(st)
+	switch {
+	case !ok:
+		return checkResult{name, true, "not started yet (the broker starts it)", ""}
+	case s.Up && !alive(s.PID):
+		return warnResult(name, fmt.Sprintf("last seen up as process %d, which is gone: the broker stopped without a word", s.PID),
+			"start the broker again (lever up, or the hub's service)")
+	case s.Up:
+		return checkResult{name, true, fmt.Sprintf("up: process %d, %d start(s), since %s", s.PID, s.Starts, s.At.Format("2006-01-02 15:04 UTC")), ""}
+	case s.Why == "stopped with the broker":
+		return checkResult{name, true, "stopped with the broker at " + s.At.Format("2006-01-02 15:04 UTC"), ""}
+	}
+	return checkResult{name, false, fmt.Sprintf("down after %d start(s): %s", s.Starts, termsafe.Sanitize(boundedField(s.Why))),
+		"read " + stateRel(st, st.Log()) + "; chat and agent messages are off until it is up"}
+}
+
+// processAlive reports a process that exists (signal 0).
+func processAlive(pid int) bool {
+	return pid > 0 && syscall.Kill(pid, 0) == nil
+}
+
+// checkChatKeys proves the chat key files by size and mode only (design
+// 5.2): the identity key, retired.json, pins.json and, on a hub with
+// chat.serve, the chat server key. Each is 0600 and this user's, or absent.
+func checkChatKeys(app *config.App, st state.State) checkResult {
+	const name = "chat keys"
+	if inside, _, _ := stateInTree(app, st); inside {
+		return checkResult{}
+	}
+	dir := identity.Dir(st.Dir)
+	files := []string{identity.Path(dir), filepath.Join(dir, identity.RetiredFile), filepath.Join(dir, identity.PinsFile)}
+	if app.ServesChat() {
+		files = append(files, identity.Path(identity.ServerDir(dir)))
+	}
+	var parts []string
+	for _, p := range files {
+		fi, err := os.Lstat(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			parts = append(parts, stateRel(st, p)+" absent")
+			continue
+		case err != nil:
+			return checkResult{name, false, "cannot read " + stateRel(st, p) + ": " + termsafe.Sanitize(err.Error()), "check " + p}
+		case !fi.Mode().IsRegular():
+			return checkResult{name, false, stateRel(st, p) + " is not a regular file (a symlink?)", "check " + p}
+		case fi.Mode().Perm() != 0o600:
+			return checkResult{name, false, fmt.Sprintf("%s is %v, not 0600", stateRel(st, p), fi.Mode().Perm()), "chmod 600 " + p}
+		}
+		if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
+			return checkResult{name, false, fmt.Sprintf("%s belongs to uid %d, not to you", stateRel(st, p), owner), "check " + p}
+		}
+		parts = append(parts, fmt.Sprintf("%s %d bytes, 0600", stateRel(st, p), fi.Size()))
+	}
+	return checkResult{name, true, strings.Join(parts, "; "), ""}
+}
+
+// lastChatSandbox is what the running child said of its sandbox, "" when
+// none is known.
+func lastChatSandbox(st state.State) string {
+	if s, ok := brokerctl.ReadChatChildState(st); ok && s.Up {
+		return s.Sandbox
+	}
+	return ""
 }

@@ -3,82 +3,39 @@ package brokerctl
 import (
 	"context"
 	"errors"
-	"io"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
 )
 
-const (
-	childInstance = "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa"
-	otherInstance = "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41ab"
-)
-
-// TestHelperChatServe is the chat server child the tests start: it serves
-// as `lever chat serve --local` does, until its stdin closes. Its first
-// start exits on its own after a moment, as a crash would. It does nothing
-// when run as a test.
-func TestHelperChatServe(t *testing.T) {
-	args := os.Args
-	i := 0
-	for i < len(args) && args[i] != "--" {
-		i++
+// The test binary is also the chat server child: started as `<bin> broker
+// chat ...` (the argument list a supervisor gives lever), it runs
+// RunChatChild, as `lever broker chat` does.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "broker" && os.Args[2] == "chat" {
+		if err := RunChatChild(context.Background(), os.Args[3:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "child:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
-	if i+3 >= len(args) {
-		return
-	}
-	dir, sock, inst := args[i+1], args[i+2], args[i+3]
-	starts := filepath.Join(filepath.Dir(dir), "starts")
-	b, _ := os.ReadFile(starts)
-	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	_ = os.WriteFile(starts, []byte(strconv.Itoa(n+1)), 0o600)
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: dir, Socket: sock, Local: inst})
-	if err != nil {
-		os.Exit(3)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		cancel()
-	}()
-	if n == 0 {
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			cancel()
-		}()
-	}
-	_ = srv.Serve(ctx)
-	os.Exit(0)
-}
-
-func testChild(t *testing.T, serves, proves string) (*chatChild, string) {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "lcc") // short: socket paths are capped
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "c.sock")
-	c := &chatChild{
-		argv:     []string{os.Args[0], "-test.run=^TestHelperChatServe$", "--", filepath.Join(dir, "chat"), sock, serves},
-		instance: proves, client: chatclient.NewLocal(sock),
-		first: 20 * time.Millisecond, most: 100 * time.Millisecond, helloWait: 5 * time.Second, done: make(chan struct{}),
-	}
-	return c, dir
+	os.Exit(m.Run())
 }
 
 func waitChat(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -87,46 +44,127 @@ func waitChat(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// The child is started, proved by hello, restarted after it dies (chat is
-// down meanwhile), and stopped with the broker.
-func TestChatChildRestarts(t *testing.T) {
-	c, dir := testChild(t, childInstance, childInstance)
-	ctx, cancel := context.WithCancel(context.Background())
-	go c.run(ctx)
-	waitChat(t, "the first start", c.Ready)
-	waitChat(t, "the crash", func() bool { return !c.Ready() })
-	waitChat(t, "the restart", c.Ready)
-	b, _ := os.ReadFile(filepath.Join(dir, "starts"))
-	if strings.TrimSpace(string(b)) != "2" {
-		t.Fatalf("starts %q", b)
+// localChat is an instance with local chat whose state directory has a
+// short path (socket paths are capped), with the test binary as the
+// child and a short backoff.
+func localChat(t *testing.T) (*config.App, state.State) {
+	t.Helper()
+	oldFirst, oldMost := chatBackoffFirst, chatBackoffMost
+	chatBackoffFirst, chatBackoffMost = 20*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { chatBackoffFirst, chatBackoffMost = oldFirst, oldMost })
+	root, err := os.MkdirTemp("/tmp", "lcc")
+	if err != nil {
+		t.Fatal(err)
 	}
-	cancel()
-	<-c.done
+	t.Cleanup(func() { os.RemoveAll(root) })
+	return &config.App{Name: "demo", Tree: t.TempDir()}, state.State{Dir: filepath.Join(root, "s")}
+}
+
+func socketIno(t *testing.T, p string) uint64 {
+	t.Helper()
+	fi, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Sys().(*syscall.Stat_t).Ino
+}
+
+// The child killed three times (design 9, Child row): each start has a new
+// key and a new client pinned to it, so the broker's calls go on after
+// each restart and a client pinned to an old key is refused; with the
+// seccomp filter in force the listeners survive the restarts. The stop
+// ends the child, closes the socket and releases the lock.
+func TestChatChildThreeKills(t *testing.T) {
+	app, st := localChat(t)
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	if s.off != "" || s.child == nil {
+		t.Fatalf("chat off: %s", s.off)
+	}
+	c := s.child
+	waitChat(t, "the first start", c.Ready)
+	id := s.cfg.Identity
+	ino := socketIno(t, st.ChatSock())
+	seen := map[string]bool{}
+	pid := c.pid.Load()
+	for i := range 4 {
+		pin := *c.pin.Load()
+		if seen[string(pin.Key)] || seen[pin.ID] {
+			t.Fatalf("start %d reused a key", i)
+		}
+		seen[string(pin.Key)], seen[pin.ID] = true, true
+		if _, err := s.cfg.Server.Summary(context.Background(), "agent:"+id.ID()+"/demo", nil); err != nil {
+			t.Fatalf("start %d: a call through the broker's client: %v", i, err)
+		}
+		h, err := c.client.Client().Hello(context.Background())
+		if err != nil || h.Caller != id.ID() {
+			t.Fatalf("start %d: hello %+v %v", i, h, err)
+		}
+		if st, ok := ReadChatChildState(st); !ok || !st.Up || st.PID != int(pid) || st.Starts != i+1 || st.Mode != string(ChatSandboxMode()) {
+			t.Fatalf("start %d: status %+v %v", i, st, ok)
+		}
+		if i == 3 {
+			break
+		}
+		if err := syscall.Kill(int(pid), syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		waitChat(t, "the kill", func() bool { return !c.Ready() || c.pid.Load() != pid })
+		waitChat(t, "the restart", func() bool { return c.Ready() && c.pid.Load() != pid })
+		pid = c.pid.Load()
+		// A client pinned to the old key: the new child does not have it.
+		old, err := chatclient.NewLocalKeyed(st.ChatSock(), pin, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if _, err := old.Hello(hctx); err == nil {
+			t.Fatalf("restart %d: a client pinned to the old key was answered", i)
+		}
+		cancel()
+		old.Close()
+		if c.reuse.Load() && socketIno(t, st.ChatSock()) != ino {
+			t.Fatalf("restart %d: the socket was bound again with the filter in force", i)
+		}
+	}
+	s.stop()
 	if c.Ready() {
 		t.Fatal("ready after the stop")
 	}
-	if _, err := c.client.Hello(context.Background()); err == nil {
+	if err := syscall.Kill(int(pid), 0); err == nil {
 		t.Fatal("the child outlived the stop")
+	}
+	if _, err := os.Lstat(st.ChatSock()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket after the stop: %v", err)
+	}
+	if st, ok := ReadChatChildState(st); !ok || st.Up {
+		t.Fatalf("status after the stop %+v", st)
 	}
 }
 
-// A server that says this broker is another instance is never used.
-func TestChatChildRefusesAnotherCaller(t *testing.T) {
-	c, _ := testChild(t, otherInstance, childInstance)
-	c.helloWait = 300 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	go c.run(ctx)
-	time.Sleep(time.Second)
-	if c.Ready() {
-		t.Fatal("ready with a server that names another caller")
+// Without the filter a child could leave a process that holds the
+// listeners: each start then gets a socket bound afresh.
+func TestChatChildFreshListenersWithoutFilter(t *testing.T) {
+	app, st := localChat(t)
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	defer s.stop()
+	c := s.child
+	waitChat(t, "the first start", c.Ready)
+	c.reuse.Store(false) // read by the next start only
+	ino, pid := socketIno(t, st.ChatSock()), c.pid.Load()
+	_ = syscall.Kill(int(pid), syscall.SIGKILL)
+	waitChat(t, "the restart", func() bool { return c.Ready() && c.pid.Load() != pid })
+	pid = c.pid.Load()
+	_ = syscall.Kill(int(pid), syscall.SIGKILL)
+	waitChat(t, "the second restart", func() bool { return c.Ready() && c.pid.Load() != pid })
+	if socketIno(t, st.ChatSock()) == ino {
+		t.Fatal("the socket was reused without the filter")
 	}
-	cancel()
-	<-c.done
 }
 
 // No chat for a state directory inside the tree (where agents mount), or
 // for one moved or copied (the identity is another directory's); the
-// identity lock is held while chat runs and released at the stop.
+// identity lock is held while chat runs and released at the stop. A child
+// that never serves leaves chat down.
 func TestStartChatRefuses(t *testing.T) {
 	tree := t.TempDir()
 	inside := state.State{Dir: filepath.Join(tree, ".lever")}
@@ -138,7 +176,7 @@ func TestStartChatRefuses(t *testing.T) {
 		t.Fatal("an identity was made inside the tree")
 	}
 	old := chatBinary
-	chatBinary = func() (string, error) { return "/bin/false", nil } // never this test binary
+	chatBinary = func() (string, error) { return "/bin/false", nil }
 	t.Cleanup(func() { chatBinary = old })
 	root, err := os.MkdirTemp("/tmp", "lsc")
 	if err != nil {
@@ -152,6 +190,10 @@ func TestStartChatRefuses(t *testing.T) {
 	}
 	if _, err := identity.Lock(identity.Dir(st.Dir)); !errors.Is(err, identity.ErrBusy) {
 		t.Fatalf("the identity lock is not held while chat runs: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if s.cfg.Ready() {
+		t.Fatal("ready with a child that never serves")
 	}
 	s.stop()
 	held, err := identity.Lock(identity.Dir(st.Dir))
@@ -179,6 +221,136 @@ func TestStartChatRefuses(t *testing.T) {
 	}
 	if s := startChat(context.Background(), app, copied, ServeEnv{}); s.cfg.Server != nil {
 		t.Fatal("chat with a copied identity")
+	}
+}
+
+// The child's flags: no argument beyond them, and a self-test that needs
+// the identity file it must refuse to exist.
+func TestRunChatChildFlags(t *testing.T) {
+	if err := RunChatChild(context.Background(), []string{"--instance", "x", "extra"}, os.Stdout); err == nil {
+		t.Fatal("an extra argument was taken")
+	}
+	if err := RunChatChild(context.Background(), []string{"--nope"}, os.Stdout); err == nil {
+		t.Fatal("an unknown flag was taken")
+	}
+	if p, err := chatChildProbe(); err != nil || filepath.Base(p) != "identity.json" || filepath.Base(filepath.Dir(p)) != identity.DirName {
+		t.Fatalf("probe %q %v", p, err)
+	}
+}
+
+// The child's environment is the Go runtime's settings and the zone only.
+func TestChatChildEnv(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "1GiB")
+	t.Setenv("HOME", "/home/x")
+	t.Setenv("ANTHROPIC_API_KEY", "x")
+	env := chatChildEnv()
+	if env == nil || !slices.Contains(env, "GOMEMLIMIT=1GiB") {
+		t.Fatalf("env %q", env)
+	}
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); !slices.Contains([]string{"GODEBUG", "GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GORACE", "TZ"}, k) {
+			t.Fatalf("the child gets %q", k)
+		}
+	}
+}
+
+// A hub with chat.serve runs the same child through the same path, with
+// its stable server key, the TCP listener and the served list: a served
+// instance reaches it over TCP with the key in identity/server/, and the
+// hub's state keeps only what a hub may keep.
+func TestServeHubChatServe(t *testing.T) {
+	oldFirst, oldMost := chatBackoffFirst, chatBackoffMost
+	chatBackoffFirst, chatBackoffMost = 20*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { chatBackoffFirst, chatBackoffMost = oldFirst, oldMost })
+	lab := newID(t)
+	card := lab.Card(identity.KindInstance, "lab", "")
+	root, err := os.MkdirTemp("/tmp", "lhs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	if err := os.WriteFile(filepath.Join(root, "lab.card.json"), card.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	free.Close()
+	body := "name: hub\nhub: {}\nchat:\n  serve:\n    listen: " + addr + "\n    instances:\n      - {instance: " + lab.ID() +
+		", fingerprint: \"" + card.Fingerprint() + "\", card: lab.card.json, quota: {posts: 10}}\n" +
+		"remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@example.com]\n"
+	p := filepath.Join(root, "lever.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app, err := config.LoadHubAware(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := state.ForConfig(root)
+	// Twice: the second start reads the key the first made.
+	var pins []identity.Pin
+	for range 2 {
+		done := errors.New("done")
+		err = ServeHub(context.Background(), app, st, "test", func(ctx context.Context) error {
+			iid, err := st.ReadInstanceID()
+			if err != nil {
+				return err
+			}
+			key, err := identity.Load(identity.ServerDir(identity.Dir(st.Dir)), iid)
+			if err != nil {
+				return err
+			}
+			pins = append(pins, key.Pin())
+			c, err := chatclient.NewCentral("https://"+addr, key.Pin(), lab)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			var h chatclient.Hello
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				hctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				h, err = c.Hello(hctx)
+				cancel()
+				if err == nil || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil || h.Caller != lab.ID() {
+				return fmt.Errorf("hello over TCP: %+v %v", h, err)
+			}
+			// The supervisor's own hello may follow the instance's.
+			for {
+				s, ok := ReadChatChildState(st)
+				if ok && s.Up && s.Central {
+					break
+				}
+				if time.Now().After(deadline) {
+					return fmt.Errorf("status %+v", s)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err := CheckHubState(st, os.Geteuid()); err != nil {
+				return err
+			}
+			return done
+		})
+		if !errors.Is(err, done) {
+			t.Fatal(err)
+		}
+	}
+	if !pins[0].Equal(pins[1]) {
+		t.Fatal("the hub's chat server key changed between starts")
+	}
+	if fi, err := os.Stat(identity.Path(identity.ServerDir(identity.Dir(st.Dir)))); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("server key file %v %v", fi, err)
+	}
+	if err := CheckHubState(st, os.Geteuid()); err != nil {
+		t.Fatalf("after a run: %v", err)
 	}
 }
 

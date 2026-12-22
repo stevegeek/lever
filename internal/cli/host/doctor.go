@@ -13,6 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/lima"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
@@ -226,6 +227,11 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkRemote(ctx, app, state, probes, jr) },
 		func() checkResult { return checkRemoteExposure(app) },
 		func() checkResult { return checkChatServer(app, state) },
+		func() checkResult {
+			return checkChatSandbox(app, chatserver.SandboxSupport(), brokerctl.ChatSandboxMode(), lastChatSandbox(state))
+		},
+		func() checkResult { return checkChatChild(app, state, processAlive) },
+		func() checkResult { return checkChatKeys(app, state) },
 		func() checkResult { return checkMessageStore(app, state) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
 		func() checkResult { return checkOperatorSeen(app, state) },

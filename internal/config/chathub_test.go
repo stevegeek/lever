@@ -98,7 +98,7 @@ func TestChatInstancesPins(t *testing.T) {
 		"no fingerprint": {"  instances:\n    - {instance: " + hubID + "}\n", "", "no fingerprint"},
 		"short":          {"  instances:\n    - {instance: " + hubID + ", fingerprint: \"0123 4567\"}\n", "", "no fingerprint"},
 		"twice":          {"  instances:\n" + hubPinLn + hubPinLn, "", "twice"},
-		"unknown key":    {"  instances:\n    - {instance: " + hubID + ", fingerprint: \"" + hubFP + "\", name: x}\n", "", `unknown key "name"`},
+		"unknown key":    {"  instances:\n    - {instance: " + hubID + ", fingerprint: \"" + hubFP + "\", label: x}\n", "", `unknown key "label"`},
 		"too many":       {many.String(), "", "at most 64"},
 		"two keys":       {"  instances:\n" + hubPinLn, fmt.Sprintf(room, otherFP), "one instance has one key"},
 	} {

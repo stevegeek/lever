@@ -105,8 +105,8 @@ func TestCheckHubState(t *testing.T) {
 	// Anything else is refused: what an instance with agents leaves, and a
 	// file no version writes.
 	for _, p := range []string{st.CAKey(), st.BrokerKey(), st.RuntimeAgents(), st.DirectiveSock(), st.Agents(),
-		filepath.Join(st.PushDir(), "vapid.json"), filepath.Join(st.ChatStore(), "x"), filepath.Join(st.MsgStore(), "x"),
-		filepath.Join(st.MessageQueue(), "x"), st.Revocation(), st.ChatSock(), filepath.Join(st.Dir, ".tmp-1")} {
+		filepath.Join(st.PushDir(), "vapid.json"), filepath.Join(st.MsgStore(), "x"),
+		filepath.Join(st.MessageQueue(), "x"), st.Revocation(), filepath.Join(st.Dir, ".tmp-1")} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}

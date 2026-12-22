@@ -16,7 +16,7 @@ import (
 // What replaces each command under `lever chat`.
 const (
 	chatServeReplacement = "run the chat server on a hub: hub: with chat.serve in its lever.yaml, started by lever hub serve"
-	chatCardReplacement  = "use lever identity show --server on the hub"
+	chatCardReplacement  = "use lever identity card --server on the hub"
 	chatAdminReplacement = "connection requests are gone: a hub serves the instances its lever.yaml lists in chat.serve.instances, " +
 		"and rooms with other instances are made on the owner's page"
 )

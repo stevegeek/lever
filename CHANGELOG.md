@@ -44,7 +44,7 @@ version bump moves the block under the new version heading.
 - **Removed commands are refused** with exit code 2, in one line:
   - `lever chat serve was removed: run the chat server on a hub: hub: with chat.serve in its lever.yaml,
     started by lever hub serve`
-  - `lever chat card was removed: use lever identity show --server on the hub`
+  - `lever chat card was removed: use lever identity card --server on the hub`
   - `lever chat admin was removed: connection requests are gone: a hub serves the instances its lever.yaml
     lists in chat.serve.instances, and rooms with other instances are made on the owner's page` (every
     command under `lever chat admin` answers with this same line)

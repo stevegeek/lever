@@ -37,6 +37,10 @@ import (
 // run in parallel, off http.Server's one accept loop, and only proved
 // connections reach Accept, from a queue: one slow client holds up nobody.
 //
+// A keyed server (New) runs the same transport over its Unix listener
+// (newUnixTLS), behind the peer-user check, with the supervising
+// instance's key as its one pin.
+//
 // After the handshake each instance holds at most its quota of connections
 // (Quota.Conns), and from one address group (an IPv4 address or an IPv6
 // /64) at a time: a proved connection from a second group while the first
@@ -68,6 +72,7 @@ type tlsTransport struct {
 	src      pinSource
 	requests bool                      // an unknown key may connect, to send a request
 	conns    func(instance string) int // an instance's connection quota
+	unix     bool                      // raw is the Unix listener (newUnixTLS)
 
 	ready chan net.Conn
 	done  chan struct{}
@@ -191,8 +196,8 @@ func pinOfCert(c *x509.Certificate, pins []identity.Pin) (identity.Pin, bool) {
 	return identity.PinByKey(pins, key)
 }
 
-// listenTLS binds addr for the pinned instances. conns is each instance's
-// connection quota.
+// listenTLS binds addr for the pinned instances (the compat Listen).
+// conns is each instance's connection quota.
 func listenTLS(addr string, self *identity.Identity, src pinSource, requests bool, conns func(string) int, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
 	conf, err := serverTLSConfig(self, src, requests, refused)
 	if err != nil {
@@ -202,8 +207,15 @@ func listenTLS(addr string, self *identity.Identity, src pinSource, requests boo
 	if err != nil {
 		return nil, fmt.Errorf("chatserver: listen: %w", err)
 	}
+	return newTLSTransport(raw, conf, src, requests, conns, false), nil
+}
+
+// newTLSTransport serves TLS on raw, a listener its caller bound: a TCP
+// listener, or the peer-checked Unix listener (unix). Connections of the
+// one are never callers of the other.
+func newTLSTransport(raw net.Listener, conf *tls.Config, src pinSource, requests bool, conns func(string) int, unix bool) *tlsTransport {
 	t := &tlsTransport{
-		raw: raw, conf: conf, src: src, requests: requests, conns: conns,
+		raw: raw, conf: conf, src: src, requests: requests, conns: conns, unix: unix,
 		ready: make(chan net.Conn, acceptBacklog), done: make(chan struct{}),
 		shake:   make(chan struct{}, maxHandshakes),
 		perAddr: map[string]int{}, byInst: map[string]int{}, instAddr: map[string]string{},
@@ -211,7 +223,7 @@ func listenTLS(addr string, self *identity.Identity, src pinSource, requests boo
 	}
 	t.wg.Add(1)
 	go t.acceptLoop()
-	return t, nil
+	return t
 }
 
 // Addr is the bound address (for a test that listens on port 0).
@@ -221,13 +233,13 @@ func (t *tlsTransport) Listener() net.Listener { return (*tlsListener)(t) }
 
 func (t *tlsTransport) Caller(c net.Conn) (Caller, bool) {
 	tc, ok := c.(*tlsConn)
-	if !ok {
+	if !ok || tc.t != t {
 		return Caller{}, false
 	}
 	if tc.pending {
 		return Caller{Key: tc.pin.Key, Pending: true}, true
 	}
-	return Caller{Instance: tc.pin.ID, Key: tc.pin.Key}, true
+	return Caller{Instance: tc.pin.ID, Key: tc.pin.Key, Unix: t.unix}, true
 }
 
 // dropPending closes the pending connections of key (its request was
@@ -565,6 +577,9 @@ func addrGroup(ip string) string {
 
 // hostOf is the IP of a TCP address, without the port.
 func hostOf(a net.Addr) string {
+	if a == nil {
+		return "" // an accepted Unix connection has no peer address
+	}
 	if ta, ok := a.(*net.TCPAddr); ok {
 		return ta.IP.String()
 	}

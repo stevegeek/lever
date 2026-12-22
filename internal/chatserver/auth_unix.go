@@ -1,6 +1,7 @@
 package chatserver
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/identity"
 )
 
 // The local transport: a Unix socket, 0600, in a private directory (mode
@@ -20,11 +22,17 @@ import (
 // it is accepted, and any user but the server's own is closed before a byte
 // is read.
 //
-// The peer check proves "the same host user", not "the broker": any process
-// of that user could connect. The barrier is that no agent mount holds the
-// socket's path, so nothing in a jail can reach it. Read marks and delivery
-// states are therefore unauthenticated beyond that. Messages are signed,
-// and the broker verifies every message it reads back (stage 4 package 4).
+// On a keyed server (New, design 1.2) the peer check is followed by mutual
+// TLS 1.3 with pinned keys (newUnixTLS): the server presents the key its
+// parent handed it, and only the supervising instance's key is accepted.
+// The peer check alone proves "the same host user", not "the broker"; the
+// handshake proves the key. The plain transport of the compat Listen has
+// the peer check only: there the barrier is that no agent mount holds the
+// socket's path, read marks and delivery states are unauthenticated beyond
+// that, and the broker verifies every message it reads back.
+//
+// The socket is bound by its holder (BindSocket): on a keyed server, the
+// parent, which keeps it across the child's restarts.
 
 // MaxSocketPath is the longest Unix socket path every host platform binds
 // (macOS's sun_path holds 104 bytes with the NUL; Linux's 108).
@@ -44,32 +52,45 @@ var peerUID = peerCredUID
 // ownUID is the server's own user id; a variable for tests.
 var ownUID = os.Getuid
 
+// unixTransport is the plain local transport of the compat Listen: the
+// peer check and nothing else. A keyed server (New) runs TLS over the
+// socket instead (newUnixTLS).
 type unixTransport struct {
 	ln       *peerListener
 	instance string
-	socket   string
-	unlock   func() // releases <socket>.lock
+	sock     *Socket
+}
+
+// Socket is a Unix socket bound by the process that holds its lock: in
+// the design's model the parent of the chat server (the broker, or the
+// hub), which hands the listener to its child as a descriptor and keeps it
+// across the child's restarts (design 3.3). The server itself never binds
+// one: only the compat Listen calls BindSocket for it.
+type Socket struct {
+	ln     *net.UnixListener
+	path   string
+	unlock func() // releases <socket>.lock
 
 	once sync.Once
 	err  error
 }
 
-// listenUnix binds socket for the one instance. The socket's directory
+// BindSocket binds the Unix socket at path, 0600. The socket's directory
 // must pass hostledger.CheckDir and be private (no group or other bits), so
 // the socket is never reachable by another user, even in the moment between
-// bind and chmod. The server holds <socket>.lock for its lifetime: a second
-// server is turned away at the lock, a stale socket is removed only while
+// bind and chmod. The caller holds <socket>.lock until Close: a second
+// holder is turned away at the lock, a stale socket is removed only while
 // holding it, and Close unlinks the socket only while holding it. Any other
 // file at the path is refused.
-func listenUnix(socket, instance string) (*unixTransport, error) {
-	if !filepath.IsAbs(socket) {
+func BindSocket(path string) (*Socket, error) {
+	if !filepath.IsAbs(path) {
 		return nil, errors.New("chatserver: the socket must be an absolute path")
 	}
-	if len(socket) > MaxSocketPath {
+	if len(path) > MaxSocketPath {
 		return nil, fmt.Errorf("chatserver: %s is %d bytes, longer than a Unix socket path may be (%d); move the state directory to a shorter path",
-			socket, len(socket), MaxSocketPath)
+			path, len(path), MaxSocketPath)
 	}
-	dir := filepath.Dir(socket)
+	dir := filepath.Dir(path)
 	if err := hostledger.CheckDir(dir, "chat server socket directory"); err != nil {
 		return nil, err
 	}
@@ -79,24 +100,23 @@ func listenUnix(socket, instance string) (*unixTransport, error) {
 		return nil, fmt.Errorf("chatserver: the socket directory %s is %v; it must be private (0700)",
 			dir, fi.Mode().Perm())
 	}
-	unlock, err := hostledger.TryLockFile(socket + ".lock")
+	unlock, err := hostledger.TryLockFile(path + ".lock")
 	if errors.Is(err, hostledger.ErrLocked) {
-		return nil, fmt.Errorf("chatserver: a server already serves on %s", socket)
+		return nil, fmt.Errorf("chatserver: a server already serves on %s", path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("chatserver: lock the socket: %w", err)
 	}
-	t, err := bindUnix(socket, instance)
+	ln, err := bindUnix(path)
 	if err != nil {
 		unlock()
 		return nil, err
 	}
-	t.unlock = unlock
-	return t, nil
+	return &Socket{ln: ln, path: path, unlock: unlock}, nil
 }
 
 // bindUnix binds socket; the caller holds the socket's lock.
-func bindUnix(socket, instance string) (*unixTransport, error) {
+func bindUnix(socket string) (*net.UnixListener, error) {
 	fi, err := os.Lstat(socket)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -105,9 +125,9 @@ func bindUnix(socket, instance string) (*unixTransport, error) {
 	case fi.Mode()&fs.ModeSocket == 0:
 		return nil, fmt.Errorf("chatserver: %s exists and is not a socket", socket)
 	default:
-		// Every server holds the lock while it serves, so a socket here is
-		// stale; one that answers anyway (a server outside the lock) keeps
-		// its socket.
+		// Every holder keeps the lock while it serves, so a socket here
+		// is stale; one that answers anyway (a server outside the lock)
+		// keeps its socket.
 		if c, err := net.DialTimeout("unix", socket, dialProbe); err == nil {
 			_ = c.Close()
 			return nil, fmt.Errorf("chatserver: a server already serves on %s", socket)
@@ -128,11 +148,45 @@ func bindUnix(socket, instance string) (*unixTransport, error) {
 		_ = os.Remove(socket)
 		return nil, fmt.Errorf("chatserver: chmod: %w", err)
 	}
-	return &unixTransport{
-		ln:       &peerListener{Listener: ln, slots: make(chan struct{}, maxLocalConns)},
-		instance: instance,
-		socket:   socket,
-	}, nil
+	return ul, nil
+}
+
+// Listener is the bound listener. A parent that hands it to a child never
+// accepts on it itself.
+func (s *Socket) Listener() *net.UnixListener { return s.ln }
+
+// Path is the socket's path.
+func (s *Socket) Path() string { return s.path }
+
+// File is a duplicate of the listener's descriptor, for a child's
+// ExtraFiles (exec.Cmd); the caller closes it once the child has started.
+func (s *Socket) File() (*os.File, error) { return s.ln.File() }
+
+// Close stops the listener, unlinks the socket while still holding its
+// lock, then releases the lock. A child that holds a duplicate of the
+// listener keeps it, on a socket no path reaches any more.
+func (s *Socket) Close() error {
+	s.once.Do(func() {
+		// The HTTP server's Shutdown may have closed the listener already.
+		if err := s.ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			s.err = err
+		}
+		if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) && s.err == nil {
+			s.err = err
+		}
+		s.unlock()
+	})
+	return s.err
+}
+
+// listenUnix binds socket for the one instance, with the peer check and no
+// TLS (the compat Listen and the admin socket).
+func listenUnix(socket, instance string) (*unixTransport, error) {
+	sock, err := BindSocket(socket)
+	if err != nil {
+		return nil, err
+	}
+	return &unixTransport{ln: newPeerListener(sock.ln), instance: instance, sock: sock}, nil
 }
 
 func (t *unixTransport) Listener() net.Listener { return t.ln }
@@ -144,22 +198,23 @@ func (t *unixTransport) Caller(c net.Conn) (Caller, bool) {
 	return Caller{Instance: t.instance, Unix: true}, true
 }
 
-// Close stops the listener, unlinks the socket while still holding its
-// lock, then releases the lock.
-func (t *unixTransport) Close() error {
-	t.once.Do(func() {
-		// The HTTP server's Shutdown may have closed the listener already.
-		if err := t.ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			t.err = err
-		}
-		if err := os.Remove(t.socket); err != nil && !errors.Is(err, fs.ErrNotExist) && t.err == nil {
-			t.err = err
-		}
-		if t.unlock != nil {
-			t.unlock()
-		}
-	})
-	return t.err
+// Close closes the socket (Socket.Close).
+func (t *unixTransport) Close() error { return t.sock.Close() }
+
+// newUnixTLS is the keyed local transport (design 1.2): over the inherited
+// Unix listener ln, each connection's peer user is checked first, before a
+// byte is read, and then it must complete mutual TLS 1.3 with the
+// supervising instance's key and no other. A pinned instance's key (the
+// served list) is refused here as any unknown key is, and counted. The
+// handshake is the proof that the caller holds the key: a process of the
+// same user that reaches the socket without it gets nowhere.
+func newUnixTLS(ln net.Listener, self *identity.Identity, supervisor identity.Pin, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
+	conf, err := serverTLSConfig(self, staticPins{supervisor}, false, refused)
+	if err != nil {
+		return nil, err
+	}
+	return newTLSTransport(newPeerListener(ln), conf, staticPins{supervisor}, false,
+		func(string) int { return maxLocalConns }, true), nil
 }
 
 // peerListener answers only connections from the server's own user, at
@@ -167,6 +222,10 @@ func (t *unixTransport) Close() error {
 type peerListener struct {
 	net.Listener
 	slots chan struct{}
+}
+
+func newPeerListener(ln net.Listener) *peerListener {
+	return &peerListener{Listener: ln, slots: make(chan struct{}, maxLocalConns)}
 }
 
 func (l *peerListener) Accept() (net.Conn, error) {

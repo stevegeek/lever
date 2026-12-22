@@ -600,8 +600,9 @@ func (l *Ledger) ByRef(recipient, id string) (Sent, bool, error) {
 }
 
 // ByMessage returns a send to recipient that delivered the room post
-// msgID (Post.MsgID), the first one recorded; an index miss rereads the
-// recipient's changed files once.
+// msgID (Post.MsgID): the first one recorded whose end the runtime
+// reported done (OK). A send begun and not ended, or ended failed, is
+// none. An index miss rereads the recipient's changed files once.
 func (l *Ledger) ByMessage(recipient, msgID string) (Sent, bool, error) {
 	if msgID == "" {
 		return Sent{}, false, nil
@@ -614,7 +615,7 @@ func (l *Ledger) ByMessage(recipient, msgID string) (Sent, bool, error) {
 	find := func() (Sent, bool) {
 		var best *Sent
 		for _, s := range l.index {
-			if s.Recipient == recipient && s.Post != nil && s.Post.MsgID == msgID && (best == nil || s.Before.Before(best.Before)) {
+			if s.Recipient == recipient && s.OK && s.Post != nil && s.Post.MsgID == msgID && (best == nil || s.Before.Before(best.Before)) {
 				best = s
 			}
 		}

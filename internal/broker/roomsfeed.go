@@ -631,7 +631,8 @@ func (b *Broker) othersIn(room string) bool {
 
 // deliveredForeign is a row of another instance in its local form (a
 // remote sender, class current) as the agent reader may read it: only when
-// the sent ledger records its delivery to that agent, with the tier the
+// the sent ledger records its delivery to that agent, ended done (a send
+// begun and failed is no delivery), with the tier the
 // delivery used (operator for a pinned operator's, else none: the
 // information it was delivered as). false for any other row.
 func (b *Broker) deliveredForeign(reader rooms.Party, m msgstore.Message) (msgstore.Message, bool) {

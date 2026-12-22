@@ -491,18 +491,25 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			if first == nil {
 				first = map[string]time.Time{}
 			}
+			// Each own span the record holds keeps its first-seen time; an
+			// open one seen now for the first time gets one. A key of a
+			// span the record no longer holds goes (gate B, S6), so the
+			// file stays within the record's bounds and maxJoinedFile.
+			held := map[string]bool{}
 			if self, ok := rec.Entry(r.cfg.Self); ok {
-				for _, sp := range self.Agents {
-					if k := spanKey(ids.Party{Kind: ids.KindAgent, Instance: r.cfg.Self, Name: sp.Name}, sp.Since); sp.Open() && first[k].IsZero() {
-						first[k] = signedNow(now)
+				note := func(kind string, sps []identity.PartySpan) {
+					for _, sp := range sps {
+						k := spanKey(ids.Party{Kind: kind, Instance: r.cfg.Self, Name: sp.Name}, sp.Since)
+						held[k] = true
+						if sp.Open() && first[k].IsZero() {
+							first[k] = signedNow(now)
+						}
 					}
 				}
-				for _, sp := range self.People {
-					if k := spanKey(ids.Party{Kind: ids.KindUser, Instance: r.cfg.Self, Name: sp.Name}, sp.Since); sp.Open() && first[k].IsZero() {
-						first[k] = signedNow(now)
-					}
-				}
+				note(ids.KindAgent, self.Agents)
+				note(ids.KindUser, self.People)
 			}
+			maps.DeleteFunc(first, func(k string, _ time.Time) bool { return !held[k] })
 			// The floor is on disk before the record is used; a file that
 			// would not change is not written again.
 			if floor == nil || !bytes.Equal(raw, floorRaw) || !maps.EqualFunc(first, before, time.Time.Equal) {

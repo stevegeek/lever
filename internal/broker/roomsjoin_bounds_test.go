@@ -206,3 +206,45 @@ func TestJoinedStaleReturnsWithAFreshRecord(t *testing.T) {
 	}
 	f.b.clock = nil
 }
+
+// Gate B, S6: the joined file keeps the first-seen time only of own spans
+// the record still holds, so an owner that adds this instance again and
+// again cannot grow it past its bound.
+func TestJoinedFileKeepsOnlyHeldSpans(t *testing.T) {
+	hub, me := newInstanceKey(t), newInstanceKey(t)
+	recs := newFakeRecs()
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "chat-records")
+	f := recBroker(t, dir, recs, nil, func(c *Config) {
+		c.Chat.Identity = me
+		c.Chat.Records.Pins = []identity.Pin{hub.Pin()}
+		c.Chat.Records.Joins = map[string]JoinPolicy{hub.ID(): {Agents: []string{"worker"}, MaxRooms: 4}}
+	})
+	f.halt()
+	room := ids.Room(hub.ID(), ids.PageSlot("0123456789abcdef0123456789abcdef"))
+	at := signedNow(time.Now())
+	putRaw(t, recs, hubRoom(t, hub, room, 1, at, at, []identity.KeySpan{{Key: hub.PublicKey(), Span: identity.Span{Since: at}}},
+		me.ID(), []identity.KeySpan{{Key: me.PublicKey(), Span: identity.Span{Since: at}}}))
+	f.b.recRooms.joinPass(ctx)
+	jdir := filepath.Join(dir, roomRecordsJoined)
+	_, raw, first, err := readJoined(jdir, room)
+	if err != nil || raw == nil {
+		t.Fatalf("no joined file: %v", err)
+	}
+	worker := spanKey(ids.Party{Kind: ids.KindAgent, Instance: me.ID(), Name: "worker"}, at)
+	if len(first) != 1 || first[worker].IsZero() {
+		t.Fatalf("first seen %v", first)
+	}
+	// Spans the record no longer holds (an earlier add, taken out since).
+	for i := range 3 {
+		first[spanKey(ids.Party{Kind: ids.KindAgent, Instance: me.ID(), Name: "worker"}, at.Add(-time.Duration(i+1)*time.Hour))] = at
+	}
+	if err := writeJoined(jdir, room, raw, first); err != nil {
+		t.Fatal(err)
+	}
+	f.b.recRooms.joinPass(ctx)
+	_, _, first, err = readJoined(jdir, room)
+	if err != nil || len(first) != 1 || first[worker].IsZero() {
+		t.Fatalf("first seen after the pass: %v %v", first, err)
+	}
+}

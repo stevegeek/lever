@@ -12,7 +12,7 @@ import (
 )
 
 // ChatFormatVersion is the chat state format this version writes and
-// reads (design 5.3): rooms on owner-signed records. Chat state of an
+// reads: rooms on owner-signed records. Chat state of an
 // earlier 2.0 pre-release (the room model of chat/store before records,
 // with no format file; the room book in rooms/, at any time) is not read.
 const ChatFormatVersion = "2"
@@ -61,7 +61,7 @@ type ChatState struct {
 }
 
 // ReadChatState says which chat state the directory holds. withBook says
-// whether rooms/ counts as chat state (it always does since W9; false asks
+// whether rooms/ counts as chat state (it always does now; false asks
 // about chat/ alone). This version keeps no room book (rooms made on the
 // page are records), so rooms/ is an earlier pre-release's whether or not
 // the format file is there. It reads and writes nothing else.

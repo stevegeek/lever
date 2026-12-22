@@ -64,7 +64,7 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	}
 	// Chat state of an earlier 2.0 pre-release (an import made by an
 	// earlier build included) is refused as lever up refuses it; the
-	// format file goes before the store is made (design 5.3).
+	// format file goes before the store is made.
 	if err := brokerctl.CheckChatState(e.App, st); err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 // importRoom writes one DM into the direct room of the agent and the login
 // (ids.DirectSlot) and its record (broker.ImportDirectRecord: cut and the
 // spans at the oldest row kept), so each row verifies as an imported row
-// of class past (design 2.4, 5.3). The room must exist for the login under
+// of class past. The room must exist for the login under
 // 2.0's config, and a contact's gets nothing while agent messages are on.
 // A row that fails a check (another side, no usable id, an id given twice,
 // no time or one past now and chatImportSkew, text the store refuses, a

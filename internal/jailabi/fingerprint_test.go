@@ -458,13 +458,13 @@ func TestJailABIReadableByMake(t *testing.T) {
 	}
 }
 
-// laterChatPaths are the files and directories the packages of the unified
-// chat work after the jail ABI step (W11 deletions, W12 page scripts, W13
-// docs, skill and e2e scripts) edit. None may be in the fingerprint: that
-// work must not need another JailABI bump. A path ending in "/" is a
-// directory and covers everything under it.
+// laterChatPaths are the files and directories the unified chat work edits
+// after the jail ABI step (deletions in Go, page scripts, docs, skill and
+// e2e scripts). None may be in the fingerprint: that work must not need
+// another JailABI bump. A path ending in "/" is a directory and covers
+// everything under it.
 var laterChatPaths = []string{
-	// W11: deletions in Go, the proof test.
+	// Deletions in Go, the proof test.
 	"internal/broker/",
 	"internal/brokerctl/",
 	"internal/chatserver/",
@@ -474,9 +474,9 @@ var laterChatPaths = []string{
 	"internal/cli/host/",
 	"internal/remoteproxy/",
 	"tools/test/removed_names_test.go",
-	// W12: the page scripts.
+	// The page scripts.
 	"internal/remoteproxy/chatui/",
-	// W13: docs, changelog, skill, e2e scripts.
+	// Docs, changelog, skill, e2e scripts.
 	"docs-site/",
 	"CHANGELOG.md",
 	"Makefile",

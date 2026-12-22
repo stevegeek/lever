@@ -408,7 +408,7 @@ func (f *fixture) chatRows(t *testing.T) []msgstore.Message {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The direct room's new id (design 4.2), never the 1.x key's.
+	// The direct room's new id, never the 1.x key's.
 	room := ids.Room(id.ID(), ids.DirectSlot("w1", "op@example.com"))
 	if old, _, _ := store.Page(ids.Room(id.ID(), rooms.DirectKey("w1", "op@example.com")), 0, 0, 100); len(old) != 0 {
 		t.Fatal("rows under the room's earlier id")
@@ -419,7 +419,7 @@ func (f *fixture) chatRows(t *testing.T) []msgstore.Message {
 	}
 	// The record the importer wrote: the local truth, cut and the spans of
 	// the agent and the login at the oldest row, so each row lies inside
-	// them (design 5.3).
+	// them.
 	raw, err := os.ReadFile(filepath.Join(f.env.State.ChatRecords(), "own", room+".json"))
 	if err != nil {
 		t.Fatalf("no record of the imported room: %v", err)
@@ -784,7 +784,7 @@ func TestLeftOutChatsNote(t *testing.T) {
 
 // Import refuses to write the history into a chat store an earlier 2.0
 // pre-release left (an earlier build's import included), as lever up
-// does, and writes no format file over it (design 5.3).
+// does, and writes no format file over it.
 func TestImportRefusesAnEarlierChatStore(t *testing.T) {
 	f := newFixture(t)
 	f.export()

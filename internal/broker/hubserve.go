@@ -15,10 +15,12 @@ import (
 )
 
 // A hub's broker (config hub:, lever hub serve): no manager, no agents, no
-// jail. It keeps the rooms table of its operators, the room book and the
-// signing key, reads the shared rooms of the central chat server, makes
-// rooms there through RoomsAdmin, and serves the chat and rooms routes of
-// the operator socket, nothing else. There is no jail or admin listener, no
+// jail. A hub that serves chat (chat.serve) keeps the rooms made on its
+// page as its own records (roomspage.go), with the instances it serves as
+// members; a hub on another's chat server keeps the rooms table of its
+// operators and the room book, reads the shared rooms of that server and
+// makes rooms there through RoomsAdmin (until W9). Either serves the chat
+// and rooms routes of the operator socket, nothing else. There is no jail or admin listener, no
 // /llm proxy, no usage meter, no capability or tool route, no supervisor and
 // no agent, queue, healer or host-watch loop: NewHub gives it no identity,
 // runtime, LLM, usage, queue or directive config, and ServeHub starts only

@@ -40,16 +40,18 @@ var ErrNotHub = errors.New(`this lever.yaml is not a hub (no "hub: {}"); an inst
 // allowlist, as the config's keys are.
 func hubStateEntries(st state.State, servesChat bool) []string {
 	entries := []string{
-		identity.DirName, st.InstanceIDFile(), st.RoomBook(), st.RemoteGrantsFile(), st.RemoteAudit(),
+		identity.DirName, st.InstanceIDFile(), st.RemoteGrantsFile(), st.RemoteAudit(),
 		st.Log(), st.PID(), st.RemotePID(), st.OperatorSock(), st.ConversationLock(),
 		OperatorSeenPath(st), ChatServerUsedPath(st),
 	}
 	if servesChat {
 		// The chat server's directory (its store, status and log), socket
-		// and socket lock. A hub on another's server writes none of them.
-		entries = append(entries, st.ChatDir(), st.ChatSock(), st.ChatSock()+".lock")
+		// and socket lock, and the records of the rooms made on the hub's
+		// page. A hub on another's server writes none of them: it keeps its
+		// room book until W9.
+		return append(entries, st.ChatDir(), st.ChatSock(), st.ChatSock()+".lock", st.ChatRecords())
 	}
-	return entries
+	return append(entries, st.RoomBook())
 }
 
 // CheckHubState refuses a hub's state directory that is a symbolic link,
@@ -145,7 +147,11 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	if chat.off != "" {
 		return fmt.Errorf("hub: chat is off: %s; a hub serves nothing without it", chat.off)
 	}
-	chat.cfg.RoomBookDir = st.RoomBook()
+	if !app.ServesChat() {
+		// A hub on another's chat server keeps its room book until W9; a
+		// hub that serves chat keeps the rooms made on its page as records.
+		chat.cfg.RoomBookDir = st.RoomBook()
+	}
 	b, err := broker.NewHub(broker.HubConfig{
 		Chat:       chat.cfg,
 		Rooms:      RoomsConfig(app),

@@ -301,11 +301,13 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	if err := markChatFormat(app, st); err != nil {
 		return fail(err.Error())
 	}
-	var records *broker.ChatRecords
-	if !app.IsHub() {
-		if records, err = chatRecords(st, child.client); err != nil {
-			return fail(err.Error())
-		}
+	records, err := chatRecords(st, child.client)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if app.ServesChat() {
+		// A hub's rooms made on its page may hold the instances it serves.
+		records.Pins, records.PinNames = servedPins(app)
 	}
 	// The first bind runs here, not in the supervisor's loop: an address
 	// that cannot be bound (not this host's, in use) is a reason for no
@@ -317,13 +319,12 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	child.onUp = func() { recordChatServer(app, st, st.Log()) }
 	cctx, cancel := context.WithCancel(ctx)
 	go child.run(cctx)
-	cfg := broker.ChatConfig{Server: child.client, Identity: id, Ready: child.Ready, Why: child.Why, ContactSession: env.ContactSession}
-	if !app.IsHub() {
-		// An instance with agents keeps its standing rooms on records on
-		// its keyed local server (design 4.1 to 4.3). A hub keeps the rooms
-		// table until W8 and W9: it has no standing rooms.
-		cfg.Records = records
-	}
+	// An instance with agents keeps its standing rooms and the rooms made
+	// on its page on records on its keyed local server (design 4.1 to 4.4);
+	// a hub that serves chat keeps the rooms made on its page (it has no
+	// standing rooms).
+	cfg := broker.ChatConfig{Server: child.client, Identity: id, Ready: child.Ready, Why: child.Why, ContactSession: env.ContactSession,
+		Records: records}
 	if app.ServesChat() {
 		// The hub's own broker is a client of the server it runs, on the
 		// socket; its rooms are the hub's.
@@ -357,6 +358,22 @@ func chatRecords(st state.State, srv broker.RecordServer) (*broker.ChatRecords, 
 		pins = identity.PinHistory{}
 	}
 	return &broker.ChatRecords{Dir: st.ChatRecords(), Server: srv, Retired: retired, PinHistory: pins}, nil
+}
+
+// servedPins is the pins of chat.serve.instances and the local name config
+// gives each.
+func servedPins(app *config.App) ([]identity.Pin, map[string]string) {
+	var pins []identity.Pin
+	names := map[string]string{}
+	for _, in := range app.Chat.Serve.Instances {
+		if pin, ok := in.Pin(); ok {
+			pins = append(pins, pin)
+			if in.Name != "" {
+				names[pin.ID] = in.Name
+			}
+		}
+	}
+	return pins, names
 }
 
 // hubServerKey is a hub's chat server key, the stable one in

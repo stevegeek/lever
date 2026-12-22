@@ -130,8 +130,25 @@ func TestCheckHubState(t *testing.T) {
 	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
 		t.Fatalf("chat/ without chat.serve: %v", err)
 	}
+	// With chat.serve the rooms made on the page are records: a room book
+	// is not a hub's then.
+	if err := CheckHubState(st, true, uid); err == nil || !strings.Contains(err.Error(), "rooms is not something a hub keeps") {
+		t.Fatalf("a room book with chat.serve: %v", err)
+	}
+	if err := os.Remove(st.RoomBook()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(st.ChatRecords(), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := CheckHubState(st, true, uid); err != nil {
 		t.Fatalf("chat/ with chat.serve: %v", err)
+	}
+	if err := CheckHubState(st, false, uid); err == nil {
+		t.Fatal("chat-records without chat.serve")
+	}
+	if err := os.RemoveAll(st.ChatRecords()); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.RemoveAll(st.ChatDir()); err != nil {
 		t.Fatal(err)

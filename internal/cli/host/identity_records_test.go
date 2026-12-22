@@ -86,11 +86,14 @@ func TestIdentityRecordsDiffAndKeepLocal(t *testing.T) {
 	if after, _ := os.ReadFile(local); !bytes.Equal(before, after) {
 		t.Fatal("the diff changed the local record")
 	}
-	out, err := runIdentity(t, "records", "--keep-local", cfg)
+	_, err := runIdentity(t, "records", "--keep-local", cfg)
+	testutil.WantErrContaining(t, err, "--room <id>", "--all")
+	out, err := runIdentity(t, "records", "--keep-local", "--room", room, cfg)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, "1 room(s) differ.") || !strings.Contains(out, room+": the local record is signed at rev 3") {
+	plan := strings.Index(out, "  "+room+": signs the local record above the server's rev")
+	if !strings.Contains(out, "1 room(s) differ.") || plan < 0 || plan > strings.Index(out, room+": the local record is signed at rev 3") {
 		t.Fatalf("keep-local printed\n%s", out)
 	}
 	out, err = runIdentity(t, "records", cfg)
@@ -101,7 +104,13 @@ func TestIdentityRecordsDiffAndKeepLocal(t *testing.T) {
 
 func TestIdentityRecordsAcceptServer(t *testing.T) {
 	cfg, _, _, room, local, server := recordsFixture(t)
-	out, err := runIdentity(t, "records", "--accept-server", cfg)
+	// --all asks; no answer (no terminal) writes nothing.
+	out, err := runIdentity(t, "records", "--accept-server", "--all", cfg)
+	testutil.WantErrContaining(t, err, "not confirmed", "--yes")
+	if got, _ := os.ReadFile(local); bytes.Equal(got, server) || !strings.Contains(out, "[y/N]") {
+		t.Fatalf("an unconfirmed --all wrote, or did not ask:\n%s", out)
+	}
+	out, err = runIdentity(t, "records", "--accept-server", "--all", "--yes", cfg)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -123,14 +132,23 @@ func TestIdentityRecordsServerOnlyNeedsForce(t *testing.T) {
 	}
 	_, err := runIdentity(t, "records", "--force", cfg)
 	testutil.WantErrContaining(t, err, "--force goes with --accept-server")
-	out, err := runIdentity(t, "records", "--accept-server", cfg)
+	// keep-local of a live room with no local record deletes it: --force only.
+	out, err := runIdentity(t, "records", "--keep-local", "--room", room, cfg)
+	if err == nil || !strings.Contains(out, "--keep-local:    nothing without --force: keep-local deletes this room and its messages on the server") ||
+		!strings.Contains(out, room+": not done:") {
+		t.Fatalf("keep-local without force: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(local); err == nil {
+		t.Fatal("a refused keep-local wrote the local record")
+	}
+	out, err = runIdentity(t, "records", "--accept-server", "--room", room, cfg)
 	if err == nil || !strings.Contains(out, room+": not done:") || !strings.Contains(out, "--force takes it") {
 		t.Fatalf("accept without force: %v\n%s", err, out)
 	}
 	if _, err := os.Stat(local); err == nil {
 		t.Fatal("a refused accept wrote the local record")
 	}
-	out, err = runIdentity(t, "records", "--accept-server", "--force", cfg)
+	out, err = runIdentity(t, "records", "--accept-server", "--force", "--room", room, cfg)
 	if err != nil || !strings.Contains(out, room+": warning: a room the server held with no local record is back") {
 		t.Fatalf("accept with force: %v\n%s", err, out)
 	}
@@ -166,7 +184,7 @@ func TestIdentityRecordsAndPinsRefuseWhileLocked(t *testing.T) {
 	}
 	defer held.Unlock()
 	inst, _ := ids.NewInstance()
-	for _, args := range [][]string{{"records", cfg}, {"records", "--keep-local", cfg}, {"pins", "--forget", inst, cfg}} {
+	for _, args := range [][]string{{"records", cfg}, {"records", "--keep-local", "--all", "--yes", cfg}, {"pins", "--forget", inst, cfg}} {
 		_, err := runIdentity(t, args...)
 		testutil.WantErrContaining(t, err, "a broker is running", "lever stop")
 	}
@@ -215,7 +233,7 @@ func TestIdentityPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Forgot 1 old key(s) of "+inst) || !strings.Contains(out, "current pin stays") {
+	if !strings.Contains(out, "Forgot 1 old key(s) of "+inst) || !strings.Contains(out, "current pin stays") || !strings.Contains(out, "shown as unverified") {
 		t.Fatalf("forget printed\n%s", out)
 	}
 	got, err := identity.ReadPins(dir)
@@ -225,5 +243,27 @@ func TestIdentityPins(t *testing.T) {
 	out, err = runIdentity(t, "pins", "--forget", inst, cfg)
 	if err != nil || !strings.Contains(out, "Forgot 0 old key(s)") {
 		t.Fatalf("a second forget: %v\n%s", err, out)
+	}
+}
+
+func TestIdentityRecordsRoomFlags(t *testing.T) {
+	cfg, _, _, room, local, _ := recordsFixture(t)
+	before, _ := os.ReadFile(local)
+	inst, _ := ids.NewInstance()
+	other := ids.Room(inst, "x")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--room", room}, "go with --accept-server or --keep-local"},
+		{[]string{"--keep-local", "--room", room, "--all"}, "exclusive"},
+		{[]string{"--keep-local", "--room", "nope"}, "not a room id"},
+		{[]string{"--keep-local", "--room", other}, "does not differ"},
+	} {
+		_, err := runIdentity(t, append(append([]string{"records"}, c.args...), cfg)...)
+		testutil.WantErrContaining(t, err, c.want)
+	}
+	if after, _ := os.ReadFile(local); !bytes.Equal(before, after) {
+		t.Fatal("a refused call changed the local record")
 	}
 }

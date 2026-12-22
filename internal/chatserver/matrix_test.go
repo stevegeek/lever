@@ -87,6 +87,12 @@ func TestMatrix(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, a := f.list(c.by, o, "")
+			for i := range got.Rooms {
+				if got.Rooms[i].Epoch == 0 {
+					t.Fatalf("a triple with no epoch: %s", a.body)
+				}
+				got.Rooms[i].Epoch = 0 // TestEpochs
+			}
 			if a.code != 200 || !slices.Equal(got.Rooms, c.want) || got.More {
 				t.Fatalf("list = %d %s, want %+v", a.code, a.body, c.want)
 			}

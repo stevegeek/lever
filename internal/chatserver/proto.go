@@ -117,6 +117,8 @@ type SharedMemberView struct {
 // room. A replay of a stored post answers its first number.
 type PostAnswer struct {
 	Seq uint64 `json:"seq"`
+	// Epoch names the numbering Seq is in (see RoomTriple.Epoch).
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // Page is the answer to GET /v1/rooms/{room}/messages.
@@ -124,6 +126,9 @@ type Page struct {
 	Messages []msgstore.Message `json:"messages"`
 	// More says messages lie beyond the page in the direction it was read.
 	More bool `json:"more"`
+	// Epoch names the numbering the page's numbers are in (see
+	// RoomTriple.Epoch).
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // Mark kinds.
@@ -161,6 +166,9 @@ type Summary struct {
 	// OtherSinceOwn is the times of the others' messages after LastOwn,
 	// the newest MaxSinceOwn of them, oldest first.
 	OtherSinceOwn []time.Time `json:"other_since_own,omitempty"`
+	// Epoch names the caller's numbering of the room (see
+	// RoomTriple.Epoch).
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // SummaryAnswer is the answer to POST /v1/summary: a summary for each room
@@ -184,6 +192,13 @@ type RoomTriple struct {
 	ID   string `json:"id"`
 	Rev  uint64 `json:"rev"`
 	Hash string `json:"hash"`
+	// Epoch names the caller's numbering of the room's rows. A member's
+	// numbers restart when its span is closed and opened again, and every
+	// number restarts when the room is deleted and made again; the epoch
+	// then changes, and a reader that keeps a number (a feed cursor)
+	// starts again from 0. It is not ordered, only compared; 0 means not
+	// known (a store from before epochs, or a deleted room).
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // RoomList is the answer to GET /v1/rooms?owner=<id>&after=<id>: the

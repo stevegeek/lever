@@ -469,17 +469,23 @@ func (s *Server) addTenant(p identity.Pin) error {
 
 // openRecords reads the records and guest bytes of t's store in dir,
 // removes the tombstones past their keep time, and drops the rows of every
-// tombstone (a write that stopped between the record and the rows).
+// tombstone and the rows before each live record's cut (a write that
+// stopped between the record and the rows).
 func (s *Server) openRecords(t *tenant, dir string) error {
-	recs, err := openRecords(dir, t.instance)
+	recs, err := openRecords(dir, t.instance, t.store.Top)
 	if err != nil {
 		return err
 	}
 	now := s.now()
 	recs.prune(now)
 	for id, e := range recs.rooms {
-		if e.deleted {
+		switch {
+		case e.deleted:
 			if err := t.store.DeleteRoom(id); err != nil {
+				return err
+			}
+		case !e.cut.IsZero():
+			if _, err := t.store.DeleteBefore(id, e.cut); err != nil {
 				return err
 			}
 		}

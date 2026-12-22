@@ -79,6 +79,7 @@ type tenant struct {
 	mu        sync.Mutex
 	buckets   hour      // posts and bytes, one bucket a minute, the last hour
 	recWrites hour      // record writes (in posts), the last hour
+	reads     hour      // reads of other owners' rooms (in posts), this minute counts
 	rooms     int       // the store's rooms, as last read plus those made since
 	bytes     int64     // the store's bytes, as last read plus those charged since
 	read      time.Time // when rooms and bytes were last read from disk
@@ -252,6 +253,41 @@ func (t *tenant) guestBounds() (poster, all int64) {
 
 // chargeRecord counts one record write of the owner, or answers the
 // refusal and reports false.
+// guestReadsPerMinute bounds the reads of one instance in rooms other
+// instances own: each room of a summary, each history page, record and
+// list. Each read takes the owner's store lock (a summary scans the whole
+// room, at most a room's 8 MiB), so without a bound one member could slow
+// an owner's every post. A member's broker polls each room it reads every
+// few seconds; this is many times that for a member of a hundred rooms.
+const guestReadsPerMinute = 3000
+
+// chargeReads counts n reads by t in other owners' rooms, or answers the
+// refusal and reports false. An instance with no quota (the supervising
+// one) is not bounded.
+func (t *tenant) chargeReads(w http.ResponseWriter, now time.Time, n int) bool {
+	if t.quota == nil || n == 0 {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	b := t.reads.at(now.Unix() / 60)
+	if b.posts+n > guestReadsPerMinute {
+		refuse(w, http.StatusTooManyRequests, WordQuota, fmt.Sprintf("the instance's %d reads a minute in other instances' rooms are used", guestReadsPerMinute))
+		return false
+	}
+	b.posts += n
+	return true
+}
+
+// chargeRoomRead is chargeReads of one read of room id by who's tenant t,
+// counted only when another instance owns it.
+func (s *Server) chargeRoomRead(w http.ResponseWriter, who Caller, t *tenant, owner string) bool {
+	if owner == who.Instance {
+		return true
+	}
+	return t.chargeReads(w, s.now(), 1)
+}
+
 func (t *tenant) chargeRecord(w http.ResponseWriter, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()

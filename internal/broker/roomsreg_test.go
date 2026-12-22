@@ -56,9 +56,9 @@ func TestSpawnedRegistry(t *testing.T) {
 		ok   bool
 		want rooms.Spawned
 	}{
-		{"s-mine", true, rooms.Spawned{ManagerMay: true, Rooms: []string{"pool"}}},
-		{"s-theirs", true, rooms.Spawned{Rooms: []string{"pool"}}},
-		{"s-sealed", true, rooms.Spawned{Sealed: true, ManagerMay: true, Rooms: []string{"pool"}}},
+		{"s-mine", true, rooms.Spawned{ManagerMay: true, Rooms: []string{"pool"}, Template: "session"}},
+		{"s-theirs", true, rooms.Spawned{Rooms: []string{"pool"}, Template: "session"}},
+		{"s-sealed", true, rooms.Spawned{Sealed: true, ManagerMay: true, Rooms: []string{"pool"}, Template: "session"}},
 		{"s-gone", true, rooms.Spawned{}},
 		{"s-moved", true, rooms.Spawned{ManagerMay: true}},
 		{"s-dead", false, rooms.Spawned{}},
@@ -67,7 +67,7 @@ func TestSpawnedRegistry(t *testing.T) {
 		{"nope", false, rooms.Spawned{}},
 	} {
 		got, ok := reg.Spawned(tc.name)
-		if ok != tc.ok || got.Sealed != tc.want.Sealed || got.ManagerMay != tc.want.ManagerMay || !slices.Equal(got.Rooms, tc.want.Rooms) {
+		if ok != tc.ok || got.Sealed != tc.want.Sealed || got.ManagerMay != tc.want.ManagerMay || !slices.Equal(got.Rooms, tc.want.Rooms) || got.Template != tc.want.Template {
 			t.Errorf("Spawned(%s) = %+v %v, want %+v %v", tc.name, got, ok, tc.want, tc.ok)
 		}
 	}

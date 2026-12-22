@@ -7,6 +7,26 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **Patterns in `chat.instances[].join.agents`**: `template:<name>` is every live agent spawned from that
+  template and `"*"` every agent of the instance, those spawned later included, with no config change or
+  restart. Such an agent gets its `remote` room with `join.operators`, so it shows on the hub's page, and is
+  out of it at its destroy. This gives those operators an operator's word over agents that do not exist
+  yet: prefer `template:<name>` where some templates are for jobs. The rooms made for spawned agents are bounded
+  (32 with one instance, 128 in all, none past 384 deleted rooms kept). `lever doctor`'s `chat` row
+  lists what each pattern matches.
+
+### Changed
+
+- A `remote` room that cannot be written yet (the chat server is down, or the other instance's key is not
+  known) no longer undoes a spawn, unless an earlier record of that room is live.
+
+### Fixed
+
+- Rooms of another instance that this instance has left no longer count toward the 64 live rooms kept of
+  one owner, so a hub keeps showing new rooms after many agents were destroyed.
+
 ## [2.0.0-alpha.7] - 2026-12-22
 
 ### Upgrade

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
@@ -290,7 +291,10 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 }
 
 // failuresFor is the failures that name a standing room p is a member of
-// now, or the whole pass.
+// now, or the whole pass. A remote/ room with no live record here is left
+// out: it has no row and no earlier party of p's name, and the records loop
+// writes it later, so another instance's pin or a chat server that is down
+// stops no spawn.
 func (r *recordRooms) failuresFor(p rooms.Party, failed []roomFailure) []roomFailure {
 	s := r.set()
 	var out []roomFailure
@@ -300,6 +304,11 @@ func (r *recordRooms) failuresFor(p rooms.Party, failed []roomFailure) []roomFai
 			continue
 		}
 		if sr, ok := s.Room(f.ID); ok {
+			if strings.HasPrefix(sr.Slot, ids.SlotRemote) {
+				if rec, err := r.record(f.ID); err == nil && (rec == nil || rec.Deleted) {
+					continue
+				}
+			}
 			for _, m := range sr.Members {
 				if lp, ok := r.localParty(m); ok && lp == p {
 					out = append(out, f)
@@ -320,9 +329,10 @@ const spawnRecordsWait = 20 * time.Second
 // refused (fail closed), since a record still holding an earlier party of
 // that name would let the new agent read what was said before it. It is a
 // reconcile only (the records loop repairs after it, woken by the same
-// registry change), bounded by spawnRecordsWait. No failure is exempt: a
-// room the reconcile could not write, for whatever reason (its file, a
-// server ahead, a server not known), does not hold the new agent's span.
+// registry change), bounded by spawnRecordsWait. A room the reconcile could
+// not write, for whatever reason (its file, a server ahead, a server not
+// known), does not hold the new agent's span; only a remote/ room with no
+// live record yet is exempt (failuresFor).
 func (b *Broker) roomsAfterSpawn(ctx context.Context, agent string) error {
 	r := b.recRooms
 	if r == nil {

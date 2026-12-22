@@ -66,7 +66,9 @@ func (p ChatInstancePin) Pin() (identity.Pin, bool) {
 
 // ChatJoin is `chat.instances[].join`: the rooms the pinned instance owns
 // in which this instance takes part. Agents are this instance's agents that
-// may be members, Operators the logins of the pinned instance that count as
+// may be members (a name, template:<name> for every live agent spawned from
+// that template, or JoinAllAgents),
+// Operators the logins of the pinned instance that count as
 // this instance's operator there, MaxRooms bounds the rooms joined
 // (default DefaultJoinRooms), and Wake gives those operators a local
 // operator's wake.
@@ -76,6 +78,10 @@ type ChatJoin struct {
 	MaxRooms  int      `yaml:"max_rooms"`
 	Wake      bool     `yaml:"wake"`
 }
+
+// JoinAllAgents in join.agents is every agent of the instance: the manager,
+// the declared workers and every live spawned agent.
+const JoinAllAgents = "*"
 
 // EffectiveMaxRooms is max_rooms, or DefaultJoinRooms when unset.
 func (j ChatJoin) EffectiveMaxRooms() int {
@@ -361,11 +367,21 @@ func (a *App) validateJoin(p ChatInstancePin) error {
 		return fmt.Errorf("%s lists %d operators; at most %d", what, len(j.Operators), MaxJoinOperators)
 	}
 	for i, ag := range j.Agents {
-		switch {
-		case !a.knownAgent(ag):
-			return fmt.Errorf("%s.agents lists %q, which is not a declared worker or the manager (%s)", what, ag, a.Name)
-		case slices.Contains(j.Agents[:i], ag):
+		if slices.Contains(j.Agents[:i], ag) {
 			return fmt.Errorf("%s.agents lists %q twice", what, ag)
+		}
+		if name, ok := templateRef(ag); ok {
+			t, found := a.TemplateByName(name)
+			switch {
+			case !found:
+				return fmt.Errorf("%s.agents lists %q, which names no declared template", what, ag)
+			case t.IsCommand() || t.Messaging == MessagingNone:
+				return fmt.Errorf("%s.agents lists %q, whose instances are in no room (kind: command or messaging: none)", what, ag)
+			}
+			continue
+		}
+		if ag != JoinAllAgents && !a.knownAgent(ag) {
+			return fmt.Errorf("%s.agents lists %q, which is not a declared worker or the manager (%s); name a template's agents as template:<name>, every agent as \"*\"", what, ag, a.Name)
 		}
 	}
 	for i, l := range j.Operators {

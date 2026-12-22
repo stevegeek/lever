@@ -433,6 +433,9 @@ func joinedDetail(resp broker.ChatDroppedResponse) string {
 			}
 			s += ", refused: " + strings.Join(why, ", ")
 		}
+		for _, p := range o.Patterns {
+			s += "; " + patternDetail(p)
+		}
 		parts = append(parts, s)
 	}
 	byWhy := map[string]uint64{}
@@ -452,6 +455,26 @@ func joinedDetail(resp broker.ChatDroppedResponse) string {
 		return ""
 	}
 	return "; " + strings.Join(parts, "; ")
+}
+
+// patternDetail is what one pattern of a join.agents matches now. One that
+// matches nothing is information: its agents may be spawned later.
+func patternDetail(p broker.JoinPatternMatch) string {
+	s := fmt.Sprintf("join.agents %s matches %d agents now", termsafe.Sanitize(boundedField(p.Entry)), p.Count)
+	var names []string
+	for _, a := range p.Agents {
+		names = append(names, termsafe.Sanitize(boundedField(a)))
+	}
+	if more := p.Count - len(names); more > 0 && len(names) > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	if len(names) > 0 {
+		s += " (" + strings.Join(names, ", ") + ")"
+	}
+	if p.NoRoom > 0 {
+		s += fmt.Sprintf(", %d with no room with that instance yet", p.NoRoom)
+	}
+	return s
 }
 
 // boundedField cuts a broker-supplied name to 80 bytes for a doctor line.

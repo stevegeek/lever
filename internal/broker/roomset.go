@@ -41,6 +41,26 @@ import (
 // bound, 3.2).
 const maxRetiredRooms = 256
 
+// The bounds of the remote/ rooms a join's pattern makes for spawned
+// agents. Past one the agent has no such room until a later reconcile finds
+// space; it is no failure, and a room that exists is never taken away. (A
+// post of the agent itself there still makes the room, as in any standing
+// room: syncRecord.)
+const (
+	// maxRemotePerInstance is the live remote/ rooms with one instance at
+	// which none is made for a spawned agent: that instance shows no more
+	// of one owner (maxShownPerOwner).
+	maxRemotePerInstance = maxShownPerOwner
+	// maxRemoteSpawned is the live ones of spawned agents over all
+	// instances.
+	maxRemoteSpawned = 128
+	// maxTombstonesForSpawned is the own tombstones kept (30 days each) at
+	// which none is made: each becomes one at its agent's destroy, and
+	// spawn churn must not use up what rooms made on the page need
+	// (maxTombstonesForNew).
+	maxTombstonesForSpawned = 384
+)
+
 // roomSet is the standing rooms and their records. mu orders syncRecord
 // and reconcile, so each builds on the record the other wrote.
 type roomSet struct {
@@ -228,7 +248,8 @@ type recordChange struct {
 // room whose next record cannot be made is a failure; one with a member
 // instance that is not pinned is a failure as well, and is written (with
 // that entry left as it was, so its own spans still close) only when it
-// has a live record.
+// has a live record. A remote/ room of a spawned agent is made only within
+// the bounds of maxRemotePerInstance and its neighbours.
 func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unreadable map[string]bool, a reconcileArgs) ([]recordChange, []roomFailure) {
 	t := a.Write.Trust
 	now := signedNow(a.Write.Now)
@@ -263,6 +284,28 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 			out = append(out, recordChange{id, what, next, dropped})
 		}
 	}
+	// The remote/ rooms that are live, and the tombstones.
+	remotes, spawned, tombs := map[string]int{}, 0, 0
+	countRemote := func(r rooms.StandingRoom) {
+		remotes[remoteInstance(r.Slot)]++
+		if r.Spawned {
+			spawned++
+		}
+	}
+	for id, prev := range own {
+		if prev.Deleted {
+			tombs++
+		} else if room, ok := set.Room(id); ok && strings.HasPrefix(room.Slot, ids.SlotRemote) {
+			countRemote(room)
+		}
+	}
+	makeRemote := func(what string, prev *identity.Record, room rooms.StandingRoom) {
+		if room.Spawned && (remotes[remoteInstance(room.Slot)] >= maxRemotePerInstance || spawned >= maxRemoteSpawned || tombs >= maxTombstonesForSpawned) {
+			return
+		}
+		countRemote(room)
+		want(room.ID, what, prev, room)
+	}
 	type retired struct {
 		id string
 		at time.Time
@@ -277,7 +320,7 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 		switch {
 		case prev.Deleted:
 			if wanted && strings.HasPrefix(room.Slot, ids.SlotRemote) {
-				want(id, "reopen", prev, room)
+				makeRemote("reopen", prev, room)
 			}
 		case wanted:
 			want(id, "update", prev, room)
@@ -296,7 +339,7 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 	}
 	for _, r := range set.Rooms() {
 		if _, ok := own[r.ID]; !ok && !unreadable[r.ID] && strings.HasPrefix(r.Slot, ids.SlotRemote) {
-			want(r.ID, "new", nil, r)
+			makeRemote("new", nil, r)
 		}
 	}
 	if len(ret) > maxRetiredRooms {
@@ -313,6 +356,9 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 	}
 	return out, failed
 }
+
+// remoteInstance is the pinned instance of a remote/ slot.
+func remoteInstance(slot string) string { return slot[strings.LastIndex(slot, "/")+1:] }
 
 // standingRecordOf reports whether r is a standing room's record: one with
 // no name. A room made on the page always has a name (signOwn refuses one

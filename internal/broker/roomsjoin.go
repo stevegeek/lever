@@ -15,7 +15,8 @@ package broker
 //     instance with an open span is the owner, this instance, or an
 //     instance this one pins (whose open key rule 6 held to its pin); the
 //     record lists no contact of this instance; this instance's agents in
-//     it, with an open span, that join.agents allows take part; at most
+//     it, with an open span, that join.agents allows take part (a spawned
+//     agent only by a span first seen after its spawn: takesPart); at most
 //     join.max_rooms rooms, counted in id order;
 //   - people (shown on the page): the owner is pinned; the record lists a
 //     login of this instance with an open span that remote.allowed_users
@@ -205,12 +206,28 @@ type JoinedOwner struct {
 	Refused map[string]int `json:"refused,omitempty"`
 	// Error is why the list could not be read ("" when it was).
 	Error string `json:"error,omitempty"`
+	// Patterns is what each pattern of the pin's join.agents matches now.
+	Patterns []JoinPatternMatch `json:"patterns,omitempty"`
 	// Unresolved says the instance is pinned by fingerprint only and its
 	// key has not been seen: its records do not verify and no remote/
 	// room with it is written until a record it owns that lists this
 	// instance shows the key, or config gives its card.
 	Unresolved bool `json:"unresolved,omitempty"`
 }
+
+// JoinPatternMatch is one pattern of a join.agents ("*", template:<name>)
+// and the agents it matches now: their count, the first
+// maxPatternAgents names, and how many have no remote/ room with the
+// instance yet (not written, or past the bounds of roomset.go).
+type JoinPatternMatch struct {
+	Entry  string   `json:"entry"`
+	Count  int      `json:"count"`
+	Agents []string `json:"agents,omitempty"`
+	NoRoom int      `json:"no_room,omitempty"`
+}
+
+// maxPatternAgents bounds the names of one JoinPatternMatch.
+const maxPatternAgents = 8
 
 // spanKey names an own party span in a joined file.
 func spanKey(p ids.Party, since time.Time) string {
@@ -484,7 +501,9 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 				}
 				continue
 			}
-			if !rec.Deleted {
+			// A room this instance has left (a destroyed agent's remote/
+			// room, kept for its owner) takes no place of a live one.
+			if self, ok := rec.Entry(r.cfg.Self); ok && self.Open() && !rec.Deleted {
 				live++
 			}
 			before := maps.Clone(first)
@@ -519,7 +538,7 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 				}
 			}
 			jr := &joinedRoom{id: t.ID, owner: owner, rec: rec, first: first}
-			agents, logins, why := r.joinRule(rec, owner, now)
+			agents, logins, why := r.joinRule(rec, owner, first, now)
 			if why != "" {
 				refuse(why)
 			}
@@ -595,10 +614,30 @@ func (r *recordRooms) setJoined(next *joinedSnap) {
 	}
 }
 
-// joinRule decides one verified record of owner at now: this instance's
-// agents that take part, its logins it is shown to, and why agents do not
+// takesPart reports whether the join of owner lists agent now and, for a
+// spawned agent, whether this instance first saw its open span in rec after
+// it was spawned: a span of an earlier agent of that name is not its own.
+func (r *recordRooms) takesPart(rec *identity.Record, owner string, first map[string]time.Time, agent string) bool {
+	if s := r.set(); s == nil || !s.Joins(owner, agent) {
+		return false
+	}
+	ar, spawned := r.b.workers.record(agent)
+	if !spawned {
+		return true
+	}
+	p := ids.Party{Kind: ids.KindAgent, Instance: r.cfg.Self, Name: agent}
+	for _, sp := range rec.PartySpans(p) {
+		if sp.Open() {
+			return !first[spanKey(p, sp.Since)].Before(ar.CreatedAt)
+		}
+	}
+	return false
+}
+
+// joinRule decides one verified record of owner at now, whose own spans
+// were first seen at first: this instance's agents that take part, its logins it is shown to, and why agents do not
 // take part ("" when they do or the owner has no join).
-func (r *recordRooms) joinRule(rec *identity.Record, owner string, now time.Time) (agents, logins []string, why string) {
+func (r *recordRooms) joinRule(rec *identity.Record, owner string, first map[string]time.Time, now time.Time) (agents, logins []string, why string) {
 	switch {
 	case rec.Deleted:
 		return nil, nil, ""
@@ -622,8 +661,7 @@ func (r *recordRooms) joinRule(rec *identity.Record, owner string, now time.Time
 			logins = append(logins, p.Name)
 		}
 	}
-	j, hasJoin := r.joins[owner]
-	if !hasJoin {
+	if _, hasJoin := r.joins[owner]; !hasJoin {
 		return nil, logins, ""
 	}
 	pins := r.trustNow().Pins
@@ -636,7 +674,7 @@ func (r *recordRooms) joinRule(rec *identity.Record, owner string, now time.Time
 		}
 	}
 	for _, a := range self.Agents {
-		if a.Open() && slices.Contains(j.Agents, a.Name) && !slices.Contains(agents, a.Name) {
+		if a.Open() && !slices.Contains(agents, a.Name) && r.takesPart(rec, owner, first, a.Name) {
 			agents = append(agents, a.Name)
 		}
 	}
@@ -644,7 +682,8 @@ func (r *recordRooms) joinRule(rec *identity.Record, owner string, now time.Time
 }
 
 // joinedRoomOf is the room of the key as the last pass decided it, while
-// its record is fresh; nil otherwise.
+// its record is fresh, with only the agents that still take part (one
+// destroyed or sealed since is out at once); nil otherwise.
 func (r *recordRooms) joinedRoomOf(key string) *joinedRoom {
 	snap := r.foreign.Load()
 	if snap == nil {
@@ -654,7 +693,16 @@ func (r *recordRooms) joinedRoomOf(key string) *joinedRoom {
 	if jr == nil || jr.rec.Deleted || r.b.now().Sub(jr.rec.Time) > identity.RecordMaxAge {
 		return nil
 	}
-	return jr
+	left := func(a string) bool { return !r.takesPart(jr.rec, jr.owner, jr.first, a) }
+	if !slices.ContainsFunc(jr.agents, left) {
+		return jr
+	}
+	now := *jr
+	now.agents = slices.DeleteFunc(slices.Clone(jr.agents), left)
+	if len(now.agents) == 0 && len(now.logins) == 0 {
+		return nil
+	}
+	return &now
 }
 
 // joinedRecord is the verified record of the room id of another owner, as
@@ -725,8 +773,33 @@ func (r *recordRooms) joinedBound(key string, p rooms.Party) time.Time {
 	return r.b.now()
 }
 
+// patterns is what each pattern in the join of owner matches now.
+func (r *recordRooms) patterns(owner string) []JoinPatternMatch {
+	s := r.set()
+	if s == nil {
+		return nil
+	}
+	var out []JoinPatternMatch
+	j := r.joins[owner]
+	for _, e := range j.Agents {
+		if !rooms.JoinPattern(e) {
+			continue
+		}
+		all := s.JoinMatches(e)
+		m := JoinPatternMatch{Entry: e, Count: len(all), Agents: all[:min(len(all), maxPatternAgents)]}
+		for _, a := range all {
+			rec, err := r.record(ids.Room(r.cfg.Self, ids.RemoteSlot(a, owner)))
+			if len(j.Operators) > 0 && (err != nil || rec == nil || rec.Deleted) {
+				m.NoRoom++
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // JoinedRooms is each pinned owner's account of the last join pass, by
-// owner; nil when there was none.
+// owner, with what its join's patterns match now; nil when there was none.
 func (b *Broker) JoinedRooms() []JoinedOwner {
 	if b.recRooms == nil {
 		return nil
@@ -737,7 +810,9 @@ func (b *Broker) JoinedRooms() []JoinedOwner {
 	}
 	var out []JoinedOwner
 	for _, o := range slices.Sorted(maps.Keys(snap.owners)) {
-		out = append(out, snap.owners[o])
+		jo := snap.owners[o]
+		jo.Patterns = b.recRooms.patterns(o)
+		out = append(out, jo)
 	}
 	return out
 }

@@ -28,7 +28,7 @@ func (r spawnedRegistry) Spawned(name string) (rooms.Spawned, bool) {
 	}
 	sp := rooms.Spawned{Sealed: r.b.sealedAgent(name), ManagerMay: r.b.managerMayReach(name)}
 	if t, ok := r.b.workers.template(rec.Template); ok && inPlace(rec, t) {
-		sp.Rooms = slices.Clone(t.Rooms)
+		sp.Rooms, sp.Template = slices.Clone(t.Rooms), t.Name
 	}
 	return sp, true
 }

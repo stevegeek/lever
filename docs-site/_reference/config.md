@@ -370,7 +370,7 @@ chat:
   #     name: lab                              # optional label
   #     url: https://lab.example.com           # optional: its own page
   #     join:                                  # optional: take part in its rooms
-  #       agents: [planner]
+  #       agents: [planner, "template:review"]
   #       operators: [you@example.com]
   #       max_rooms: 16
   #       wake: false
@@ -389,7 +389,7 @@ chat:
 | `instances[].name` | string | no | - | This instance's label for it, shown on pages and in a `remote` room's name in place of the id's digits. Lower-case letters, digits and hyphens, at most 63, starting with a letter or digit; two pins may not share one. |
 | `instances[].url` | string | no | - | The address of that instance's own page, `https://<host>[:<port>]` written exactly (a host name, no IP v6 literal, path, final `/`, query, fragment or user). The chat page then gives an operator, beside an agent of that instance in a room's member list, links to its chat and terminal there (`<url>/lever/go/<agent>/chat` and `/terminal`), through the "This link leaves Lever" dialog, in a new tab; the person signs in there. Unique among the pins, not this instance's own `remote.base_url`, and needs `remote.enabled`. Nothing calls it. |
 | `instances[].join` | object | no | - | Take part in the rooms that instance owns ([joining another instance's rooms](/chat-server/#joining-another-instances-rooms)), and own a `remote` room for each agent in `agents`. Refused on a hub. |
-| `instances[].join.agents` | list | **yes**, with `join` | - | This instance's agents (declared workers, or the manager by the app name) that may take part. Only the ones a room's record lists take part in it. |
+| `instances[].join.agents` | list | **yes**, with `join` | - | This instance's agents that may take part: a declared worker, the manager by the app name, `template:<name>` (every live agent spawned from that template), or `"*"`, quoted (every agent of the instance, short-lived spawned ones included). A pattern covers agents spawned later, with no restart ([patterns](/chat-server/#joining-another-instances-rooms)). `template:<name>` must name a declared template that is not `kind: command` or `messaging: none`; an entry listed twice is refused. Only the ones a room's record lists take part in it. |
 | `instances[].join.operators` | list | no | `[]` | Logins of that instance whose messages count here as an operator's: in rooms it owns and this instance joined, and in this instance's `remote` rooms with it, while its key matches the pin. At most 32. Every other person of that instance is information. |
 | `instances[].join.max_rooms` | int | no | `16` | The most rooms of that instance joined, counting by room id; 1 to 64. At most 64 live rooms of one owner are kept, and at most 32 are shown to people. |
 | `instances[].join.wake` | bool | no | `false` | `true` gives `join.operators` a local operator's wake: their message to a stopped agent in a `remote` room starts it. Off, it is queued until the agent runs. |

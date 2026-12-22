@@ -489,7 +489,7 @@ contact route takes a room, a member or a tier. The rooms that exist:
 | The manager's room with an agent | the agent and the manager | the agent is a declared worker; or the manager spawned it from a template that still lists `manager` in `spawners` |
 | A configured room | its `members:` and `people:`, and every spawned agent whose template names it | the room is in [`rooms:`](/reference/config/#rooms) |
 | A page room | the agents and people an operator added | an operator made it on the page and has not deleted it |
-| A `remote` room | an agent of this instance and logins of another instance | the agent is in that instance's pin's `join.agents`, the logins in its `join.operators` |
+| A `remote` room | an agent of this instance and logins of another instance | the agent is in that instance's pin's `join.agents` (by name, by its template, or by `"*"`), the logins in its `join.operators` |
 | A room of another instance | the agents of this instance its record lists | the owner is pinned with `join`, the agents are in `join.agents`, and the record passes the [join rule](/chat-server/#joining-another-instances-rooms) |
 
 - **Default deny.** Without a room no two workers, and no two spawned agents, reach each other. An

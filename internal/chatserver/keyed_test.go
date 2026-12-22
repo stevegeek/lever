@@ -75,7 +75,9 @@ func startKeyed(t *testing.T, central bool, pins ...identity.Pin) *keyedFixture 
 		t.Fatal(err)
 	}
 	f := &keyedFixture{sock: sock, tcp: tcp, server: memID(t), sup: sup, storeRoot: store}
-	cfg := Config{Server: f.server, Local: f.sup.ID(), SupervisorKey: f.sup.PublicKey(), Store: store, Pins: pins, Name: "keyed"}
+	// The test process is the supervisor, as the broker is a child's.
+	cfg := Config{Server: f.server, Local: f.sup.ID(), SupervisorKey: f.sup.PublicKey(), Store: store, Pins: pins, Name: "keyed",
+		SupervisorPID: os.Getpid()}
 	srv, err := New(cfg, Listeners{Unix: sock.Listener(), TCP: tcp})
 	if err != nil {
 		t.Fatal(err)
@@ -234,39 +236,50 @@ func TestKeyedPeerUserChecked(t *testing.T) {
 	}
 }
 
-// TestKeyedKeylessHolder: another process of the user that opens many
-// connections to the socket and never completes a handshake holds at most
-// maxPerPeer of them, each for localHandshakeWait; the supervisor's own
-// connections are still served meanwhile.
+// TestKeyedKeylessHolder: other processes of the user that open many
+// connections to the socket and never complete a handshake hold at most
+// maxOtherPerPeer of them each, and all of them together
+// maxOtherHandshakes, each for localHandshakeWait: the supervisor's slots
+// are kept, and its own connections are still served meanwhile (gate A
+// S4: two such processes held every slot).
 func TestKeyedKeylessHolder(t *testing.T) {
 	f := startKeyed(t, false)
-	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = []string{childEnv + "=hold", childEnv + "_SOCK=" + f.sock.Path()}
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { in.Close(); _ = cmd.Wait() })
-	line, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil || !strings.HasPrefix(line, "held ") {
-		t.Fatalf("holder: %q %v", line, err)
-	}
-	for i := range maxLocalConns {
-		c, err := f.dialUnix(t, f.sup)
+	for range 3 {
+		cmd := exec.Command(os.Args[0], "-test.run=^$")
+		cmd.Env = []string{childEnv + "=hold", childEnv + "_SOCK=" + f.sock.Path()}
+		in, err := cmd.StdinPipe()
 		if err != nil {
-			t.Fatalf("connection %d of the supervisor: %v", i, err)
+			t.Fatal(err)
 		}
-		if code, _, err := askOn(c, "/v1/hello"); err != nil || code != 200 {
-			t.Fatalf("hello %d: %d %v", i, code, err)
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
 		}
-		c.Close()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { in.Close(); _ = cmd.Wait() })
+		line, err := bufio.NewReader(out).ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, "held ") {
+			t.Fatalf("holder: %q %v", line, err)
+		}
+	}
+	// Four at once, as many as the supervisor's kept slots.
+	for i := range maxLocalConns / maxPerPeer {
+		var cs []*tls.Conn
+		for j := range maxPerPeer {
+			c, err := f.dialUnix(t, f.sup)
+			if err != nil {
+				t.Fatalf("connection %d.%d of the supervisor: %v", i, j, err)
+			}
+			cs = append(cs, c)
+		}
+		for j, c := range cs {
+			if code, _, err := askOn(c, "/v1/hello"); err != nil || code != 200 {
+				t.Fatalf("hello %d.%d: %d %v", i, j, code, err)
+			}
+			c.Close()
+		}
 	}
 }
 

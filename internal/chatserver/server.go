@@ -107,6 +107,10 @@ type Config struct {
 	// keyed server (New) requires it in both modes: it is the one key its
 	// Unix listener accepts, and the hub's key on a hub.
 	SupervisorKey ed25519.PublicKey
+	// SupervisorPID is the supervising process's id (a keyed server: the
+	// child's parent, RunChild), whose handshakes on the Unix listener
+	// have slots kept for them; 0 keeps none.
+	SupervisorPID int
 	// Store is a keyed server's store directory (New): "" is the working
 	// directory, which its parent set (design 3.3). A local server's store
 	// is the directory itself; a central server keeps one directory per
@@ -390,7 +394,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 			return nil, err
 		}
 		s.tenants[cfg.Local] = t
-		u, err := newUnixTLS(ls.Unix, cfg.Server, sup, s.refused.add)
+		u, err := newUnixTLS(ls.Unix, cfg.Server, sup, cfg.SupervisorPID, s.refused.add)
 		if err != nil {
 			return nil, err
 		}
@@ -428,7 +432,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	u, err := newUnixTLS(ls.Unix, cfg.Server, sup, s.refused.add)
+	u, err := newUnixTLS(ls.Unix, cfg.Server, sup, cfg.SupervisorPID, s.refused.add)
 	if err != nil {
 		return nil, err
 	}

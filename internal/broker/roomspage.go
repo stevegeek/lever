@@ -205,15 +205,23 @@ func (r *recordRooms) memberOK(p rooms.Party, since time.Time) bool {
 }
 
 // ownParties is the parties of rec's own entry with an open span that may
-// be members now, agents then people, each with its span's start.
+// be members now, agents then people, each with its span's start. A
+// contact is no member of a room with another open member instance
+// (design 1.4: enforced by every reader too): a login made a contact after
+// it joined such a room is left out here, so the next change or prune
+// closes its span.
 func (r *recordRooms) ownParties(rec *identity.Record) ([]rooms.Party, map[rooms.Party]time.Time) {
 	m, ok := rec.Entry(r.cfg.Self)
 	if !ok || !m.Open() {
 		return nil, nil
 	}
+	shared := len(r.otherInstances(rec)) > 0
 	var out []rooms.Party
 	since := map[rooms.Party]time.Time{}
 	add := func(p rooms.Party, s identity.PartySpan) {
+		if shared && p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierContact {
+			return
+		}
 		if s.Open() && r.memberOK(p, s.Since) {
 			out = append(out, p)
 			since[p] = s.Since
@@ -348,9 +356,14 @@ func (r *recordRooms) otherMembers(key string) []ChatMember {
 // otherInstances is the open member instances of rec other than this one,
 // with their open agents.
 func (r *recordRooms) otherInstances(rec *identity.Record) map[string][]string {
+	return r.otherInstancesIf(rec, func(string) bool { return true })
+}
+
+// otherInstancesIf is otherInstances, of the instances keep says yes to.
+func (r *recordRooms) otherInstancesIf(rec *identity.Record, keep func(string) bool) map[string][]string {
 	out := map[string][]string{}
 	for _, m := range rec.Members {
-		if m.Instance == r.cfg.Self || !m.Open() {
+		if m.Instance == r.cfg.Self || !m.Open() || !keep(m.Instance) {
 			continue
 		}
 		agents := []string{}
@@ -422,9 +435,10 @@ func (w pageWant) parties() []rooms.Party {
 
 // wantOf is rec as a pageWant: the own parties that may be members now
 // (one that may not is dropped at the change: the prune of the book), and
-// the other instances.
+// the other instances this one still pins (one that is no longer pinned is
+// closed at the next change or prune: closing needs no pin).
 func (r *recordRooms) wantOf(rec *identity.Record) pageWant {
-	w := pageWant{name: rec.Name, others: r.otherInstances(rec)}
+	w := pageWant{name: rec.Name, others: r.otherInstancesIf(rec, func(inst string) bool { return len(r.trust.Pins[inst]) > 0 })}
 	ps, _ := r.ownParties(rec)
 	for _, p := range ps {
 		if p.Kind == rooms.KindAgent {
@@ -622,6 +636,11 @@ func (r *recordRooms) prunePages(server func(id string) serverRec) []roomFailure
 		}
 		r.wrote(out)
 		r.audit("prune", id, nil)
+		for inst := range r.otherInstances(rec) {
+			if _, kept := want.others[inst]; !kept {
+				r.b.audit("rooms", "broker", "allow", "chat records: "+id+": closed instance "+inst+", which this instance no longer pins")
+			}
+		}
 	}
 	return failed
 }

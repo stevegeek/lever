@@ -288,7 +288,9 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 		var added []rooms.Party
 		switch {
 		case req.Instance != "":
-			_, in := next.others[req.Instance]
+			// An instance no longer pinned is not in cur (wantOf), yet a
+			// member until a change closes it: removing it is that change.
+			_, in := b.recRooms.otherInstances(prev)[req.Instance]
 			switch {
 			case add:
 				next.others[req.Instance] = slices.Clone(req.Agents)

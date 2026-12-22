@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // testClock is a clock a test moves, shared by a broker and its fake
@@ -264,6 +266,61 @@ func TestPageRoomOrphan(t *testing.T) {
 	}
 	if failed := r.reconcile(ctx); len(failed) != 0 {
 		t.Fatalf("after the delete: %v", failed)
+	}
+}
+
+// S2, S3: a login made a contact after it joined a room with another
+// instance, and an instance no longer pinned, leave the room at the next
+// prune (the start's reconcile): the contact reads it no more, and later
+// changes are written. A contact is never a reader of such a room.
+func TestPageRoomContactAndUnpinnedLeave(t *testing.T) {
+	member := newInstanceKey(t)
+	f := newPageFixture(t, withPins(member.Pin()))
+	f.halt()
+	shared := RoomCreateRequest{Login: opLogin, Name: "joint", People: []string{op2Login},
+		Shared: []RoomInstance{{Instance: member.ID(), Agents: []string{"worker"}}}}
+	rec := roomsPost(t, f.b, PathOperatorRoomsCreate, shared)
+	var cr ChatRoom
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &cr) != nil {
+		t.Fatalf("create %d %s", rec.Code, rec.Body)
+	}
+	key := id2key(f, cr.ID)
+	op2 := userParty(op2Login)
+	// op2 becomes a listed contact.
+	asContact := func(c *Config) {
+		c.Dispatch.Rooms.Operators = slices.DeleteFunc(slices.Clone(c.Dispatch.Rooms.Operators), func(l string) bool { return l == op2Login })
+		contacts := map[string][]string{op2Login: {"scratch"}}
+		for l, a := range c.Dispatch.Rooms.Contacts {
+			contacts[l] = a
+		}
+		c.Dispatch.Rooms.Contacts = contacts
+		c.Dispatch.Rooms.RoomContacts = append(slices.Clone(c.Dispatch.Rooms.RoomContacts), op2Login)
+	}
+	g := recBroker(t, f.dir, f.recs, nil, pageRoomOpts(withPins(member.Pin()), asContact)...)
+	g.halt()
+	if g.b.roomq().May(rooms.User(op2Login), rooms.Read, key) || g.b.roomq().May(rooms.User(op2Login), rooms.Post, key) {
+		t.Fatal("a contact reads a room with another instance")
+	}
+	l := g.pageRec(t, cr.ID)
+	if l.PartyOpen(op2) || !l.PartyOpen(ids.Party{Kind: ids.KindAgent, Instance: member.ID(), Name: "worker"}) {
+		t.Fatalf("the contact's span is open: %+v", l)
+	}
+	if srv := g.recs.get(t, cr.ID); srv.Rev != l.Rev {
+		t.Fatalf("the prune was not put: %d, %d here", srv.Rev, l.Rev)
+	}
+	if rec := roomsPost(t, g.b, PathOperatorRoomsRename, RoomRenameRequest{Login: opLogin, Room: cr.ID, Name: "joint-two"}); rec.Code != http.StatusOK {
+		t.Fatalf("rename after the contact left %d %s", rec.Code, rec.Body)
+	}
+	// The pin goes: the instance is closed at the start's prune, and the
+	// room changes again.
+	h := recBroker(t, f.dir, f.recs, nil, pageRoomOpts()...)
+	h.halt()
+	l = h.pageRec(t, cr.ID)
+	if m, ok := l.Entry(member.ID()); !ok || m.Open() {
+		t.Fatalf("the unpinned instance is still open: %+v", l)
+	}
+	if rec := roomsPost(t, h.b, PathOperatorRoomsRename, RoomRenameRequest{Login: opLogin, Room: cr.ID, Name: "alone"}); rec.Code != http.StatusOK {
+		t.Fatalf("rename after the pin went %d %s", rec.Code, rec.Body)
 	}
 }
 

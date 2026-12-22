@@ -187,17 +187,19 @@ func rowReadable(rec *identity.Record, reader ids.Party, operator bool, at time.
 	return rec.PartyAt(reader, at)
 }
 
-// contactWithOthers reports whether rec lists a contact of self (any span
-// of a login isContact names, in self's entry) and also another member
-// instance. Such a record is refused: by the owner before it signs, and by
-// every reader (1.4).
+// contactWithOthers reports whether rec holds a contact of self (an open
+// span of a login isContact names, in self's open entry) while another
+// member instance has an open span. Such a record is refused: by the owner
+// before it signs, and by every reader (1.4). A closed span is history: a
+// login made a contact after it joined a shared room has its span closed
+// (ownParties leaves it out), and that record is signed.
 func contactWithOthers(rec *identity.Record, self string, isContact func(login string) bool) bool {
 	m, ok := rec.Entry(self)
-	if !ok || len(rec.Members) < 2 {
+	if !ok || !m.Open() || len(rec.OpenInstances()) < 2 {
 		return false
 	}
 	for _, p := range m.People {
-		if isContact(p.Name) {
+		if p.Open() && isContact(p.Name) {
 			return true
 		}
 	}

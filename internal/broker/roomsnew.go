@@ -17,29 +17,30 @@ package broker
 // standing key to its new id, ids.Room(self, slot). Rooms made on the page
 // are records too (roomspage.go, W8): keys "page:<hex>" of the ids
 // ids.Room(self, ids.PageSlot(random)), and a retired standing room, which
-// operators still read, is listed as "rec:<hex>". The config policy (Tier,
-// Handle, Pin) and the joins are still the table's until W9. A config with
-// a shared room or a hub join is not one this type takes (newRecordRooms
-// refuses it): those need a central server, where the table still answers.
-// A hub that runs its own chat server (chat.serve) has no standing rooms:
-// only rooms made on its page, with member instances it pins.
+// operators still read, is listed as "rec:<hex>". The remote/ rooms of the
+// joins (design 4.5) are standing rooms with keys
+// "remote:<agent>/<instance>", and the rooms of other owners this
+// instance joined or is shown (roomsjoin.go, W9) have keys "hub:<id>". The
+// config policy (Tier, Handle) is still the table's. Since W9 every room is
+// on records, on the local chat server or a central one, and the chat
+// server requires them: config refuses a room shared by config and
+// chat.hub, and a hub (its own chat server or another's) has no standing
+// rooms, only rooms made on its page, with member instances it pins.
 //
-// Before W9 turns records required on (t2098-w7a-review.md, list at its
-// end), W9 must still:
+// What W9 settled of the list W7a left (t2098-w7a-review.md):
 //
-//  1. W9: wire SpanOpen, the skew guard and the pin rules for rows of other
-//     instances (hubs on another's server and the central-client path
-//     still use the table and the old feed), and the member side of rooms
-//     a hub makes (an instance's own checks on the hub's records).
-//  2. W9: remote/ rooms (standingConfig sets no Remote) and the 24 hour
-//     re-sign of rooms with another member.
-//  3. W9: lever identity records (the remedy errServerAhead names) and the
-//     doctor rows over FailedRooms and RoomsOff.
-//  4. Upgrade (5.3): every standing room has a new id, so rows, marks,
-//     queued deliveries and files of alpha.6 ids are unreachable until
-//     5.3's refusal or import lands; nothing may be released in between.
-//  5. W9: confirm that a key rotation always restarts the broker (trust is
-//     built once, at start).
+//  1. SpanOpen, the skew guard and the pin rules for rows of other
+//     instances are the feed's (roomsfeed.go); the member side of rooms
+//     another instance makes is roomsjoin.go.
+//  2. remote/ rooms and the 24 hour re-sign (roomsrecon.go, resign).
+//  3. lever identity records (recverbs.go, cli/host/identity_records.go);
+//     doctor's rows over FailedRooms, RoomsOff and JoinedRooms read the
+//     dropped route.
+//  4. Upgrade: 5.3's refusal and the importer landed in W7.
+//  5. A key rotation needs the identity lock, which the broker's process
+//     holds for its whole life (brokerctl.startChat), so it never runs
+//     under a running broker: the trust built at start holds, and only a
+//     fingerprint pin's resolution adds to it (pins.go).
 
 import (
 	"bytes"

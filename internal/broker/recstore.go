@@ -4,8 +4,8 @@ package broker
 // own/<id>.json, one verified record per room this instance owns, 0600,
 // written by rename. The local file is the truth; the chat server holds a
 // replica. Every own record is signed here, so the rev only ever rises and
-// cut never moves back. Records of other owners (joined/) come later. Not
-// wired yet.
+// cut never moves back. Records of other owners are the floors in joined/
+// (roomsjoin.go).
 
 import (
 	"bytes"

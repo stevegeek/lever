@@ -53,8 +53,11 @@ func ConfigHash(app *config.App) string {
 		// admin_socket to take hub power away included) must restart it.
 		// Rooms holds only the server card's id.
 		ChatServer *chatServerStamp `json:",omitempty"`
+		// ChatInstances: the broker builds its pins, their local names and
+		// the joins (with their remote/ rooms) at start (W9).
+		ChatInstances []config.ChatInstancePin `json:",omitempty"`
 	}{app.Broker, app.Workers, app.Templates, ChatConfigured(app), RoomsConfig(app), agentMessagesStampOf(app), filesStampOf(app), app.ManagerClaude(),
-		app.SharedFolders, app.Manager.ReadOnly, app.Manager.DailyReset, memoryBudget(app), chatServerStampOf(app)})
+		app.SharedFolders, app.Manager.ReadOnly, app.Manager.DailyReset, memoryBudget(app), chatServerStampOf(app), app.Chat.Instances})
 }
 
 // chatServerStamp is the part of chat.server the broker bakes in at start

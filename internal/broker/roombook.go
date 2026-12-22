@@ -45,22 +45,10 @@ const (
 	// directory, written before the book is read: a start whose join sync
 	// never reached the book is seen by the next one (syncJoins).
 	bookStampName = "started"
-	// maxPageRooms and maxPageMembers are 3.9's caps: 64 page rooms beside
-	// the 64 configured ones, 64 members a room.
-	maxPageRooms   = 64
-	maxPageMembers = 64
 	// maxPending bounds the shared page rooms being made at one time; a
 	// make past it is refused until the reconcile clears the marks.
 	maxPending = 16
 )
-
-// reservedRoomNames is config.ReservedRoomNames: the page's routes
-// /lever/api/rooms/candidates and /lever/api/rooms/instances must never
-// read as a room.
-var reservedRoomNames = []string{"candidates", "instances"}
-
-// pageNameRE is config's room name rule (nameRE).
-var pageNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // pageKeyRE is a page room's key, as newPageKey draws it.
 var pageKeyRE = regexp.MustCompile(`^page:[0-9a-f]{32}$`)
@@ -455,33 +443,7 @@ func cloneRooms(rs []bookRoom) []bookRoom {
 	return out
 }
 
-// The refusals of the book and its routes, in ReasonHeader and the body's
-// "reason". The page shows each as one word.
-const (
-	ReasonRoomNotAllowed     = "not-allowed"         // 403: the login is not an operator
-	ReasonRoomNoRoom         = "no-room"             // 404: no such page room (a room of two answers the same)
-	ReasonRoomConfig         = "config-room"         // 409: the room is set in lever.yaml
-	ReasonRoomBadName        = "bad-name"            // 400: the name does not match the room name rule, or is reserved
-	ReasonRoomNameTaken      = "name-taken"          // 409: a configured or page room has the name
-	ReasonRoomBadMember      = "bad-member"          // 400: no such agent or login, or one that may not be in a room
-	ReasonRoomContactBarred  = "contact-not-allowed" // 403: a contact that remote.room_contacts does not list
-	ReasonRoomAlreadyMember  = "already-member"      // 409
-	ReasonRoomNotMember      = "not-member"          // 409
-	ReasonRoomTooMany        = "too-many-rooms"      // 409: 64 page rooms
-	ReasonRoomTooManyMembers = "too-many-members"    // 409: 64 members
-	ReasonRoomRate           = "rate"                // 429: 60 changes an hour for the login
-	ReasonRoomConfirm        = "confirm"             // 409: a contact gains reach; the note names who gains what
-	ReasonRoomUnavailable    = "unavailable"         // 503: no book, or the write failed; nothing changed
-)
-
-func roomRefusal(status int, word, note string) *refusal {
-	return &refusal{status: status, word: word, note: note}
-}
-
-var (
-	refusedNoPageRoom = roomRefusal(http.StatusNotFound, ReasonRoomNoRoom, "no such room")
-	refusedBookWrite  = roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "the room book could not be written; nothing changed")
-)
+var refusedBookWrite = roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "the room book could not be written; nothing changed")
 
 // newPageKey draws a page room's key: 128 random bits, never reused.
 func newPageKey() (string, error) {
@@ -528,13 +490,6 @@ func (k *roomBook) checkMember(p rooms.Party) (time.Time, string) {
 		return time.Time{}, ReasonRoomBadMember
 	}
 	return k.member(p)
-}
-
-func memberRefusal(p rooms.Party, word string) *refusal {
-	if word == ReasonRoomContactBarred {
-		return roomRefusal(http.StatusForbidden, word, "this contact is not on remote.room_contacts: the instance does not let it into rooms")
-	}
-	return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "no such member, or it may not be in a room: "+boundedLogin(p.String()))
 }
 
 // nameFreeLocked refuses a name that breaks the rule or that a configured

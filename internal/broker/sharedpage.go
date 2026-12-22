@@ -31,24 +31,15 @@ import (
 	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/termsafe"
 )
 
 const (
-	// maxSharedPageMembers and maxSharedPageAgents bound a shared page
-	// room's shape on the server, at the make and at every member change:
-	// 8 instances (this one included) of 8 agents each, so a whole-room
-	// post names at most 56 addressees, under msgstore.MaxParties.
-	maxSharedPageMembers = 8
-	maxSharedPageAgents  = 8
 	// sharedRoomNameLen is the server's longest room name
 	// (chatserver.MaxSharedNameLen).
 	sharedRoomNameLen = 64
 	// sharedReconcileEvery is how often the reconcile looks while a pending
 	// mark is left.
 	sharedReconcileEvery = time.Minute
-	// maxInstanceName bounds an instance's name in the instances answer.
-	maxInstanceName = 64
 )
 
 // ReasonRoomNoAdmin answers a shared page room change on an instance that
@@ -80,23 +71,6 @@ func serverRoomName(tag, name string) string {
 		s = s[:sharedRoomNameLen]
 	}
 	return s
-}
-
-// checkInstanceAgents refuses an agent list a shared page room may not
-// hold for one instance: more than maxSharedPageAgents, a name that is not
-// an agent name, or one twice.
-func checkInstanceAgents(agents []string) *refusal {
-	if len(agents) > maxSharedPageAgents {
-		return roomRefusal(http.StatusConflict, ReasonRoomTooManyMembers, fmt.Sprintf("a shared room names at most %d agents of one instance", maxSharedPageAgents))
-	}
-	seen := map[string]bool{}
-	for _, a := range agents {
-		if !ids.ValidSlug(a) || seen[a] {
-			return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "not an agent name, or one named twice: "+boundedLogin(a))
-		}
-		seen[a] = true
-	}
-	return nil
 }
 
 // checkOtherInstance refuses an instance id that may not be a member a
@@ -430,16 +404,6 @@ func (b *Broker) foreignMembersOf(sr chatclient.SharedRoom) []ChatMember {
 	return out
 }
 
-// safeInstanceName is an instance's own name as a page may show it: no
-// control, format or invisible character, at most maxInstanceName runes.
-func safeInstanceName(s string) string {
-	s = strings.TrimSpace(termsafe.Sanitize(s))
-	if r := []rune(s); len(r) > maxInstanceName {
-		s = string(r[:maxInstanceName])
-	}
-	return s
-}
-
 // reconcileSharedRooms deletes the server rooms this hub made and never
 // recorded: a room of the directory whose name starts with a pending
 // mark's tag and whose id the book does not hold. A mark is dropped once
@@ -585,14 +549,4 @@ func (b *Broker) handleOperatorRoomsInstances(w http.ResponseWriter, r *http.Req
 	}
 	slices.SortFunc(out.Instances, func(a, c RoomInstanceView) int { return strings.Compare(a.ID, c.ID) })
 	writeJSON(w, out)
-}
-
-// normFingerprint is a fingerprint as 32 lower-case hex digits, without
-// the spaces identity.Fingerprint groups it by; "" for anything else.
-func normFingerprint(s string) string {
-	s = strings.ToLower(strings.ReplaceAll(s, " ", ""))
-	if len(s) != 32 || strings.Trim(s, "0123456789abcdef") != "" {
-		return ""
-	}
-	return s
 }

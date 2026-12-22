@@ -89,7 +89,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 	rows := r.retiringRows(ctx)
 	failed, err := r.rs.reconcile(reconcileArgs{
 		Write:      r.write(serverRec{}),
-		IsOperator: func(l string) bool { return r.table.Tier(l) == rooms.TierOperator },
+		IsOperator: func(l string) bool { return r.policy.Tier(l) == rooms.TierOperator },
 		HasRows: func(id string) (bool, bool) {
 			has, ok := rows[id]
 			return has, ok

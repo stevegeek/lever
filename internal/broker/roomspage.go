@@ -219,7 +219,7 @@ func (r *recordRooms) ownParties(rec *identity.Record) ([]rooms.Party, map[rooms
 	var out []rooms.Party
 	since := map[rooms.Party]time.Time{}
 	add := func(p rooms.Party, s identity.PartySpan) {
-		if shared && p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierContact {
+		if shared && p.Kind == rooms.KindUser && r.policy.Tier(p.Name) == rooms.TierContact {
 			return
 		}
 		if s.Open() && r.memberOK(p, s.Since) {
@@ -267,7 +267,7 @@ func (r *recordRooms) pageMay(p rooms.Party, act rooms.Action, key string) bool 
 	case slices.Contains(m, p):
 		return true
 	}
-	return act == rooms.Read && p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierOperator
+	return act == rooms.Read && p.Kind == rooms.KindUser && r.policy.Tier(p.Name) == rooms.TierOperator
 }
 
 // retiredRecord is the live record of the retired standing room key.
@@ -294,7 +294,7 @@ func (r *recordRooms) retiredRecord(key string) (*identity.Record, bool) {
 // retiredMay is May for a retired room: an operator reads it; nobody posts.
 func (r *recordRooms) retiredMay(p rooms.Party, act rooms.Action, key string) bool {
 	_, ok := r.retiredRecord(key)
-	return ok && act == rooms.Read && p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierOperator
+	return ok && act == rooms.Read && p.Kind == rooms.KindUser && r.policy.Tier(p.Name) == rooms.TierOperator
 }
 
 // retiredMembers is the operators whose spans the retire kept open.
@@ -306,7 +306,7 @@ func (r *recordRooms) retiredMembers(key string) ([]rooms.Party, bool) {
 	out := []rooms.Party{}
 	if m, ok := rec.Entry(r.cfg.Self); ok {
 		for _, l := range m.People {
-			if l.Open() && r.table.Tier(l.Name) == rooms.TierOperator {
+			if l.Open() && r.policy.Tier(l.Name) == rooms.TierOperator {
 				out = append(out, rooms.User(l.Name))
 			}
 		}

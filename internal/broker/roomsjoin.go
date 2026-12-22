@@ -602,7 +602,7 @@ func (r *recordRooms) joinRule(rec *identity.Record, owner string, now time.Time
 	if !ok || !self.Open() {
 		return nil, nil, "not a member"
 	}
-	isContact := func(l string) bool { return r.table.Tier(l) == rooms.TierContact }
+	isContact := func(l string) bool { return r.policy.Tier(l) == rooms.TierContact }
 	for _, p := range self.People {
 		if isContact(p.Name) {
 			// A record that lists a contact has no other member instance
@@ -611,7 +611,7 @@ func (r *recordRooms) joinRule(rec *identity.Record, owner string, now time.Time
 		}
 	}
 	for _, p := range self.People {
-		if p.Open() && r.table.Tier(p.Name) != "" && !slices.Contains(logins, p.Name) {
+		if p.Open() && r.policy.Tier(p.Name) != "" && !slices.Contains(logins, p.Name) {
 			logins = append(logins, p.Name)
 		}
 	}

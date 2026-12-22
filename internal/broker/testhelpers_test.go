@@ -377,7 +377,7 @@ func setRoomsConfig(t *testing.T, b *Broker, c rooms.Config) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.cfg, r.table, b.policy = sc, pol, pol
+		r.cfg, r.policy, b.policy = sc, pol, pol
 		r.cur.Store(nil)
 		return
 	}

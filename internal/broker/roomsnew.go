@@ -72,10 +72,9 @@ var errNotPut = errors.New("the record was not put on the chat server")
 // recordRooms is the broker's rooms with the standing rooms on records.
 type recordRooms struct {
 	b *Broker
-	// table is the config policy (Tier, Handle, Pin), no longer a rooms
-	// table: the name is kept for the files that read it.
-	table *rooms.Policy
-	cfg   rooms.StandingConfig
+	// policy is config's policy (Tier, Handle, Pin).
+	policy *rooms.Policy
+	cfg    rooms.StandingConfig
 	// hub is a hub on its own chat server: no standing rooms, only rooms
 	// made on its page.
 	hub bool
@@ -284,7 +283,7 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	if pins.startErr != nil {
 		b.audit("rooms", "broker", "error", "chat pins: "+identity.PinsFile+" not written at the start: "+pins.startErr.Error())
 	}
-	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins, pinWake: pinWake,
+	r := &recordRooms{b: b, policy: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins, pinWake: pinWake,
 		joins: maps.Clone(cr.Joins), own: map[string]ownInfo{},
 		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{},
 		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}, orphanAt: map[string]uint64{}}
@@ -542,7 +541,7 @@ func (r *recordRooms) HoldsContact(room string) bool {
 	case isPageKey(room):
 		m, _ := r.pageMembers(room)
 		return slices.ContainsFunc(m, func(p rooms.Party) bool {
-			return p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierContact
+			return p.Kind == rooms.KindUser && r.policy.Tier(p.Name) == rooms.TierContact
 		})
 	case isRetiredKey(room), isJoinedKey(room):
 		return false // a room of another owner never lists a contact (joinRule)
@@ -587,7 +586,7 @@ func (r *recordRooms) Between(a, b rooms.Party) (string, error) {
 		m, _ := r.Members(k)
 		switch {
 		case slices.ContainsFunc(m, func(p rooms.Party) bool {
-			return p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierContact
+			return p.Kind == rooms.KindUser && r.policy.Tier(p.Name) == rooms.TierContact
 		}):
 			contactOnly = true
 		case slices.ContainsFunc(m, func(p rooms.Party) bool { return p.Kind == rooms.KindUser }):
@@ -643,12 +642,12 @@ func (r *recordRooms) Address(sender rooms.Party, room string, names []string, f
 		return rooms.Addressing{}, false
 	}
 	members, _ := r.Members(room)
-	return rooms.AddressIn(sender, members, r.table.Handle, names, first), true
+	return rooms.AddressIn(sender, members, r.policy.Handle, names, first), true
 }
 
-func (r *recordRooms) Pin(instance string) (string, bool) { return r.table.Pin(instance) }
-func (r *recordRooms) Tier(login string) string           { return r.table.Tier(login) }
-func (r *recordRooms) Handle(p rooms.Party) string        { return r.table.Handle(p) }
+func (r *recordRooms) Pin(instance string) (string, bool) { return r.policy.Pin(instance) }
+func (r *recordRooms) Tier(login string) string           { return r.policy.Tier(login) }
+func (r *recordRooms) Handle(p rooms.Party) string        { return r.policy.Handle(p) }
 
 // The shared rooms of config and of a hub are removed (config refuses
 // them with records): none is a room here.
@@ -663,7 +662,7 @@ func (r *recordRooms) SharedOperatorPin(_, _, _ string) (string, bool) { return 
 // write is the identity, trust and time of a record write.
 func (r *recordRooms) write(srv serverRec) ownWrite {
 	return ownWrite{Me: r.b.chatID, Trust: r.trustNow(), Server: srv, Now: r.b.now(),
-		IsContact: func(l string) bool { return r.table.Tier(l) == rooms.TierContact }}
+		IsContact: func(l string) bool { return r.policy.Tier(l) == rooms.TierContact }}
 }
 
 // recordCallTimeout bounds one record call to the chat server.
@@ -1079,7 +1078,7 @@ func (r *recordRooms) countsAsOperator(rec *identity.Record, inst, login string)
 // an operator reads the whole room. A member with no open span reads
 // nothing (the bound is now) until the record holds it.
 func (r *recordRooms) joined(key string, p rooms.Party) (time.Time, bool) {
-	if p.Kind == rooms.KindUser && r.table.Tier(p.Name) != rooms.TierContact {
+	if p.Kind == rooms.KindUser && r.policy.Tier(p.Name) != rooms.TierContact {
 		return time.Time{}, false
 	}
 	id, ok := r.keyID(key)

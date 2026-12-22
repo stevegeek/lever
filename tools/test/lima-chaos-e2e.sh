@@ -316,7 +316,7 @@ wresumed() {
 	checkx "$what: claude continues the conversation" 'waitfor 30 wcontinued'
 }
 
-# The local chat server (design 3.3, 4.1). The broker supervises it as a
+# The local chat server. The broker supervises it as a
 # child and writes its state to chat/child.json (pid, parent, starts, up).
 ST="$INST/.lever-state"
 # cfield <field>: a field of the chat child's status file ("" with none;

@@ -14,7 +14,7 @@ import (
 
 // removedNames are the names of the room model, the admin surface, the
 // commands and files, and the room ids and keys that one chat system
-// replaced (design 7). None may appear in a tracked Go, shell or Markdown
+// replaced. None may appear in a tracked Go, shell or Markdown
 // file outside removedNamesAllowed.
 var removedNames = []*regexp.Regexp{
 	// The room model.

@@ -204,6 +204,10 @@ func withRecords(dir string, srv *fakeRecs, retired identity.RetiredKeys) config
 	}
 }
 
+// recStopOnce is each broker's one close of recStop, however many
+// stopRecords ask for it.
+var recStopOnce sync.Map
+
 // stopRecords ends b's records loop at the end of the test, and returns a
 // func that ends it at once (after its start reconcile), for a test that
 // starts another broker on the same records directory: two live loops on
@@ -213,7 +217,8 @@ func stopRecords(t *testing.T, b *Broker) func() {
 	if b.recRooms == nil {
 		t.Fatal("the broker does not keep its standing rooms on records")
 	}
-	var once sync.Once
+	o, _ := recStopOnce.LoadOrStore(b, &sync.Once{})
+	once := o.(*sync.Once)
 	halt := func() {
 		once.Do(func() {
 			close(b.recStop)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -272,4 +274,36 @@ func chatOf(t *testing.T, b *Broker) *fakeChat {
 		t.Fatal("the broker has no fake chat server")
 	}
 	return f
+}
+
+// The tests of the code W11 deletes (the rooms table, the room book, the
+// hub rooms, the directory feed) run it on a broker whose config sets no
+// Records (withoutRecords): such a broker gets the rooms table and the
+// room book of before W9 here. Production builds neither (gate B, S2).
+func init() {
+	oldRoomsForTests = func(b *Broker, c Config, d DispatchConfig) {
+		if c.Chat.Records != nil || c.Chat.Server == nil || c.Chat.Identity == nil {
+			return
+		}
+		b.openRoomBook(c.Chat.RoomBookDir)
+		b.rooms = b.newRooms(d.Rooms)
+		b.joins = hubJoins{book: bookJoins{b}, b: b}
+		b.startRoomBook()
+	}
+}
+
+// withoutRecords runs the broker on the old rooms table (oldRoomsForTests).
+func withoutRecords() configOpt {
+	return func(c *Config) { c.Chat.Records = nil }
+}
+
+// oldOnly sets no Records on a config that uses what only the old rooms
+// table has (a central server's directory, the room book, a room shared
+// by config, chat.hub, the rooms admin): the tests of that code run it
+// (oldRoomsForTests).
+func oldOnly(c *Config) {
+	shared := slices.ContainsFunc(c.Dispatch.Rooms.Named, func(n rooms.Named) bool { return n.Shared != nil })
+	if c.Chat.Central || c.Chat.RoomBookDir != "" || c.Chat.RoomsAdmin != nil || c.Dispatch.Rooms.Hub != nil || shared {
+		c.Chat.Records = nil
+	}
 }

@@ -415,8 +415,11 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// server here, or the post is refused; a room made on the page has
 		// its record put here when the server lacks it. Before the post's
 		// time is taken, so the row is never before the record's cut.
-		if err := b.recRooms.ensure(b.background(), room); err != nil {
+		if err := b.recRooms.ensure(b.background(), room, sender); err != nil {
 			b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: the room's record: "+err.Error())
+			if errors.Is(err, errRecordBudget) {
+				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record waits for the chat server's record writes of this hour; send again later")
+			}
 			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record cannot be written now; send again in a moment")
 		}
 	}
@@ -1170,6 +1173,8 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		}
 		am, forAgents, ok := b.acceptRow(id, m)
 		if !ok && foreign && b.recRooms == nil {
+			// Only with the old rooms table of the tests
+			// (oldRoomsForTests): production has no rooms without records.
 			am, ok = b.shownForeign(id, m)
 		}
 		if ok && !forAgents && reader.Kind == rooms.KindAgent {
@@ -1184,11 +1189,19 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 			continue
 		}
 		if bound && am.Time.Before(joined) {
+			if mi, _ := ids.MessageInstance(m.ID); mi != b.chatID.ID() {
+				// Another instance's time is its own word: a member may
+				// date a row back as far as it likes (gate B, S3). Such
+				// a row is not shown and ends nothing.
+				continue
+			}
 			// What is older still was said before the reader joined too:
 			// there is no page before this one for it. This takes sequence
-			// order for time order; an imported row (an old time, a new
-			// number) breaks it, but rows are imported only into rooms of
-			// two, which have no join bound.
+			// order for time order, which holds for this instance's own
+			// rows only (this broker signs a post just before the server
+			// numbers it); an imported row (an old time, a new number)
+			// breaks it, but rows are imported only into rooms of two,
+			// which have no join bound.
 			cut, more = true, false
 			continue
 		}

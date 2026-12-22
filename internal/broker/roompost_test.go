@@ -697,10 +697,18 @@ func TestPendingFromBeforeTheStartFails(t *testing.T) {
 	old := f.seed(t, room, rooms.User(opLogin), time.Now().Add(-time.Hour), map[string]string{scratch: msgstore.StatePending})
 	queued := f.seed(t, rooms.AgentRoom("scratch"), rooms.Agent("assistant"), time.Now().Add(-time.Hour), map[string]string{scratch: msgstore.StateQueued})
 	newer := f.seed(t, room, rooms.User(opLogin), time.Now().Add(time.Hour), map[string]string{scratch: msgstore.StatePending})
-	// A second broker on the same chat server, as after a restart.
+	// A second broker on the same chat server and records, as after a
+	// restart.
+	if f.b.recRooms != nil {
+		stopRecords(t, f.b)()
+	}
 	b2 := New(testConfig(t, withManager("manager", "assistant"), withRuntime(f.rt, msgWorkers...), withChat(f.chat), func(c *Config) {
 		c.Dispatch.Rooms = chatRooms("assistant", []string{"scratch", "worker"})
+		c.Chat.Records = f.records
 	}))
+	if b2.recRooms != nil {
+		stopRecords(t, b2)
+	}
 	b2.sweepJob.Wait()
 	if got := f.statesOf(t, room, old.ID); got["scratch"] != msgstore.StateFailed {
 		t.Fatalf("old pending: %v", got)
@@ -988,6 +996,8 @@ func (s slowHistory) History(ctx context.Context, room string, before, after uin
 func TestRoomPostReadsBeforeTheLocks(t *testing.T) {
 	f := roomBroker(t, "running")
 	f.b.sweepJob.Wait()
+	// The room has its record, so a post reads its history.
+	recordSince(t, f.b, "room:club", time.Now().Add(-time.Minute))
 	slow := slowHistory{fakeChat: chatOf(t, f.b), entered: make(chan struct{}, 1), gate: make(chan struct{})}
 	f.b.chat = slow
 	done := make(chan *refusal, 1)

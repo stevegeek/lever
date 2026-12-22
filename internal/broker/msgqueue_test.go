@@ -1159,6 +1159,7 @@ func TestQueueSpawnedPolicyAtDelivery(t *testing.T) {
 		tm.Rooms = nil
 		e.b.workers.templates["session"] = tm
 		e.b.workers.mu.Unlock()
+		e.b.workers.gen.Add(1) // the standing rooms are built again, as at a start
 		e.setAgentPhase(c, "running")
 		e.b.deliverQueued(context.Background(), c)
 		e.b.queueJobs.Wait()
@@ -1190,6 +1191,7 @@ func TestQueueSpawnedPolicyAtDelivery(t *testing.T) {
 		tm.ManagerMay = false
 		e.b.workers.templates["session"] = tm
 		e.b.workers.mu.Unlock()
+		e.b.workers.gen.Add(1) // the standing rooms are built again, as at a start
 		e.setAgentPhase(mine.Name, "running")
 		e.b.deliverQueued(context.Background(), mine.Name)
 		e.b.queueJobs.Wait()

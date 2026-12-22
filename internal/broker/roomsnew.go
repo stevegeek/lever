@@ -21,7 +21,8 @@ package broker
 // joins (design 4.5) are standing rooms with keys
 // "remote:<agent>/<instance>", and the rooms of other owners this
 // instance joined or is shown (roomsjoin.go, W9) have keys "hub:<id>". The
-// config policy (Tier, Handle) is still the table's. Since W9 every room is
+// config policy (Tier, Handle, Pin) is rooms.Policy's; no rooms table is
+// built (gate B, S2), and a key of no kind above is no room. Since W9 every room is
 // on records, on the local chat server or a central one, and the chat
 // server requires them: config refuses a room shared by config and
 // chat.hub, and a hub (its own chat server or another's) has no standing
@@ -70,8 +71,10 @@ var errNotPut = errors.New("the record was not put on the chat server")
 
 // recordRooms is the broker's rooms with the standing rooms on records.
 type recordRooms struct {
-	b     *Broker
-	table *rooms.Table // the config policy
+	b *Broker
+	// table is the config policy (Tier, Handle, Pin), no longer a rooms
+	// table: the name is kept for the files that read it.
+	table *rooms.Policy
 	cfg   rooms.StandingConfig
 	// hub is a hub on its own chat server: no standing rooms, only rooms
 	// made on its page.
@@ -124,8 +127,15 @@ type recordRooms struct {
 	// and rescan, counted against maxTombstonesForNew.
 	tombs map[string]time.Time
 	// notOrphan is the ids the server lists with no local file that were
-	// found tombstones there, at the rev listed (orphans).
+	// found tombstones there, or records this instance did not sign, at
+	// the rev listed (orphans). orphanAt is the orphans found, at the rev
+	// audited: each is audited once a rev. Both keep only ids of the last
+	// whole list (syncedFromList).
 	notOrphan map[string]uint64
+	orphanAt  map[string]uint64
+	// puts is the times of the record puts of the last hour, oldest
+	// first: at most recordPutsHour (put).
+	puts []time.Time
 
 	// joinMu guards the join pass's memory (roomsjoin.go): the records
 	// that failed, by id, and each owner's backoff.
@@ -190,8 +200,23 @@ func CheckStandingRooms(c rooms.Config, joins map[string]JoinPolicy) error {
 	return err
 }
 
-// newRecordRooms builds the rooms of a broker with records: the table for
-// page rooms and policy, and the standing set over the registry. Any error
+// StandingRooms is the standing set of config c for the instance self,
+// with no spawned agent and no remote/ room: the importer's (upgrade1x)
+// answer to whether a direct room exists and a login's tier, with no rooms
+// table (gate B, S2). A hub has no standing rooms: nil.
+func StandingRooms(self string, c rooms.Config) (*rooms.StandingSet, error) {
+	if c.NoManager {
+		return nil, nil
+	}
+	sc, err := standingConfig(self, c, nil)
+	if err != nil {
+		return nil, err
+	}
+	return rooms.Standing(sc, nil)
+}
+
+// newRecordRooms builds the rooms of a broker with records: the config
+// policy, and the standing set over the registry. Any error
 // leaves the broker with no rooms (fail closed).
 func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, error) {
 	if b.chatID == nil || cr.Server == nil {
@@ -210,8 +235,9 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 			return nil, err
 		}
 	}
-	// No room book: rooms made on the page are records here.
-	t, err := rooms.New(c, spawnedRegistry{b}, nil, nil)
+	// No rooms table and no room book: rooms made on the page are records
+	// here.
+	t, err := rooms.NewPolicy(c)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +287,7 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins, pinWake: pinWake,
 		joins: maps.Clone(cr.Joins), own: map[string]ownInfo{},
 		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{},
-		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}}
+		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}, orphanAt: map[string]uint64{}}
 	r.rs.fresh = r.set
 	if r.set() == nil {
 		return nil, errors.New("rooms on records: the standing rooms cannot be built")
@@ -434,7 +460,7 @@ func (r *recordRooms) May(p rooms.Party, act rooms.Action, room string) bool {
 	case isJoinedKey(room):
 		return r.joinedMay(p, act, room)
 	case !isStandingKey(room):
-		return r.table.May(p, act, room)
+		return false
 	}
 	id, ok := r.standingID(room)
 	s := r.set()
@@ -454,7 +480,7 @@ func (r *recordRooms) Members(room string) ([]rooms.Party, bool) {
 		}
 		return jr.members(), true
 	case !isStandingKey(room):
-		return r.table.Members(room)
+		return nil, false
 	}
 	sr, ok := r.standingRoom(room)
 	if !ok {
@@ -521,7 +547,7 @@ func (r *recordRooms) HoldsContact(room string) bool {
 	case isRetiredKey(room), isJoinedKey(room):
 		return false // a room of another owner never lists a contact (joinRule)
 	case !isStandingKey(room):
-		return r.table.HoldsContact(room)
+		return false
 	}
 	sr, ok := r.standingRoom(room)
 	return ok && sr.Contact
@@ -611,7 +637,7 @@ func (r *recordRooms) Peers(p rooms.Party) []rooms.Party {
 
 func (r *recordRooms) Address(sender rooms.Party, room string, names []string, first string) (rooms.Addressing, bool) {
 	if !isStandingKey(room) && !isPageKey(room) && !isJoinedKey(room) {
-		return r.table.Address(sender, room, names, first)
+		return rooms.Addressing{}, false
 	}
 	if !r.May(sender, rooms.Post, room) {
 		return rooms.Addressing{}, false
@@ -621,15 +647,16 @@ func (r *recordRooms) Address(sender rooms.Party, room string, names []string, f
 }
 
 func (r *recordRooms) Pin(instance string) (string, bool) { return r.table.Pin(instance) }
-func (r *recordRooms) SharedRooms() []string              { return r.table.SharedRooms() }
-func (r *recordRooms) SharedID(key string) (string, bool) { return r.table.SharedID(key) }
-func (r *recordRooms) SharedKey(id string) string         { return r.table.SharedKey(id) }
-func (r *recordRooms) SharedSource(key string) string     { return r.table.SharedSource(key) }
 func (r *recordRooms) Tier(login string) string           { return r.table.Tier(login) }
 func (r *recordRooms) Handle(p rooms.Party) string        { return r.table.Handle(p) }
-func (r *recordRooms) SharedOperatorPin(id, instance, login string) (string, bool) {
-	return r.table.SharedOperatorPin(id, instance, login)
-}
+
+// The shared rooms of config and of a hub are removed (config refuses
+// them with records): none is a room here.
+func (r *recordRooms) SharedRooms() []string                           { return nil }
+func (r *recordRooms) SharedID(string) (string, bool)                  { return "", false }
+func (r *recordRooms) SharedKey(string) string                         { return "" }
+func (r *recordRooms) SharedSource(string) string                      { return "" }
+func (r *recordRooms) SharedOperatorPin(_, _, _ string) (string, bool) { return "", false }
 
 // The records.
 
@@ -727,6 +754,44 @@ func (r *recordRooms) serverHas(id string, srv serverRec, exact bool) {
 	r.synced[id] = srv
 }
 
+// syncedFromList takes a whole list of the server's records of this
+// instance: what is known of the server becomes the list's word for the
+// ids this instance has a reason to know (a standing room now, a live own
+// record, a tombstone), and nothing for any other id. A hostile server
+// that lists ids by the thousand so grows no map of this run (gate B, S5).
+func (r *recordRooms) syncedFromList(list map[string]serverRec) {
+	keep := map[string]bool{}
+	if s := r.set(); s != nil {
+		for _, sr := range s.Rooms() {
+			keep[sr.ID] = true
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id := range r.own {
+		keep[id] = true
+	}
+	for id := range r.tombs {
+		keep[id] = true
+	}
+	synced := make(map[string]serverRec, len(keep))
+	for id := range keep {
+		if srv, ok := list[id]; ok {
+			synced[id] = srv
+		} else {
+			synced[id] = serverRec{Known: true} // the list is whole: the server holds none
+		}
+	}
+	r.synced = synced
+	for _, m := range []map[string]uint64{r.notOrphan, r.orphanAt} {
+		for id := range m {
+			if _, ok := list[id]; !ok {
+				delete(m, id)
+			}
+		}
+	}
+}
+
 // serverUnknown forgets what the server holds of id: the next write or post
 // there asks it again.
 func (r *recordRooms) serverUnknown(id string) {
@@ -768,7 +833,26 @@ func (r *recordRooms) aheadFailure(id string) error {
 // put sends the signed record to the server. A refusal by a newer or other
 // record there (409) is a restored state directory: the operator's choice
 // (lever identity records), never this broker's.
+//
+// Every put counts against the chat server's record writes of the hour
+// (chatserver.MaxRecordWrites), as this run counts them: a put of the
+// records loop (backgroundPuts) waits once recordPutsBackground are used,
+// so posts and the page keep the rest; no put is tried once the server's
+// bound is used. Both answers are errRecordBudget (gate B, S7).
 func (r *recordRooms) put(ctx context.Context, raw []byte) error {
+	now := r.b.now()
+	r.mu.Lock()
+	n := r.putsInHour(now)
+	switch {
+	case n >= recordPutsHour:
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %d of the chat server's %d this hour", errRecordBudget, n, recordPutsHour)
+	case n >= recordPutsBackground && ctx.Value(backgroundPutsKey{}) != nil:
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %d of the chat server's %d this hour; the rest is kept for posts", errRecordBudget, n, recordPutsHour)
+	}
+	r.puts = append(r.puts, now)
+	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, recordCallTimeout)
 	defer cancel()
 	_, err := r.srv.PutRecord(ctx, raw)
@@ -782,7 +866,15 @@ func (r *recordRooms) put(ctx context.Context, raw []byte) error {
 // row goes into a room whose record does not hold its sender. A server
 // that is ahead of the local file refuses with a *serverAheadError
 // (errServerAhead), and nothing is signed above it.
-func (r *recordRooms) ensure(ctx context.Context, key string) error {
+//
+// A put that did not happen (errNotPut: the record writes of the hour are
+// used, or the server is busy) does not refuse the post when the server
+// holds a record of the room, signed here and not newer than the local
+// one, in which sender has an open span: the server takes the row on it,
+// and this instance reads the row on its local record. The change the
+// server lacks then only adds or closes other spans; the records loop
+// puts it (gate B, S7).
+func (r *recordRooms) ensure(ctx context.Context, key string, sender rooms.Party) error {
 	if isPageKey(key) {
 		return r.ensurePage(ctx, key)
 	}
@@ -805,7 +897,7 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 		}
 		r.serverHas(id, srv, true)
 	}
-	rec, _, what, dropped, err := r.rs.syncRecord(r.write(srv), id)
+	rec, _, what, dropped, err := r.rs.syncRecord(r.write(srv), id, r.wrote)
 	if err != nil {
 		r.forget(id)
 		r.fail(id, err)
@@ -820,13 +912,28 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 	} else {
 		r.audit(what, id, dropped)
 	}
-	r.wrote(rec)
 	if srv.Rev >= rec.Rev {
 		r.ok(id)
 		return nil
 	}
-	_, err = r.syncOwn(ctx, id, srv)
+	if _, err = r.syncOwn(ctx, id, srv); errors.Is(err, errNotPut) && r.serverHolds(ctx, rec, sender) {
+		return nil
+	}
 	return err
+}
+
+// serverHolds reports whether the server's record of rec's room is one
+// this instance signed for that id, live, at a rev not above rec's, with
+// sender's span open in it.
+func (r *recordRooms) serverHolds(ctx context.Context, rec *identity.Record, sender rooms.Party) bool {
+	ctx, cancel := context.WithTimeout(ctx, recordCallTimeout)
+	defer cancel()
+	raw, err := r.srv.Record(ctx, rec.ID)
+	if err != nil || !ownSigned(r.trustNow(), rec.ID, raw).Signed {
+		return false
+	}
+	held, err := identity.ParseRecord(raw)
+	return err == nil && !held.Deleted && held.Rev <= rec.Rev && held.PartyOpen(r.idParty(sender))
 }
 
 func (r *recordRooms) fail(id string, err error) {
@@ -1015,8 +1122,9 @@ func (r *recordRooms) onRecords(id string) bool {
 	return ok && (owner == r.cfg.Self || r.pins.pinned(owner))
 }
 
-// recordJoins is the join bound with the standing rooms on records: the
-// record's spans for a standing key, the old bound for any other.
+// recordJoins is the join bound with the rooms on records: the record's
+// spans for an own key, the first-seen bound for a room of another owner,
+// and other's bound for any other key; with no other (production), now.
 type recordJoins struct {
 	r     *recordRooms
 	other roomJoins
@@ -1028,6 +1136,10 @@ func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 	}
 	if isJoinedKey(room) {
 		return j.r.joinedBound(room, p), true
+	}
+	if j.other == nil {
+		// A key of no room on records: nothing before now (fail closed).
+		return j.r.b.now(), true
 	}
 	return j.other.joined(room, p)
 }

@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 )
 
@@ -46,7 +47,45 @@ const (
 	// room the server holds with no local file (an orphan) from a
 	// tombstone.
 	maxOrphanChecks = 32
+	// recordPutsHour is the chat server's bound on this instance's record
+	// writes an hour; recordPutsBackground is the share of it the records
+	// loop uses, so posts and the page keep a third of it whatever the
+	// loop has to put (spawn churn: gate B, S7).
+	recordPutsHour       = chatserver.MaxRecordWrites
+	recordPutsBackground = recordPutsHour * 2 / 3
 )
+
+// backgroundPutsKey marks the context of the records loop: its puts count
+// against recordPutsBackground (put).
+type backgroundPutsKey struct{}
+
+// backgroundPuts is ctx for the puts of the records loop.
+func backgroundPuts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundPutsKey{}, true)
+}
+
+// putsInHour drops the puts older than an hour and counts the rest. The
+// caller holds r.mu.
+func (r *recordRooms) putsInHour(now time.Time) int {
+	i := 0
+	for i < len(r.puts) && now.Sub(r.puts[i]) >= time.Hour {
+		i++
+	}
+	r.puts = r.puts[i:]
+	return len(r.puts)
+}
+
+// PutsThisHour is how many record puts this run tried in the last hour,
+// of the chat server's recordPutsHour (doctor).
+func (b *Broker) PutsThisHour() int {
+	r := b.recRooms
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.putsInHour(b.now())
+}
 
 var (
 	// errPutRefused is a record the chat server refused for good: a later
@@ -57,6 +96,10 @@ var (
 	// no local file (design 4.1: refused and reported). Match it with
 	// errors.Is; the error is an *orphanError.
 	errOrphan = errors.New("chat records: the chat server holds a room this instance has no record of")
+	// errRecordBudget is a put not tried, or refused by the server (429),
+	// because the record writes of the hour are used. It passes with time
+	// (errNotPut wraps it).
+	errRecordBudget = errors.New("chat records: the record writes of this hour are used")
 )
 
 // putRefusedError is errPutRefused for one id, with the server's answer.
@@ -144,7 +187,10 @@ func (r *recordRooms) lockPut(id string) func() {
 // putFailure classifies the error of a put of rec.
 func (r *recordRooms) putFailure(ctx context.Context, rec *identity.Record, err error) error {
 	var ce *chatclient.Error
-	if !errors.As(err, &ce) || ce.Status == http.StatusTooManyRequests || ce.Status >= 500 && ce.Status != http.StatusInsufficientStorage {
+	if errors.As(err, &ce) && ce.Status == http.StatusTooManyRequests {
+		return fmt.Errorf("%w: %w: %w", errNotPut, errRecordBudget, err)
+	}
+	if !errors.As(err, &ce) || ce.Status >= 500 && ce.Status != http.StatusInsufficientStorage {
 		return fmt.Errorf("%w: %w", errNotPut, err)
 	}
 	if ce.Status == http.StatusConflict {
@@ -163,7 +209,9 @@ func (r *recordRooms) putFailure(ctx context.Context, rec *identity.Record, err 
 		}
 		return ahead
 	}
-	return &putRefusedError{ID: rec.ID, Rev: rec.Rev, Status: ce.Status, Word: ce.Word}
+	// The word is the server's: bounded here, before an audit line or
+	// doctor shows it (gate B, N8).
+	return &putRefusedError{ID: rec.ID, Rev: rec.Rev, Status: ce.Status, Word: boundedLogin(ce.Word)}
 }
 
 // syncOwn puts the latest local record of the own id on the chat server
@@ -455,8 +503,19 @@ func (r *recordRooms) orphans(ctx context.Context, list map[string]serverRec, lo
 		s := list[id]
 		r.mu.Lock()
 		tomb, seen := r.notOrphan[id]
+		at, audited := r.orphanAt[id]
 		r.mu.Unlock()
 		if seen && tomb == s.Rev {
+			continue
+		}
+		if audited && at == s.Rev {
+			// Found and audited at this rev: kept as a failure, not
+			// fetched or audited again (gate B, S5).
+			err := &orphanError{ID: id, Rev: s.Rev}
+			r.mu.Lock()
+			r.failed[id] = err
+			r.mu.Unlock()
+			failed = append(failed, roomFailure{ID: id, Err: err})
 			continue
 		}
 		if checks >= maxOrphanChecks {
@@ -469,13 +528,20 @@ func (r *recordRooms) orphans(ctx context.Context, list map[string]serverRec, lo
 		if err != nil {
 			continue // asked again at the next pass
 		}
-		if rec, err := identity.ParseRecord(raw); err == nil && rec.Deleted {
+		// Only a live record this instance signed is an orphan: a
+		// tombstone, or bytes it did not sign (a hostile or broken
+		// server), is not this instance's to report.
+		rec, perr := identity.ParseRecord(raw)
+		if perr != nil || rec.Deleted || !ownSigned(r.trustNow(), id, raw).Signed {
 			r.mu.Lock()
 			r.notOrphan[id] = s.Rev
 			r.mu.Unlock()
 			continue
 		}
 		err = &orphanError{ID: id, Rev: s.Rev}
+		r.mu.Lock()
+		r.orphanAt[id] = s.Rev
+		r.mu.Unlock()
 		r.fail(id, err)
 		failed = append(failed, roomFailure{ID: id, Err: err})
 	}

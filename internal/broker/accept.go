@@ -37,8 +37,7 @@ func (b *Broker) acceptMessage(room string, m msgstore.Message) (msgstore.Messag
 // whether or not the room is in the set now (one that left the set after
 // the reader's May still has its record), and refused when the id has no
 // record: a row of class past (a retired key) is shown to people only.
-// acceptOld is only for a broker with no records (a central server's rows
-// until W9), and an agent may see what it passes.
+// With no records no row is accepted.
 func (b *Broker) acceptRow(room string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	if b.chatID == nil {
 		return msgstore.Message{}, false, false
@@ -57,6 +56,13 @@ func (b *Broker) acceptRow(room string, m msgstore.Message) (msgstore.Message, b
 		}
 		return out, forAgents, ok
 	}
+	if b.rooms == nil {
+		// No rooms on records: chat is off, and no row is accepted (gate
+		// B, S2).
+		return msgstore.Message{}, false, false
+	}
+	// Rooms with no records: only the tests of the old rooms table build
+	// them (oldRoomsForTests).
 	out, ok := b.acceptOld(room, m)
 	return out, ok, ok
 }

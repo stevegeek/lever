@@ -63,6 +63,9 @@ type chatFixture struct {
 	fleet *fakeRuntime
 	chat  *fakeChat
 	sent  string
+	// records is the broker's records config: a second broker of the same
+	// instance (a restart) takes it.
+	records *ChatRecords
 }
 
 func chatRooms(manager string, workers []string, named ...rooms.Named) rooms.Config {
@@ -93,6 +96,8 @@ func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 	for _, o := range opts {
 		o(&cfg)
 	}
+	oldOnly(&cfg)
+	f.records = cfg.Chat.Records
 	f.b = New(cfg)
 	t.Cleanup(func() {
 		settle(f.b)
@@ -118,11 +123,12 @@ func (f *chatFixture) roomLen(t *testing.T, key string) int {
 // post would have left it.
 func (f *chatFixture) seed(t *testing.T, key string, p rooms.Party, at time.Time, states map[string]string) msgstore.Message {
 	t.Helper()
+	recordSince(t, f.b, key, at)
 	id, _ := ids.NewMessage(testID.ID())
 	m := msgstore.Message{ID: id, Room: f.id(key), From: f.b.fullParty(p), Kind: msgstore.KindMsg, Text: "seeded",
 		Time: at.UTC(), States: states}
 	if p.Kind == rooms.KindUser {
-		m.Tier = f.b.rooms.Tier(p.Name)
+		m.Tier = f.b.roomq().Tier(p.Name)
 	}
 	m.Sig = testID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
 	got, err := f.chat.st.Post(m)
@@ -130,6 +136,30 @@ func (f *chatFixture) seed(t *testing.T, key string, p rooms.Party, at time.Time
 		t.Fatal(err)
 	}
 	return got
+}
+
+// recordSince writes the record of the standing room key, when it has
+// none yet, as one written just before at: a row seeded at at is then
+// inside its cut and its members' spans, as an earlier post would have
+// left it on records. A room that has its record keeps it.
+func recordSince(t *testing.T, b *Broker, key string, at time.Time) {
+	t.Helper()
+	r := b.recRooms
+	if r == nil || !isStandingKey(key) {
+		return
+	}
+	id, ok := r.standingID(key)
+	if !ok {
+		t.Fatalf("no standing room %s", key)
+	}
+	if rec, err := r.record(id); err != nil || rec != nil {
+		return
+	}
+	w := r.write(serverRec{Known: true})
+	w.Now = at.Add(-time.Second)
+	if _, _, _, _, err := r.rs.syncRecord(w, id, r.wrote); err != nil {
+		t.Fatalf("the record of %s: %v", key, err)
+	}
 }
 
 func (f *chatFixture) post(t *testing.T, login, key, text, idem string) *httptest.ResponseRecorder {

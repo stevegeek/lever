@@ -350,9 +350,12 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 			if markable && m.ID == mark {
 				reached = true
 			}
-			// Signed times rise with sequence numbers: a broker signs a
-			// post just before the server numbers it, and imported rows,
-			// the only old times, are numbered before any post. So the
+			// This instance's signed times rise with sequence numbers: a
+			// broker signs a post just before the server numbers it, and
+			// imported rows, the only old times, are numbered before any
+			// post. Another instance may date a row back (gate B, S3);
+			// it then ends the read early, which only shortens it: the
+			// read fails closed and shows nothing it should not. So the
 			// first message at or before the bound ends the read.
 			if !m.Time.After(bound) {
 				more = false

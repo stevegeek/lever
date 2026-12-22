@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -266,6 +267,138 @@ func TestPageRoomOrphan(t *testing.T) {
 	}
 	if failed := r.reconcile(ctx); len(failed) != 0 {
 		t.Fatalf("after the delete: %v", failed)
+	}
+}
+
+// Gate B, S5: a server that lists ids of this instance by the dozen, with
+// records this instance did not sign, grows no map of the run and makes no
+// orphan; a real orphan is audited once at its rev, however many passes
+// find it.
+func TestRecordRoomsHostileList(t *testing.T) {
+	var buf bytes.Buffer
+	f := newPageFixture(t, withAudit(&buf))
+	f.halt()
+	ctx := context.Background()
+	r := f.b.recRooms
+	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
+	if err := os.Remove(r.rs.records.path(cr.ID)); err != nil {
+		t.Fatal(err)
+	}
+	r.forget(cr.ID)
+	r.rescan()
+	f.recs.mu.Lock()
+	raw := slices.Clone(f.recs.recs[cr.ID])
+	f.recs.mu.Unlock()
+	// The same signed bytes under other ids of this instance: each is a
+	// record of another id, so this instance did not sign it as that id.
+	var junk []string
+	for range maxOrphanChecks + 8 {
+		id, err := r.newPageID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		junk = append(junk, id)
+		f.recs.mu.Lock()
+		f.recs.recs[id] = raw
+		f.recs.mu.Unlock()
+	}
+	for pass := range 3 {
+		failed := r.reconcile(ctx)
+		if pass == 2 && (len(failed) != 1 || failed[0].ID != cr.ID || !errors.Is(failed[0].Err, errOrphan)) {
+			t.Fatalf("failed %v", failed)
+		}
+	}
+	if n := strings.Count(buf.String(), "chat records: "+cr.ID+": "); n != 1 {
+		t.Fatalf("the orphan was audited %d times:\n%s", n, buf.String())
+	}
+	r.mu.Lock()
+	for _, id := range junk {
+		if _, ok := r.synced[id]; ok {
+			t.Errorf("a listed id with no reason here is kept: %s", id)
+		}
+		if r.failed[id] != nil {
+			t.Errorf("a record this instance did not sign is an orphan: %s", id)
+		}
+	}
+	r.mu.Unlock()
+	// The server stops listing them: the run forgets them.
+	f.recs.mu.Lock()
+	for _, id := range junk {
+		delete(f.recs.recs, id)
+	}
+	f.recs.mu.Unlock()
+	r.reconcile(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.notOrphan) != 0 || len(r.orphanAt) != 1 {
+		t.Fatalf("not orphans %d, orphans %d", len(r.notOrphan), len(r.orphanAt))
+	}
+}
+
+// Gate B, S7: the record writes of the hour. A post in a room whose
+// change the server has not taken goes on when the server's record holds
+// its sender; the records loop keeps a third of the server's bound for
+// posts; and a refusal for the bound says so.
+func TestRecordRoomsPutBudget(t *testing.T) {
+	team := rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}}
+	f := newRecFixture(t, withNamed(team))
+	f.halt()
+	key := rooms.NamedRoom("team")
+	if rec := f.post(t, opLogin, key, "first", "k1"); rec.Code != http.StatusCreated {
+		t.Fatalf("post = %d %s", rec.Code, rec.Body)
+	}
+	// The server takes no more record writes this hour; a restart adds
+	// scratch to the room, a change the server lacks.
+	f.recs.mu.Lock()
+	f.recs.putFail = &chatclient.Error{Status: http.StatusTooManyRequests, Word: "quota"}
+	f.recs.mu.Unlock()
+	team.Members = append(team.Members, "scratch")
+	g := recBroker(t, f.dir, f.recs, f.chat, withNamed(team))
+	g.halt()
+	local := g.localRecord(t, key)
+	if srv := g.recs.get(t, g.id(key)); srv.Rev >= local.Rev {
+		t.Fatalf("server rev %d, local %d", srv.Rev, local.Rev)
+	}
+	if rec := g.post(t, opLogin, key, "second", "k2"); rec.Code != http.StatusCreated {
+		t.Fatalf("a post whose sender the server's record holds = %d %s", rec.Code, rec.Body)
+	}
+	ctx := context.Background()
+	r := g.b.recRooms
+	if err := r.ensure(ctx, key, rooms.Agent("scratch")); !errors.Is(err, errRecordBudget) {
+		t.Fatalf("a sender the server's record lacks: %v", err)
+	}
+	f.recs.mu.Lock()
+	f.recs.putFail = nil
+	puts := f.recs.puts
+	f.recs.mu.Unlock()
+
+	// The loop's share: two thirds of the bound, then only posts put.
+	fill := func(n int) {
+		r.mu.Lock()
+		r.puts = nil
+		for range n {
+			r.puts = append(r.puts, g.b.now())
+		}
+		r.mu.Unlock()
+	}
+	fill(recordPutsBackground)
+	if err := r.put(backgroundPuts(ctx), local.Marshal()); !errors.Is(err, errRecordBudget) {
+		t.Fatalf("a put of the loop past its share: %v", err)
+	}
+	if err := r.put(ctx, local.Marshal()); err != nil {
+		t.Fatalf("a post's put inside the bound: %v", err)
+	}
+	if g.b.PutsThisHour() != recordPutsBackground+1 {
+		t.Fatalf("puts this hour %d", g.b.PutsThisHour())
+	}
+	fill(recordPutsHour)
+	if err := r.put(ctx, local.Marshal()); !errors.Is(err, errRecordBudget) {
+		t.Fatalf("a put past the server's bound: %v", err)
+	}
+	f.recs.mu.Lock()
+	defer f.recs.mu.Unlock()
+	if f.recs.puts != puts+1 {
+		t.Fatalf("puts reached the server: %d, want %d", f.recs.puts-puts, 1)
 	}
 }
 

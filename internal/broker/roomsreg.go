@@ -67,6 +67,26 @@ func (b *Broker) newRooms(c rooms.Config) brokerRooms {
 	return t
 }
 
+// oldRoomsForTests is set only by tests: it gives a broker with no rooms
+// on records the rooms table and room book of before W9, for the tests of
+// the code W11 deletes with them (rooms.Table, the book, the hub rooms, the
+// directory feed). Production never sets it, so nothing there builds a
+// rooms table (gate B, S2).
+var oldRoomsForTests func(b *Broker, c Config, d DispatchConfig)
+
+// newPolicy is config's policy (rooms.Policy); nil, audited, when config
+// is refused: brokerctl refuses such a config before the broker starts
+// (checkRooms), so this is a last guard.
+func (b *Broker) newPolicy(c rooms.Config) *rooms.Policy {
+	p, err := rooms.NewPolicy(c)
+	if err != nil {
+		b.log.Error("rooms: config's policy is refused; no login has a tier", "err", err)
+		b.audit("rooms", "broker", "error", "rooms: config's policy is refused; no login has a tier: "+err.Error())
+		return nil
+	}
+	return p
+}
+
 // newRoomsOnRecords is newRooms with the standing rooms on records
 // (roomsnew.go). Any refusal leaves the broker with no rooms, as newRooms'
 // does.

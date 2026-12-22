@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/rooms"
 )
@@ -108,9 +110,20 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 	}
 	testIdentity(t)
 	withChat(newFakeChat(t))(&cfg)
+	// Every broker keeps its rooms on records, as production does with
+	// chat on (gate B, S1), over fake record routes. Outside t.TempDir:
+	// a records loop a test does not stop may still write there when the
+	// test ends; the directory goes when it can.
+	recs, err := os.MkdirTemp("", "lever-test-records")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(recs) })
+	withRecords(recs, newFakeRecs(), identity.RetiredKeys{})(&cfg)
 	for _, o := range opts {
 		o(&cfg)
 	}
+	oldOnly(&cfg)
 	// brokerctl always sets the rooms config; a fixture that does not gets
 	// the manager and its declared workers, and no configured room.
 	if cfg.Dispatch.Rooms.Manager == "" {
@@ -343,14 +356,35 @@ func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
 			c.Workers = append(c.Workers, n)
 		}
 	}
+	setRoomsConfig(t, b, c)
+}
+
+// setRoomsConfig gives b the rooms of c: on records, the standing set and
+// the policy of c (the records loop stopped first); else a rooms table.
+func setRoomsConfig(t *testing.T, b *Broker, c rooms.Config) {
+	t.Helper()
+	// The rooms are fixed while a broker runs: let the start's sweep (and
+	// the records loop) finish before the test swaps them.
+	b.sweepJob.Wait()
+	settle(b)
+	if r := b.recRooms; r != nil {
+		stopRecords(t, b)()
+		sc, err := standingConfig(r.cfg.Self, c, r.joins)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol, err := rooms.NewPolicy(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.cfg, r.table, b.policy = sc, pol, pol
+		r.cur.Store(nil)
+		return
+	}
 	tbl, err := rooms.New(c, spawnedRegistry{b}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The table is fixed while a broker runs: let the start's sweep finish
-	// before the test swaps it.
-	b.sweepJob.Wait()
-	settle(b)
 	b.rooms = tbl
 }
 

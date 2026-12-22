@@ -327,6 +327,7 @@ func (s slowChat) Post(ctx context.Context, m msgstore.Message) (uint64, error) 
 func TestPageVerbLineDoesNotHoldTheAnswer(t *testing.T) {
 	b, _, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	b.sweepJob.Wait()
+	recordSince(t, b, rooms.DM("worker", "c@x"), time.Now().Add(-time.Minute))
 	f := chatOf(t, b)
 	release := make(chan struct{})
 	b.chat = slowChat{fakeChat: f, release: release}
@@ -355,6 +356,7 @@ func TestPageVerbLineDoesNotHoldTheAnswer(t *testing.T) {
 func TestOperatorManagerLine(t *testing.T) {
 	f := chatBroker(t)
 	room := rooms.DM("assistant", opLogin)
+	recordSince(t, f.b, room, time.Now().Add(-time.Minute))
 	call := func(body string) int {
 		return callOperator(t, f.b, http.MethodPost, PathOperatorManagerLine, body).Code
 	}
@@ -390,6 +392,8 @@ func TestOperatorManagerLine(t *testing.T) {
 func TestPageVerbSystemLine(t *testing.T) {
 	b, _, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	room := b.roomID(rooms.DM("worker", "c@x"))
+	// A system line goes only where the room has its record (lazy).
+	recordSince(t, b, rooms.DM("worker", "c@x"), time.Now().Add(-time.Minute))
 	f := chatOf(t, b)
 	if r := pageCall(t, b, PageSuspend, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK {
 		t.Fatalf("%+v", r)
@@ -399,14 +403,8 @@ func TestPageVerbSystemLine(t *testing.T) {
 	if len(msgs) != 1 || msgs[0].Kind != "system" || msgs[0].Text != "worker was suspended by an operator" {
 		t.Fatalf("%+v", msgs)
 	}
-	tbl, err := rooms.New(rooms.Config{Manager: "appname", Workers: []string{"worker"}, Operators: []string{"op@x"},
-		Contacts: map[string][]string{"c@x": {"worker"}}, Handles: map[string]string{"op@x": "op"}}, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The start's sweep reads these fields: let it end before the swap.
-	b.sweepJob.Wait()
-	b.rooms = tbl
+	setRoomsConfig(t, b, rooms.Config{Manager: "appname", Workers: []string{"worker"}, Operators: []string{"op@x"},
+		Contacts: map[string][]string{"c@x": {"worker"}}, Handles: map[string]string{"op@x": "op"}})
 	if r := pageCall(t, b, PageStop, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK {
 		t.Fatalf("%+v", r)
 	}

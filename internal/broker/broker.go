@@ -490,15 +490,20 @@ type Broker struct {
 	// hubRooms is the hub rooms joined, as the shared feed last decided
 	// (hubrooms.go); the rooms table reads it through hubSource.
 	hubRooms hubSnapshot
-	// joins is the join times of the room book and of hub rooms
-	// (hubJoins), always set by New; nil only in a broker built without it.
+	// joins is each reader's bound in a room: the record's spans and the
+	// first sight of a room of another owner (recordJoins); nil with no
+	// rooms on records, when no room is read.
 	joins roomJoins
 	// book is the room book (roombook.go); nil: no page rooms, and every
 	// join is bounded at bookSince, this broker's start.
 	book      *roomBook
 	bookSince time.Time
-	// roomsCfg is the config the rooms table was built from.
+	// roomsCfg is the config the rooms were built from.
 	roomsCfg rooms.Config
+	// policy is config's policy beside the rooms (Tier, Handle, Pin):
+	// kept with no rooms too (noRooms). nil when config's policy was
+	// refused: then no login has a tier.
+	policy *rooms.Policy
 	// roomChanges counts each operator's room changes, and pageSpawns its
 	// agents started from the page, over the last hour.
 	roomChanges hourBudget
@@ -747,25 +752,21 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.roomsCfg = d.Rooms
-	if c.Chat.Records == nil {
-		b.openRoomBook(c.Chat.RoomBookDir)
-	} else {
-		b.bookSince = time.Now()
-	}
+	b.bookSince = time.Now()
+	b.policy = b.newPolicy(d.Rooms)
 	if c.Chat.Records != nil && b.chat != nil && b.chatID != nil {
 		// The standing rooms on records (roomsnew.go): brokerctl asks for
 		// them where the keyed chat child runs.
 		b.rooms = b.newRoomsOnRecords(d.Rooms, c.Chat.Records)
-	} else {
-		b.rooms = b.newRooms(d.Rooms)
 	}
-	// Always set: with no book (no directory, or one that did not open)
-	// the bound is this start, so it fails closed.
-	b.joins = hubJoins{book: bookJoins{b}, b: b}
+	// Otherwise chat is off and the broker has no rooms: every room
+	// question gets noRooms' answer (roomsiface.go). No rooms table and no
+	// room book is built (gate B, S2).
 	if b.recRooms != nil {
-		b.joins = recordJoins{r: b.recRooms, other: b.joins}
+		b.joins = recordJoins{r: b.recRooms}
+	} else if oldRoomsForTests != nil {
+		oldRoomsForTests(b, c, d)
 	}
-	b.startRoomBook()
 	b.term = newTerminals(d.Terminal)
 	b.activity = d.Activity
 	if d.EventDir != "" {

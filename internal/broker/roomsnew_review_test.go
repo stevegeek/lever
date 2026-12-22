@@ -201,7 +201,7 @@ func TestRecordRoomsServerAheadFailsClosed(t *testing.T) {
 	if got := g.localRecord(t, key); got.Rev != local.Rev {
 		t.Fatalf("the local file moved to rev %d above a server that is ahead", got.Rev)
 	}
-	err := g.b.recRooms.ensure(context.Background(), key)
+	err := g.b.recRooms.ensure(context.Background(), key, rooms.User(opLogin))
 	var ahead *serverAheadError
 	if !errors.As(err, &ahead) || ahead.Local != local.Rev {
 		t.Fatalf("ensure = %v", err)

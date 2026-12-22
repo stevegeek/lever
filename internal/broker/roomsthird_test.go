@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -93,6 +94,15 @@ func TestJoinedThirdInstance(t *testing.T) {
 	if code != 200 || len(h.Messages) != 1 || !h.Messages[0].Unverified {
 		t.Fatalf("opLogin's history %d %+v", code, h)
 	}
+	// Z dates a row back before opLogin's first sight of the room (gate
+	// B, S3): it is not shown, and it does not cut opLogin's history.
+	if _, err := cls[1].Post(ctx, zRow("dated back", now, z.ID())); err != nil {
+		t.Fatalf("Z's dated-back post: %v", err)
+	}
+	pg, err := a1.b.readRoomPageWith(ctx, rooms.User(opLogin), joinedKey(room), 0, 50, true)
+	if err != nil || pg.cut || len(pg.msgs) != 1 || pg.msgs[0].Text != "from the third instance" {
+		t.Fatalf("a dated-back row of another instance cut the page: %v %+v", err, pg)
+	}
 
 	// A pins Z too: the worker joins, and Z's row arrives as information
 	// at the first look.
@@ -121,5 +131,12 @@ func TestJoinedThirdInstance(t *testing.T) {
 	settle(a2.b)
 	if n := len(a2.rt.sends()); n != 1 {
 		t.Fatalf("a hostile row was delivered: %d", n)
+	}
+	// Each hostile row is dropped for its own reason (gate B, N6).
+	a2.b.shared.mu.Lock()
+	drops := maps.Clone(a2.b.shared.dropped[room])
+	a2.b.shared.mu.Unlock()
+	if drops["dropped: message id"] != 1 || drops["sender left"] != 1 {
+		t.Fatalf("drop reasons %v", drops)
 	}
 }

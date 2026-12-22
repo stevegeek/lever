@@ -84,9 +84,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 	}
 	if listed {
 		r.signedFirsts(ctx, list)
-		for id, s := range list {
-			r.serverHas(id, s, true)
-		}
+		r.syncedFromList(list)
 	}
 	rows := r.retiringRows(ctx)
 	failed, err := r.rs.reconcile(reconcileArgs{
@@ -352,8 +350,9 @@ const (
 	recordRetryMost  = 30 * time.Minute
 )
 
-// runRecords is the records loop: one reconcile at start, another after
-// every change of the registry, a repair each recordRepairEvery, and, while
+// runRecords is the records loop: one reconcile at start, a reconcile of
+// the local records only after every change of the registry (the next
+// repair puts them), a repair each recordRepairEvery, and, while
 // chat has not answered since the start or since it was last down, a look
 // each recordWaitEvery, so the first repair follows chat's start closely.
 // While the last reconcile had failures, the timer runs a full reconcile
@@ -366,7 +365,7 @@ func (b *Broker) runRecords() {
 	r := b.recRooms
 	first := cmpDuration(b.recordRetry, recordRetryFirst)
 	backoff := first
-	pending := len(r.reconcile(b.background())) > 0
+	pending := len(r.reconcile(backgroundPuts(b.background()))) > 0
 	retryAt := b.now().Add(backoff)
 	repaired := b.chatOn() == nil
 	reconcile := func(ctx context.Context) {
@@ -378,13 +377,19 @@ func (b *Broker) runRecords() {
 		}
 		retryAt = b.now().Add(backoff)
 	}
+	// tick is when the timer fires next: a registry change does not move
+	// it, so the repair keeps its pace under spawn churn.
+	var tick time.Time
 	for {
-		ctx := b.background()
-		every := cmpDuration(b.recordEvery, recordRepairEvery)
-		if !repaired {
-			every = min(every, recordWaitEvery)
+		ctx := backgroundPuts(b.background())
+		if tick.IsZero() {
+			every := cmpDuration(b.recordEvery, recordRepairEvery)
+			if !repaired {
+				every = min(every, recordWaitEvery)
+			}
+			tick = time.Now().Add(every)
 		}
-		t := time.NewTimer(every)
+		t := time.NewTimer(max(0, time.Until(tick)))
 		select {
 		case <-b.recStop:
 			t.Stop()
@@ -394,13 +399,21 @@ func (b *Broker) runRecords() {
 			return
 		case <-b.workers.changed:
 			t.Stop()
-			reconcile(ctx)
-			repaired = repaired && b.chatOn() == nil
+			// The local records only: the repair of the next tick puts
+			// what changed, so spawn churn costs at most one put a room
+			// each recordRepairEvery (gate B, S7). A post there puts its
+			// room first (ensure).
+			if len(r.reconcilePass(ctx, false)) > 0 && !pending {
+				pending, retryAt = true, b.now().Add(backoff)
+			}
 		case <-r.pinWake:
 			t.Stop()
 			reconcile(ctx)
-			repaired = repaired && b.chatOn() == nil
+			if repaired = repaired && b.chatOn() == nil; !repaired {
+				tick = time.Time{}
+			}
 		case <-t.C:
+			tick = time.Time{}
 			switch {
 			case b.chatOn() != nil:
 				repaired = false
@@ -411,9 +424,7 @@ func (b *Broker) runRecords() {
 				reconcile(ctx)
 			default:
 				if list, ok := r.serverList(ctx); ok {
-					for id, s := range list {
-						r.serverHas(id, s, true)
-					}
+					r.syncedFromList(list)
 					r.repair(ctx, list)
 				}
 			}

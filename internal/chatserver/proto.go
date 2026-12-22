@@ -209,6 +209,10 @@ type Status struct {
 	Refused []RefusedKey `json:"refused"`
 	// EqualRev counts records refused for an equal rev with other content.
 	EqualRev uint64 `json:"equal_rev"`
+	// Sandbox is what the server's process says of its sandbox
+	// (SandboxStatus.String: "unavailable" where it has none); "" for a
+	// server that does not run as a child.
+	Sandbox string `json:"sandbox"`
 }
 
 // RefusedKey is one key no pin lists: the hex SHA-256 of the key, how often

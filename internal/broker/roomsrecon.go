@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,49 +57,100 @@ func (r *recordRooms) serverList(ctx context.Context) (map[string]serverRec, boo
 	return nil, false
 }
 
-// reconcile is one reconcile of the standing records, then a repair when
-// the server answers. It returns the rooms that failed, each audited.
+// reconcile is one full pass: a reconcile of the standing records, then a
+// repair when the server answers. It returns the rooms that failed, each
+// audited and kept for FailedRooms.
 func (r *recordRooms) reconcile(ctx context.Context) []roomFailure {
+	return r.reconcilePass(ctx, true)
+}
+
+// reconcilePass is one reconcile of the standing records and, with repair,
+// the repair after it. Nothing waits on the network while the set's lock
+// is held: the server's list and its "has rows" answers are read first. A
+// room whose server record is not known (chat down, or the list did not
+// read) is not written: it is a failure (errServerUnknown), tried again by
+// the records loop, so nothing is signed above a server that is ahead.
+func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFailure {
 	if r.set() == nil {
-		return []roomFailure{{ID: "", Err: errors.New("no standing rooms")}}
+		err := errors.New("no standing rooms")
+		r.fail("", err)
+		return []roomFailure{{ID: "", Err: err}}
 	}
 	list, listed := map[string]serverRec(nil), false
 	if r.b.chatOn() == nil {
 		list, listed = r.serverList(ctx)
 	}
+	if listed {
+		for id, s := range list {
+			r.serverHas(id, s, true)
+		}
+	}
+	rows := r.retiringRows(ctx)
 	failed, err := r.rs.reconcile(reconcileArgs{
 		Write:      r.write(serverRec{}),
 		IsOperator: func(l string) bool { return r.table.Tier(l) == rooms.TierOperator },
-		HasRows:    func(id string) (bool, bool) { return r.hasRows(ctx, id) },
-		Server: func(id string) serverRec {
-			if !listed {
-				return serverRec{}
-			}
-			if s, ok := list[id]; ok {
-				return s
-			}
-			return serverRec{Known: true}
+		HasRows: func(id string) (bool, bool) {
+			has, ok := rows[id]
+			return has, ok
 		},
+		Server: func(id string) serverRec {
+			if listed {
+				if s, ok := list[id]; ok {
+					return s
+				}
+				return serverRec{Known: true}
+			}
+			return r.serverOf(id)
+		},
+		NeedServer: true,
 		Audit: func(what, id string, dropped []string) {
-			r.mu.Lock()
-			r.epoch++
-			delete(r.cache, id)
-			r.unsent[id] = true
-			r.mu.Unlock()
+			r.forget(id)
 			r.audit(what, id, dropped)
 		},
 	})
 	if err != nil {
-		r.b.audit("rooms", "broker", "error", "chat records: reconcile: "+err.Error())
+		r.fail("", err)
 		return []roomFailure{{ID: "", Err: err}}
 	}
+	r.ok("")
 	for _, f := range failed {
 		r.fail(f.ID, f.Err)
 	}
-	if listed {
+	if listed && repair {
 		failed = append(failed, r.repair(ctx, list)...)
 	}
 	return failed
+}
+
+// retiringRows asks the server, before the reconcile takes the set's lock,
+// whether each live standing record config no longer wants has rows: the
+// one fact a retire needs from it. A room missing from the answer counts
+// as having rows (it is retired, not made a tombstone). The set may change
+// between this and the reconcile; a room that starts to retire meanwhile
+// is then retired, which is the safe side.
+func (r *recordRooms) retiringRows(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	s := r.set()
+	if s == nil || r.b.chatOn() != nil {
+		return out
+	}
+	all, err := r.rs.records.ownIDs(r.cfg.Self)
+	if err != nil {
+		return out
+	}
+	for _, id := range all {
+		if _, wanted := s.Room(id); wanted {
+			continue
+		}
+		rec, err := r.record(id)
+		if err != nil || rec == nil || rec.Deleted || !standingRecordOf(rec) {
+			continue
+		}
+		if has, known := r.hasRows(ctx, id); known {
+			out[id] = has
+		}
+	}
+	return out
 }
 
 // hasRows is whether the server holds a row of id: unknown when chat is
@@ -122,7 +174,7 @@ func (r *recordRooms) hasRows(ctx context.Context, id string) (bool, bool) {
 func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []roomFailure {
 	all, err := r.rs.records.ownIDs(r.cfg.Self)
 	if err != nil {
-		r.b.audit("rooms", "broker", "error", "chat records: repair: "+err.Error())
+		r.fail("", err)
 		return []roomFailure{{ID: "", Err: err}}
 	}
 	now := r.b.now()
@@ -146,26 +198,40 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 				fail(id, err)
 			}
 			r.forget(id)
+			r.serverUnknown(id)
 			continue
 		}
 		s := list[id]
-		switch {
-		case s.Rev > rec.Rev || s.Rev == rec.Rev && s.Digest != rec.DigestHex():
-			fail(id, &serverAheadError{ID: id, Local: rec.Rev, Server: s.Rev})
+		if err := aheadOf(s, rec); err != nil {
+			fail(id, err)
 			continue
-		case s.Rev == rec.Rev:
-			r.wrote(rec, true)
+		}
+		if s.Rev == rec.Rev {
 			r.ok(id)
 			continue
 		}
 		if err := r.put(ctx, rec.Marshal()); err != nil {
-			r.wrote(rec, false)
+			// Refused: maybe by a newer record a post or a reconcile put
+			// meanwhile. Keep nothing of what was read here; the next
+			// read takes the file as it is then.
+			r.forget(id)
+			r.serverUnknown(id)
 			fail(id, fmt.Errorf("%w: %w", errNotPut, err))
 			continue
 		}
-		r.wrote(rec, true)
+		r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
 		r.ok(id)
 	}
+	// A failure of an id with no local file (a post whose first record
+	// could not be written) is not kept past a repair: the next post there
+	// tries again, and the record loop has nothing to retry.
+	r.mu.Lock()
+	for id := range r.failed {
+		if _, found := slices.BinarySearch(all, id); id != "" && !found {
+			delete(r.failed, id)
+		}
+	}
+	r.mu.Unlock()
 	return failed
 }
 
@@ -191,44 +257,70 @@ func (r *recordRooms) failuresFor(p rooms.Party, failed []roomFailure) []roomFai
 	return out
 }
 
+// spawnRecordsWait bounds the records work inside a spawn request: one
+// list and the "has rows" questions of a reconcile, no repair.
+const spawnRecordsWait = 20 * time.Second
+
 // roomsAfterSpawn reconciles the records once agent is active and says
 // why its rooms could not be brought in line, or nil: the spawn is then
 // refused (fail closed), since a record still holding an earlier party of
-// that name would let the new agent read what was said before it.
+// that name would let the new agent read what was said before it. It is a
+// reconcile only (the records loop repairs after it, woken by the same
+// registry change), bounded by spawnRecordsWait. No failure is exempt: a
+// room the reconcile could not write, for whatever reason (its file, a
+// server ahead, a server not known), does not hold the new agent's span.
 func (b *Broker) roomsAfterSpawn(ctx context.Context, agent string) error {
 	r := b.recRooms
 	if r == nil {
 		return nil
 	}
-	bad := r.failuresFor(rooms.Agent(agent), r.reconcile(ctx))
-	// A record the server is ahead of, or that is not on the server yet,
-	// does not make the spawn unsafe: the local file is the truth and holds
-	// the new agent's span. Only a room whose record could not be written
-	// here is.
-	var why []string
+	ctx, cancel := context.WithTimeout(ctx, spawnRecordsWait)
+	defer cancel()
+	bad := r.failuresFor(rooms.Agent(agent), r.reconcilePass(ctx, false))
+	if len(bad) == 0 {
+		return nil
+	}
+	why := make([]string, 0, len(bad))
 	for _, f := range bad {
-		var ahead *serverAheadError
-		if errors.As(f.Err, &ahead) || errors.Is(f.Err, errNotPut) {
-			continue
-		}
 		why = append(why, f.ID+": "+f.Err.Error())
 	}
-	if len(why) > 0 {
-		return fmt.Errorf("the records of its rooms could not be brought in line: %s", strings.Join(why, "; "))
-	}
-	return nil
+	return fmt.Errorf("the records of its rooms could not be brought in line: %s", strings.Join(why, "; "))
 }
+
+const (
+	// recordRetryFirst and recordRetryMost bound the wait before the
+	// records loop tries failed rooms again: it doubles from the first to
+	// the most while a pass still fails.
+	recordRetryFirst = time.Minute
+	recordRetryMost  = 30 * time.Minute
+)
 
 // runRecords is the records loop: one reconcile at start, another after
 // every change of the registry, a repair each recordRepairEvery, and, while
 // chat has not answered since the start or since it was last down, a look
 // each recordWaitEvery, so the first repair follows chat's start closely.
-// It ends at recStop or the end of the broker's background work.
+// While the last reconcile had failures, the timer runs a full reconcile
+// in place of the repair once recordRetryFirst has passed, doubling the
+// wait up to recordRetryMost while one still fails (S7: a retiring room
+// whose write failed heals without another registry change). It ends at
+// recStop or the end of the broker's background work.
 func (b *Broker) runRecords() {
 	defer b.recJob.Done()
 	r := b.recRooms
-	r.reconcile(b.background())
+	first := cmpDuration(b.recordRetry, recordRetryFirst)
+	backoff := first
+	pending := len(r.reconcile(b.background())) > 0
+	retryAt := b.now().Add(backoff)
 	repaired := b.chatOn() == nil
+	reconcile := func(ctx context.Context) {
+		pending = len(r.reconcile(ctx)) > 0
+		if pending {
+			backoff = min(2*backoff, recordRetryMost)
+		} else {
+			backoff = first
+		}
+		retryAt = b.now().Add(backoff)
+	}
 	for {
 		ctx := b.background()
 		every := cmpDuration(b.recordEvery, recordRepairEvery)
@@ -245,20 +337,62 @@ func (b *Broker) runRecords() {
 			return
 		case <-b.workers.changed:
 			t.Stop()
-			r.reconcile(ctx)
+			reconcile(ctx)
 			repaired = repaired && b.chatOn() == nil
 		case <-t.C:
 			switch {
 			case b.chatOn() != nil:
 				repaired = false
 			case !repaired:
-				r.reconcile(ctx)
+				reconcile(ctx)
 				repaired = true
+			case pending && !b.now().Before(retryAt):
+				reconcile(ctx)
 			default:
 				if list, ok := r.serverList(ctx); ok {
+					for id, s := range list {
+						r.serverHas(id, s, true)
+					}
 					r.repair(ctx, list)
 				}
 			}
 		}
 	}
+}
+
+// RecordFailure is one standing room whose record could not be brought in
+// line (FailedRooms): its id, its local key when it is a standing room
+// now ("" for the whole pass, or a room config no longer wants), and why.
+type RecordFailure struct {
+	ID    string `json:"id"`
+	Room  string `json:"room,omitempty"`
+	Error string `json:"error"`
+}
+
+// FailedRooms is the standing rooms whose records are failed now, sorted
+// by id; nil when the standing rooms are not on records. Doctor shows
+// them (row "chat rooms"): a post in such a room is refused until a pass
+// brings it in line, and a room whose server is ahead stays failed until
+// the operator's choice (lever identity records, W9).
+func (b *Broker) FailedRooms() []RecordFailure {
+	r := b.recRooms
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	out := make([]RecordFailure, 0, len(r.failed))
+	for id, err := range r.failed {
+		out = append(out, RecordFailure{ID: id, Error: err.Error()})
+	}
+	r.mu.Unlock()
+	for i := range out {
+		if out[i].ID == "" {
+			continue
+		}
+		for _, k := range r.standingKeys(func(sr rooms.StandingRoom) bool { return sr.ID == out[i].ID }) {
+			out[i].Room = k
+		}
+	}
+	slices.SortFunc(out, func(x, y RecordFailure) int { return strings.Compare(x.ID, y.ID) })
+	return out
 }

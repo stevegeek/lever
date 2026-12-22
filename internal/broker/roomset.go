@@ -24,6 +24,7 @@ package broker
 import (
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -101,41 +102,48 @@ func (rs *roomSet) ensureRecord(w ownWrite, id string) (*identity.Record, error)
 // writes the first record (lazy: the caller calls it just before a row
 // that is not a system row), reopens a deleted one, and updates a live one
 // whose members changed. It returns the live record, its signed bytes,
-// whether it wrote, and the spans dropped to keep the record in its bounds
-// (for the caller's audit). A room the set does not want, a member
-// instance with no pin, or a write signOwn refuses is an error: the caller
-// fails closed for the room.
-func (rs *roomSet) syncRecord(w ownWrite, id string) (rec *identity.Record, raw []byte, wrote bool, dropped []string, err error) {
+// what it wrote ("new", "reopen" or "update"; "" when nothing), and the
+// spans dropped to keep the record in its bounds (for the caller's audit).
+// A room the set does not want, a member instance with no pin, or a write
+// signOwn refuses is an error: the caller fails closed for the room.
+func (rs *roomSet) syncRecord(w ownWrite, id string) (rec *identity.Record, raw []byte, what string, dropped []string, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.refresh()
 	if rs.standing == nil {
-		return nil, nil, false, nil, fmt.Errorf("chat records: %s: no standing rooms", id)
+		return nil, nil, "", nil, fmt.Errorf("chat records: %s: no standing rooms", id)
 	}
 	prev, err := rs.records.ownRecord(w.Trust, id)
 	if err != nil {
-		return nil, nil, false, nil, err
+		return nil, nil, "", nil, err
 	}
 	want, ok := rs.standing.Room(id)
 	if !ok {
-		return nil, nil, false, nil, fmt.Errorf("chat records: %s is not a standing room now", id)
+		return nil, nil, "", nil, fmt.Errorf("chat records: %s is not a standing room now", id)
 	}
 	next, dropped, unpinned, err := standingRecord(prev, want, w.Trust, w.Now)
 	if err != nil {
-		return nil, nil, false, nil, err
+		return nil, nil, "", nil, err
 	}
 	if len(unpinned) > 0 {
-		return nil, nil, false, nil, fmt.Errorf("chat records: %s: member instance %s is not pinned", id, strings.Join(unpinned, ", "))
+		return nil, nil, "", nil, fmt.Errorf("chat records: %s: member instance %s is not pinned", id, strings.Join(unpinned, ", "))
 	}
-	if prev != nil && !prev.Deleted && sameContent(prev, &next) {
-		return prev, prev.Marshal(), false, nil, nil
+	switch {
+	case prev == nil:
+		what = "new"
+	case prev.Deleted:
+		what = "reopen"
+	case sameContent(prev, &next):
+		return prev, prev.Marshal(), "", nil, nil
+	default:
+		what = "update"
 	}
 	w.KeepLocal, w.Page, w.ImportCut = false, false, time.Time{}
 	r, b, err := rs.records.signOwn(w, next)
 	if err != nil {
-		return nil, nil, false, nil, err
+		return nil, nil, "", nil, err
 	}
-	return r, b, true, dropped, nil
+	return r, b, what, dropped, nil
 }
 
 // systemLineRecord returns the record a system line in id is checked
@@ -158,11 +166,18 @@ type reconcileArgs struct {
 	IsOperator func(login string) bool
 	// HasRows reports whether a room has rows on the server, and whether
 	// that is known. Unknown counts as having rows: only a known "no rows"
-	// makes a retired room a tombstone. nil: every room has rows.
+	// makes a retired room a tombstone. nil: every room has rows. It is
+	// called under the set's lock, so it must not wait on the network: the
+	// broker asks the server before the pass and answers from that.
 	HasRows func(id string) (has, known bool)
 	// Server is the server's record of an id (serverRec). nil: unknown for
 	// every id, so no record is written for an id with no local file.
 	Server func(id string) serverRec
+	// NeedServer refuses every write whose server record is unknown, with
+	// or without a local file (errServerUnknown): a write is then never
+	// signed above a server that is ahead without that being seen. The
+	// broker sets it; the room is a failure, tried again later.
+	NeedServer bool
 	// Audit is told of each record a reconcile changes: what ("update",
 	// "retire", "tombstone", "reopen", "new") and the spans dropped to keep
 	// the record within its bounds (2.1), whose rows are hidden from then on.
@@ -181,6 +196,9 @@ func (rs *roomSet) reconcile(a reconcileArgs) ([]roomFailure, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.refresh()
+	if rs.standing == nil {
+		return nil, errors.New("chat records: no standing rooms")
+	}
 	t := a.Write.Trust
 	ownIDs, err := rs.records.ownIDs(t.Self)
 	if err != nil {
@@ -207,6 +225,10 @@ func (rs *roomSet) reconcile(a reconcileArgs) ([]roomFailure, error) {
 		w.Server, w.KeepLocal, w.ImportCut, w.Page = serverRec{}, false, time.Time{}, false
 		if a.Server != nil {
 			w.Server = a.Server(c.ID)
+		}
+		if a.NeedServer && !w.Server.Known {
+			failed = append(failed, roomFailure{ID: c.ID, Err: fmt.Errorf("%s: %w: %s", c.What, errServerUnknown, c.ID)})
+			continue
 		}
 		if _, _, err := rs.records.signOwn(w, c.Next); err != nil {
 			failed = append(failed, roomFailure{ID: c.ID, Err: fmt.Errorf("%s: %w", c.What, err)})

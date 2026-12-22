@@ -1,12 +1,16 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,6 +116,151 @@ func TestRecordRoomsPageRooms(t *testing.T) {
 	}
 }
 
+// S2: the cache never goes back to a lower rev. A repair that read rev N
+// and puts it while a post writes N+1 is refused by the server; the cache
+// then holds N+1 (the file), never N.
+func TestRecordRoomsRepairRacesAWrite(t *testing.T) {
+	f := newRecFixture(t)
+	f.halt()
+	key := rooms.DM("scratch", opLogin)
+	if rec := f.post(t, opLogin, key, "hello", "k1"); rec.Code != http.StatusCreated {
+		t.Fatalf("post = %d %s", rec.Code, rec.Body)
+	}
+	r, id := f.b.recRooms, f.id(key)
+	n := f.localRecord(t, key)
+	// The cache keeps the higher rev whatever order the notes come in.
+	higher := cloneRecord(n)
+	higher.Rev++
+	r.wrote(&higher)
+	r.wrote(n)
+	if got, _ := r.record(id); got.Rev != n.Rev+1 {
+		t.Fatalf("the cache went back to rev %d", got.Rev)
+	}
+	r.forget(id)
+	// The server lost the record: the repair puts N, and a write of N+1
+	// lands (here and on the server) just before that put.
+	f.recs.mu.Lock()
+	delete(f.recs.recs, id)
+	var once sync.Once
+	f.recs.onPut = func([]byte) {
+		once.Do(func() {
+			next, raw, err := r.rs.records.signOwn(r.write(serverRec{Known: true}), cloneRecord(n))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r.wrote(next)
+			f.recs.mu.Lock()
+			f.recs.recs[id] = raw
+			f.recs.mu.Unlock()
+		})
+	}
+	f.recs.mu.Unlock()
+	failed := r.repair(context.Background(), map[string]serverRec{})
+	if len(failed) != 1 || !errors.Is(failed[0].Err, errNotPut) {
+		t.Fatalf("failed = %v", failed)
+	}
+	if got, err := r.record(id); err != nil || got.Rev != n.Rev+1 {
+		t.Fatalf("after the race the cache holds %+v %v, want rev %d", got, err, n.Rev+1)
+	}
+	if r.serverOf(id).Known {
+		t.Fatal("a refused put left the server's state as known")
+	}
+}
+
+// aheadServer puts on f's record routes a record of id at rev+5, signed by
+// the owner: a server ahead of the local file (a restored state directory).
+func aheadServer(t *testing.T, f *recFixture, local *identity.Record) uint64 {
+	t.Helper()
+	ahead := cloneRecord(local)
+	ahead.Rev, ahead.Time = local.Rev+5, local.Time.Add(time.Second)
+	raw, err := testID.SignRoom(ahead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.recs.mu.Lock()
+	f.recs.recs[local.ID] = raw
+	f.recs.mu.Unlock()
+	return ahead.Rev
+}
+
+// S3: a server ahead of the local file is never signed above without the
+// operator's choice. After a restart (nothing known of the server), a post
+// asks it, is refused with errServerAhead, and the local file does not
+// move; FailedRooms shows the room. A spawn whose room's record must change
+// is refused: no exemption for a server ahead.
+func TestRecordRoomsServerAheadFailsClosed(t *testing.T) {
+	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
+	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
+	f := recBroker(t, dir, recs, chat, team)
+	f.halt()
+	key := rooms.NamedRoom("team")
+	if rec := f.post(t, opLogin, key, "hello", "k1"); rec.Code != http.StatusCreated {
+		t.Fatalf("post = %d %s", rec.Code, rec.Body)
+	}
+	local := f.localRecord(t, key)
+	aheadServer(t, f, local)
+
+	// A restart with the room's members changed: the post must not sign
+	// above the server.
+	g := recBroker(t, dir, recs, chat, withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker", "scratch"}, People: []string{opLogin}}))
+	g.halt()
+	g.b.recRooms.mu.Lock()
+	clear(g.b.recRooms.failed) // as a start before any pass ran
+	clear(g.b.recRooms.synced)
+	g.b.recRooms.mu.Unlock()
+	if rec := g.post(t, opLogin, key, "again", "k2"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("post = %d %s", rec.Code, rec.Body)
+	}
+	if got := g.localRecord(t, key); got.Rev != local.Rev {
+		t.Fatalf("the local file moved to rev %d above a server that is ahead", got.Rev)
+	}
+	err := g.b.recRooms.ensure(context.Background(), key)
+	var ahead *serverAheadError
+	if !errors.As(err, &ahead) || ahead.Local != local.Rev {
+		t.Fatalf("ensure = %v", err)
+	}
+	fr := g.b.FailedRooms()
+	if len(fr) != 1 || fr[0].ID != f.id(key) || fr[0].Room != key || !strings.Contains(fr[0].Error, "newer or different") {
+		t.Fatalf("FailedRooms = %+v", fr)
+	}
+	// A spawn of an agent of the room: its record cannot take the agent.
+	if err := g.b.roomsAfterSpawn(context.Background(), "scratch"); err == nil || !strings.Contains(err.Error(), f.id(key)) {
+		t.Fatalf("roomsAfterSpawn = %v", err)
+	}
+	if got := g.localRecord(t, key); got.Rev != local.Rev {
+		t.Fatal("the spawn's reconcile signed above the server")
+	}
+}
+
+// S8: after a restart nothing is known of the server: a record the server
+// lacks (a crash between the file and the PUT) is put at the first post,
+// with no repair first.
+func TestRecordRoomsRestartPutsAnUnsentRecord(t *testing.T) {
+	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
+	key := rooms.DM("scratch", opLogin)
+	f := recBroker(t, dir, recs, chat)
+	f.halt()
+	if rec := f.post(t, opLogin, key, "hello", "k1"); rec.Code != http.StatusCreated {
+		t.Fatalf("post = %d %s", rec.Code, rec.Body)
+	}
+	id := f.id(key)
+	recs.mu.Lock()
+	delete(recs.recs, id)
+	recs.mu.Unlock()
+	g := recBroker(t, dir, recs, chat)
+	g.halt()
+	g.b.recRooms.mu.Lock()
+	clear(g.b.recRooms.synced) // as a start whose first repair has not run
+	g.b.recRooms.mu.Unlock()
+	if rec := g.post(t, opLogin, key, "after the restart", "k2"); rec.Code != http.StatusCreated {
+		t.Fatalf("post = %d %s", rec.Code, rec.Body)
+	}
+	if got := recs.get(t, id); got == nil || got.Rev != g.localRecord(t, key).Rev {
+		t.Fatal("the record the server lacked was not put before the post")
+	}
+}
+
 // S4: a config the table takes and the standing rooms refuse stops the
 // start (CheckStandingRooms), and a broker given one anyway says why it has
 // no rooms in doctor's view.
@@ -147,5 +296,63 @@ func TestRecordRoomsConfigStandingRefuses(t *testing.T) {
 	var out ChatDroppedResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || !strings.Contains(out.RoomsOff, "at most") {
 		t.Fatalf("doctor's view %d %s", rec.Code, rec.Body)
+	}
+}
+
+// S5, S7: a reconcile that failed is shown (FailedRooms, doctor's view)
+// and tried again by the records loop with no other change: a retiring
+// room whose file did not read is retired once it reads again, which a
+// repair alone would not do.
+func TestRecordRoomsLoopRetriesFailures(t *testing.T) {
+	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
+	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
+	f := recBroker(t, dir, recs, chat, team)
+	f.halt()
+	key := rooms.NamedRoom("team")
+	id := f.id(key)
+	if out := chatSendAs(t, f.b, "worker", id, "first"); !out.OK {
+		t.Fatalf("send %+v", out)
+	}
+	settle(f.b)
+	p := f.b.recRooms.rs.records.path(id)
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A broker on a config without the room: its start reconcile cannot
+	// read the room's file, so the retire fails.
+	g := recBroker(t, dir, recs, chat)
+	g.halt()
+	fr := g.b.FailedRooms()
+	if len(fr) == 0 || !slices.ContainsFunc(fr, func(x RecordFailure) bool { return x.ID == id && x.Room == "" }) {
+		t.Fatalf("FailedRooms = %+v", fr)
+	}
+	rec := callOperator(t, g.b, http.MethodGet, PathOperatorChatDropped, "")
+	var out ChatDroppedResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || !slices.ContainsFunc(out.RecordFailures, func(x RecordFailure) bool { return x.ID == id }) {
+		t.Fatalf("doctor's view %d %s", rec.Code, rec.Body)
+	}
+	// Its loop again, fast; the file is mended while it runs. Nothing else
+	// changes: only the loop's retry of the failed reconcile retires it.
+	g.b.recordEvery, g.b.recordRetry = 5*time.Millisecond, 5*time.Millisecond
+	g.b.recStop = make(chan struct{})
+	g.b.recJob.Add(1)
+	go g.b.runRecords()
+	t.Cleanup(func() {
+		close(g.b.recStop)
+		g.b.recJob.Wait()
+	})
+	time.Sleep(30 * time.Millisecond)
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	worker := ids.Party{Kind: ids.KindAgent, Instance: testID.ID(), Name: "worker"}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		r, err := g.b.recRooms.rs.records.ownRecord(g.b.recRooms.trust, id)
+		if err == nil && r != nil && !r.PartyOpen(worker) && len(g.b.FailedRooms()) == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the failed retire was not tried again: %+v %v, failed %+v", r, err, g.b.FailedRooms())
+		}
 	}
 }

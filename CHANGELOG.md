@@ -11,8 +11,9 @@ version bump moves the block under the new version heading.
 
 - **The chat page reconnects by itself.** When the server does not answer (no network, a 502, 503 or
   504, a host that slept), the page says "Reconnecting…", tries again for about 3 minutes (honouring
-  `Retry-After`) and sends the kept message once under its first key; then it shows "Couldn't reach
-  the session" with a Retry button. A 401 from a front reads as "sign-in is needed again".
+  `Retry-After`) and sends the kept message once under its first key; then it shows "Couldn't reach the
+  session" with a Retry button. A message more than 10 minutes old waits for Retry. A 401 from a front
+  reads as "sign-in is needed again".
 
 ## [2.0.0-alpha.7] - 2026-12-22
 

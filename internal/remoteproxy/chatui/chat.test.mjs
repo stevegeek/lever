@@ -3970,31 +3970,79 @@ test('reconnect: Retry-After is waited out, by the online and visible signals to
   assert.equal(env.els.text.value, '');
 });
 
-test('reconnect: a laptop that slept for hours sends on waking, with its full time to reconnect', async (t) => {
+const STALE = 'Not sent by itself after more than 10 minutes. Your message is kept.';
+
+test('reconnect: after a sleep a fresh message goes, with its full time; an old one waits for Retry', async (t) => {
+  for (const [mins, goes] of [[9, true], [300, false]]) {
+    const clk = clock(t);
+    const hub = storingHub(() => false);
+    const store = hub.parts.post;
+    hub.parts.post = (body) => {
+      store(body);
+      return { down: true };
+    };
+    const env = await loadChat(hub);
+    await type(env, 'yes');
+    await submit(env);
+    clk.move(mins * 60000); // timers stood still
+    // The network is not back yet at the first attempt.
+    await env.online();
+    await env.runTimers(1000);
+    await tick(10);
+    assert.equal(sends(env).length, goes ? 2 : 1);
+    assert.equal(env.els.conn.textContent, goes ? WAITING : STALE);
+    hub.parts.post = store;
+    await env.show();
+    await env.runTimers(1000);
+    await tick(10);
+    if (!goes) {
+      assert.equal(sends(env).length, 1, 'nothing goes by itself');
+      assert.equal(env.els.text.value, 'yes');
+      env.els.retry.dispatch('click');
+      await tick(10);
+    }
+    assert.equal(new Set(sends(env).map((p) => p.body.key)).size, 1, 'one key throughout');
+    assert.equal(hub.stored.length, 1);
+    assert.equal(env.els.text.value, '');
+  }
+});
+
+test('reconnect: Retry of an old message gets the full time to reconnect again', async (t) => {
   const clk = clock(t);
   const hub = storingHub(() => false);
   const store = hub.parts.post;
-  hub.parts.post = (body) => {
-    store(body);
-    return { down: true };
-  };
+  hub.parts.post = () => ({ down: true });
   const env = await loadChat(hub);
   await type(env, 'yes');
   await submit(env);
-  clk.move(5 * 3600000); // timers stood still
-  // The network is not back yet at the first attempt.
+  clk.move(5 * 3600000);
   await env.online();
   await env.runTimers(1000);
   await tick(10);
-  assert.equal(sends(env).length, 2);
-  assert.equal(env.els.conn.textContent, WAITING, 'the 3 minutes start at the waking');
-  hub.parts.post = store;
-  await env.show();
-  await env.runTimers(1000);
+  assert.equal(env.els.conn.textContent, STALE);
+  env.els.retry.dispatch('click');
   await tick(10);
-  assert.equal(new Set(sends(env).map((p) => p.body.key)).size, 1, 'the key is kept past 10 minutes');
+  assert.equal(env.els.conn.textContent, WAITING);
+  hub.parts.post = store;
+  await nextTry(env, clk);
   assert.equal(hub.stored.length, 1);
   assert.equal(env.els.text.value, '');
+});
+
+test('reconnect: a sleep while the agent is being woken sends nothing old', async (t) => {
+  const clk = clock(t);
+  let state = 'suspended';
+  const env = await load(hubWith({ agents: () => roster([A('w1', { state })]), wake: () => ({ status: 202, body: {} }) }),
+    { store: { 'lever-chat-open': roomOf('w1') } });
+  await type(env, 'yes');
+  await submit(env);
+  clk.move(5 * 3600000);
+  state = 'running';
+  await env.runTimers(3000);
+  await tick(10);
+  assert.equal(sends(env).length, 0);
+  assert.equal(env.els.conn.textContent, STALE);
+  assert.equal(env.els.text.value, 'yes');
 });
 
 test('reconnect: what is typed meanwhile stays; two messages go in order', async (t) => {
@@ -4101,7 +4149,7 @@ test('reconnect: a reload takes the send up under its key; one given up on waits
     const old = await loadChat(hub, { store: { ...kept, [UNSENT('boss')]: JSON.stringify({ ...JSON.parse(kept[UNSENT('boss')]), ...over }) } });
     await nextTry(old, clk);
     assert.equal(sends(old).length, 0);
-    assert.match(old.els.conn.textContent, LOST);
+    assert.match(old.els.conn.textContent, over.held ? LOST : /^Not sent by itself after more than 10 minutes\./);
     old.els.retry.dispatch('click');
     await tick(10);
     assert.deepEqual(sends(old).map((p) => p.body.key), [key]);

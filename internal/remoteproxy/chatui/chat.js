@@ -162,8 +162,10 @@ const unsentKey = (id) => `lever-chat-unsent:${who()}:${id}`;
 // text gets a key of its own.
 const UNSENT_MS = 10 * 60000;
 // One the page is sending again, or gave up on and shows (held), lasts
-// longer; past UNSENT_MS a reload does not send it by itself.
+// longer; past UNSENT_MS the page does not send it by itself.
 const HELD_MS = 24 * 3600000;
+const TOO_OLD = { stale: true, blocked: 'it waited for more than 10 minutes' };
+const STALE_NOTE = 'Not sent by itself after more than 10 minutes.';
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -2256,11 +2258,15 @@ function errorWord(res) {
 function newJob(c, text) {
   const old = liveUnsent(c);
   const same = !!old && old.text === text;
-  return { c, text, key: same ? old.key : newKey(), at: same ? old.at : Date.now(), login: roster.login, reused: same,
+  return { c, text, key: same ? old.key : newKey(), at: same ? old.at : Date.now(), asked: Date.now(), login: roster.login, reused: same,
     whole: false, phase: 'sending', plan: null, trying: false, timer: 0, apart: false, next: '', lead: '' };
 }
 
 const keepJob = (job, held) => setUnsent(job.c, { text: job.text, key: job.key, at: job.at, ...(held ? { held } : {}) });
+
+// stale: a person asked for this send too long ago (the machine slept, say)
+// for it to still go by itself.
+const stale = (job) => Date.now() - job.asked > UNSENT_MS;
 
 const isOpen = (c) => !!chat && chat.id === c.id;
 
@@ -2331,7 +2337,7 @@ function resumeHeld(c) {
   const job = { ...newJob(c, u.text), trying: true };
   outbox.set(c.id, job);
   if (u.held === 'failed' || Date.now() - u.at > UNSENT_MS) {
-    giveUp(job, '');
+    giveUp(job, u.held === 'failed' ? '' : STALE_NOTE);
     return;
   }
   const now = Date.now();
@@ -2349,6 +2355,7 @@ async function run(job, byHand) {
   const { c, text } = job;
   clearTimeout(job.timer);
   job.phase = 'sending';
+  if (byHand) job.asked = Date.now();
   syncSend();
   if (byHand && isOpen(c)) showError('');
   c.sent = '';
@@ -2358,6 +2365,12 @@ async function run(job, byHand) {
   // Another login took the page over: nothing here is its own.
   if (outbox.get(c.id) !== job) return;
   const { res } = out;
+  if (out.stale) {
+    giveUp(job, STALE_NOTE);
+    syncSend();
+    syncConn();
+    return;
+  }
   if (out.lost) {
     const now = Date.now();
     job.trying = true;
@@ -2438,11 +2451,13 @@ async function run(job, byHand) {
 }
 
 // deliver returns {res}, {declined} when the person said no to the whole
-// room, {blocked} when nothing was posted, or {lost} (the answer that says
+// room, {blocked} when nothing was posted, {stale} when it is too old to go
+// by itself, or {lost} (the answer that says
 // so) when the server was not reached; an upload's note reads a lost one's
 // res or blocked too, as it is not tried again.
 async function deliver(job) {
   const { c, text } = job;
+  if (stale(job)) return TOO_OLD;
   const l = await readList();
   if (l.error) return { blocked: l.error, ...(l.conn === 'lost' ? { lost: l } : {}) };
   applyLists(l);
@@ -2465,6 +2480,8 @@ async function deliver(job) {
       if (woken) return woken;
     }
   }
+  // Reading the list and waking the agent wait: the machine may have slept.
+  if (stale(job)) return TOO_OLD;
   // The record is written BEFORE the post: a reload while the post is under
   // way restores the draft, and must restore its key with it. A retry keeps
   // the record's age.

@@ -644,8 +644,10 @@ restarting), the page says "Reconnecting…" over the message box and tries agai
 returns or the page shows again. A machine that slept gets the full 3 minutes from its waking.
 
 - **A message you sent** stays in the box and goes when the server answers, under the key of the
-  first attempt: it is stored once even if that attempt arrived. A reload carries on (after 10
-  minutes it asks first), and two tabs with the same message store it once.
+  first attempt: it is stored once even if that attempt arrived. A reload carries on, and two tabs
+  with the same message store it once.
+- **An old message does not go by itself.** When a machine wakes, or the page is reloaded, more than
+  10 minutes after you pressed Send, the page says so and waits for Retry.
 - **You can type on, or use another room.** Send rests in that room until the message has gone;
   what you typed after it stays in the box.
 - **After 3 minutes** the page says "Couldn't reach the session" with a **Retry** button. Your

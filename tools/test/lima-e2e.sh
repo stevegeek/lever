@@ -413,7 +413,11 @@ else
   else
     bad "chat_rooms: no rooms, or a room with a kind or without room_id and members"
   fi
-  chat_room_id=$(json_eval "$body" '[r["room_id"] for r in d["rooms"] if {"handle": "manager", "kind": "agent"} in r["members"]][0]')
+  # The manager's handle in a room is the instance's manager name (not the
+  # acceptance identity "manager"): the member of the worker's room that is an
+  # agent and is not the worker.
+  chat_mgr=$(json_eval "$body" '[m["handle"] for r in d["rooms"] for m in r["members"] if m["kind"] == "agent" and m["handle"] != "worker"][0]')
+  chat_room_id=$(json_eval "$body" '[r["room_id"] for r in d["rooms"] if {"handle": "'"$chat_mgr"'", "kind": "agent"} in r["members"]][0]')
   if [ -n "$chat_room_id" ] && [ "$(json_eval "$body" '[r.get("name", "") for r in d["rooms"] if r["room_id"] == "'"$chat_room_id"'"][0] == ""')" = "True" ]; then
     ok "the worker's room with the manager is listed by id, with no name"
   else
@@ -421,7 +425,7 @@ else
   fi
 fi
 if [ -n "$chat_room_id" ]; then
-  out=$(jail_call worker /chat/send '{"room":"'"$chat_room_id"'","text":"@manager lima-e2e record probe"}' 2>&1)
+  out=$(jail_call worker /chat/send '{"room":"'"$chat_room_id"'","text":"@'"$chat_mgr"' lima-e2e record probe"}' 2>&1)
   echo "      | worker's chat_send: $out" | cut -c1-300
   sent_id=$(json_eval "$(body_of "$out")" 'd["id"] if d.get("ok") else ""')
   if [[ "$out" == "200 "* && -n "$sent_id" ]]; then ok "chat_send in the standing room is stored"; else bad "chat_send in the standing room was not stored"; fi

@@ -17,7 +17,9 @@ package broker
 // (configured), "page:<id>" (made on the page) and "hub:<id>" (a hub's
 // room). Every method reads the page-room book and the hub list once
 // (one look) and answers on that look; two calls may see different looks.
-// A nil table answers false, nil, "" or rooms.ErrNoRoom: no access.
+// With no rooms (b.rooms nil) every question gets noRooms' answer: false,
+// nil, "" or rooms.ErrNoRoom, as a nil *rooms.Table answers; callers ask
+// through b.roomq(), never b.rooms directly.
 //
 // May(p, act, room): the only membership decision. False unless act is
 // rooms.Post or rooms.Read, p exists (the manager, a config worker, a
@@ -69,8 +71,8 @@ package broker
 // the same whichever side asks.
 //
 // Peers(p): every agent (manager, config workers, spawned agents) and
-// every config login (operator or contact) q other than p for which Between(p, q) has a room,
-// sorted by Party.String, without duplicates.
+// every config login (operator or contact) q other than p for which
+// Between(p, q) has a room, sorted by Party.String, without duplicates.
 //
 // Address(sender, room, names, first): who a message is for (see
 // rooms.Addressing). ok false when May(sender, Post, room) is false. A
@@ -141,4 +143,40 @@ type brokerRooms interface {
 	roomPolicy
 }
 
-var _ brokerRooms = (*rooms.Table)(nil)
+var (
+	_ brokerRooms = (*rooms.Table)(nil)
+	_ brokerRooms = noRooms{}
+)
+
+// roomq is the rooms every question goes to: b.rooms, or noRooms when the
+// broker has none, so a question never meets a nil interface. b.rooms ==
+// nil stays the test for "no rooms".
+func (b *Broker) roomq() brokerRooms {
+	if b.rooms == nil {
+		return noRooms{}
+	}
+	return b.rooms
+}
+
+// noRooms is a broker with no rooms (newRooms refused the config): every
+// question is refused, as a nil *rooms.Table refuses it.
+type noRooms struct{}
+
+func (noRooms) May(rooms.Party, rooms.Action, string) bool { return false }
+func (noRooms) Members(string) ([]rooms.Party, bool)       { return nil, false }
+func (noRooms) Rooms(rooms.Party) []string                 { return nil }
+func (noRooms) AllRooms() []string                         { return nil }
+func (noRooms) HoldsContact(string) bool                   { return false }
+func (noRooms) Between(_, _ rooms.Party) (string, error)   { return "", rooms.ErrNoRoom }
+func (noRooms) Peers(rooms.Party) []rooms.Party            { return nil }
+func (noRooms) Address(rooms.Party, string, []string, string) (rooms.Addressing, bool) {
+	return rooms.Addressing{}, false
+}
+func (noRooms) Pin(string) (string, bool)                       { return "", false }
+func (noRooms) SharedRooms() []string                           { return nil }
+func (noRooms) SharedID(string) (string, bool)                  { return "", false }
+func (noRooms) SharedKey(string) string                         { return "" }
+func (noRooms) SharedSource(string) string                      { return "" }
+func (noRooms) SharedOperatorPin(_, _, _ string) (string, bool) { return "", false }
+func (noRooms) Tier(string) string                              { return "" }
+func (noRooms) Handle(rooms.Party) string                       { return "" }

@@ -7,6 +7,33 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Changed
+
+- **A message of another instance counts once for each agent it goes to** against its sender's 30 messages
+  and 64 KiB a minute (T2094). A message over the rate on its own is delivered when nothing else of its
+  sender was in that minute.
+- **A pin's `name` of exactly 16 hex digits fails the load** (T2094): it reads as the digits of an instance
+  id. Choose another name.
+- **The sent ledger removes files untouched for 48 hours about once an hour** (T2092), not only when the
+  broker starts.
+- **`lever doctor`'s `chat` row counts the messages missed, by room** (T2091): numbers skipped because the
+  messages left the chat server before this instance read them, or were held back.
+- **The chat page cuts another instance's login at 64 characters** in a message's line (T2094).
+
+### Fixed
+
+- **`message_verify`: made-up refs no longer cause disk reads and audit lines without end** (T2092). Past 60
+  refs a minute that match nothing, a call is answered from memory, and one audit line is written a minute.
+  A real message still verifies.
+- **The operator record is appended to, one synced line a message** (T2092), not written whole each time.
+- **A chat server can no longer have an information message delivered twice** after a broker restart or a new
+  numbering of the room, or by a flood of newer messages (T2094).
+- **A chat server can no longer pass an older message with the same text off as a new post's stored copy**
+  (T2094): a message id carries a hash of its key. A post stored by an earlier version and resent after the
+  upgrade is answered `key-reused` once; press Send again.
+- **Look-alike letters and combining marks in a typed `[lever:` marker are caught**, and a blank braille or
+  Hangul filler character in another instance's login shows as `_` (T2094).
+
 ## [2.0.0-alpha.7] - 2026-12-22
 
 ### Upgrade

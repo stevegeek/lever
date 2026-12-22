@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -55,28 +56,72 @@ const (
 	webChatMarkerFormat = "[lever: web chat from %s (%s)]"
 )
 
-// markerLike matches what a reader could take for a lever marker, across case, spacing, look-alike brackets and format
+// markerLike matches what a reader could take for a lever marker, across
+// case, spacing, look-alike brackets and letters (lookAlikes), and format
 // characters (the joiners U+200C and U+200D included) anywhere in a word,
-// so "le<ZWJ>ver" matches as "lever" does. It keeps a session readable; it
-// is not a boundary: the ref check is.
+// so "le<ZWJ>ver" and "lеver" with a Cyrillic letter match as "lever" does.
+// It keeps a session readable; it is not a boundary: the ref check is.
 var markerLike = regexp.MustCompile(`(?i)[\[［⟦〚][\s` + invisible + `]*` + spread("lever") + `[\s` + invisible + `]*[:：]`)
 
 // invisible is the inside of a character class of what draws as nothing
 // between letters: every format character (the joiners included), the
-// combining grapheme joiner, the variation selectors, the Hangul fillers
-// and the blank braille pattern. Agent relays do not pass msgstore's text
-// check, so the neutraliser cannot assume they are gone.
-const invisible = `\p{Cf}\x{034F}\x{FE00}-\x{FE0F}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}`
+// combining marks (the grapheme joiner and the variation selectors among
+// them), the Hangul fillers and the blank braille pattern. Agent relays do
+// not pass msgstore's text check, so the neutraliser cannot assume they are
+// gone.
+const invisible = `\p{Cf}\p{Mn}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}`
 
-// spread is a pattern for word with any invisible characters between its
-// letters.
+// invisibleRune reports a character that draws as nothing: the invisible
+// class without the combining marks a written name can need.
+func invisibleRune(r rune) bool {
+	switch {
+	case unicode.Is(unicode.Cf, r), r == 0x034F, r >= 0xFE00 && r <= 0xFE0F,
+		r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0, r == 0x2800:
+		return true
+	}
+	return false
+}
+
+// lookAlikes is, for each letter of "lever", characters of other scripts and
+// styles that read as it: Cyrillic, Greek, Coptic, Cherokee, Lisu,
+// Tifinagh, Hebrew and Arabic letters, small capitals, modifier letters,
+// Roman numerals, a digit and bars. The case of a letter need not be listed
+// (markerLike folds it), nor the mathematical styles (letterClass).
+var lookAlikes = map[rune]string{
+	'l': "1I|\u0131\u0130\u01C0\u0142\u0269\u026D\u029F\u02E1\u0399\u03B9\u0406\u0456\u04CF\u05C0\u05D5\u05DF\u0627\u13DE\u1D0C\u2113\u2160\u217C\u2223\u23FD\u2C93\u2CD1\u2D4F\uA4E1\uA4F2\uFF29\uFF4C\uFFE8",
+	'e': "\u00E8-\u00EB\u0113\u0115\u0117\u0119\u011B\u0205\u0207\u0229\u0247\u025B\u03B5\u0435\u0450\u0451\u0454\u04BD\u04D7\u13AC\u1D07\u1D31\u1D49\u1EB9\u1EBB\u1EBD\u2091\u212E\u212F\u2130\u2147\u22FF\u2D39\uA4F0\uAB32\uFF45",
+	'v': "\u028B\u03BD\u0475\u0477\u0667\u06F7\u13D9\u1D20\u1D5B\u1D65\u1E7D\u1E7F\u2174\u2228\u22C1\u2D38\uA4E6\uAB83\uABA9\uFF56",
+	'r': "\u0155\u0157\u0159\u0211\u0213\u027C\u027E\u0280\u02B3\u0433\u0491\u0453\u13A1\u13D2\u1D26\u1D63\u1E59\u1E5B\u2C85\uA4E3\uAB47\uAB48\uAB81\uFF52",
+}
+
+// letterClass is a character class of r (a lower-case ASCII letter), its
+// look-alikes, its circled and squared forms and the 13 mathematical styles
+// of its two cases.
+func letterClass(r rune) string {
+	var b strings.Builder
+	b.WriteString(`[` + string(r) + lookAlikes[r])
+	i := r - 'a'
+	// Parenthesised, circled, squared, and the last two in black.
+	for _, base := range []rune{0x249C, 0x24D0, 0x1F130, 0x1F150, 0x1F170} {
+		b.WriteRune(base + i)
+	}
+	for style := range rune(13) {
+		b.WriteRune(0x1D400 + 52*style + i)
+		b.WriteRune(0x1D400 + 52*style + 26 + i)
+	}
+	b.WriteString(`]`)
+	return b.String()
+}
+
+// spread is a pattern for word, each letter in any of its forms
+// (letterClass), with any invisible characters between the letters.
 func spread(word string) string {
 	var b strings.Builder
 	for i, r := range word {
 		if i > 0 {
 			b.WriteString(`[` + invisible + `]*`)
 		}
-		b.WriteString(regexp.QuoteMeta(string(r)))
+		b.WriteString(letterClass(r))
 	}
 	return b.String()
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -21,7 +22,9 @@ import (
 // operator's message again after a restart, under a new sequence number,
 // does not have it delivered twice as an operator's word.
 //
-// One record per message, written before any delivery of it. It fails
+// One record per message, appended and synced before any delivery of it; the
+// file is written whole again only once most of its lines are past the
+// window (operatorSeenSlack). It fails
 // closed: a record that cannot be read or written, or that is full of ids
 // still inside the window, makes no message an operator's; it arrives as a
 // person's information, and the status says why. Nothing is evicted inside
@@ -39,6 +42,12 @@ const (
 	// full rate, keep 32 * 30 * 30 = 28,800 ids. Past this the record is
 	// full and further messages arrive as information.
 	operatorSeenMax = 32768
+	// operatorSeenSlack is how many lines the file may hold past twice the
+	// live ids before it is written whole again, so that cost is spread over
+	// as many appends.
+	operatorSeenSlack = 1024
+	// operatorSeenLines bounds the lines of a file this broker reads.
+	operatorSeenLines = 2*operatorSeenMax + operatorSeenSlack
 )
 
 // Answers of (*operatorSeen).admit.
@@ -59,6 +68,11 @@ type operatorSeen struct {
 	werr error
 	full bool
 	ids  map[string]time.Time // message id -> its signed time
+	// lines is how many lines the file holds. whole is whether it ends in a
+	// complete line of this record: false makes the next write a whole one
+	// (no file yet, or an append that failed part way).
+	lines int
+	whole bool
 }
 
 // use loads the record from path once. The broker holds s.mu.
@@ -75,26 +89,54 @@ func (s *operatorSeen) use(path string, now time.Time) {
 		s.bad = err
 		return
 	}
-	n := 0
-	var bad error
+	n, unparsed := 0, 0 // unparsed: the number of the first line that does not parse
 	err := hostledger.ReadFileStrict(path, "operator record", func(line []byte) {
 		n++
 		id, at, ok := bytes.Cut(line, []byte(" "))
 		ns, err := strconv.ParseInt(string(at), 10, 64)
 		switch {
 		case !ok || err != nil || !ids.ValidMessage(string(id)):
-			bad = cmpErr(bad, errors.New("operator record: a line does not parse"))
-		case n > operatorSeenMax:
-			bad = cmpErr(bad, errors.New("operator record: too many lines"))
-		default:
+			if unparsed == 0 {
+				unparsed = n
+			}
+		case n <= operatorSeenLines:
 			s.ids[string(id)] = time.Unix(0, ns).UTC()
 		}
 	})
-	if err = cmpErr(err, bad); err != nil {
+	// A crash in an append leaves a last line cut short, with no newline:
+	// its message was not delivered, so it is left out, and the next message
+	// writes the file whole. Any other line that does not parse is refused.
+	ended := err == nil && n > 0 && endsInNewline(path)
+	switch {
+	case err != nil:
+	case n > operatorSeenLines:
+		err = errors.New("operator record: too many lines")
+	case unparsed != 0 && (ended || unparsed != n):
+		err = errors.New("operator record: a line does not parse")
+	}
+	if err != nil {
 		s.bad, s.ids = err, map[string]time.Time{}
 		return
 	}
+	s.lines, s.whole = n, ended
 	s.prune(now)
+}
+
+// endsInNewline reports whether the file at path (one ReadFileStrict read)
+// ends in a newline.
+func endsInNewline(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY|hostledger.ONoFollow, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() == 0 {
+		return false
+	}
+	var b [1]byte
+	_, err = f.ReadAt(b[:], fi.Size()-1)
+	return err == nil && b[0] == '\n'
 }
 
 // prune drops the ids whose signed time is older than operatorSeenKeep.
@@ -106,13 +148,33 @@ func (s *operatorSeen) prune(now time.Time) {
 	}
 }
 
-// write replaces the file with the ids in memory: 0600, atomically.
-func (s *operatorSeen) write() error {
+// write puts id, already in s.ids, in the file before it returns: one line
+// appended and synced, or the whole file when it cannot be appended to or
+// holds too many lines past the window.
+func (s *operatorSeen) write(id string, at time.Time) error {
+	if s.whole && s.lines < 2*len(s.ids)+operatorSeenSlack {
+		if err := appendBookLine(s.path, seenLine(id, at)); err == nil {
+			s.lines++
+			return nil
+		}
+		s.whole = false // perhaps part of a line is in it
+	}
+	return s.rewrite()
+}
+
+func seenLine(id string, at time.Time) string { return fmt.Sprintf("%s %d\n", id, at.UnixNano()) }
+
+// rewrite replaces the file with the ids in memory: 0600, atomically.
+func (s *operatorSeen) rewrite() error {
 	var buf bytes.Buffer
 	for id, at := range s.ids {
-		fmt.Fprintf(&buf, "%s %d\n", id, at.UnixNano())
+		buf.WriteString(seenLine(id, at))
 	}
-	return writeBookFile(filepath.Dir(s.path), s.path, buf.Bytes())
+	if err := writeBookFile(filepath.Dir(s.path), s.path, buf.Bytes()); err != nil {
+		return err
+	}
+	s.lines, s.whole = len(s.ids), true
+	return nil
 }
 
 // operatorAdmit records message id, signed at signed, as delivered as an
@@ -137,7 +199,7 @@ func (b *Broker) operatorAdmit(id string, signed time.Time) int {
 		return seenNot
 	}
 	s.ids[id] = signed
-	if s.werr = s.write(); s.werr != nil {
+	if s.werr = s.write(id, signed); s.werr != nil {
 		return seenNot
 	}
 	return seenNew

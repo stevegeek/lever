@@ -439,7 +439,8 @@ with this one. After the other instance rotates its key, update the fingerprint 
 at the next start the new key is learnt the same way, and the `remote` rooms are signed again with it.
 
 At most 64 pins, each id once. Two pins whose ids share their first 16 hex digits are refused, since
-they would share a name in rooms. `name` is shown on pages in place of the id's digits; it is never
+they would share a name in rooms. A `name` of exactly 16 hex digits is refused, since it would read as an
+id's digits. `name` is shown on pages in place of the id's digits; it is never
 text another instance wrote. On a hub that serves chat, its pins are `chat.serve.instances` instead.
 
 ### Making a room with other instances
@@ -551,9 +552,17 @@ message addressed to an agent of this instance that is open in the record and al
 time is within 10 minutes of this broker's clock, its id was not seen before, and its sender is under
 its rate:
 
-- a pinned operator: 30 messages and 64 KiB a minute, per login, on a window of its own;
+- a pinned operator: 30 deliveries and 64 KiB a minute, per login, on a window of its own;
 - everyone else of one instance shares that instance's window, and at most 16 people of one instance
   are delivered an hour.
+
+A message to several agents of this instance counts once for each, in messages and in bytes. One that
+is over the rate on its own (a long text, or a room with many agents here) is delivered when nothing
+else of its sender was in that minute.
+
+**Missed messages.** A room keeps its newest 4 to 8 MiB. When messages leave it before the broker reads
+them, or the server holds them back, their numbers are missing: the broker counts them for each room
+since it started, and `lever doctor`'s `chat` row shows the counts.
 
 **After a restart, or for a room new to the broker**, the first look reads back at most 4 pages (200
 rows) and 72 hours. A message to an agent still within 10 minutes is delivered; an older one is marked

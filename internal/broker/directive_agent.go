@@ -28,6 +28,7 @@ type rateWindow struct {
 type winCount struct {
 	start time.Time
 	n     int
+	told  bool // tell answered true in this window
 }
 
 func newRateWindow(limit int) *rateWindow {
@@ -59,6 +60,27 @@ func (rw *rateWindow) take(cn string, now time.Time) (bool, time.Duration) {
 		return true, 0
 	}
 	return false, w.start.Add(time.Minute).Sub(now)
+}
+
+// spent reports, without counting, that cn's next take would be refused.
+func (rw *rateWindow) spent(cn string, now time.Time) bool {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	w := rw.win[cn]
+	return w != nil && now.Sub(w.start) < time.Minute && w.n >= rw.limit
+}
+
+// tell is true the first time it is asked in cn's window: a flood past the
+// limit writes one audit line a minute, not one a call.
+func (rw *rateWindow) tell(cn string) bool {
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	w := rw.win[cn]
+	if w == nil || w.told {
+		return false
+	}
+	w.told = true
+	return true
 }
 
 // refund gives back one call take counted at at, only to the window that

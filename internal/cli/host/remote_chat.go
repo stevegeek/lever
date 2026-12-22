@@ -100,10 +100,11 @@ func chatRefusal(resp *http.Response) error {
 	var rf broker.ChatRefusal
 	if ce.Word == broker.ReasonChatUnknownMention && json.Unmarshal(body, &rf) == nil {
 		for _, h := range rf.Handles {
-			if pageName.MatchString(h) && len(ce.Handles) < maxPageNames {
+			if pageMention.MatchString(h) && len(ce.Handles) < maxPageNames {
 				ce.Handles = append(ce.Handles, h)
 			}
 		}
+		ce.Name = rf.Name
 	}
 	return ce
 }
@@ -158,6 +159,10 @@ func (c *chatClient) do(ctx context.Context, method, path string, in any, max in
 // shown it.
 var pageName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// pageMention is a name a text may mention: a pageName, or agent@instance
+// for an agent of another instance.
+var pageMention = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$`)
+
 // pageInstance is the name another instance gives itself, as the page may
 // show it: letters, digits, and a few marks, no control or hidden character.
 var pageInstance = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$`)
@@ -202,7 +207,7 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 		out.Tier = m.Tier
 	}
 	for _, t := range m.To {
-		if pageName.MatchString(t) && len(out.To) < maxPageNames {
+		if pageMention.MatchString(t) && len(out.To) < maxPageNames {
 			out.To = append(out.To, t)
 		}
 	}

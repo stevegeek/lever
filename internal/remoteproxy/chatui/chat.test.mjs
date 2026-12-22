@@ -3308,6 +3308,27 @@ test('the page calls no route of the old conversations, contacts, activity or ne
   }
 });
 
+test('a room with agents of other instances: the completer offers names that work, and both forms are chips', async () => {
+  const A = '22222222-2222-4222-8222-222222222222';
+  const B = '33333333-3333-4333-8333-333333333333';
+  const far = (name, instance, instanceName) => ({ kind: 'agent', name, instance, instanceName });
+  const rooms = () => { const r = withCore(defaultAgents)(); r.body.rooms.find((x) => x.id === CORE).members.push(far('coder', A, 'lab'), far('dev', A, 'lab'), far('dev', B, 'far')); return r; };
+  const env = await load(hubWith({ rooms, history: () => ({ status: 200, body: { messages: [{ ...msg(1), text: '@coder and @dev@lab, not @dev@far', to: ['coder@lab', 'dev@lab'] }] } }) }), { store: { 'lever-chat-open': CORE } });
+  const offered = () => (env.els.complete.hidden ? null : env.els.complete.children.map((li) => li.textContent));
+  await type(env, '@co');
+  assert.deepEqual(offered(), ['@coder']);
+  await type(env, '@de');
+  assert.deepEqual(offered(), ['@dev@lab', '@dev@far']);
+  await type(env, '@coder@');
+  assert.deepEqual(offered(), ['@coder@lab']);
+  env.els.text.dispatch('keydown', { key: 'Enter' });
+  await tick(10);
+  assert.equal(env.els.text.value, '@coder@lab ');
+  const all = (n) => [n, ...(n.children || []).flatMap(all)];
+  assert.deepEqual(all(env.els.list).filter((n) => n.className === 'mention').map((n) => n.textContent), ['@coder', '@dev@lab']);
+  assert.equal(all(env.els.list).some((n) => n.className === 'tomark'), false);
+});
+
 test('the completer follows the cursor: a pick never lands where the name is no longer typed', async () => {
   const env = await load(hubWith({ rooms: withCore(defaultAgents) }), { store: { 'lever-chat-open': CORE } });
   await type(env, 'hello @b and the rest');

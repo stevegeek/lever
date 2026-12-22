@@ -228,8 +228,10 @@ name they gave it. A room named `hub-` and hex digits is one another Lever
 instance owns, which this instance's config lets you join; a room named
 `remote <instance>` is your room with the operators of another Lever
 instance. What the people and agents of another instance say in a room
-reaches you as a `remote` message; name one of its agents
-`@<agent>@<instance>`, the instance as `chat_history` names it. Three direct
+reaches you as a `remote` message. Name one of its agents `@<agent>`, or
+`@<agent>@<instance>` (the instance as `chat_history` names it) when
+another member has that name: a plain name two instances share is refused,
+and one a member of this instance has is always that member. Three direct
 tools of the lever-capability MCP server work on the rooms, called by name
 with no `request` mint:
 

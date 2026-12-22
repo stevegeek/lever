@@ -32,6 +32,7 @@ import {
   isMe,
   contactMark,
   roomHandles,
+  fullHandles,
   placeholder,
   preview,
   segments,
@@ -310,6 +311,36 @@ test('segments: chips only for names in to, code as the server skips it, and esc
   assert.deepEqual(seg(''), []);
 });
 
+test('agents of other instances: the plain name when nobody else has it, else the full one', () => {
+  const A = '22222222-2222-4222-8222-222222222222';
+  const B = '33333333-3333-4333-8333-333333333333';
+  const remote = (name, instance, instanceName) => ({ kind: 'agent', name, instance, instanceName });
+  const r = room({ members: [ME, { kind: 'agent', name: 'boss' }, { kind: 'user', handle: 'alice', tier: 'operator' },
+    remote('boss', A, 'lab'), remote('alice', A, 'lab'), remote('coder', A, 'lab'), remote('dev', A, 'lab'), remote('dev', B, ''), remote('w', B, 'Not a name')] });
+  assert.deepEqual(roomHandles(r, roster), ['boss', 'alice', 'boss@lab', 'alice@lab', 'coder', 'dev@lab', 'dev@3333333333334333', 'w']);
+  assert.deepEqual(fullHandles(r), ['boss@lab', 'alice@lab', 'coder@lab', 'dev@lab', 'dev@3333333333334333', 'w@3333333333334333']);
+  // The long form completes from the second "@" on.
+  assert.deepEqual(completeAt('ask @coder@', 11), { start: 4, prefix: 'coder@' });
+  assert.deepEqual(completeAt('@coder@la', 9), { start: 0, prefix: 'coder@la' });
+  assert.deepEqual(completions(fullHandles(r), 'coder@'), ['coder@lab']);
+  assert.deepEqual(completions(fullHandles(r), 'dev@3'), ['dev@3333333333334333']);
+  assert.deepEqual(pickCompletion('ask @coder@l now', 12, { start: 4, prefix: 'coder@l' }, 'coder@lab'), { value: 'ask @coder@lab now', cursor: 14 });
+  for (const v of ['x@coder@la', '@a@b@c', '@@b', '@a@@b', '`@coder@la']) assert.equal(completeAt(v, v.length), null, v);
+  // A message's addressees keep both forms, nothing else.
+  assert.deepEqual(messageItem({ id: 'x', to: ['boss', 'dev@lab', 'a@b@c', 'x@y.org', 7] }).to, ['boss', 'dev@lab']);
+});
+
+test('segments: a chip for an agent of another instance, in either form, only when addressed', () => {
+  const seg = (text, to = []) => segments(text, new Set(to)).map((s) => (s.kind === 'mention' ? `${s.text}=${s.name}` : s.text));
+  assert.deepEqual(seg('@dev hi', ['dev@lab']), ['@dev=dev@lab', ' hi']);
+  assert.deepEqual(seg('hi @Dev@Lab.', ['dev@lab']), ['hi ', '@Dev@Lab=dev@lab', '.']);
+  assert.deepEqual(seg('@dev and @dev@lab', ['dev', 'dev@lab']), ['@dev=dev', ' and ', '@dev@lab=dev@lab']);
+  // Never claimed: not addressed, another instance, one of two, a longer run, code.
+  for (const [text, to] of [['@dev@lab', []], ['@dev@far', ['dev@lab']], ['@dev@far', ['dev']], ['@dev', ['dev@lab', 'dev@far']],
+    ['@dev@lab-', ['dev@lab']], ['@dev@lab@x', ['dev@lab']], ['a@dev@lab', ['dev@lab']], ['@de', ['dev@lab']]]) assert.deepEqual(seg(text, to), [text], text);
+  assert.equal(segments('`@dev@lab`', new Set(['dev@lab']))[0].kind, 'code');
+});
+
 test('the completer: where a name may start, which names, and the pick', () => {
   assert.deepEqual(completeAt('ask @', 5), { start: 4, prefix: '' });
   assert.deepEqual(completeAt('ask @bo', 7), { start: 4, prefix: 'bo' });
@@ -333,6 +364,8 @@ test('the words around a post: the whole-room question, unresolved names, the hi
   // S1/R6: from the server's refusal, never from the page's reading of the text.
   assert.equal(wholeRoomAsk({ error: 'unknown_mention', first: 'ci-fixr', handles: ['boss', 'ci-fixer'] }),
     'No member is called ci-fixr. Members here: boss, ci-fixer. Send to the whole room?');
+  assert.equal(wholeRoomAsk({ first: 'Dev', handles: ['boss', 'dev@lab', 'dev@far'] }), 'More than one agent here is called Dev: write @dev@lab or @dev@far. Send to the whole room?');
+  assert.equal(wholeRoomAsk({ first: 'dev@x', handles: ['dev@lab'] }), 'No member is called dev@x. Members here: dev@lab. Send to the whole room?');
   assert.equal(wholeRoomAsk({ first: 'ci-fixr\u202e\u202d x', handles: [] }), 'No member is called ci-fixr x. Send to the whole room?', 'the name is one line of text');
   assert.equal(wholeRoomAsk({ first: 'x'.repeat(100) }), `No member is called ${'x'.repeat(64)}. Send to the whole room?`);
   assert.equal(wholeRoomAsk({ handles: ['<b>', 7, 'w1'] }), 'The message starts with a name that is no member here. Members here: w1. Send to the whole room?');
@@ -809,6 +842,9 @@ test('toMark: the server\'s recipients when the page drew no chip for one (S1)',
   assert.equal(toMark(m([]), core, new Set()), '');
   assert.equal(toMark(m(['op']), core, new Set()), '', 'a person addressed is not an agent left without a chip');
   assert.equal(toMark(m(['w1']), null, new Set()), '');
+  const joint = { members: [...core.members, { kind: 'remote', name: 'dev', instance: '22222222-2222-4222-8222-222222222222', instanceName: 'lab' }] };
+  assert.equal(toMark(m(['dev@lab']), joint, new Set()), 'to: dev@lab', 'an agent of another instance with no chip is named');
+  assert.equal(toMark(m(['dev@lab']), joint, new Set(['dev@lab'])), '');
 });
 
 test('a remote message (an agent of another instance) shows with its instance, as plain text', () => {

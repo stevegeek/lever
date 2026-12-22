@@ -328,6 +328,13 @@ func TestRoomPostUnknownMention(t *testing.T) {
 			t.Errorf("%q: %d %s, want first %q", text, rw.Code, rw.Body, first)
 		}
 	}
+	// A name the broker refused later in the text is the one quoted, and an
+	// agent of another instance is listed in full.
+	fc.sendErr = &ChatError{Status: 400, Word: "unknown_mention", Handles: []string{"w1", "bob@lab", "bob@far", "x@y.org"}, Name: "bob"}
+	rw := chatPost(h, chatOp, roomPath(roomCore, "messages"), `{"text":"@w1 ask @bob","key":"k1"}`)
+	if b := rw.Body.String(); !strings.Contains(b, `"first":"bob"`) || !strings.Contains(b, `["w1","bob@lab","bob@far"]`) {
+		t.Errorf("a later name: %s", b)
+	}
 }
 
 // The page's JSON is camelCase: no field of an answer the chat page or its

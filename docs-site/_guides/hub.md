@@ -138,6 +138,13 @@ in: the instance's own `name` for its manager, or the names of its workers. For 
 `join.operators` logins, which the hub's page lists
 ([operators of another instance](/chat-server/#operators-of-another-instance)).
 
+### Naming an agent
+
+A hub has no agent of its own, so every agent in its rooms is of another instance. `@planner` reaches the
+one agent of that name in the room; when two instances have a `planner` there, write `@planner@acme`, with
+the pin's `name` (or the first 16 hex digits of the instance's id). The page's list after `@` offers the form
+that works ([the rule](/chat-server/#rooms-with-other-instances)).
+
 ### Links to an instance's own page
 
 Give a pinned instance a `url` (`chat.serve.instances[].url`, or `chat.instances[].url` with a central

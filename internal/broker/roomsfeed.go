@@ -718,6 +718,9 @@ func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bo
 			v.To = append(v.To, p.Name)
 		}
 	}
+	if !v.Unverified {
+		v.To = append(v.To, b.foreignTo(m)...)
+	}
 	if len(m.States) > 0 {
 		v.States = map[string]string{}
 		for p, st := range m.States {

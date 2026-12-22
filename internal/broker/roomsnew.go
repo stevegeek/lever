@@ -971,7 +971,8 @@ const (
 // "remote:<instance>/<agent>" or the person's remote kind (as this
 // instance's operator only when countsAsOperator says so), its class is in
 // Tier (tierUnverified, tierPast; "" when current), and its addressees are
-// this instance's own. An agent learns of it only from the feed, which
+// this instance's own; an agent of another instance among them is
+// "remote:<instance>/<agent>", for foreignTo to name. An agent learns of it only from the feed, which
 // records each delivery in the sent ledger.
 func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	rec, err := r.record(id)
@@ -1017,6 +1018,8 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 		}
 		if lp, local := r.localParty(p); local {
 			out.To = append(out.To, lp.String())
+		} else if p.Kind == ids.KindAgent {
+			out.To = append(out.To, sentledger.RemoteKind(p.Instance, p.Name))
 		}
 	}
 	// The states are the server's own records and decide nothing: only

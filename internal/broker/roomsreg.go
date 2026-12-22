@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/stevegeek/lever/internal/rooms"
@@ -69,15 +70,23 @@ func (b *Broker) newRooms(c rooms.Config) brokerRooms {
 // newRoomsOnRecords is newRooms with the standing rooms on records
 // (roomsnew.go). Any refusal leaves the broker with no rooms, as newRooms'
 // does.
+//
+// brokerctl refuses such a config before the broker starts (checkRooms and
+// CheckStandingRooms), so this is a last guard; its reason is kept in
+// b.roomsOff, audited, and shown by doctor (ChatDroppedResponse).
 func (b *Broker) newRoomsOnRecords(c rooms.Config, cr *ChatRecords) brokerRooms {
-	if c.Manager != b.managerSlug {
-		b.log.Error("rooms: the table's manager is not this broker's; every message between agents is refused", "rooms_manager", c.Manager, "manager", b.managerSlug)
+	off := func(err error) brokerRooms {
+		b.roomsOff = err.Error()
+		b.log.Error("rooms on records: every room is refused", "err", err)
+		b.audit("rooms", "broker", "error", "rooms on records: every room is refused: "+err.Error())
 		return nil
+	}
+	if c.Manager != b.managerSlug {
+		return off(fmt.Errorf("rooms: the table's manager %q is not this broker's %q", c.Manager, b.managerSlug))
 	}
 	r, err := b.newRecordRooms(c, cr)
 	if err != nil {
-		b.log.Error("rooms on records: every message between agents is refused", "err", err)
-		return nil
+		return off(err)
 	}
 	b.recRooms = r
 	return r

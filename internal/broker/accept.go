@@ -32,15 +32,18 @@ func (b *Broker) acceptMessage(room string, m msgstore.Message) (msgstore.Messag
 }
 
 // acceptRow is acceptMessage that also says whether an agent may see the
-// row. With the standing rooms on records, a standing room's row is checked
-// against its record (verifyMessage): a row of class past (a retired key)
-// is shown to people only. Any other row is acceptMessage's, and an agent
-// may see it.
+// row. With the standing rooms on records, every row of an own id that is
+// not a page room's is checked against the id's local record
+// (verifyMessage), whether or not the room is a standing room now (one
+// that left the set after the reader's May still has its record), and
+// refused when the id has no record: a row of class past (a retired key)
+// is shown to people only. Any other row (a page room's until W8, a
+// central server's) is acceptMessage's, and an agent may see it.
 func (b *Broker) acceptRow(room string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	if b.chatID == nil {
 		return msgstore.Message{}, false, false
 	}
-	if b.recRooms != nil && b.recRooms.isStandingRoomID(room) {
+	if b.recRooms != nil && b.recRooms.onRecords(room) {
 		out, forAgents, ok := b.recRooms.accept(room, m)
 		if !ok {
 			if n, audit := b.dropped.add(room, b.now()); audit {

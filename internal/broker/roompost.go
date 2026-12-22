@@ -1148,9 +1148,10 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		if !ok && foreign {
 			am, ok = b.shownForeign(id, m)
 		}
-		if !ok || !foreign && !forAgents {
-			// An agent's read (foreign false) never takes a row of class
-			// past or unverified, whatever tier it carries (design 1.5).
+		if !ok || !forAgents && (reader.Kind != rooms.KindUser || !foreign) {
+			// A row of class past or unverified (design 1.5), whatever tier
+			// it carries, is shown to a person on the page (readRoomShown)
+			// and to no one else: never to an agent, whichever path reads.
 			continue
 		}
 		if bound && am.Time.Before(joined) {

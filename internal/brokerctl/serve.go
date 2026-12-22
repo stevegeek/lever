@@ -319,6 +319,14 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	if err := checkRooms(d.Rooms); err != nil {
 		return broker.DispatchConfig{}, err
 	}
+	if !app.IsHub() && d.Rooms.SharedServer == "" {
+		// An instance on its local chat server keeps its standing rooms on
+		// records (startChatChild): a config those refuse stops the start
+		// here, as one the table refuses does.
+		if err := broker.CheckStandingRooms(d.Rooms); err != nil {
+			return broker.DispatchConfig{}, err
+		}
+	}
 	if caPEM, err := os.ReadFile(st.CACert()); err == nil {
 		d.BrokerCAPEM = string(caPEM)
 	} else {

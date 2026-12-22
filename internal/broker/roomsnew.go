@@ -19,6 +19,30 @@ package broker
 // and W9. A config with a shared room or a hub join is not one this type
 // takes (newRecordRooms refuses it): those need a central server, where the
 // table still answers.
+//
+// Before W9 turns records required on (t2098-w7a-review.md, list at its
+// end), W8 and W9 must still:
+//
+//  1. W8: give page rooms records, then delete acceptOld: until then their
+//     rows are checked by acceptOld (no cut, no spans, no class), and with
+//     records required every post and read there fails.
+//  2. W9: wire SpanOpen, the skew guard and the pin rules for rows of other
+//     instances (hubs and the central-client path still use the table and
+//     the old feed).
+//  3. W9: remote/ rooms (standingConfig sets no Remote, trust.Pins is
+//     empty) and the 24 hour re-sign of rooms with another member.
+//  4. W9: lever identity records (the remedy errServerAhead names) and the
+//     doctor rows over FailedRooms and RoomsOff.
+//  5. W8: list retired rooms on the page for operators (design 4.3): today
+//     nobody reads them, and the cap of 256 then removes history unseen.
+//  6. W8/W9: answer a read mark in a room with no record locally, and
+//     handle a delivery mark for an agent whose span closed: the server
+//     refuses both and the state retry list keeps them.
+//  7. Upgrade (5.3): every standing room has a new id, so rows, marks,
+//     queued deliveries and files of alpha.6 ids are unreachable until
+//     5.3's refusal or import lands; nothing may be released in between.
+//  8. W9: confirm that a key rotation always restarts the broker (trust is
+//     built once, at start).
 
 import (
 	"bytes"
@@ -56,12 +80,21 @@ type recordRooms struct {
 
 	mu sync.Mutex
 	// cache is the verified local record of each id read since its last
-	// write; unsent the ids whose last write did not reach the server.
-	cache  map[string]*identity.Record
-	unsent map[string]bool
+	// write. It never goes back to a lower rev than it holds (wrote).
+	cache map[string]*identity.Record
+	// synced is the server's record of each id as this run last learned it
+	// (a listed repair, a fetch, a put that succeeded). An id missing here
+	// is one whose server state is not known since the start: a write or a
+	// post there asks the server first (S3, S8 of t2098-w7a-review.md), so
+	// a record the server lacks after a crash between the file and the PUT
+	// is put again, and nothing is signed above a server that is ahead.
+	synced map[string]serverRec
 	epoch  uint64 // counts writes and forgets: a read that raced one is not cached
-	// failed is the rooms the last reconcile or repair could not bring in
-	// line, with why (audited; a post there syncs the room again first).
+	// failed is the rooms the last reconcile, repair or post could not
+	// bring in line, with why: audited, shown by FailedRooms, and tried
+	// again by the records loop. "" is a whole pass. A room whose server
+	// is ahead (*serverAheadError) refuses every post until a repair finds
+	// it in line again.
 	failed map[string]error
 }
 
@@ -90,6 +123,26 @@ func standingConfig(self string, c rooms.Config) (rooms.StandingConfig, error) {
 	return sc, nil
 }
 
+// checkInstance stands for this instance in CheckStandingRooms: the ids it
+// makes are thrown away, so any valid instance id will do.
+const checkInstance = "00000000-0000-4000-8000-000000000000"
+
+// CheckStandingRooms reports whether the standing rooms of c can be built:
+// what newRecordRooms refuses besides the rooms table's own checks (a
+// shared room or a hub, which need a central server until W9, and
+// rooms.Standing's bounds, such as a named room of more than
+// rooms.MaxRoomParties members). brokerctl calls it at start where the
+// standing rooms are on records, so such a config stops the start with
+// this error instead of leaving the broker with no rooms.
+func CheckStandingRooms(c rooms.Config) error {
+	sc, err := standingConfig(checkInstance, c)
+	if err != nil {
+		return err
+	}
+	_, err = rooms.Standing(sc, nil)
+	return err
+}
+
 // newRecordRooms builds the rooms of a broker with records: the table for
 // page rooms and policy, and the standing set over the registry. Any error
 // leaves the broker with no rooms (fail closed).
@@ -99,6 +152,9 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	}
 	sc, err := standingConfig(b.chatID.ID(), c)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := rooms.Standing(sc, spawnedRegistry{b}); err != nil {
 		return nil, err
 	}
 	var book rooms.Book
@@ -123,7 +179,7 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 		}
 	}
 	r := &recordRooms{b: b, table: t, cfg: sc, rs: newRoomSet(nil, recs), srv: cr.Server, trust: trust,
-		cache: map[string]*identity.Record{}, unsent: map[string]bool{}, failed: map[string]error{}}
+		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{}}
 	r.rs.fresh = r.set
 	if r.set() == nil {
 		return nil, errors.New("rooms on records: the standing rooms cannot be built")
@@ -141,7 +197,8 @@ type standingSnap struct {
 // set is the standing set now: rebuilt when the registry changed since it
 // was built (the generation is read before the build, so a change during
 // it builds again at the next call). nil only when config is one
-// rooms.Standing refuses (brokerctl checked it at start), which refuses
+// rooms.Standing refuses (brokerctl refuses it at start with
+// CheckStandingRooms, and newRecordRooms builds it once), which refuses
 // every standing question. It takes no lock of the room set, so no
 // question waits for a record write.
 func (r *recordRooms) set() *rooms.StandingSet {
@@ -475,27 +532,77 @@ func (r *recordRooms) record(id string) (*identity.Record, error) {
 	return rec, nil
 }
 
-// wrote notes a record just signed: the cache, and whether the server has
-// it.
-func (r *recordRooms) wrote(rec *identity.Record, sent bool) {
+// wrote puts a record just signed or read in the cache, unless the cache
+// holds a higher rev of the id: a repair that read rev N races a write of
+// N+1, and the cache must never go back to N (S2).
+func (r *recordRooms) wrote(rec *identity.Record) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.epoch++
-	r.cache[rec.ID] = rec
-	if sent {
-		delete(r.unsent, rec.ID)
-	} else {
-		r.unsent[rec.ID] = true
+	if have := r.cache[rec.ID]; have != nil && have.Rev > rec.Rev {
+		return
 	}
+	r.cache[rec.ID] = rec
 }
 
 // forget drops id from the cache, after a write that may have failed half
-// way.
+// way, or a put the server refused.
 func (r *recordRooms) forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.epoch++
 	delete(r.cache, id)
+}
+
+// serverHas notes what the server holds of id. A listed or fetched answer
+// (exact) replaces what was known; a put that succeeded only raises it, so
+// a put of an older rev that raced a newer one cannot lower it. A lower
+// value than the truth only costs a put of the same record again.
+func (r *recordRooms) serverHas(id string, srv serverRec, exact bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if have, ok := r.synced[id]; ok && !exact && have.Rev >= srv.Rev {
+		return
+	}
+	r.synced[id] = srv
+}
+
+// serverUnknown forgets what the server holds of id: the next write or post
+// there asks it again.
+func (r *recordRooms) serverUnknown(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.synced, id)
+}
+
+// serverOf is what the server holds of id as this run knows it; Known
+// false when it does not.
+func (r *recordRooms) serverOf(id string) serverRec {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.synced[id]
+}
+
+// aheadOf is the *serverAheadError of a server record newer than rec, or
+// another one at its rev; nil otherwise.
+func aheadOf(srv serverRec, rec *identity.Record) error {
+	if srv.Known && (srv.Rev > rec.Rev || srv.Rev == rec.Rev && srv.Digest != "" && srv.Digest != rec.DigestHex()) {
+		return &serverAheadError{ID: rec.ID, Local: rec.Rev, Server: srv.Rev}
+	}
+	return nil
+}
+
+// aheadFailure is the room's *serverAheadError when the last pass or post
+// found the server ahead of the local file, else nil. Only the operator's
+// choice (lever identity records, W9) signs above it.
+func (r *recordRooms) aheadFailure(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ahead *serverAheadError
+	if err := r.failed[id]; errors.As(err, &ahead) {
+		return ahead
+	}
+	return nil
 }
 
 // put sends the signed record to the server. A refusal by a newer or other
@@ -512,7 +619,9 @@ func (r *recordRooms) put(ctx context.Context, raw []byte) error {
 // the standing room key: the room's record is written when it has none
 // (lazy), brought in line with config when its members changed, and put on
 // the server when the server lacks it. Any failure refuses the post: no
-// row goes into a room whose record does not hold its sender.
+// row goes into a room whose record does not hold its sender. A server
+// that is ahead of the local file refuses with a *serverAheadError
+// (errServerAhead), and nothing is signed above it.
 func (r *recordRooms) ensure(ctx context.Context, key string) error {
 	id, ok := r.standingID(key)
 	if !ok {
@@ -521,41 +630,44 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 	if r.set() == nil {
 		return errors.New("chat records: no standing rooms")
 	}
-	var srv serverRec
-	if prev, err := r.record(id); err != nil {
+	if err := r.aheadFailure(id); err != nil {
 		return err
-	} else if prev == nil {
-		// The first record: its rev and cut need the server's word.
+	}
+	srv := r.serverOf(id)
+	if !srv.Known {
+		// Not known since the start (or since a put failed): ask, so a
+		// write is checked against it and a record it lacks is put.
 		if srv = r.serverRecOf(ctx, id); !srv.Known {
 			return fmt.Errorf("%w: %s", errServerUnknown, id)
 		}
+		r.serverHas(id, srv, true)
 	}
-	rec, raw, wrote, dropped, err := r.rs.syncRecord(r.write(srv), id)
+	rec, raw, what, dropped, err := r.rs.syncRecord(r.write(srv), id)
 	if err != nil {
 		r.forget(id)
 		r.fail(id, err)
 		return err
 	}
-	r.mu.Lock()
-	unsent := r.unsent[id]
-	r.mu.Unlock()
-	if wrote {
-		what := "update"
-		if rec.Rev == 1 || srv.Known && rec.Rev == srv.Rev+1 {
-			what = "new"
+	if what == "" {
+		// Nothing written: signOwn did not compare it with the server.
+		if err := aheadOf(srv, rec); err != nil {
+			r.fail(id, err)
+			return err
 		}
+	} else {
 		r.audit(what, id, dropped)
 	}
-	if !wrote && !unsent {
-		r.wrote(rec, true)
+	r.wrote(rec)
+	if srv.Rev >= rec.Rev {
+		r.ok(id)
 		return nil
 	}
 	if err := r.put(ctx, raw); err != nil {
-		r.wrote(rec, false)
+		r.serverUnknown(id)
 		r.fail(id, fmt.Errorf("%w: %w", errNotPut, err))
 		return err
 	}
-	r.wrote(rec, true)
+	r.serverHas(id, serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}, false)
 	r.ok(id)
 	return nil
 }
@@ -668,14 +780,37 @@ func (r *recordRooms) joined(key string, p rooms.Party) (time.Time, bool) {
 	return r.b.now(), true
 }
 
-// noRecord reports whether id is a standing room that has no record here
-// yet, so no row: its reads are answered without the server.
+// noRecord reports whether id is a room on records (onRecords) that has
+// no record here, so no row: its reads are answered without the server.
 func (r *recordRooms) noRecord(id string) bool {
-	if !r.isStandingRoomID(id) {
+	if !r.onRecords(id) {
 		return false
 	}
 	rec, err := r.record(id)
 	return err == nil && rec == nil
+}
+
+// onRecords reports whether the rows of id are checked against a local
+// record: every id this instance owns that is not a page room's. It goes
+// by the id and the local file, never by the standing set now, so a room
+// that left the set (a destroy, a seal, a lost reach) between a reader's
+// May and the check is still checked against its record, and an id with
+// no record has no row. Page rooms have no records until W8 and are
+// checked by acceptOld meanwhile.
+func (r *recordRooms) onRecords(id string) bool {
+	if owner, ok := ids.RoomOwner(id); !ok || owner != r.cfg.Self {
+		return false
+	}
+	if rec, err := r.record(id); err != nil || rec != nil {
+		return true // a record, or a file that does not read: no row passes
+	}
+	return !r.pageRoomID(id)
+}
+
+// pageRoomID reports whether id is a page room's (the book's, hidden
+// rooms included).
+func (r *recordRooms) pageRoomID(id string) bool {
+	return r.b.book != nil && r.b.book.keyOfID(id, r.b.roomID) != ""
 }
 
 // recordJoins is the join bound with the standing rooms on records: the
@@ -690,14 +825,4 @@ func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 		return j.r.joined(room, p)
 	}
 	return j.other.joined(room, p)
-}
-
-// isStandingRoomID reports whether id is a standing room's id now.
-func (r *recordRooms) isStandingRoomID(id string) bool {
-	s := r.set()
-	if s == nil {
-		return false
-	}
-	_, ok := s.Room(id)
-	return ok
 }

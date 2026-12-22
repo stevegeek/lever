@@ -823,3 +823,38 @@ func TestMsgSendPhaseReadHasItsOwnBound(t *testing.T) {
 		t.Fatalf("no audit line for the skipped check:\n%s", buf.String())
 	}
 }
+
+// TestMsgSend_noteToItselfIsChecked: a note to oneself passes the text
+// check and the sender's hourly budget of a post, and a run of refusals
+// writes one audit line, not one each.
+func TestMsgSend_noteToItselfIsChecked(t *testing.T) {
+	b, rt, buf := newMsgTestBroker(t, true)
+	for range 3 {
+		rec := callWorker(t, b, "/msg/send", `{"to":"user:manager","body":"  "}`, "manager")
+		if rec.Code != http.StatusBadRequest || rec.Header().Get(ReasonHeader) != msgstore.ReasonEmpty {
+			t.Fatalf("an empty note = %d %q %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body.String())
+		}
+	}
+	rec := callWorker(t, b, "/msg/send", `{"to":"user:manager","body":"a\u0007b"}`, "manager")
+	if rec.Code != http.StatusBadRequest || rec.Header().Get(ReasonHeader) != msgstore.ReasonBadText {
+		t.Fatalf("a note with a control character = %d %q", rec.Code, rec.Header().Get(ReasonHeader))
+	}
+	if len(rt.sent) != 0 {
+		t.Fatalf("a refused note was sent: %+v", rt.sent)
+	}
+	if n := strings.Count(buf.String(), "(a note to itself): "+msgstore.ReasonEmpty); n != 1 {
+		t.Fatalf("%d audit lines for three empty notes, want 1:\n%s", n, buf.String())
+	}
+	for i := range agentAddressedPerHour {
+		if rec := callWorker(t, b, "/msg/send", `{"to":"user:manager","body":"note"}`, "manager"); rec.Code != 200 {
+			t.Fatalf("note %d = %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	rec = callWorker(t, b, "/msg/send", `{"to":"user:manager","body":"one more"}`, "manager")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonChatRate {
+		t.Fatalf("a note past the budget = %d %q %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body.String())
+	}
+	if len(rt.sent) != agentAddressedPerHour {
+		t.Fatalf("%d notes sent, want %d", len(rt.sent), agentAddressedPerHour)
+	}
+}

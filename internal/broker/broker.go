@@ -511,6 +511,9 @@ type Broker struct {
 	// feedDrops throttles the feed's audit lines, by room and reason
 	// (feedAudit).
 	feedDrops dropCounts
+	// msgDenials throttles the audit lines of refused msg sends, by
+	// caller and cause (msgDenyAudit).
+	msgDenials dropCounts
 	// chatEvents fans the broker's own chat events out to the streams.
 	chatEvents chatFanout
 	// lostPosts holds the ids of posts whose store failed as far as this

@@ -244,3 +244,29 @@ func TestRoomCapsUnderChurn(t *testing.T) {
 		}
 	}
 }
+
+// TestQuotaRooms: quota.rooms bounds an instance's own rooms that are not
+// deleted. A new room above it is refused; a new rev of a room it has is
+// not; a deletion frees one.
+func TestQuotaRooms(t *testing.T) {
+	f := newRFix(t, nil)
+	q := DefaultQuota
+	q.Rooms = 2
+	f.start(map[string]Quota{f.o.ID(): q})
+	oe := ent(f.o, rt0, time.Time{}, "alpha")
+	room := func(name string) string { return ids.Room(f.o.ID(), ids.NamedSlot(name)) }
+	f.mustPut(f.o, sign(t, f.o, room("one"), 1, rt0, rt0, oe))
+	f.mustPut(f.o, sign(t, f.o, room("two"), 1, rt0, rt0, oe))
+	a := f.put(f.o, sign(t, f.o, room("three"), 1, rt0, rt0, oe))
+	if a.code != 507 || a.word() != WordFull || !strings.Contains(string(a.body), "quota of 2 rooms") {
+		t.Fatalf("a room above the quota = %d %s", a.code, a.body)
+	}
+	f.mustPut(f.o, sign(t, f.o, room("two"), 2, rt0, rt0, oe))
+	f.mustPut(f.o, tombstone(t, f.o, room("one"), 2, rt0))
+	f.mustPut(f.o, sign(t, f.o, room("three"), 1, rt0, rt0, oe))
+	// Another instance's quota is its own.
+	me := ent(f.m, rt0, time.Time{}, "beta")
+	for _, n := range []string{"a", "b", "c"} {
+		f.mustPut(f.m, sign(t, f.m, ids.Room(f.m.ID(), ids.NamedSlot(n)), 1, rt0, rt0, me))
+	}
+}

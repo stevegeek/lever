@@ -150,6 +150,9 @@ func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
 		return nil, ErrHubConfig
 	}
 	if !lever1x {
+		if err := refuseUnknownTopKeys(b); err != nil {
+			return nil, err
+		}
 		if err := refuseUnknownAgentKeys(b); err != nil {
 			return nil, err
 		}

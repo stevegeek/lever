@@ -59,7 +59,6 @@ export const ROOM_WORDS = {
   'bad-request': 'the request was not understood',
   'bad-name': 'that name is not allowed: lowercase letters, digits and dashes, starting with a letter or digit',
   'bad-member': 'that agent, person or instance may not be in this room',
-  'no-rooms-admin': 'this instance makes no rooms with other instances',
   'not-allowed': 'only an operator may change rooms',
   'contact-not-allowed': 'that contact may not be in rooms (remote.room_contacts does not list them)',
   'no-room': 'the room is gone',
@@ -503,16 +502,12 @@ async function newRoom(opener) {
   }
   if (!c.agents.length) agentsBox.append(make('p', 'dlghint', 'No agent may be added.'));
   if (!boxes.people.length) peopleBox.append(make('p', 'dlghint', 'Nobody else may be added.'));
-  // Not a hub: the broker says so, and the form stays as it was.
-  if (!ires.ok && ires.body && ires.body.error === 'no-rooms-admin') return;
   const xs = ires.ok ? instancesOf(ires.body) : null;
+  // No other instance pinned: nothing to pick, and the form stays as it was.
+  if (xs && !xs.length) return;
   remoteBox.hidden = false;
   if (!xs) {
     remoteBox.append(make('p', 'dlghint', `The other instances cannot be read: ${refusalText(ires, ROOM_WORDS)}.`));
-    return;
-  }
-  if (!xs.length) {
-    remoteBox.append(make('p', 'dlghint', 'The chat server serves no other instance.'));
     return;
   }
   sharedPicker(v, remoteBox, xs, chosen, () => {

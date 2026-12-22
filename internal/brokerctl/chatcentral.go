@@ -19,10 +19,10 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// A central chat server (plan 1.6): started by its operator, on another
-// host, never by the broker. The broker holds one TLS client of it, which
-// presents the instance's certificate and accepts only the server key
-// pinned in lever.yaml. Chat is up while the server answers hello naming
+// A central chat server (plan 1.6): a hub's (chat.serve), usually on
+// another host; this instance's broker does not start it. The broker
+// holds one TLS client of it, which presents the instance's certificate
+// and accepts only the server key pinned in lever.yaml. Chat is up while the server answers hello naming
 // this instance as the caller and carrying the pinned card; the broker asks
 // again every chatRemoteEvery, and every chat call fails closed while it is
 // down. There is no fallback to a local server, ever.

@@ -47,8 +47,8 @@ function hub(over = {}) {
     tier: 'operator',
     rooms: [two('boss', TWO), core, pageRoom()],
     candidates: () => ({ status: 200, body: candidates }),
-    // Not a hub, unless a test says otherwise.
-    instances: () => ({ status: 409, body: { error: 'no-rooms-admin' } }),
+    // No other instance pinned, unless a test says otherwise.
+    instances: () => ({ status: 200, body: { instances: [] } }),
     templates: () => ({ status: 200, body: templates }),
     create: () => ({ status: 201, body: { id: NEW, name: 'new', kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] } }),
     add: () => ({ status: 200, body: { ...pageRoom(), members: [AG('boss'), ME, ALICE, AG('w1')] } }),
@@ -665,10 +665,9 @@ test('the instances reader: ids and fingerprints checked, a hostile name left ou
   assert.deepEqual(membersOf([{ kind: 'agent', name: 'w1', instance: OTHER, instanceName: '<b>x</b>' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' },
     { kind: 'agent', name: 'w3', instance: 'bad' }]),
   [{ kind: 'remote', name: 'w1', instance: OTHER, instanceName: '' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' }]);
-  assert.match(refusalText({ status: 409, body: { error: 'no-rooms-admin' } }, ROOM_WORDS), /makes no rooms with other instances/);
 });
 
-test('+ New room on an instance that makes no shared rooms shows no picker', async () => {
+test('+ New room on an instance that pins no other instance shows no picker', async () => {
   const env = await start(hub());
   await click(btn(env.els.listslot, '+ New room'));
   const d = dialogOf(env);

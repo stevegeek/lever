@@ -163,14 +163,16 @@ func (rv roomView) relative(m msgstore.Message) msgstore.Message {
 }
 
 // resolve is the request's room for who, or answers the refusal: 400 for an
-// id that is not a room id, 404 for a room with no record or one where the
-// caller has no entry, 403 for a past member when open is set (a write).
+// id that is not a room id, 404 for a room with no record, one where the
+// caller has no entry or one whose open entry for the caller lists another
+// key than the caller's pin (viewLocked), 403 for a past member when write
+// is set.
 func (s *Server) resolve(w http.ResponseWriter, id string, who Caller, write bool) (roomView, bool) {
 	t, ok := s.ownerOf(w, id)
 	if !ok {
 		return roomView{}, false
 	}
-	v, rec, _, bd, err := t.recs.served(id, who.Instance, s.now())
+	v, rec, _, bd, err := t.recs.served(id, who.Instance, s.pinKey(who.Instance), s.now())
 	switch {
 	case err != nil:
 		slog.Error("chat server: read a record", "err", err)
@@ -680,14 +682,14 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := SummaryAnswer{Rooms: make(map[string]Summary, len(req.Rooms))}
-	now := s.now()
+	now, key := s.now(), s.pinKey(who.Instance)
 	for _, rm := range req.Rooms {
 		owner, _ := ids.RoomOwner(rm)
 		t := s.tenant(owner)
 		if t == nil || t.recs == nil {
 			continue
 		}
-		v, rec, _, bd, err := t.recs.served(rm, who.Instance, now)
+		v, rec, _, bd, err := t.recs.served(rm, who.Instance, key, now)
 		if err != nil {
 			slog.Error("chat server: read a record", "err", err)
 			refuse(w, http.StatusInternalServerError, WordStore, "")

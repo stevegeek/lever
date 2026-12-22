@@ -238,7 +238,7 @@ func TestRoomAdminRefusalWords(t *testing.T) {
 		{&AdminError{Status: 409, Word: "config-room"}, "/lever/api/rooms", 409, "config-room", ""},
 		{&AdminError{Status: 403, Word: "contact-not-allowed", Confirm: "x"}, "/lever/api/rooms", 403, "contact-not-allowed", ""},
 		{&AdminError{Status: 429, Word: "rate"}, "/lever/api/rooms", 429, "rate", ""},
-		{&AdminError{Status: 409, Word: "no-rooms-admin"}, "/lever/api/rooms", 409, "no-rooms-admin", ""},
+		{&AdminError{Status: 409, Word: "no-rooms-admin"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 403, Word: "the broker's own words"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/agents", 409, "template-full", ""},
@@ -316,5 +316,20 @@ func TestRoomServerWordsReachThePage(t *testing.T) {
 		if code, body := adminRefusal(ae, roomWords); code != ae.Status || body["error"] != ae.Word {
 			t.Errorf("%+v: %d %v", ae, code, body)
 		}
+	}
+}
+
+// A page-chosen agent name is bounded in the audit line.
+func TestRoomMemberAuditBounded(t *testing.T) {
+	f := &fakeAdmin{}
+	var lines lockedLines
+	h := adminGate(t, f, &lines)
+	long := strings.Repeat("w", 4*maxAuditFieldLen)
+	rw := serve(h, adminRequest("POST", "/lever/api/rooms/r1/members", chatOp, `{"agent":"`+long+`"}`))
+	if rw.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", rw.Code, rw.Body)
+	}
+	if got := lines.last().Agent; len(got) > maxAuditFieldLen+len("…") {
+		t.Fatalf("the audit line's agent is %d bytes", len(got))
 	}
 }

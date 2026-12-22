@@ -147,6 +147,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		ContactSession:  func(agent string) error { return contactSession(app, st, agent) },
 		ChatAgent:       remoteChatAgent(app),
 		ChatCentral:     remoteChatCentral(app),
+		Peers:           remotePeers(app),
 		Workers:         remoteWorkers(app),
 		Spawned:         remoteSpawned(app, st),
 		SpawnedRecord:   remoteSpawnedRecord(app, st),
@@ -685,6 +686,18 @@ func newRemoteStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// remotePeers are the pinned instances with a page address (url), for the
+// page's links to an agent of theirs; config only, nothing is called.
+func remotePeers(app *config.App) []remoteproxy.Peer {
+	var out []remoteproxy.Peer
+	for _, p := range app.PinnedInstances() {
+		if p.URL != "" {
+			out = append(out, remoteproxy.Peer{Instance: p.Instance, Name: p.Name, URL: p.URL})
+		}
+	}
+	return out
 }
 
 // remoteChatCentral is the host of the central chat server chat is kept on,

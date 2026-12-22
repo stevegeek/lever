@@ -194,6 +194,31 @@ func TestAgentsListNamesTheCentralServer(t *testing.T) {
 	}
 }
 
+// The pinned instances' page addresses (W14a) go to an operator only, and
+// only what config gives: id, label, url. A contact's answer has none.
+func TestAgentsListPeersOperatorOnly(t *testing.T) {
+	cfg := chatConfig(t, newPageHub(t))
+	if _, ans := agentsAs(t, newTestHandler(cfg), chatOp); ans.Peers != nil {
+		t.Fatalf("no peers configured: %+v", ans.Peers)
+	}
+	cfg.Peers = []Peer{{Instance: "22222222-2222-4222-8222-222222222222", Name: "lab", URL: "https://lab.example.com"}}
+	rw, ans := agentsAs(t, newTestHandler(cfg), chatOp)
+	if len(ans.Peers) != 1 || ans.Peers[0] != cfg.Peers[0] {
+		t.Fatalf("operator: %s", rw.Body)
+	}
+	if !strings.Contains(rw.Body.String(), `"peers":[{"instance":"22222222-2222-4222-8222-222222222222","name":"lab","url":"https://lab.example.com"}]`) {
+		t.Fatalf("operator answer: %s", rw.Body)
+	}
+	g := newTestHandler(cfg).(*gate)
+	for _, login := range []string{"c@x", "nobody@example.com"} {
+		rw := httptest.NewRecorder()
+		g.serveAgents(rw, proxyRequest("GET", chatAgentsPath, nil), &AuditLine{}, g.viewerFor(context.Background(), login))
+		if rw.Code != 200 || strings.Contains(rw.Body.String(), "peers") || strings.Contains(rw.Body.String(), "lab.example.com") {
+			t.Fatalf("%s: %d %s", login, rw.Code, rw.Body)
+		}
+	}
+}
+
 func TestAgentsListHubDown(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub)

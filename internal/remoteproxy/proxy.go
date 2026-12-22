@@ -100,6 +100,11 @@ type Config struct {
 	// one ("" for local chat). The page shows it to operators: that server
 	// reads every room (plan 7.1).
 	ChatCentral string
+	// Peers are the instances this one pins that have a page address
+	// (chat.instances[].url, chat.serve.instances[].url), in config order.
+	// The agent list gives them to operators only: the page links an agent
+	// of one of them to its chat and terminal there.
+	Peers []Peer
 	// Workers is every configured worker name in config order.
 	Workers []string
 	// Spawned lists the broker's registry of agents spawned from templates

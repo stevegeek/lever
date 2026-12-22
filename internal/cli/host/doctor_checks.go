@@ -329,6 +329,35 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 	return warnResult(name, detail, "")
 }
 
+// checkPeerAddresses lists the page address (url) of each pinned instance
+// that has one, and the pins with none: the chat page links an agent of a
+// pinned instance with a url to its chat and terminal there. A url is a key
+// of the pin itself, so it never names an instance that is not pinned. No
+// row when no pin has a url. Nothing is called.
+func checkPeerAddresses(app *config.App) checkResult {
+	const name = "peer addresses"
+	var with, without []string
+	for _, p := range app.PinnedInstances() {
+		label := p.Name
+		if label == "" {
+			label = p.Instance
+		}
+		if p.URL == "" {
+			without = append(without, label)
+			continue
+		}
+		with = append(with, label+" "+p.URL)
+	}
+	if len(with) == 0 {
+		return checkResult{}
+	}
+	detail := "the chat page links agents of " + strings.Join(with, ", ")
+	if len(without) > 0 {
+		detail += "; no address for " + strings.Join(without, ", ") + " (its agents show no link)"
+	}
+	return checkResult{name, true, termsafe.Sanitize(detail), ""}
+}
+
 // checkChatLive asks the running broker whether chat is on, and how many
 // messages read from the chat server failed acceptMessage, for each room
 // (plan 1.6). get reads broker.PathOperatorChatDropped; nil when no broker

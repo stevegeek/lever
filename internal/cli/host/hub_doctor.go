@@ -52,6 +52,7 @@ func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string,
 		func() checkResult { return checkHubRemote(ctx, app, st, probes) },
 		func() checkResult { return checkHubExposure(app) },
 		func() checkResult { return checkChatServer(app, st) },
+		func() checkResult { return checkPeerAddresses(app) },
 		func() checkResult {
 			return checkChatSandbox(app, chatserver.SandboxSupport(), brokerctl.ChatSandboxMode(), lastChatSandbox(st))
 		},

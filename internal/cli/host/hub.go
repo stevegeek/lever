@@ -175,6 +175,7 @@ func hubRemoteConfig(app *config.App, st state.State, auditFn func(remoteproxy.A
 		Operators:      app.Remote.LoginsWithTier(config.TierOperator),
 		Handles:        remoteHandles(app),
 		ChatCentral:    remoteChatCentral(app),
+		Peers:          remotePeers(app),
 		RoomAdmin:      remoteRoomAdmin(remoteAdmin(app, st)),
 		Hub:            app.Name,
 	}

@@ -237,3 +237,22 @@ func TestCheckHubChatState(t *testing.T) {
 		t.Fatalf("a store with no format: %+v", r)
 	}
 }
+
+// The peer addresses row lists each pinned instance's page address and
+// the pins with none; no row when no pin has one.
+func TestCheckPeerAddresses(t *testing.T) {
+	const a, b = "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+	app := &config.App{Chat: config.Chat{Instances: []config.ChatInstancePin{{Instance: a, Name: "lab"}, {Instance: b}}}}
+	if r := checkPeerAddresses(app); r.name != "" {
+		t.Fatalf("no url: %+v", r)
+	}
+	app.Chat.Instances[0].URL = "https://lab.example.com"
+	r := checkPeerAddresses(app)
+	if r.name != "peer addresses" || !r.ok || r.detail != "the chat page links agents of lab https://lab.example.com; no address for "+b+" (its agents show no link)" {
+		t.Fatalf("instance: %+v", r)
+	}
+	hub := &config.App{Hub: &config.Hub{}, Chat: config.Chat{Serve: &config.ChatServe{Instances: []config.ChatServeInstance{{Instance: b, URL: "https://b.example.com:8445"}}}}}
+	if r := checkPeerAddresses(hub); r.detail != "the chat page links agents of "+b+" https://b.example.com:8445" {
+		t.Fatalf("hub: %+v", r)
+	}
+}

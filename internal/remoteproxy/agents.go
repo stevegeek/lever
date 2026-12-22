@@ -66,6 +66,17 @@ type agentsAnswer struct {
 	// ChatServer is the central chat server's host, when chat is kept on
 	// one (operator only).
 	ChatServer string `json:"chatServer,omitempty"`
+	// Peers: the pinned instances with a page address (operator only).
+	Peers []Peer `json:"peers,omitempty"`
+}
+
+// Peer is a pinned instance with the address of its own page: its id, this
+// instance's label for it ("" for none) and its https origin. From config
+// only; the proxy never calls it.
+type Peer struct {
+	Instance string `json:"instance"`
+	Name     string `json:"name,omitempty"`
+	URL      string `json:"url"`
 }
 
 // filesInfo is checked by the page; the proxy checks it again.
@@ -334,6 +345,7 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	ans.NewConversation = v.tier == config.TierOperator && g.cfg.NewConversation != nil
 	if v.tier == config.TierOperator {
 		ans.ChatServer = g.cfg.ChatCentral
+		ans.Peers = slices.Clone(g.cfg.Peers)
 	}
 	ans.Voice = g.voiceInfoFor(v.login)
 	ans.ReadAloud = g.readAloudFor(v.login)

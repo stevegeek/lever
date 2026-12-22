@@ -142,6 +142,10 @@ func TestServeHubChatOff(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "chat is off: ") || !strings.Contains(err.Error(), "a hub serves nothing without it") {
 		t.Fatalf("err %v", err)
 	}
+	// A hub has no lever stop: the reason names the identity lock instead.
+	if !strings.Contains(err.Error(), "identity lock") || strings.Contains(err.Error(), "lever stop") {
+		t.Fatalf("err %v", err)
+	}
 	if _, err := os.Lstat(st.OperatorSock()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("operator socket: %v", err)
 	}

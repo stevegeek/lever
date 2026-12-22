@@ -270,6 +270,10 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		return off(err.Error())
 	}
 	held, err := identity.Lock(identity.Dir(st.Dir))
+	if errors.Is(err, identity.ErrBusy) && app.IsHub() {
+		// ErrBusy's own text says lever stop, which a hub refuses.
+		return off("another lever command holds the hub's identity lock (lever identity rotate, new or keep); let it finish, then restart the hub")
+	}
 	if err != nil {
 		return off(err.Error())
 	}

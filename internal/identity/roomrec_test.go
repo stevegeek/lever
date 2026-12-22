@@ -201,7 +201,7 @@ func TestRoomRecordVerifies(t *testing.T) {
 			t.Fatalf("%s: %+v", name, r)
 		}
 	}
-	// The tombstone verifies (B2.1).
+	// The tombstone verifies.
 	tomb := f.sign(t, NewTombstone(f.id, 9, at(time.Hour), f.owner.PublicKey()))
 	for name, tr := range map[string]Trust{"owner": f.ownerTrust(), "peer": f.peerTrust(), "server": f.serverTrust()} {
 		if _, err := VerifyRoom(tomb, tr, now()); err != nil {
@@ -448,7 +448,7 @@ func TestVerifyRules(t *testing.T) {
 			}
 		})},
 
-		// Rule 2: the tombstone shape (B2.1).
+		// Rule 2: the tombstone shape.
 		{name: "tombstone", b: tomb(func(fx, *Record) {})},
 		{name: "tombstone with a name", b: tomb(func(f fx, r *Record) { r.Name = "review" }), rule: 2},
 		{name: "tombstone with an agent", b: tomb(func(f fx, r *Record) {
@@ -684,7 +684,7 @@ func TestFloor(t *testing.T) {
 	if err := verify(f.sign(t, r)); err != nil {
 		t.Fatalf("higher rev: %v", err)
 	}
-	// Cut moves back (B3): the floor has a raised cut.
+	// Cut moves back: the floor has a raised cut.
 	raised := f.base()
 	raised.Rev, raised.Cut = 8, at(time.Minute)
 	raised.Members = []Member{shift(raised.Members[0], 0)}
@@ -1028,7 +1028,7 @@ func checkSigningDecode(r *Record) error {
 	return nil
 }
 
-// TestSenderClass is the table of section 1.5 at the record.
+// TestSenderClass is the table of sender classes at the record.
 func TestSenderClass(t *testing.T) {
 	f := newFx(t)
 	r := f.base()
@@ -1070,7 +1070,7 @@ func TestSenderClass(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
-	// Forgotten (B2.2): the record still verifies; rows drop.
+	// Forgotten: the record still verifies; rows drop.
 	peer.Retired = retired(f, true)
 	if _, err := VerifyRoom(b, peer, now()); err != nil {
 		t.Fatalf("forgotten: %v", err)
@@ -1228,7 +1228,7 @@ func TestB3ReopenAfterTombstone(t *testing.T) {
 }
 
 // TestB2SystemRows: the owner's system party has rows only while no other
-// instance has an open span, inside its own spans (B2.3).
+// instance has an open span, inside its own spans.
 func TestB2SystemRows(t *testing.T) {
 	f := newFx(t)
 	solo := f.base()
@@ -1271,7 +1271,7 @@ func TestB2SystemRows(t *testing.T) {
 
 // TestB2ImportRecord: the importer's record has cut and since at the oldest
 // imported row, and a party config no longer has gets a closed span; the
-// imported rows lie inside them, and nothing before cut does (B2.4).
+// imported rows lie inside them, and nothing before cut does.
 func TestB2ImportRecord(t *testing.T) {
 	f := newFx(t)
 	oldest := time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)
@@ -1305,7 +1305,7 @@ func TestB2ImportRecord(t *testing.T) {
 }
 
 // TestB6RetiredKeyIsPast: a row dated inside an own retired key's span is
-// past, never current, whatever it claims (the agent side is W3's).
+// past, never current, whatever it claims.
 func TestB6RetiredKeyIsPast(t *testing.T) {
 	f := newFx(t)
 	r := f.base()

@@ -80,7 +80,7 @@ func TestAddress(t *testing.T) {
 			to: "agent:a", deliver: "agent:mgr agent:a", unresolved: []string{"ci-fixr"}, unknownFirst: "ci-fixr"},
 		{name: "an agent's unknown first name skips itself", sender: Agent("a"), members: addrCore, names: []string{"zz", "mgr"}, first: "zz",
 			to: "agent:mgr", deliver: "agent:mgr", unresolved: []string{"zz"}, unknownFirst: "zz"},
-		// S2: a raw first token (not among names) is unknown even when it
+		// A raw first token (not among names) is unknown even when it
 		// spells a member's handle.
 		{name: "a raw first token", sender: User("op@x"), members: addrCore, first: "ci_fixer",
 			deliver: "agent:mgr agent:a", unknownFirst: "ci_fixer"},
@@ -149,7 +149,7 @@ func TestAddressWithMentions(t *testing.T) {
 		text, deliver, unknownFirst string
 	}{
 		{"@a please look", "agent:a", ""},
-		{"@ci/cd is red", "agent:mgr agent:a", "ci/cd"}, // S2: a refused first token
+		{"@ci/cd is red", "agent:mgr agent:a", "ci/cd"}, // a refused first token
 		{"see a@example.com", "agent:mgr agent:a", ""},
 		{"`@a` is the name", "agent:mgr agent:a", ""},
 		{"```\n@a\n```\nall", "agent:mgr agent:a", ""},
@@ -160,7 +160,7 @@ func TestAddressWithMentions(t *testing.T) {
 		{"thanks @ci-fixr", "agent:mgr agent:a", ""},
 		{"@MGR and @a", "agent:mgr agent:a", ""},
 		{"@op fyi", "agent:mgr agent:a", ""}, // the sender's own handle is plain text
-		// S2: a refused first token still refuses the post.
+		// A refused first token still refuses the post.
 		{"@a_ restart", "agent:mgr agent:a", "a_"},
 		{"@ci_fixer restart", "agent:mgr agent:a", "ci_fixer"},
 		{"@ci-fixer/ restart", "agent:mgr agent:a", "ci-fixer/"},
@@ -178,11 +178,11 @@ func TestAddressWithMentions(t *testing.T) {
 		{"@\u200dci-fixr go", "agent:mgr agent:a", "\u200dci-fixr"},
 		{"\u3164@a go", "agent:mgr agent:a", "a"},
 		{"```x``` @a", "agent:a", ""}, // a span, not a fence
-		// S1: a lookalike or a hidden joiner is no mention of a.
+		// A lookalike or a hidden joiner is no mention of a.
 		{"hi @a\u200dx", "agent:mgr agent:a", ""},
 		{"hi @a\u2011x", "agent:mgr agent:a", ""},
 		{"hi @\u0430", "agent:mgr agent:a", ""}, // Cyrillic a
-		// S3 and R1: an unknown first mention goes to the whole room.
+		// An unknown first mention goes to the whole room.
 		{"@a-/cd and @a", "agent:mgr agent:a", "a-/cd"},
 		{"~~~\n@a\n~~~\nall", "agent:mgr agent:a", ""},
 		{"`@a and @mgr", "agent:a agent:mgr", ""}, // an unpaired backtick is text

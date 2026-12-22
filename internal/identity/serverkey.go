@@ -9,7 +9,7 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 )
 
-// A chat server's key lives in memory only (design 3.3): its parent makes
+// A chat server's key lives in memory only: its parent makes
 // or reads it and hands it to the server's child process over a pipe, as
 // an id and a seed. Such an identity is bound to no state directory and is
 // never written by this package.

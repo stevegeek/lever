@@ -69,8 +69,18 @@ var ErrRecord = errors.New("room record refused")
 // 8). The caller counts it; errors.Is matches it and ErrRecord.
 var ErrEqualRev = errors.New("room record: equal rev with other content")
 
-// RecordError is a refusal, with the rule of the design's section 2.3 that
-// refused it (1 to 9).
+// RecordError is a refusal, with the number of the record rule that
+// refused it. The rules, checked in this order:
+//
+//  1. shape and bounds: size, version, counts, encodings, names;
+//  2. canonical form: field order, entry order, spans that fit;
+//  3. a valid room id whose owner has an open entry and open key;
+//  4. the owner is pinned here and the signature verifies with its key;
+//  5. the owner's open key is that key;
+//  6. every open key of an entry is that instance's pin (or own key);
+//  7. the record's time is not ahead of the verifier's clock;
+//  8. rev and cut never move back past the last verified record;
+//  9. at a reader, another owner's record is not stale.
 type RecordError struct {
 	Rule     int
 	Reason   string
@@ -479,7 +489,7 @@ func NewTombstone(id string, rev uint64, at time.Time, key ed25519.PublicKey) Re
 	}
 }
 
-// ParseRecord decodes a record and applies rules 1 to 3 of section 2.3:
+// ParseRecord decodes a record and applies record rules 1 to 3:
 // size, counts, characters and encodings; canonical order and shape; the id
 // and the owner's open entry. It checks no signature: use VerifyRoom for
 // that. Every error wraps ErrRecord and names its rule (RecordRule).
@@ -786,7 +796,7 @@ func (i *Identity) SignRoom(r Record) ([]byte, error) {
 	return b, nil
 }
 
-// Trust is what a verifier knows of keys (section 1.5). The record is
+// Trust is what a verifier knows of keys. The record is
 // never the reason to trust a key.
 type Trust struct {
 	// Self is the verifier's own instance, and SelfKey its key in memory.
@@ -812,7 +822,7 @@ type VerifyCheck struct {
 	Reader bool
 }
 
-// VerifyRoom parses b and applies every rule of section 2.3, in order; the
+// VerifyRoom parses b and applies every record rule, in order; the
 // first failure refuses the record. Every error wraps ErrRecord and names
 // its rule (RecordRule); an equal rev with other content also wraps
 // ErrEqualRev.
@@ -899,7 +909,7 @@ func (r *Record) verifyKeys(t Trust, c VerifyCheck) error {
 	return nil
 }
 
-// Class is how far a reader trusts a row's sender key (section 1.5). The
+// Class is how far a reader trusts a row's sender key. The
 // zero value is ClassDropped.
 type Class int
 

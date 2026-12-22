@@ -264,13 +264,15 @@ func (c *chatChild) once(ctx context.Context) error {
 		sandbox = boundedReason(errors.New(s.Sandbox))
 	}
 	cancel()
-	c.writeStatusSandbox(true, "", sandbox)
-	c.why.Store(nil)
-	c.up.Store(true)
+	// onUp first: a reader that sees the child up in the status file sees
+	// what onUp writes too.
 	if c.onUp != nil {
 		c.onUp()
 		c.onUp = nil
 	}
+	c.writeStatusSandbox(true, "", sandbox)
+	c.why.Store(nil)
+	c.up.Store(true)
 	c.log("the chat server is up (sandbox: " + sandbox + ")")
 	if c.sandbox != chatserver.SandboxRequire {
 		c.warn("the chat server runs WITHOUT its sandbox (" + sandbox + "): nothing confines it on this system; " +

@@ -178,7 +178,7 @@ func (q *webQueues) add(d webDelivery) string {
 // drainWeb delivers slug's queue in order until it is empty. It is the
 // room delivery queue on the reviewed list of senders
 // (TestSendersAreOnlyTheListedOnes): every post it sends passed postRoom
-// (the rooms table) when it was stored, and passes stillDeliverable again
+// (the rooms) when it was stored, and passes stillDeliverable again
 // in the pane lock, just before the paste.
 func (b *Broker) drainWeb(slug string) {
 	q := &b.webQueue

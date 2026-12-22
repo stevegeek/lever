@@ -28,9 +28,8 @@ const roomChangesPerHour = 60
 // RoomCreateRequest is the body of POST PathOperatorRoomsCreate. Agents
 // are agent names, People logins; the caller is the first member. Token
 // is the one a ReasonRoomConfirm refusal gave (ChatRefusal.Token): it
-// confirms that change and no other. Shared, on a hub, makes the room on
-// the central server with these other instances and their agents
-// (sharedpage.go): such a room holds People only, no local agent.
+// confirms that change and no other. Shared adds other instances this
+// one pins, with their agents, to the room (pagerooms.go).
 type RoomCreateRequest struct {
 	Login  string         `json:"login"`
 	Name   string         `json:"name"`
@@ -40,8 +39,8 @@ type RoomCreateRequest struct {
 	Token  string         `json:"token,omitempty"`
 }
 
-// RoomInstance is another instance of the central server in a shared page
-// room, and the agents of it the room may name (their own names there).
+// RoomInstance is another instance this one pins in a room made on the
+// page, and the agents of it the room may name (their own names there).
 type RoomInstance struct {
 	Instance string   `json:"instance"`
 	Agents   []string `json:"agents,omitempty"`
@@ -49,8 +48,8 @@ type RoomInstance struct {
 
 // RoomMemberRequest is the body of POST PathOperatorRoomsAdd and
 // PathOperatorRoomsRemove: exactly one of Agent, Person and Instance.
-// Room is the room's id. Instance is another instance in a shared page
-// room: an add sets the agents of it the room names (Agents), a remove
+// Room is the room's id. Instance is another instance in a room made on
+// the page: an add sets the agents of it the room names (Agents), a remove
 // takes it out. Token as for RoomCreateRequest (an add of an agent or a
 // person only).
 type RoomMemberRequest struct {

@@ -175,7 +175,7 @@ const checkInstance = "00000000-0000-4000-8000-000000000000"
 
 // CheckStandingRooms reports whether the standing rooms of c, with the
 // remote/ rooms of joins, can be built: what newRecordRooms refuses besides
-// the rooms table's own checks (rooms.Standing's bounds, such as a named
+// config's policy (rooms.Standing's bounds, such as a named
 // room of more than rooms.MaxRoomParties members). brokerctl calls it at
 // start, so such a config stops the start with this error instead of
 // leaving the broker with no rooms. A hub has no standing rooms.
@@ -226,8 +226,7 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 			return nil, err
 		}
 	}
-	// No rooms table and no room book: rooms made on the page are records
-	// here.
+	// Rooms made on the page are records here (roomspage.go).
 	t, err := rooms.NewPolicy(c)
 	if err != nil {
 		return nil, err

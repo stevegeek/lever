@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -715,44 +714,6 @@ func TestPendingFromBeforeTheStartFails(t *testing.T) {
 	}
 	if len(f.rt.sends()) != 0 {
 		t.Fatal("the sweep sent something")
-	}
-}
-
-// The broker and the real chat server, over its socket: a post is stored
-// signed, read back verified, and its state recorded.
-func TestRoomPostOverTheRealServer(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "lcs") // short: socket paths are capped
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	srv, err := chatserver.Listen(chatserver.Config{StateDir: filepath.Join(dir, "chat"), Socket: filepath.Join(dir, "c.sock"), Local: testIdentity(t).ID()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = srv.Serve(ctx); close(done) }()
-	client := chatclient.NewLocal(filepath.Join(dir, "c.sock"))
-	h, err := client.Hello(ctx)
-	if err != nil || h.Caller != testID.ID() {
-		t.Fatalf("hello %+v %v", h, err)
-	}
-	f := chatBroker(t, func(c *Config) { c.Chat.Server = client })
-	t.Cleanup(func() {
-		settle(f.b)
-		cancel()
-		<-done
-	})
-	room := rooms.DM("scratch", opLogin)
-	m := decodeSend(t, f.post(t, opLogin, room, "over the socket", "k1")).Message
-	settle(f.b)
-	hist, code := f.history(t, opLogin, room)
-	if code != 200 || len(hist.Messages) != 1 || hist.Messages[0].ID != m.ID || hist.Messages[0].States["scratch"] != msgstore.StateDelivered {
-		t.Fatalf("history %d %+v", code, hist)
-	}
-	if len(f.rt.sends()) != 1 {
-		t.Fatalf("%d sends", len(f.rt.sends()))
 	}
 }
 

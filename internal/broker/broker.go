@@ -479,7 +479,7 @@ type Broker struct {
 	// message (roompost.go); nil: no chat. chatReady says the server is up
 	// (nil: always). contactSession checks a contact's recipient's session.
 	chat           ChatServer
-	shared         sharedFeed // the shared rooms' feed (sharedfeed.go)
+	shared         sharedFeed // the feed of rooms with other instances (roomsfeed.go)
 	chatID         *identity.Identity
 	chatReady      func() bool
 	chatWhy        func() string

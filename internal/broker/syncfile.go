@@ -2,9 +2,7 @@ package broker
 
 import "os"
 
-// The file helpers the operator record (sharedseen.go) writes with. They
-// were the room book's (roombook.go); they live here so the book can go
-// without them (gate B, S2: W11 deletes the book).
+// The file helpers the operator record (sharedseen.go) writes with.
 
 // cmpErr is a, or b when a is nil: the first error of several.
 func cmpErr(a, b error) error {

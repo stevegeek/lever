@@ -19,7 +19,7 @@ import (
 // The remote proxy calls the operator socket's worker routes with the login
 // it verified in the body: {"worker", "login"} and nothing else. A body with
 // a login is a page call (pageOr): the broker decides the login's tier
-// itself from lever.yaml (rooms.Table.Tier) and only an operator passes; a
+// itself from lever.yaml (rooms.Policy.Tier) and only an operator passes; a
 // contact, an unknown agent and the manager get the same 403. A body with
 // no login is the host's own command, as before: the socket's 0600
 // permissions are its gate.
@@ -339,7 +339,7 @@ func lifecycleText(agent, verb, handle string) string {
 }
 
 // lifecycleLine writes the system line of a page verb into every room the
-// agent (a party of the rooms table) is a member of, in the background so a
+// agent is a member of, in the background so a
 // slow chat server never holds the verb's answer; each room has its own
 // timeout, as roomSystem's. A failure is only audited: the verb is done.
 func (b *Broker) lifecycleLine(agent rooms.Party, verb, login string) {

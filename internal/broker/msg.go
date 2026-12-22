@@ -215,7 +215,7 @@ func recipientsHint(addrs []string) string {
 
 // resolveListSubject resolves whose inbox caller may read, as an agent slug:
 // the manager its own or that of an agent it shares a room with, a worker
-// its own only, and either only while the rooms table lets it write there
+// its own only, and either only while the rooms let it write there
 // (roomBetween). The broker's event log holds every agent's events, so the
 // subject is what scopes the feed.
 func (b *Broker) resolveListSubject(caller, worker string) (string, error) {

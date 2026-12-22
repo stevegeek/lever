@@ -77,7 +77,7 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 }
 
 // ResumeFor is the remote chat page's resume of Worker for a chat login.
-// The broker derives the login's tier from lever.yaml (rooms.Table.Tier),
+// The broker derives the login's tier from lever.yaml (rooms.Policy.Tier),
 // never from the request: a login with no tier is refused, only an operator
 // may resume a stopped worker or a spawned agent, and a contact only a
 // worker in its agents: list (its room of two).

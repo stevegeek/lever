@@ -475,7 +475,7 @@ func (w pageWant) parties() []rooms.Party {
 }
 
 // wantOf is rec as a pageWant: the own parties that may be members now
-// (one that may not is dropped at the change: the prune of the book), and
+// (one that may not is dropped at the change, as by prunePages), and
 // the other instances this one still pins (one that is no longer pinned is
 // closed at the next change or prune: closing needs no pin).
 func (r *recordRooms) wantOf(rec *identity.Record) pageWant {
@@ -637,9 +637,8 @@ func (r *recordRooms) signPage(id string, pw pageWrite, change func(prev *identi
 
 // prunePages closes, in every live room made on the page, the spans of
 // members that may no longer be members (a destroyed, sealed or removed
-// agent; a login that is no operator or listed contact now), as the book's
-// prune did at start and at each destroy: one called again later joins
-// again, from then. It runs after each reconcile, under pageMu; a room
+// agent; a login that is no operator or listed contact now): one called
+// again later joins again, from then. It runs after each reconcile, under pageMu; a room
 // whose server state is not known is left for the next pass.
 func (r *recordRooms) prunePages(server func(id string) serverRec) []roomFailure {
 	idList, _ := r.pageIDs()

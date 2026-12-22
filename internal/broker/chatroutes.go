@@ -251,8 +251,9 @@ type ChatRoom struct {
 	Kind   string `json:"kind"`             // dm | agent | room | page; for the room admin routes only
 	Shape  string `json:"shape,omitempty"`  // direct | agents | group: how the page draws the room
 	Source string `json:"source,omitempty"` // config | page | hub | retired; "" for a room of two
-	// Shared says the room is on the central server; Label is the name the
-	// server or the hub gives it, shown on pages only (its own word).
+	// Shared says other instances take part in the room; Label is the
+	// local name this instance's config gives the owner of a room of
+	// another owner.
 	Shared    bool         `json:"shared,omitempty"`
 	Label     string       `json:"label,omitempty"`
 	CanPost   bool         `json:"can_post"`

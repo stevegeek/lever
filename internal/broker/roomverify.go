@@ -71,7 +71,7 @@ func dropRow(why string) msgVerdict { return msgVerdict{Class: identity.ClassDro
 // closed. So class current means a span of the sender held m.Time, not
 // that it holds now (see SpanOpen), and not that the sender's instance
 // span is open now. The caller still filters States (own agents, a valid
-// state, at most msgstore's bound) as checkMessage did.
+// state, at most msgstore's bound) as the first check of every row did.
 func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, now time.Time) msgVerdict {
 	switch {
 	case rec == nil:

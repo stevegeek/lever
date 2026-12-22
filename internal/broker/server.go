@@ -180,7 +180,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("GET "+PathOperatorAgentsState, b.handleOperatorAgentsState)
 	mux.HandleFunc("GET "+PathOperatorAgentsLive, b.handleOperatorLive)
 	// Web chat (chatroutes.go): the proxy passes the login it verified, and
-	// the broker's rooms table decides each request.
+	// the broker's rooms decide each request.
 	mux.HandleFunc("GET "+PathOperatorChatRooms, b.handleOperatorChatRooms)
 	mux.HandleFunc("POST "+PathOperatorChatSend, b.handleOperatorChatSend)
 	mux.HandleFunc("GET "+PathOperatorChatHistory, b.handleOperatorChatHistory)

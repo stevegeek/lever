@@ -1,9 +1,9 @@
 package broker
 
-// The operator routes of rooms made on the page (operator_rooms.go) where
-// the rooms are on records (roomspage.go, design 4.4): make, add or remove
-// a member (an agent, a login, or on a hub another instance with its
-// agents), rename and delete. The checks are the book's, in its order: the
+// The operator routes of rooms made on the page (operator_rooms.go), on
+// records (roomspage.go, design 4.4): make, add or remove a member (an
+// agent, a login, or another instance with its agents), rename and
+// delete. The checks, in this order: the
 // login is an operator (checked by the caller); the room, when one is
 // named, is a room made on the page; a new name is well formed and free;
 // each party may be a member; the caps and the rate; a contact's new

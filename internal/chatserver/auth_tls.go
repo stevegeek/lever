@@ -70,10 +70,16 @@ const (
 	maxHandshakes = 256
 	// acceptBacklog is how many proved connections wait for Accept.
 	acceptBacklog = 16
-	// maxPerPeer bounds the unproved handshakes of one process over the
-	// Unix socket, and maxLocalHandshakes all of them.
+	// maxPerPeer bounds the unproved handshakes of the supervising
+	// process (the child's parent) over the Unix socket, and
+	// maxLocalHandshakes all of them. maxPerPeer of them are kept for the
+	// supervising process: every other process of the user shares the
+	// rest (maxOtherHandshakes), at most maxOtherPerPeer each, so other
+	// processes, however many, never hold the supervisor's slots.
 	maxPerPeer         = 4
 	maxLocalHandshakes = maxLocalConns / 2
+	maxOtherHandshakes = maxLocalHandshakes - maxPerPeer
+	maxOtherPerPeer    = 2
 )
 
 // ALPN is the one application protocol both sides offer.
@@ -86,6 +92,7 @@ type tlsTransport struct {
 	requests bool                      // an unknown key may connect, to send a request
 	conns    func(instance string) int // an instance's connection quota
 	unix     bool                      // raw is the Unix listener (newUnixTLS)
+	parent   string                    // on unix: the supervising process's group ("pid N"), or ""
 
 	ready chan net.Conn
 	done  chan struct{}
@@ -94,6 +101,7 @@ type tlsTransport struct {
 
 	mu       sync.Mutex
 	perAddr  map[string]int        // address group -> handshakes not yet proved
+	others   int                   // on unix: handshakes not yet proved of processes other than parent
 	byInst   map[string]int        // instance -> proved connections
 	instAddr map[string]string     // instance -> the address group its connections come from
 	open     map[*tlsConn]struct{} // proved connections not yet closed
@@ -412,13 +420,26 @@ func (t *tlsTransport) admit(ip string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	limit := maxPerAddr
-	if t.unix {
+	other := t.unix && ip != t.parent
+	switch {
+	case other:
+		limit = maxOtherPerPeer
+		if t.others >= maxOtherHandshakes {
+			limit = 0
+		}
+	case t.unix:
 		limit = maxPerPeer
 	}
 	if t.perAddr[ip] >= limit {
+		if n, show := t.rateLogLocked("admit"); show && t.unix {
+			slog.Warn("chat server: refused connections: too many handshakes of one process, or of processes other than the supervisor", "group", ip, "count", n)
+		}
 		return false
 	}
 	t.perAddr[ip]++
+	if other {
+		t.others++
+	}
 	return true
 }
 
@@ -429,6 +450,9 @@ func (t *tlsTransport) release(ip string) {
 }
 
 func (t *tlsTransport) releaseLocked(ip string) {
+	if t.unix && ip != t.parent && t.others > 0 {
+		t.others--
+	}
 	if t.perAddr[ip]--; t.perAddr[ip] <= 0 {
 		delete(t.perAddr, ip)
 	}
@@ -578,11 +602,17 @@ type logMark struct {
 // once a minute per cause, with the count of refusals that line stands
 // for. Caller holds t.mu.
 func (t *tlsTransport) rateLogLocked(cause string) (int, bool) {
+	return rateLog(t.shown, cause)
+}
+
+// rateLog is rateLogLocked over shown; its caller holds the lock that
+// guards shown.
+func rateLog(shown map[string]*logMark, cause string) (int, bool) {
 	now := time.Now()
-	m := t.shown[cause]
+	m := shown[cause]
 	if m == nil {
 		m = &logMark{}
-		t.shown[cause] = m
+		shown[cause] = m
 	}
 	m.n++
 	if !m.at.IsZero() && now.Sub(m.at) < time.Minute {

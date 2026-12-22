@@ -156,33 +156,42 @@ func TestSandboxedChildWrites(t *testing.T) {
 	if err != nil || !strings.HasPrefix(st.Sandbox, "landlock") {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
-	m := signedBy(sup, message(1))
-	if seq, err := c.Post(ctx, m); err != nil || seq != 1 {
-		t.Fatalf("post = %d, %v; output:\n%s", seq, err, out.String())
-	}
-	if msgs, _, err := c.History(ctx, rm, 0, 0, 0); err != nil || len(msgs) != 1 {
-		t.Fatalf("history = %+v, %v", msgs, err)
-	}
-	if err := c.Mark(ctx, rm, Mark{Kind: chatserver.MarkDelivery, ID: m.ID, Party: alpha, State: msgstore.StateDelivered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Mark(ctx, rm, Mark{Kind: chatserver.MarkRead, Reader: alpha, Upto: m.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if sums, err := c.Summary(ctx, alpha, []string{rm}); err != nil || sums[rm].Read != m.ID {
-		t.Fatalf("summary = %+v, %v", sums, err)
-	}
+	// Records are required: the room's record first, then its rows.
 	now := time.Now().UTC().Truncate(time.Second)
 	room := ids.Room(inst, ids.NamedSlot("records"))
-	rec := signRoom(t, sup, room, 1, now, member(sup, now, "alpha"))
+	rec := signRoom(t, sup, room, 1, now, member(sup, now, "alpha", "beta"))
 	if rev, err := c.PutRecord(ctx, rec); err != nil || rev != 1 {
 		t.Fatalf("put record = %d, %v; output:\n%s", rev, err, out.String())
 	}
-	if got, _, err := c.Rooms(ctx, inst, ""); err != nil || len(got) != 1 || got[0].ID != room {
+	got, _, err := c.Rooms(ctx, inst, "")
+	if err != nil || len(got) != 1 || got[0].ID != room {
 		t.Fatalf("rooms = %+v, %v", got, err)
 	}
 	if b, err := c.Record(ctx, room); err != nil || !bytes.Equal(b, rec) {
 		t.Fatalf("record: %v", err)
+	}
+	beta := "agent:" + inst + "/beta"
+	m := message(1)
+	m.Room, m.From, m.Time, m.Tier = room, alpha, now, ""
+	m.To, m.States = []string{beta}, map[string]string{beta: msgstore.StatePending}
+	m = signedBy(sup, m)
+	if seq, err := c.Post(ctx, m); err != nil || seq != 1 {
+		t.Fatalf("post = %d, %v; output:\n%s", seq, err, out.String())
+	}
+	if msgs, _, err := c.History(ctx, room, 0, 0, 0); err != nil || len(msgs) != 1 {
+		t.Fatalf("history = %+v, %v", msgs, err)
+	}
+	if p, err := c.HistoryPage(ctx, room, 0, 0, 0); err != nil || p.Epoch == 0 || p.Epoch != got[0].Epoch {
+		t.Fatalf("a page's epoch = %+v, %v (the list's %d)", p, err, got[0].Epoch)
+	}
+	if err := c.Mark(ctx, room, Mark{Kind: chatserver.MarkDelivery, ID: m.ID, Party: beta, State: msgstore.StateDelivered}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Mark(ctx, room, Mark{Kind: chatserver.MarkRead, Reader: beta, Upto: m.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if sums, err := c.Summary(ctx, beta, []string{room}); err != nil || sums[room].Read != m.ID {
+		t.Fatalf("summary = %+v, %v", sums, err)
 	}
 	// What the store wrote is in the store, and nowhere else.
 	ents, err := os.ReadDir(store)

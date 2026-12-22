@@ -7,11 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -81,12 +83,13 @@ type chatChild struct {
 	self     *identity.Identity // the supervising instance
 	stable   *identity.Identity // a hub's server key; nil: a new key per start
 	served   []chatserver.Served
-	socket   string      // the Unix socket's path
-	listen   string      // the TCP address (a hub with chat.serve); "" for none
-	store    string      // the child's working directory
-	logPath  string      // the broker's log, for the supervisor's lines
-	childLog *boundedLog // the child's standard output and error; nil: none
-	status   string      // the status file (ChatChildStatus); "" for none
+	socket   string       // the Unix socket's path
+	listen   string       // the TCP address (a hub with chat.serve); "" for none
+	store    string       // the child's working directory
+	format   func() error // before each start: the format file is this version's (design 5.3); nil: no check
+	logPath  string       // the broker's log, for the supervisor's lines
+	childLog *boundedLog  // the child's standard output and error; nil: none
+	status   string       // the status file (ChatChildStatus); "" for none
 	sandbox  chatserver.SandboxMode
 	reuse    atomic.Bool // the listeners outlive a child (the filter is in force)
 	client   *swapClient
@@ -118,6 +121,32 @@ var (
 	chatBackoffFirst = time.Second
 	chatBackoffMost  = 30 * time.Second
 )
+
+// chatBindWait bounds the retries of the first bind: a broker started while
+// the previous one's child still shuts down finds the socket's lock or the
+// address held for a moment (a test shortens it).
+var chatBindWait = 10 * time.Second
+
+// bindFirst binds the listeners, again every 200 ms until chatBindWait has
+// passed or ctx ends; the error is the last bind's.
+func (c *chatChild) bindFirst(ctx context.Context) error {
+	deadline := time.Now().Add(chatBindWait)
+	for {
+		err := c.listeners()
+		if err == nil {
+			return nil
+		}
+		c.closeListeners()
+		if time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
 
 // Ready reports the child up and proved.
 func (c *chatChild) Ready() bool { return c.up.Load() }
@@ -213,6 +242,12 @@ func (c *chatChild) once(ctx context.Context) error {
 	if err := c.listeners(); err != nil {
 		return err
 	}
+	// The kernel ties Pdeathsig (chatChildAttr) to the thread that started
+	// the child: this goroutine keeps that thread until the child is gone,
+	// so the signal fires only when this process ends. once returns only
+	// after the child has exited.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	key := c.stable
 	if key == nil {
 		k, err := identity.NewServerKey()
@@ -249,7 +284,7 @@ func (c *chatChild) once(ctx context.Context) error {
 		select {
 		case <-exited:
 		case <-time.After(chatStopGrace):
-			_ = cmd.Process.Kill()
+			killGroup(cmd)
 			<-exited
 		}
 	}
@@ -257,11 +292,15 @@ func (c *chatChild) once(ctx context.Context) error {
 		stop()
 		return err
 	}
-	sandbox := ""
+	sandbox := "unknown"
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	if s, err := client.Status(sctx); err == nil {
 		// The child's word: bounded before the log and the status file.
 		sandbox = boundedReason(errors.New(s.Sandbox))
+	} else {
+		// Recorded as unknown, never as nothing: doctor's row chat
+		// sandbox then warns rather than trusting its own probe.
+		c.warn("the chat server's status could not be read, so its sandbox is unknown: " + boundedReason(err))
 	}
 	cancel()
 	// onUp first: a reader that sees the child up in the status file sees
@@ -297,7 +336,15 @@ func (c *chatChild) once(ctx context.Context) error {
 
 // start starts one child on the bound listeners and hands it key.
 func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, error) {
-	if err := os.MkdirAll(c.store, 0o700); err != nil {
+	// The format file before the store, at every start (design 5.3): a
+	// chat/ moved away under a running broker is not made again here, and
+	// the store is made in it only beside its format.
+	if c.format != nil {
+		if err := c.format(); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := os.Mkdir(c.store, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, nil, err
 	}
 	uf, err := c.sock.File()
@@ -328,6 +375,9 @@ func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, er
 	cmd := exec.Command(c.bin, argv...)
 	cmd.Dir = c.store
 	cmd.Env = chatChildEnv()
+	// Its own process group, killed whole; on Linux it dies with this
+	// process (Pdeathsig), so a broker that ends leaves no child serving.
+	cmd.SysProcAttr = chatChildAttr()
 	cmd.ExtraFiles = files
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -355,7 +405,7 @@ func (c *chatChild) start(key *identity.Identity) (*exec.Cmd, io.WriteCloser, er
 	}
 	if werr != nil {
 		_ = stdin.Close()
-		_ = cmd.Process.Kill()
+		killGroup(cmd)
 		_ = cmd.Wait()
 		return nil, nil, werr
 	}
@@ -612,4 +662,13 @@ func chatChildProbe() (string, error) {
 	}
 	stateDir := filepath.Dir(filepath.Dir(wd))
 	return identity.Path(identity.Dir(stateDir)), nil
+}
+
+// killGroup kills the child's process group (chatChildAttr made it its
+// leader), and the child itself should that fail. The child is not reaped
+// yet, so the group's id is still its own.
+func killGroup(cmd *exec.Cmd) {
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		_ = cmd.Process.Kill()
+	}
 }

@@ -38,6 +38,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -75,7 +76,29 @@ type recEntry struct {
 	cut     time.Time
 	open    map[string]bool     // instances with an open span
 	from    map[string]uint64   // each open instance: the room's top when its span opened
+	epoch   map[string]uint64   // each open instance: its numbering's epoch (newEpoch)
+	born    uint64              // the owner's numbering's epoch: when the room's rows began
 	past    map[string]pastView // the record each past member is served
+}
+
+// An epoch names one numbering of a caller's rows in a room. A member's
+// numbers are relative to the room's top when its span opened, so a
+// removal and a new span restart them; a deletion restarts the room's own.
+// Every answer that carries numbers carries the epoch, and a reader that
+// keeps a number resets it when the epoch changes. An epoch is the
+// server's clock in nanoseconds when that numbering began (never two
+// alike in one process), so it tells nothing of how many rows came
+// before; 0 means not known (a store from before epochs).
+var lastEpoch atomic.Uint64
+
+func newEpoch() uint64 {
+	for {
+		last := lastEpoch.Load()
+		n := max(uint64(time.Now().UnixNano()), last+1)
+		if lastEpoch.CompareAndSwap(last, n) {
+			return n
+		}
+	}
 }
 
 // pastView is what a past member is served: the record in which its span
@@ -85,15 +108,18 @@ type pastView struct {
 	rev        uint64
 	hash       string
 	from, upto uint64
+	epoch      uint64
 	tomb       bool
 }
 
 // viewsJSON is records/<id>.views: the bounds of each member, open or
 // past, and the members a deletion removed.
 type viewsJSON struct {
-	From map[string]uint64 `json:"from"`
-	Upto map[string]uint64 `json:"upto"`
-	Tomb []string          `json:"tomb"`
+	From  map[string]uint64 `json:"from"`
+	Upto  map[string]uint64 `json:"upto"`
+	Epoch map[string]uint64 `json:"epoch,omitempty"`
+	Born  uint64            `json:"born,omitempty"`
+	Tomb  []string          `json:"tomb"`
 }
 
 // bounds is what of a room's rows a view may read, besides its spans: none
@@ -102,12 +128,18 @@ type viewsJSON struct {
 type bounds struct {
 	cut    time.Time
 	lo, hi uint64
+	epoch  uint64
 }
 
 // openRecords reads the index of the records in storeDir. A record that
 // does not parse, or names another id than its file, is logged and left
 // out: the room then has no record until its owner writes one again.
-func openRecords(storeDir, owner string) (*recordSet, error) {
+//
+// An open member whose first bound the views do not hold (a write that
+// stopped between the views and the record, or views that do not read)
+// is bounded from the room's top now (top), never from 0, under a new
+// epoch; the views are written again with that bound.
+func openRecords(storeDir, owner string, top func(room string) (uint64, error)) (*recordSet, error) {
 	rs := &recordSet{dir: filepath.Join(storeDir, recordsDir), owner: owner, rooms: map[string]*recEntry{}}
 	entries, err := os.ReadDir(rs.dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -162,14 +194,17 @@ func openRecords(storeDir, owner string) (*recordSet, error) {
 			err = json.Unmarshal(b, &v)
 		}
 		if err != nil {
-			// The open members are bounded by their spans' times only
-			// until the next write; the past members are served nothing.
+			// The open members are bounded from the top now (below);
+			// the past members are served nothing.
 			slog.Error("chat server: a room's views are not read", "room", id, "err", err)
 			continue
 		}
 		vs[id] = v
+		e.born = v.Born
 		for inst := range e.open {
-			e.from[inst] = v.From[inst]
+			if n, ok := v.From[inst]; ok {
+				e.from[inst], e.epoch[inst] = n, v.Epoch[inst]
+			}
 		}
 		if e.deleted {
 			for _, inst := range v.Tomb {
@@ -204,9 +239,53 @@ func openRecords(storeDir, owner string) (*recordSet, error) {
 			slog.Error("chat server: a past member's record is not read", "room", id, "err", err)
 			continue
 		}
-		e.past[inst] = pastView{rev: rec.Rev, hash: rec.DigestHex(), from: vs[id].From[inst], upto: upto}
+		e.past[inst] = pastView{rev: rec.Rev, hash: rec.DigestHex(), from: vs[id].From[inst], upto: upto,
+			epoch: vs[id].Epoch[inst]}
+	}
+	for id, e := range rs.rooms {
+		lost := false
+		for inst := range e.open {
+			if _, ok := e.from[inst]; ok || inst == owner {
+				continue
+			}
+			n, err := top(id)
+			if err != nil {
+				return nil, err
+			}
+			e.from[inst], e.epoch[inst] = n, newEpoch()
+			lost = true
+		}
+		if !lost {
+			continue
+		}
+		slog.Warn("chat server: a room's views lack an open member's bound; it reads from the top now", "room", id)
+		if err := rs.writeViews(id, e); err != nil {
+			// The bound holds for this run; the next start sets it again.
+			slog.Error("chat server: write a room's views", "room", id, "err", err)
+		}
 	}
 	return rs, nil
+}
+
+// writeViews writes records/<id>.views for e.
+func (rs *recordSet) writeViews(id string, e *recEntry) error {
+	vj := viewsJSON{From: map[string]uint64{}, Upto: map[string]uint64{}, Epoch: map[string]uint64{}, Born: e.born, Tomb: []string{}}
+	for inst, n := range e.from {
+		vj.From[inst], vj.Epoch[inst] = n, e.epoch[inst]
+	}
+	for inst, p := range e.past {
+		if p.tomb {
+			vj.Tomb = append(vj.Tomb, inst)
+			continue
+		}
+		vj.From[inst], vj.Upto[inst], vj.Epoch[inst] = p.from, p.upto, p.epoch
+	}
+	slices.Sort(vj.Tomb)
+	vb, err := json.Marshal(vj)
+	if err != nil {
+		return err
+	}
+	return writeRecordFile(rs.viewsFile(id), vb)
 }
 
 // maxViewsFile bounds a views file: 16 entries of two numbers each.
@@ -226,7 +305,7 @@ func splitPast(name string) (id, inst string, ok bool) {
 // indexOf is the index of a record, with no past members.
 func indexOf(rec *identity.Record) *recEntry {
 	e := &recEntry{rev: rec.Rev, hash: rec.DigestHex(), deleted: rec.Deleted, time: rec.Time, cut: rec.Cut,
-		open: map[string]bool{}, from: map[string]uint64{}, past: map[string]pastView{}}
+		open: map[string]bool{}, from: map[string]uint64{}, epoch: map[string]uint64{}, past: map[string]pastView{}}
 	for _, m := range rec.Members {
 		if m.Open() {
 			e.open[m.Instance] = true
@@ -272,17 +351,18 @@ func (rs *recordSet) viewLocked(id, caller string, now time.Time) (view, string,
 	case e == nil || e.expired(now):
 		return viewNone, "", RoomTriple{}, bounds{}
 	case caller == rs.owner:
-		return viewOwner, rs.currentFile(id), RoomTriple{ID: id, Rev: e.rev, Hash: e.hash}, all
+		all.epoch = e.born
+		return viewOwner, rs.currentFile(id), RoomTriple{ID: id, Rev: e.rev, Hash: e.hash, Epoch: e.born}, all
 	case e.open[caller]:
-		all.lo = e.from[caller]
-		return viewMember, rs.currentFile(id), RoomTriple{ID: id, Rev: e.rev, Hash: e.hash}, all
+		all.lo, all.epoch = e.from[caller], e.epoch[caller]
+		return viewMember, rs.currentFile(id), RoomTriple{ID: id, Rev: e.rev, Hash: e.hash, Epoch: all.epoch}, all
 	}
 	if p, ok := e.past[caller]; ok {
 		if p.tomb {
 			return viewPast, rs.currentFile(id), RoomTriple{ID: id, Rev: e.rev, Hash: e.hash}, bounds{cut: e.cut}
 		}
-		return viewPast, rs.pastFile(id, caller), RoomTriple{ID: id, Rev: p.rev, Hash: p.hash},
-			bounds{cut: e.cut, lo: p.from, hi: p.upto}
+		return viewPast, rs.pastFile(id, caller), RoomTriple{ID: id, Rev: p.rev, Hash: p.hash, Epoch: p.epoch},
+			bounds{cut: e.cut, lo: p.from, hi: p.upto, epoch: p.epoch}
 	}
 	return viewNone, "", RoomTriple{}, bounds{}
 }
@@ -307,8 +387,9 @@ func (rs *recordSet) served(id, caller string, now time.Time) (view, *identity.R
 	return v, rec, b, bd, nil
 }
 
-// current is the stored record of id (an expired tombstone included: it is
-// still the floor until a write removes it), or nil.
+// current is the stored record of id, or nil. An expired tombstone is
+// included, but the one caller (putRecord) prunes those first: past its
+// keep time a tombstone is no floor.
 func (rs *recordSet) current(id string) (*identity.Record, error) {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
@@ -424,15 +505,25 @@ func (rs *recordSet) put(old, rec *identity.Record, b []byte, top uint64) error 
 		p, ok := prev.past[inst]
 		return p, ok
 	}
-	// from is the first bound of m's span: kept while the span is the one
-	// old held open, else the room's top now.
-	from := func(m identity.Member) uint64 {
+	// from is the first bound of m's span and its epoch: kept while the
+	// span is the one old held open, else the room's top now, under a new
+	// epoch.
+	from := func(m identity.Member) (uint64, uint64) {
 		if om, ok := entryOf(old, m.Instance); ok && prev != nil && om.Open() && om.Since.Equal(m.Since) {
-			return prev.from[m.Instance]
+			if n, ok := prev.from[m.Instance]; ok {
+				return n, prev.epoch[m.Instance]
+			}
 		}
-		return top
+		return top, newEpoch()
 	}
 	e := indexOf(rec)
+	// The owner's numbering goes on while the room does; a deletion drops
+	// its rows and its top, so a room made again starts a new one.
+	if prev != nil && !prev.deleted && !rec.Deleted {
+		e.born = prev.born
+	} else {
+		e.born = newEpoch()
+	}
 	var write []string // members served rec as past members
 	owner := rec.Owner()
 	if rec.Deleted {
@@ -454,7 +545,7 @@ func (rs *recordSet) put(old, rec *identity.Record, b []byte, top uint64) error 
 			switch {
 			case m.Instance == owner:
 			case m.Open():
-				e.from[m.Instance] = from(m)
+				e.from[m.Instance], e.epoch[m.Instance] = from(m)
 			default:
 				if om, ok := entryOf(old, m.Instance); ok && !om.Open() {
 					if p, ok := had(m.Instance); ok && !p.tomb {
@@ -463,27 +554,12 @@ func (rs *recordSet) put(old, rec *identity.Record, b []byte, top uint64) error 
 					continue
 				}
 				write = append(write, m.Instance)
-				e.past[m.Instance] = pastView{rev: rec.Rev, hash: e.hash, from: from(m), upto: top}
+				n, ep := from(m)
+				e.past[m.Instance] = pastView{rev: rec.Rev, hash: e.hash, from: n, upto: top, epoch: ep}
 			}
 		}
 	}
-	vj := viewsJSON{From: map[string]uint64{}, Upto: map[string]uint64{}, Tomb: []string{}}
-	for inst, n := range e.from {
-		vj.From[inst] = n
-	}
-	for inst, p := range e.past {
-		if p.tomb {
-			vj.Tomb = append(vj.Tomb, inst)
-			continue
-		}
-		vj.From[inst], vj.Upto[inst] = p.from, p.upto
-	}
-	slices.Sort(vj.Tomb)
-	vb, err := json.Marshal(vj)
-	if err != nil {
-		return err
-	}
-	if err := writeRecordFile(rs.viewsFile(rec.ID), vb); err != nil {
+	if err := rs.writeViews(rec.ID, e); err != nil {
 		return err
 	}
 	for _, inst := range write {
@@ -571,13 +647,16 @@ func (s *Server) ownerOf(w http.ResponseWriter, id string) (*tenant, bool) {
 // member or past member the rooms where it has an entry, anyone else
 // nothing. Triples only, so a page is far below MaxResponse.
 func (s *Server) listRooms(w http.ResponseWriter, r *http.Request) {
-	who, _, ok := s.tenantOf(w, r)
+	who, ten, ok := s.tenantOf(w, r)
 	if !ok || !noBody(w, r) {
 		return
 	}
 	owner, after, ok := listQuery(r.URL)
 	if !ok {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the query takes owner (an instance id) and after (a room id of that owner), each once")
+		return
+	}
+	if !s.chargeRoomRead(w, who, ten, owner) {
 		return
 	}
 	t := s.tenant(owner)
@@ -616,12 +695,12 @@ func listQuery(u *url.URL) (owner, after string, ok bool) {
 // getRecord answers GET /v1/rooms/{id}: the record the caller is served,
 // byte for byte as its owner signed it.
 func (s *Server) getRecord(w http.ResponseWriter, r *http.Request) {
-	who, _, ok := s.tenantOf(w, r)
+	who, ten, ok := s.tenantOf(w, r)
 	if !ok || !noBody(w, r) {
 		return
 	}
 	t, ok := s.ownerOf(w, r.PathValue("room"))
-	if !ok {
+	if !ok || !s.chargeRoomRead(w, who, ten, t.instance) {
 		return
 	}
 	v, _, b, _, err := t.recs.served(r.PathValue("room"), who.Instance, s.now())

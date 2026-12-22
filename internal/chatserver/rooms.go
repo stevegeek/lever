@@ -832,7 +832,15 @@ func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *
 		return
 	}
 	s.guestCount(rv, who, int64(size))
-	writeJSON(w, PostAnswer{Seq: rv.relative(stored).Seq})
+	rel := rv.relative(stored)
+	if rel.Seq == 0 {
+		// A replay of a post stored before the caller's current bound (a
+		// span closed and opened again since): it has no number the
+		// caller may see, and seq 0 would read as a broken server.
+		refuse(w, http.StatusConflict, WordConflict, "the message was stored before this instance's current span in the room")
+		return
+	}
+	writeJSON(w, PostAnswer{Seq: rel.Seq, Epoch: rv.b.epoch})
 }
 
 // readable is the rows a caller may read in a room (3.1): none dated
@@ -864,13 +872,16 @@ func readable(rv roomView, who string) func(msgstore.Message) bool {
 
 // historyRecords answers a page of a room, the rows the caller may read.
 func (s *Server) historyRecords(w http.ResponseWriter, r *http.Request) {
-	who, _, ok := s.tenantOf(w, r)
+	who, ten, ok := s.tenantOf(w, r)
 	if !ok || !noBody(w, r) {
 		return
 	}
 	before, after, limit, ok := pageQuery(r.URL)
 	if !ok {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the query takes before, after and limit (1 to 200), each once")
+		return
+	}
+	if owner, ok := ids.RoomOwner(r.PathValue("room")); ok && !s.chargeRoomRead(w, who, ten, owner) {
 		return
 	}
 	rv, ok := s.resolve(w, r.PathValue("room"), who, false)
@@ -903,7 +914,7 @@ func (s *Server) historyRecords(w http.ResponseWriter, r *http.Request) {
 	if msgs == nil {
 		msgs = []msgstore.Message{}
 	}
-	writeJSON(w, Page{Messages: msgs, More: more || trimmed})
+	writeJSON(w, Page{Messages: msgs, More: more || trimmed, Epoch: rv.b.epoch})
 }
 
 // satAdd is a+b, at most the largest uint64.
@@ -1062,7 +1073,7 @@ func (s *Server) markRecords(w http.ResponseWriter, r *http.Request) {
 // summary counts only the rows it reads (readable): no field tells of a
 // row before its bound.
 func (s *Server) summaryRecords(w http.ResponseWriter, r *http.Request) {
-	who, _, ok := s.tenantOf(w, r)
+	who, ten, ok := s.tenantOf(w, r)
 	if !ok {
 		return
 	}
@@ -1088,6 +1099,15 @@ func (s *Server) summaryRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[rm] = true
+	}
+	foreign := 0
+	for _, rm := range req.Rooms {
+		if owner, _ := ids.RoomOwner(rm); owner != who.Instance {
+			foreign++
+		}
+	}
+	if !ten.chargeReads(w, s.now(), foreign) {
+		return
 	}
 	out := SummaryAnswer{Rooms: make(map[string]Summary, len(req.Rooms))}
 	now := s.now()
@@ -1120,7 +1140,7 @@ func (s *Server) summaryRecords(w http.ResponseWriter, r *http.Request) {
 			since = since[len(since)-MaxSinceOwn:]
 		}
 		out.Rooms[rm] = Summary{Unread: sum.Unread, Read: sum.Read, LastOwn: sum.LastOwn, LastOther: sum.LastOther,
-			OtherSinceOwn: since}
+			OtherSinceOwn: since, Epoch: bd.epoch}
 	}
 	writeJSON(w, out)
 }

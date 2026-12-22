@@ -1,12 +1,15 @@
 package brokerctl
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -32,6 +35,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	}
+	if dir := os.Getenv(superviseEnv); dir != "" {
+		superviseForTest(dir)
 	}
 	os.Exit(m.Run())
 }
@@ -374,6 +380,9 @@ func hubServeConfig(t *testing.T, addr string) (*config.App, state.State, *ident
 // reason at its start, naming what may hold it, rather than retrying for
 // ever; it leaves no socket behind.
 func TestServeHubChatServeHeldPort(t *testing.T) {
+	old := chatBindWait
+	chatBindWait = 300 * time.Millisecond
+	t.Cleanup(func() { chatBindWait = old })
 	held, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -558,5 +567,132 @@ func TestChatChildRecordsRequired(t *testing.T) {
 	}
 	if err := post(room); err != nil {
 		t.Fatalf("a post in a room with its record: %v", err)
+	}
+}
+
+// Gate A S7: a broker started while the previous one still holds the
+// socket (its child shutting down) binds once that ends, within
+// chatBindWait, rather than having no chat for its whole life.
+func TestChatFirstBindRetries(t *testing.T) {
+	app, st := localChat(t)
+	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteChatFormat(); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := chatserver.BindSocket(st.ChatSock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		_ = prev.Close()
+	}()
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	if s.off != "" || s.child == nil {
+		t.Fatalf("chat off: %s", s.off)
+	}
+	defer s.stop()
+	waitChat(t, "the start", s.child.Ready)
+}
+
+// Gate A S7: the child is in its own process group and dies with its
+// parent: a broker killed outright leaves no child serving. The broker
+// here is this test binary in supervise mode (TestMain), killed with
+// SIGKILL. (A child that ends at its standard input's end passes this
+// without Pdeathsig too; Pdeathsig is for one that does not.)
+func TestChatChildGroupAndDeathSignal(t *testing.T) {
+	_, st := localChat(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(os.Environ(), superviseEnv+"="+st.Dir)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	line, err := bufio.NewReader(out).ReadString('\n')
+	var pid int
+	if _, perr := fmt.Sscanf(line, "child %d", &pid); err != nil || perr != nil || pid <= 0 {
+		t.Fatalf("supervisor: %q %v %v", line, err, perr)
+	}
+	if pg, err := syscall.Getpgid(pid); err != nil || pg != pid {
+		t.Fatalf("the child's process group is %d (%v), want its own %d", pg, err, pid)
+	}
+	if runtime.GOOS != "linux" {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		return
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	waitChat(t, "the child to die with its parent", func() bool {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			return true
+		}
+		// A zombie not yet reaped by its new parent is gone too.
+		_, rest, _ := strings.Cut(string(b), ") ")
+		return strings.HasPrefix(rest, "Z")
+	})
+}
+
+// superviseEnv runs the test binary as a broker that supervises a chat
+// child on the state directory it names, prints the child's pid, and
+// waits to be killed.
+const superviseEnv = "LEVER_BROKERCTL_TEST_SUPERVISE"
+
+func superviseForTest(dir string) {
+	chatBackoffFirst, chatBackoffMost = time.Minute, time.Minute
+	app := &config.App{Name: "demo", Tree: filepath.Join(dir, "..", "tree")}
+	if err := os.MkdirAll(app.Tree, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	s := startChat(context.Background(), app, state.State{Dir: dir}, ServeEnv{})
+	if s.off != "" {
+		fmt.Fprintln(os.Stderr, "chat off:", s.off)
+		os.Exit(1)
+	}
+	for deadline := time.Now().Add(20 * time.Second); !s.child.Ready(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			fmt.Fprintln(os.Stderr, "the child never came up")
+			os.Exit(1)
+		}
+	}
+	fmt.Printf("child %d\n", s.child.pid.Load())
+	select {}
+}
+
+// Gate A S6: a child restart checks the format file again, and makes the
+// store only inside chat/: with chat/ moved away under a running broker,
+// the next start makes nothing and says why.
+func TestChatChildRestartChecksFormat(t *testing.T) {
+	app, st := localChat(t)
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	if s.off != "" || s.child == nil {
+		t.Fatalf("chat off: %s", s.off)
+	}
+	defer s.stop()
+	c := s.child
+	waitChat(t, "the start", c.Ready)
+	if err := os.Rename(st.ChatDir(), st.ChatDir()+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	pid := c.pid.Load()
+	if err := syscall.Kill(int(pid), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitChat(t, "the refused restart", func() bool { return strings.Contains(c.Why(), "does not hold chat format") })
+	if _, err := os.Lstat(st.ChatStore()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a restart made the store with no format file: %v", err)
+	}
+	if c.Ready() || c.pid.Load() != pid {
+		t.Fatal("a child started without its format file")
 	}
 }

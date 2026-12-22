@@ -172,21 +172,6 @@ func verifyImported(rec *identity.Record, t identity.Trust, m msgstore.Message, 
 	return msgVerdict{Class: identity.ClassPast, From: from, Imported: true}
 }
 
-// rowReadable reports whether reader may read a row dated at in the room of
-// rec: an operator of the owner (operator says the caller's config counts
-// the login so) reads every row from cut; any other party reads only rows
-// inside its own spans. A reader's first-seen bound in another owner's
-// room is the caller's to apply on top.
-func rowReadable(rec *identity.Record, reader ids.Party, operator bool, at time.Time) bool {
-	if rec == nil || rec.Deleted || at.Before(rec.Cut) {
-		return false
-	}
-	if operator && reader.Kind == ids.KindUser && reader.Instance == rec.Owner() {
-		return true
-	}
-	return rec.PartyAt(reader, at)
-}
-
 // contactWithOthers reports whether rec holds a contact of self (an open
 // span of a login isContact names, in self's open entry) while another
 // member instance has an open span. Such a record is refused: by the owner

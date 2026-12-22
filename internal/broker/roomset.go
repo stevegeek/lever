@@ -105,10 +105,19 @@ func (rs *roomSet) ensureRecord(w ownWrite, id string) (*identity.Record, error)
 // what it wrote ("new", "reopen" or "update"; "" when nothing), and the
 // spans dropped to keep the record in its bounds (for the caller's audit).
 // A room the set does not want, a member instance with no pin, or a write
-// signOwn refuses is an error: the caller fails closed for the room.
-func (rs *roomSet) syncRecord(w ownWrite, id string) (rec *identity.Record, raw []byte, what string, dropped []string, err error) {
+// signOwn refuses is an error: the caller fails closed for the room. keep,
+// when set, is given the live record before the set's lock is let go.
+func (rs *roomSet) syncRecord(w ownWrite, id string, keep func(*identity.Record)) (rec *identity.Record, raw []byte, what string, dropped []string, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	defer func() {
+		// Under the set's lock: a reconcile that signs the next rev and
+		// forgets the cached one cannot run between the write and keep,
+		// so the cache never goes back a rev (gate B, N2).
+		if err == nil && keep != nil {
+			keep(rec)
+		}
+	}()
 	rs.refresh()
 	if rs.standing == nil {
 		return nil, nil, "", nil, fmt.Errorf("chat records: %s: no standing rooms", id)

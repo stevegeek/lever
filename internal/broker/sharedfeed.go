@@ -751,17 +751,19 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	compose := func(ref string) string {
 		return refLine(marker, ref) + "\n" + info + "\n" + neutraliseMarkers(m.Text)
 	}
-	e, err := b.beginSend(cn, slug, kind, &post, compose)
-	if err != nil {
-		end(msgstore.StateFailed, "the delivery cannot be recorded")
-		return
-	}
+	// The ready check comes before the ledger: a begun send is what
+	// chat_history and message_verify take for a delivery (gate B, N1).
 	f.mu.Lock()
 	recent := b.now().Sub(f.notReady[to.Name]) < sharedNotReadyFor
 	f.mu.Unlock()
 	if recent {
 		b.feedAudit(id, "not ready", "shared room "+b.roomName(key)+": a row to "+to.Name+" not delivered: the agent was not ready a moment ago; not waiting again", "delivery", msgstore.StateFailed)
 		b.setState(id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
+		return
+	}
+	e, err := b.beginSend(cn, slug, kind, &post, compose)
+	if err != nil {
+		end(msgstore.StateFailed, "the delivery cannot be recorded")
 		return
 	}
 	wctx, cancel := context.WithTimeout(ctx, sharedDeliverWait)

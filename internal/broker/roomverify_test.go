@@ -441,26 +441,13 @@ func TestVerifyMessageReopenAndDroppedSpan(t *testing.T) {
 	wantClass(t, "row of a dropped span", verifyMsg(without, tr, before), identity.ClassDropped)
 }
 
-func TestRowReadableAndContactFence(t *testing.T) {
+func TestContactFence(t *testing.T) {
 	f := newVfx(t)
-	o, p := f.o.ID(), f.p.ID()
+	o := f.o.ID()
 	pe := f.entry(f.p, f.p.PublicKey(), "rev", "")
 	pe.Agents[0].Span = identity.Span{Since: rcAt(20 * time.Minute)}
 	r := identity.Record{ID: f.id, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: sortMembers([]identity.Member{f.ownEntry(), pe})}
 	rec := signVerified(t, f.o, r, f.trust(), rcAt(time.Hour))
-	early := rcAt(10 * time.Minute)
-	switch {
-	case !rowReadable(rec, userP(o, "op@x"), true, early):
-		t.Error("an operator of the owner reads every row")
-	case rowReadable(rec, agentP(p, "rev"), false, early):
-		t.Error("a party read before its span")
-	case !rowReadable(rec, agentP(p, "rev"), false, rcAt(30*time.Minute)):
-		t.Error("a party inside its span")
-	case rowReadable(rec, userP(p, "boss@p"), true, early):
-		t.Error("another instance's login read as the owner's operator")
-	case rowReadable(rec, userP(o, "op@x"), true, rcT0.Add(-time.Second)):
-		t.Error("a row before cut")
-	}
 
 	isContact := func(l string) bool { return l == "con@x" }
 	if !contactWithOthers(rec, o, isContact) {

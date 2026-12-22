@@ -805,7 +805,7 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 		}
 		r.serverHas(id, srv, true)
 	}
-	rec, _, what, dropped, err := r.rs.syncRecord(r.write(srv), id)
+	rec, _, what, dropped, err := r.rs.syncRecord(r.write(srv), id, r.wrote)
 	if err != nil {
 		r.forget(id)
 		r.fail(id, err)
@@ -820,7 +820,6 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 	} else {
 		r.audit(what, id, dropped)
 	}
-	r.wrote(rec)
 	if srv.Rev >= rec.Rev {
 		r.ok(id)
 		return nil

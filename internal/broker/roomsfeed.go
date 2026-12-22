@@ -615,6 +615,10 @@ func (b *Broker) instanceLabel(inst string) string {
 	return instanceDigits(inst)
 }
 
+// TierPast is the Tier of a ChatMessage of another instance signed by a
+// key that is no longer its instance's (class past).
+const TierPast = tierPast
+
 // viewForeign is a row of another instance (recordRooms.accept's local
 // form) as the page shows it: the instance by the local name of its pin
 // (or its id's digits), the person's login as text, operator only when
@@ -622,6 +626,11 @@ func (b *Broker) instanceLabel(inst string) string {
 // class. false for a row of this instance.
 func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bool) {
 	v.Tier, v.Unverified = "", m.Tier == tierUnverified
+	if m.Tier == tierPast {
+		// Past: shown, never pushed or counted (design 1.5); the proxy
+		// reads the word.
+		v.Tier = TierPast
+	}
 	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
 		v.FromKind, v.Person, v.Instance = "remote", login, b.instanceLabel(inst)
 		if operator {

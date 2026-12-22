@@ -164,7 +164,8 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 		return remoteproxy.ChatMessage{}, false
 	}
 	out := remoteproxy.ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, FromKind: m.FromKind, Mine: m.Mine,
-		Text: m.Text, Time: m.Time, Imported: m.Imported, Unverified: m.Unverified && m.FromKind == "remote"}
+		Text: m.Text, Time: m.Time, Imported: m.Imported, Unverified: m.Unverified && m.FromKind == "remote",
+		Past: m.Tier == broker.TierPast && m.FromKind == "remote"}
 	if pageName.MatchString(m.From) {
 		out.From = m.From
 	}

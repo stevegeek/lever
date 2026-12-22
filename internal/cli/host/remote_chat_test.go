@@ -414,6 +414,12 @@ func TestPageMessageRemote(t *testing.T) {
 	if got, _ := pageMessage(local); got.Unverified {
 		t.Fatalf("a local message is marked unverified: %+v", got)
 	}
+	// A past remote row reaches the push check as past, with no tier for
+	// the page (gate C S7).
+	m.Unverified, m.Tier = false, broker.TierPast
+	if got, ok := pageMessage(m); !ok || !got.Past || got.Tier != "" {
+		t.Fatalf("a past row: %+v", got)
+	}
 }
 
 // A shared room reaches the page with its flag, its label when it is text

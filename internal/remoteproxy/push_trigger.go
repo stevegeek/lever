@@ -65,23 +65,39 @@ func newerRow(at time.Time, id string, than time.Time, thanID string) bool {
 	return c > 0 || c == 0 && id > thanID
 }
 
-// setForeign keeps the rooms of another owner of login's last room list.
+// setForeign keeps the rooms of another owner of login's last room list,
+// and forgets the opened mark of each that is no longer listed.
 func (p *Push) setForeign(login string, rooms map[string]bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.foreign == nil {
 		p.foreign = map[string]map[string]bool{}
 	}
 	p.foreign[login] = rooms
+	p.mu.Unlock()
+	_ = p.store.KeepOpened(login, rooms)
 }
 
-// unopened reports a room of another owner that login has no read mark
-// in: design 1.3, no push for such a room until the login opened it, so
-// a pinned owner cannot push to a person's devices by listing the login.
-func (p *Push) unopened(login, room string, page ChatPage) bool {
+// opened records that login's read route succeeded in room: a room of
+// another owner, or any room while no list has said which those are.
+func (p *Push) opened(login, room string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return page.Read == "" && p.foreign[login][room]
+	foreign, known := p.foreign[login]
+	p.mu.Unlock()
+	if !known || foreign[room] {
+		_ = p.store.SetOpened(login, room)
+	}
+}
+
+// unopened reports a room of another owner that login has not opened on
+// this page: design 1.3, no push for such a room until the login opened
+// it, so a pinned owner cannot push to a person's devices by listing the
+// login. The opened mark is the proxy's own (PushStore.Opened), never the
+// chat server's read mark, which that server or the owner could set.
+func (p *Push) unopened(login, room string) bool {
+	p.mu.Lock()
+	foreign := p.foreign[login][room]
+	p.mu.Unlock()
+	return foreign && !p.store.Opened(login, room)
 }
 
 // pushesFor reports whether m asks the reader whose handle is handle for a
@@ -93,7 +109,8 @@ func (p *Push) unopened(login, room string, page ChatPage) bool {
 func pushesFor(m ChatMessage, handle string) bool {
 	// A row whose sender this instance does not pin pushes nothing (design
 	// 1.5: no unread count, no push, no mention).
-	if m.Mine || m.Imported || m.Unverified || m.Kind != "msg" {
+	// A past row (a key that was the sender's once) neither.
+	if m.Mine || m.Imported || m.Unverified || m.Past || m.Kind != "msg" {
 		return false
 	}
 	if handle != "" && slices.Contains(m.To, handle) {
@@ -141,7 +158,7 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 		return nil
 	}
 	next := PushMark{ID: newest.ID, At: newest.Time}
-	if catchUp && (!had || p.now().Sub(newest.Time) > pushCatchUp) || p.unopened(login, room, page) {
+	if catchUp && (!had || p.now().Sub(newest.Time) > pushCatchUp) || p.unopened(login, room) {
 		_ = p.store.SetMark(login, room, next)
 		return nil
 	}

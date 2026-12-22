@@ -13,7 +13,9 @@
 // A local client reaches the server over its Unix socket (NewLocal). A
 // central client (NewCentral) reaches it over TLS 1.3, presenting the
 // instance's own certificate and accepting only the server key pinned in
-// lever.yaml; the methods are the same.
+// lever.yaml. A keyed local client (NewLocalKeyed) runs the same TLS over
+// the Unix socket, pinned to the key the supervisor handed its child; the
+// methods are the same.
 package chatclient
 
 import (
@@ -137,6 +139,44 @@ func NewLocal(socket string) *Client {
 			return d.DialContext(ctx, "unix", socket)
 		},
 	})
+}
+
+// NewLocalKeyed is a client of a keyed chat server (chatserver.New) on the
+// Unix socket: mutual TLS 1.3 over the socket, presenting self's
+// certificate (the supervising instance's key) and accepting only the
+// server key pinned in server, which the supervisor made or read and handed
+// the child itself. A process that holds the socket without that key
+// cannot complete a handshake. A supervisor makes a new client for each
+// child start, pinned to that start's key, and closes the old one.
+func NewLocalKeyed(socket string, server identity.Pin, self *identity.Identity) (*Client, error) {
+	if socket == "" {
+		return nil, errors.New("chatclient: a keyed local client needs the socket")
+	}
+	if self == nil {
+		return nil, errors.New("chatclient: a keyed local client needs the instance's identity")
+	}
+	if err := identity.CheckPins([]identity.Pin{server}); err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	if err := self.CheckNotSelf(server); err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	conf, err := chatserver.ClientTLSConfig(self, server)
+	if err != nil {
+		return nil, err
+	}
+	d := &net.Dialer{Timeout: dialTimeout}
+	td := &tls.Dialer{NetDialer: d, Config: conf}
+	return newClient("https://chat", &http.Transport{
+		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, dialTimeout+tlsHandshakeTimeout)
+			defer cancel()
+			return td.DialContext(ctx, "unix", socket)
+		},
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("chatclient: a keyed server is reached over TLS only")
+		},
+	}), nil
 }
 
 // NewCentral is a client of the central chat server at url (https, a host

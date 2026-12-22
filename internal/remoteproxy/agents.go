@@ -130,6 +130,9 @@ func activityWord(a string) string {
 // spawned agent; a contact messages its agents: list and sees its see: list.
 // A login of neither tier gets no tier and no agent (admit refuses it first).
 func (g *gate) viewerFor(ctx context.Context, login string) viewer {
+	if g.isHub() {
+		return g.hubViewer(login)
+	}
 	mgr := g.cfg.ChatAgent
 	switch g.tierFor(login) {
 	case config.TierContact:
@@ -313,10 +316,15 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 		return
 	}
 	ctx := r.Context()
-	recs, err := g.records(ctx)
-	ans := buildAgents(v, g.cfg.ChatAgent, recs, err != nil, g.labels(), g.cfg.ContactSession)
+	var ans agentsAnswer
+	if g.isHub() {
+		ans = hubAgents(v)
+	} else {
+		recs, err := g.records(ctx)
+		ans = buildAgents(v, g.cfg.ChatAgent, recs, err != nil, g.labels(), g.cfg.ContactSession)
+	}
 	ans.Handle = g.cfg.Handles[v.login]
-	if v.tier == config.TierOperator {
+	if v.tier == config.TierOperator && !g.isHub() {
 		markSpawned(&ans, spawnedInfo(g.liveSpawned(ctx)))
 	}
 	if g.filesOnFor(v.login) {
@@ -330,7 +338,7 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	ans.Voice = g.voiceInfoFor(v.login)
 	ans.ReadAloud = g.readAloudFor(v.login)
 	ans.Speech = g.speechInfoFor(v.login)
-	body, err = json.Marshal(ans)
+	body, err := json.Marshal(ans)
 	if err != nil {
 		g.answerChat(w, line, DecisionChatUnavailable, http.StatusBadGateway, nil, []byte("cannot encode the agent list\n"), r)
 		return

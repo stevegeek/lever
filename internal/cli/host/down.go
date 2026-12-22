@@ -33,6 +33,9 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 			// latch would be reused by the next apply, leaving the new manager unable to
 			// enrol.
 			ia := loadInstanceApp()
+			if errors.Is(ia.err, config.ErrHubConfig) {
+				return errHubNoJail
+			}
 			// ownMachine: the machine going is this instance's, so the agent
 			// records describing its containers and homes go with it.
 			ownMachine := ia.app != nil && (*machine == "" || *machine == machineName(ia.app.Name))

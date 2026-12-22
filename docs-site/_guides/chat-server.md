@@ -173,8 +173,9 @@ most 64 entries. `chat.instances` and `chat.hub` need a central `chat.server`.
 
 ### A hub: rooms made on the page with other instances
 
-A **hub** is an ordinary instance that runs on the same host as the central server and may make
-rooms on it. One key switches it on, the path of the server's admin socket:
+A **hub** is an instance that runs on the same host as the central server and may make rooms on
+it: an ordinary instance with agents, or a [hub with no jail](/hub/), which serves only the chat
+page and its rooms. One key switches it on, the path of the server's admin socket:
 
 ```yaml
 chat:
@@ -292,8 +293,8 @@ instance is read once every 5 seconds, one room after another, so many rooms add
 posts for all its people in all its rooms: a busy hub may need a higher `quota.posts` in
 `chat-server.yaml` than the default 2,000 an hour.
 
-**Not part of this:** showing another instance's pages inside the hub's page, a hub with no jail
-and no manager, and a hub's broker that runs the chat server itself.
+**Not part of this:** showing another instance's pages inside the hub's page, and a hub's broker
+that runs the chat server itself.
 
 ### The identity card
 
@@ -561,6 +562,7 @@ history.
 
 ## See also
 
+- [A hub with no jail](/hub/): `lever hub serve`, its unit and its firewall rule.
 - [Remote access](/remote-access/): rooms, mentions and the chat page.
 - [Contacts in rooms](/contacts-in-rooms/).
 - [Security model: the chat server and the web side](/security-model/chat-and-web/).

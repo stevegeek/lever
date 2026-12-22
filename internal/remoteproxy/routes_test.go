@@ -346,7 +346,7 @@ func TestContactRefusedOperatorRoutes(t *testing.T) {
 // TestEveryRouteIsBuilt: with every stage 4 package in, no row is left
 // without a handler (an unbuilt row would answer 501).
 func TestEveryRouteIsBuilt(t *testing.T) {
-	for _, row := range newRouteTable().rows {
+	for _, row := range newRouteTable(false).rows {
 		if row.serve == nil {
 			t.Errorf("%s %s has no handler", row.method, row.pattern)
 		}
@@ -358,7 +358,7 @@ func TestEveryRouteIsBuilt(t *testing.T) {
 func TestEveryRouteAnswersWithNoHub(t *testing.T) {
 	cfg := chatConfig(t, nil)
 	h := newTestHandler(cfg)
-	for _, row := range newRouteTable().rows {
+	for _, row := range newRouteTable(false).rows {
 		for _, login := range []string{chatOp, "c@x"} {
 			req := writeRequest(row, login)
 			if row.rule == ruleJSON {
@@ -373,7 +373,7 @@ func TestEveryRouteAnswersWithNoHub(t *testing.T) {
 }
 
 func TestRouteMatch(t *testing.T) {
-	tbl := newRouteTable()
+	tbl := newRouteTable(false)
 	for _, tc := range []struct {
 		method, path, want string
 		allow              []string

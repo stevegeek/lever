@@ -41,6 +41,10 @@ func StateInsideTree(app *config.App, st state.State) bool {
 // StateInsideTreeErr is StateInsideTree with the reason an identity check
 // failed, for doctor to name. inside is true whenever err is not nil.
 func StateInsideTreeErr(app *config.App, st state.State) (inside bool, err error) {
+	if app.IsHub() {
+		// A hub has no tree and no agent: nothing could reach its state.
+		return false, nil
+	}
 	tree, dir := realPath(app.Tree), realPath(st.Dir)
 	if rel, err := filepath.Rel(tree, dir); err == nil &&
 		(rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
@@ -232,6 +236,9 @@ var chatBinary = os.Executable
 type chatSetup struct {
 	cfg  broker.ChatConfig
 	stop func()
+	// off is why chat is off ("" when it is on): lever hub serve exits
+	// with it, since a hub serves nothing without chat.
+	off string
 }
 
 // startChat takes the identity lock, loads or makes the identity, and
@@ -243,7 +250,7 @@ type chatSetup struct {
 func startChat(ctx context.Context, app *config.App, st state.State, env ServeEnv) chatSetup {
 	off := func(why string) chatSetup {
 		slog.Warn("no chat: "+why, "state", st.Dir)
-		return chatSetup{stop: func() {}}
+		return chatSetup{stop: func() {}, off: why}
 	}
 	// The store and the socket must lie outside every mount an agent can
 	// see. Every agent mount is in the tree (the workspaces, the shared
@@ -263,6 +270,10 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		return off(err.Error())
 	}
 	held, err := identity.Lock(identity.Dir(st.Dir))
+	if errors.Is(err, identity.ErrBusy) && app.IsHub() {
+		// ErrBusy's own text says lever stop, which a hub refuses.
+		return off("another lever command holds the hub's identity lock (lever identity rotate, new or keep); let it finish, then restart the hub")
+	}
 	if err != nil {
 		return off(err.Error())
 	}
@@ -301,7 +312,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		if sock := app.Chat.Server.AdminSocket; sock != "" {
 			// The hub: rooms are made on the pinned server through its
 			// admin socket, checked to be that server's before each call.
-			cfg.RoomsAdmin = newRoomsAdmin(sock, card.ID, id.ID())
+			cfg.RoomsAdmin = newRoomsAdmin(sock, card.ID, id.ID(), hubPins(app))
 		}
 		cctx, cancel := context.WithCancel(ctx)
 		go remote.run(cctx)

@@ -214,6 +214,11 @@ func (b *Broker) workerSpec(name string) (WorkerSpec, bool) {
 // manager answers to either; a worker's CN is its slug. A caller that needs a
 // strict CN compares the returned cn with its input.
 func (b *Broker) identity(name string) (cn, slug string, isManager, ok bool) {
+	// An empty name is never an agent, also on a broker with no manager (a
+	// hub, hubserve.go).
+	if name == "" {
+		return "", "", false, false
+	}
 	if name == b.manager || name == b.managerSlug {
 		return b.manager, b.managerSlug, true, true
 	}

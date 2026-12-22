@@ -527,6 +527,9 @@ type App struct {
 	GuestProfile string `yaml:"guest_profile"`
 	// TreeBackup snapshots the tree on the host (off by default).
 	TreeBackup TreeBackup `yaml:"tree_backup"`
+	// Hub marks a hub (hub.go): no jail, manager or agents. Only
+	// LoadHubAware loads one.
+	Hub *Hub `yaml:"hub"`
 
 	dir string // instance root (the config file's directory)
 	// chatServerCard is the verified card of a central chat.server, set by

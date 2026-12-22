@@ -109,6 +109,14 @@ rooms](/contacts-in-rooms/).
   and `remote.trust_forwarded_host`, and doctor fails on any exposure warning. A second service on
   the hub's host that reaches the proxy's listener is every operator. The admin socket's path must
   lie outside the tree and every jail mount.
+- **A hub with no jail** (`hub: {}`, [`lever hub serve`](/hub/)) is the same broker and page in
+  one process with no backend, jail or admin listener, `/llm` proxy, tool supervisor, CA or broker
+  key. Its config allows only `name`, `description`, `hub`, `chat` and `remote` (a structural
+  check, so a key added later is refused too), no contact and no remote extra; its listener is
+  loopback in config and again in code. Every jail command refuses its directory. The admin
+  socket answers only the chat server's own user, so a hub with no jail that makes rooms runs as
+  that user: the guide's unit hides the server's state from it with a mount namespace, which hides
+  files, not the server's process. A hub under its own user makes no rooms.
 - **Room shapes.** A room a hub makes holds at most 8 member instances of 8 agents each (enforced by
   the hub's broker and by the server, at the make and at every change), so a whole-room post names
   at most 56 agents of other instances; a post past the 64 addressees a message may hold is refused,
@@ -275,8 +283,14 @@ rooms](/contacts-in-rooms/).
   a room with.
 - **A forged login header on a hub** is that operator on every agent instance that lists the
   login, and **a compromised hub** speaks for every operator the agent instances list for it.
-- **Showing another instance's pages inside a hub's page, a hub with no jail, and a hub that runs
-  the chat server itself** are not built.
+- **A hub's loopback listener is reachable by every local user and process** of its host, and
+  whoever reaches it is any login. The [guide's nftables rule](/hub/#only-the-front-reaches-the-port)
+  limits it to the front's user; a listener on a Unix socket is not built. Neither the guide's
+  systemd unit nor that rule is run by lever's tests.
+- **Every login of a hub is an operator** that may make and delete its rooms on the server and read
+  every one of them; there is no narrower tier on a hub.
+- **Showing another instance's pages inside a hub's page, and a hub that runs the chat server
+  itself** are not built.
 - **A central server's operator reads every room** and can stop all chat. **A copy of the state
   directory to the same path on another host** is not detected. **`lever attach` on the host types
   beside a web typist.**

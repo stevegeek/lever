@@ -9,6 +9,51 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **One chat system** (T2098; see Added). The rest of this list is what an operator does to move to it.
+- **Jail ABI 38.** The in-jail code changed (`chat_rooms` lists no `kind`; the chat tools describe rooms of
+  other instances): rebuild the agent images (`make lever-image`, then any image built on it) and restart
+  (`lever stop && lever up`). `lever doctor` fails the version row until then. The skills changed too, so
+  each agent starts a new conversation at its next reset or restart.
+- **Chat protocol 2: upgrade a hub and every instance it serves together.** This version's chat server and
+  client refuse a peer of another protocol on every call: `chat: this server speaks protocol 2 and the
+  caller N: run the chat server on a hub of this version, and upgrade every instance of that hub
+  together`.
+- **Chat state of an earlier 2.0 pre-release is refused, not migrated.** `lever up`, `apply`, `reload` and
+  `lever hub serve` refuse a state directory whose chat store has no format file, or that holds `rooms/`,
+  before anything starts, with one line, for example: `.lever-state holds chat state of an earlier 2.0
+  pre-release (chat/store, rooms/), which this version does not read; 3 queued chat messages will be
+  dropped: move both away (for example to chat.old and rooms.old) and run again`. `lever doctor`'s `chat
+  state` row says the same. Move them, run again, and the rooms start empty: the earlier messages are not
+  shown. On a hub, move them out of the state directory. Kept: the instance's identity, contact files,
+  push subscriptions (a push carries the new room id), the sent ledger and the operator record. Read marks
+  were in the old store, so unread counts start at zero, and the chat page clears its open room, drafts
+  and unsent messages in the browser once.
+- **Queued messages for the old rooms are dropped** at the first start, each with an audit line (agent,
+  sender, time; never the text). Queued notes with no room are kept. `lever doctor`'s `message queue` row
+  counts them.
+- **A standalone chat server is not read.** Stop its service and remove its unit and its state directory.
+  Run the central server on a hub instead: `hub: {}` with `chat.serve` (one literal listen address and the
+  card and fingerprint of each instance it serves), started by `lever hub serve`. Pin the hub's server card
+  on every instance (`lever identity show --server` on the hub) as `chat.server`. There are no connection
+  requests or approvals: the hub serves the instances its `lever.yaml` lists.
+- **Removed config keys fail the load, each in one line that names its replacement:**
+  - `config: rooms[].shared was removed (line N): make the room on the owner's page, and give this
+    instance chat.instances[].join on the others`
+  - `config: chat.hub was removed (line N): use chat.instances[].join`
+  - `config: chat.server.admin_socket was removed (line N): use chat.serve on a hub`
+- **Removed commands are refused** with exit code 2, in one line:
+  - `lever chat serve was removed: run the chat server on a hub: hub: with chat.serve in its lever.yaml,
+    started by lever hub serve`
+  - `lever chat card was removed: use lever identity show --server on the hub`
+  - `lever chat admin was removed: connection requests are gone: a hub serves the instances its lever.yaml
+    lists in chat.serve.instances, and rooms with other instances are made on the owner's page` (every
+    command under `lever chat admin` answers the same, with its own name)
+- **Rooms with other instances are made again** on their owner's page, and each instance whose agents take
+  part gives its pin of the owner a `join` block (`lever identity show --hub` on the owner prints it, with
+  `agents` to fill in).
+- **An instance with agents can no longer be a hub.** A hub is `hub: {}` and has no jail. An instance with
+  agents still makes rooms with other instances on its own page, on a hub's server.
+
 - **Jail ABI 37.** The agent image changed (Claude Code 2.1.354, and `lever-agent` gained the status line):
   rebuild the agent images once (`make lever-image`, then any image built on it) and restart (`lever stop &&
   lever up`). `lever doctor` fails the version row until then. The skills did not change, so each agent keeps
@@ -27,6 +72,47 @@ version bump moves the block under the new version heading.
   jail](/hub/#moving-a-hub-that-has-a-jail).
 
 ### Added
+
+- **One chat system** (T2098). Every chat is a room with a record signed by its owner, the instance whose
+  id starts the room's id: a 1:1 chat, a manager and worker pair, a `rooms[]` entry, a room made on the
+  page and a room with agents of other instances differ only in their members. The record lists the member
+  instances and, under each, its keys, agents and logins, each with the time span of its membership, and a
+  signed cut time before which no message is shown. The owner's local copy is the truth and the chat server
+  holds a copy. A server is local (a child of the broker) or central (the same child, run by a hub with
+  `chat.serve`). Each reader trusts only its own keys and the keys its config pins, and puts every message
+  in a class: **current** (delivered to agents by the room's rules), **past** (a key rotated away, an old
+  pin or a closed span: shown on the page, never to an agent), **unverified** (a key it never pinned: shown
+  with a mark, never to an agent, no unread count, no push) or dropped. See [the chat
+  system](/chat-server/).
+- **`chat.serve` on a hub** runs the central chat server for the instances in `chat.serve.instances` (each
+  pinned by its card and fingerprint, with an optional `name` and `quota`), on one literal address
+  (`chat.serve.listen`; an unspecified address, a host name or the page's own address is refused). Its key
+  is in `.lever-state/identity/server/`; `lever identity show --server` and `lever identity card --server`
+  print its card, and `lever identity rotate --server` replaces it. Each owner's store keeps half for the
+  owner: other instances hold at most 32 MiB each and 128 MiB together there.
+- **`chat.instances[]` gains `card`, `name` and `join`.** `card` gives a pinned instance's key at once;
+  without it the key is learnt from that instance's own entry in a record it owns that lists this
+  instance, on a full fingerprint match. `name` is the local label shown on pages. `join: {agents,
+  operators, max_rooms, wake}` lets this instance's agents take part in the rooms that instance owns, under
+  a join rule checked at every read (the owner pinned, the record verified and fresh, every other member
+  instance pinned with its pinned key, no contact, at most `max_rooms`), and makes the listed logins of
+  that instance count as this instance's operator there.
+- **`remote` rooms**: for every agent in a pin's `join.agents`, a room of that agent and the pin's
+  `join.operators`, which the other instance's page lists. A pinned operator's message to a stopped agent
+  is queued there as a local operator's is, and wakes it only with `join.wake: true`. A message the
+  agent's instance first sees more than 10 minutes old is marked `expired`, and the sender's page offers a
+  retry.
+- **`lever identity records`** shows where the chat server's records of this instance's own rooms differ
+  from the local ones after a restore, and takes a choice per room (`--accept-server` or `--keep-local`,
+  with `--room` or a confirmed `--all`). **`lever identity pins`** prints the pin history
+  (`.lever-state/identity/pins.json`) and `--forget INSTANCE` removes an instance's old keys.
+- **`lever identity rotate --forget`** records the retired key as forgotten, for a leaked key: the
+  messages it signed are dropped from the page too.
+- **`lever doctor` rows** `chat sandbox`, `chat server child`, `chat keys` (the key files by size and mode
+  only), `chat state`, `chat rooms`, `chat messages` and `message queue`; the `chat` row shows, per pinned
+  owner, the rooms listed, joined and shown and the refusals by reason. A hub's doctor has the chat rows
+  too.
+- A hub's page showing the terminal and preview of another instance's agents is planned, not built.
 
 - **A hub with no jail** (T2097): a `lever.yaml` with `hub: {}` runs as one foreground process, `lever hub
   serve [CONFIG]`, on a host with no VM, podman, image, manager, agents or Claude credential. It serves the
@@ -75,6 +161,34 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **The local chat server is a sandboxed child, on a keyed socket** (T2098). The broker starts it as
+  `lever broker chat` (hidden), binds its listeners and hands them over, with a new server key at each start
+  through a pipe read once; the two speak TLS 1.3 with pinned keys over the Unix socket. On Linux the child
+  applies a seccomp filter and Landlock (its store only; with the network rule, no TCP bind or connect) and
+  refuses to serve where Landlock is available and fails its self-test; elsewhere, macOS included, it runs
+  without a sandbox and `lever doctor`'s `chat sandbox` row warns.
+- **`lever identity rotate` keeps the old public key** in `.lever-state/identity/retired.json`, so messages
+  the old key signed stay readable on the page as past messages instead of being hidden; no agent reads
+  them. The broker signs the instance's room records again with the new key at its next start.
+- **Any instance on a central server may own a room with other instances**, not only a hub, and an
+  instance's agents take part in a room with more than one other instance when it pins each of them (a
+  room with a third member instance used to be left at once).
+- **A message signed by a key a reader does not pin is never delivered to an agent.** It used to reach a
+  configured shared room's agents as information, with the first line ending `(remote, key not pinned)`;
+  now it is shown on the page only, marked unverified.
+- **`chat_rooms` lists no `kind`.** A room of another owner is named `hub-`, the owner's first 16 id digits
+  and the room id's hex; a `remote` room is named `remote` and the pin's name. The page's layout comes from a
+  room's members.
+- **`lever identity show --hub`** prints the `chat.instances` entry with a `join` block (`agents` required
+  and empty, `operators`, `max_rooms: 16`, `wake: false`).
+- **Push for another owner's room** starts only after the login opened the room on this page; unverified
+  and past messages never push and never count as unread.
+- **A renamed or dropped configured room is retired**, not left unread: its agents and contacts leave it,
+  operators still read it. Past 256 retired rooms, the one retired longest ago is deleted with its
+  history; `lever doctor`'s `chat rooms` row warns at 80 percent.
+- **Deleting a room deletes its messages** on the chat server, a page room and a retired room the cap
+  removes alike, and they never come back when a room with its id is made again.
+
 - **Lever passes a model to every agent it creates: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml`
   names none.**
   `manager.model` unset used to pass no `--model`, so the model moved with each Claude Code release. A worker
@@ -96,6 +210,20 @@ version bump moves the block under the new version heading.
   the agent's record to check its shared folder and cache mounts, with or without a shared folder or
   cache configured, since a record may keep a mount the config has since dropped.
 
+### Removed
+
+- **The standalone chat server** (T2098): `lever chat serve`, `lever chat card`, `lever chat admin` (its
+  approvals, room commands and admin web page), `chat-server.yaml`, connection requests, the admin socket,
+  the shared rooms' separate store and the routes `/v1/connect` and `/v1/shared`. A hub runs the central
+  server (`chat.serve`).
+- **Shared rooms declared in `lever.yaml`** (`rooms[].shared`), **an operator list per room**
+  (`shared.operators`: the grain is now the pinned owner, `join.operators`), **an operator from a member
+  instance that does not own the room**, and **`chat.hub`**. Replacement: make the room on one instance's
+  page and give that instance `join` in the others' `chat.instances`.
+- **The room book** (`.lever-state/rooms/`): rooms made on the page are room records. `lever doctor`'s
+  `room admin` and `room book` rows are gone.
+- **`chat.server.admin_socket`**, and with it an instance with agents acting as a hub.
+
 ### Fixed
 
 - **`lever doctor`'s `room admin` row on a hub counts the rooms the hub made** (T2097). It compared each
@@ -104,6 +232,29 @@ version bump moves the block under the new version heading.
 - **A hub's chat-off reason for a held identity lock** names the lock, not `lever stop`, which a hub refuses.
 
 ### Security
+
+- **Room records and reader-side trust** (T2098). Membership is data the owner signs, checked by the
+  server at each write and by every broker at every read with its own pins: a server or another member
+  cannot add a member to a room, change a key, serve two records at one revision, or bring back a deleted
+  room. A hostile central server can still read every message it stores, drop, delay and reorder them, and
+  withhold a record change from a reader for at most 72 hours (owners sign their shared rooms again every 24
+  hours; a room whose owner is away 72 hours goes stale and returns by itself). It can answer in the name
+  of an instance a reader does not pin: such messages are unverified and never reach an agent.
+- **The chat server holds no instance key.** Only the broker (and `lever hub serve`) holds it, and both set
+  themselves not dumpable. Without Landlock (an old kernel, macOS) a fault in the chat server child can still
+  reach the instance key through the identity file or its parent.
+- **A hub's chat listener takes pinned keys only**: a key `chat.serve.instances` does not list fails the
+  TLS handshake before any HTTP byte, and the last 16 refused fingerprints are counted. An agent container
+  on the same host that reaches the address completes no handshake.
+- **A forged login header on a hub** (stated in the hub guide and the security model): any process that can
+  send the login header to the hub's loopback proxy speaks as operator to every agent in every instance's
+  `join.agents`; its messages are queued, appear in `chat_history`, and wake the agent where `wake` is on.
+  Keep `join.operators` and `join.agents` short and `wake` off unless needed.
+- **Budgets.** A pinned operator of another instance: 30 messages and 64 KiB a minute per login; other
+  people of one instance share its window, at most 16 people an hour. Each pinned owner's rooms are read once
+  a minute, with at most 64 record fetches and 30 s per owner, a memory of refused records and a backoff of
+  2 to 32 minutes. On the server, reads in other owners' rooms are bounded to 3,000 a minute per instance
+  and record writes to 600 an hour per owner. On the page, one login's room lists share one broker call.
 
 - **`lever hub serve` is strict about what it trusts.** It refuses root, sets umask 077, accepts operator socket
   connections only from its own user, and refuses a config or state directory another user owns or may write, any

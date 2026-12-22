@@ -58,6 +58,10 @@ func (f *fakeAdmin) Delete(_ context.Context, login, room string) error {
 	return f.note("delete " + login + " " + room)
 }
 
+func (f *fakeAdmin) Rename(_ context.Context, login, room, name string) (AdminRoom, error) {
+	return AdminRoom{ID: room, Name: name}, f.note("rename " + login + " " + room + " " + name)
+}
+
 func (f *fakeAdmin) Templates(_ context.Context, login string) ([]TemplateInfo, error) {
 	return []TemplateInfo{{Name: "bench", MaxInstances: 3}}, f.note("templates " + login)
 }
@@ -129,6 +133,7 @@ func TestRoomAdminRoutes(t *testing.T) {
 		{"POST", "/lever/api/rooms/r1/members", `{"instance":"i1","agents":["w9"]}`, http.StatusOK, "add " + chatOp + " r1 instance i1:w9"},
 		{"POST", "/lever/api/rooms/r1/members/remove", `{"instance":"i1"}`, http.StatusOK, "remove " + chatOp + " r1 instance i1:"},
 		{"POST", "/lever/api/rooms/r1/members/remove", `{"person":"op@x"}`, http.StatusOK, "remove " + chatOp + " r1 op@x"},
+		{"POST", "/lever/api/rooms/r1/name", `{"name":"duo"}`, http.StatusOK, "rename " + chatOp + " r1 duo"},
 		{"DELETE", "/lever/api/rooms/r1", "", http.StatusOK, "delete " + chatOp + " r1"},
 		{"GET", "/lever/api/templates", "", http.StatusOK, "templates " + chatOp},
 		{"POST", "/lever/api/agents", `{"template":"bench","task":"run it","label":"b","memory":"4GiB"}`, http.StatusCreated, "spawn " + chatOp + " bench run it"},
@@ -175,6 +180,9 @@ func TestRoomAdminRefusals(t *testing.T) {
 		{"a token on a remove", "POST", "/lever/api/rooms/r1/members/remove", chatOp, `{"agent":"w1","token":"t1"}`, http.StatusBadRequest, "bad-request"},
 		{"the old confirm flag", "POST", "/lever/api/rooms/r1/members", chatOp, `{"agent":"w1","confirm":true}`, http.StatusBadRequest, "bad-request"},
 		{"a body on a delete", "DELETE", "/lever/api/rooms/r1", chatOp, `{"x":1}`, http.StatusBadRequest, "bad-request"},
+		{"a contact renames", "POST", "/lever/api/rooms/r1/name", "c@x", `{"name":"y"}`, http.StatusForbidden, "not-allowed"},
+		{"a rename with no name", "POST", "/lever/api/rooms/r1/name", chatOp, `{}`, http.StatusBadRequest, "bad-request"},
+		{"a rename with another field", "POST", "/lever/api/rooms/r1/name", chatOp, `{"name":"y","id":"r2"}`, http.StatusBadRequest, "bad-request"},
 		{"grants", "POST", "/lever/api/agents", chatOp, `{"template":"bench","obtain":["db.read"]}`, http.StatusBadRequest, "bad-request"},
 		{"a creator", "POST", "/lever/api/agents", chatOp, `{"template":"bench","by":"ssh:x"}`, http.StatusBadRequest, "bad-request"},
 		{"a login", "POST", "/lever/api/agents", chatOp, `{"template":"bench","login":"other@x"}`, http.StatusBadRequest, "bad-request"},

@@ -198,6 +198,12 @@ func (c *roomAdminClient) Delete(ctx context.Context, login, room string) error 
 	return c.do(ctx, http.MethodPost, broker.PathOperatorRoomsDelete, broker.RoomDeleteRequest{Login: login, Room: room}, nil, http.StatusNoContent)
 }
 
+func (c *roomAdminClient) Rename(ctx context.Context, login, room, name string) (remoteproxy.AdminRoom, error) {
+	var in broker.ChatRoom
+	err := c.do(ctx, http.MethodPost, broker.PathOperatorRoomsRename, broker.RoomRenameRequest{Login: login, Room: room, Name: name}, &in, http.StatusOK)
+	return adminRoom(in), err
+}
+
 func (c *roomAdminClient) Templates(ctx context.Context, login string) ([]remoteproxy.TemplateInfo, error) {
 	var resp broker.AgentListResponse
 	err := c.do(ctx, http.MethodGet, broker.PathOperatorAgentList+"?registry=1&login="+url.QueryEscape(login), nil, &resp, http.StatusOK)

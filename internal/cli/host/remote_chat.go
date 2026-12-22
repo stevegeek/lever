@@ -232,7 +232,7 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 		out.Label = r.Label
 	}
 	switch r.Source {
-	case "config", "page", "hub":
+	case "config", "page", "hub", "retired":
 		out.Source = r.Source
 	}
 	for _, m := range r.Members {

@@ -124,7 +124,7 @@ type ChatRoom struct {
 	ID        string       `json:"id"`
 	Name      string       `json:"name"`
 	Shape     string       `json:"shape"`            // direct | agents | group: a display hint, read by no access rule
-	Source    string       `json:"source,omitempty"` // config | page | hub; "" for a room of two
+	Source    string       `json:"source,omitempty"` // config | page | hub | retired; "" for a room of two
 	Shared    bool         `json:"shared,omitempty"` // the room is on the central server
 	Label     string       `json:"label,omitempty"`  // the name the server or the hub gives it
 	CanPost   bool         `json:"canPost"`

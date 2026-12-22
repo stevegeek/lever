@@ -13,7 +13,7 @@ import (
 )
 
 // The page's room and start routes (plan 4.8): make a page room, add or
-// remove a member, delete a room, list who may be added; list the
+// remove a member, rename or delete a room, list who may be added; list the
 // templates and start an agent. Operators only: authorize refuses a
 // contact before the handler, the handler checks the tier again, and the
 // broker checks it a third time on its own route. The page's JSON is
@@ -50,6 +50,8 @@ type RoomAdmin interface {
 	// Member adds (add) or removes one member of the page room id.
 	Member(ctx context.Context, login, room string, add bool, req RoomMember) (AdminRoom, error)
 	Delete(ctx context.Context, login, room string) error
+	// Rename gives the page room id a new name; the id stays.
+	Rename(ctx context.Context, login, room, name string) (AdminRoom, error)
 	// Instances is the central server's other instances, for a room shared
 	// with them (a hub only).
 	Instances(ctx context.Context, login string) (RoomInstances, error)
@@ -65,6 +67,11 @@ type RoomCreate struct {
 	People []string       `json:"people,omitempty"`
 	Shared []RoomInstance `json:"shared,omitempty"`
 	Token  string         `json:"token,omitempty"`
+}
+
+// RoomRename is the page's body of POST /lever/api/rooms/{room}/name.
+type RoomRename struct {
+	Name string `json:"name"`
 }
 
 // RoomInstance is another instance in a shared room and the agents of it
@@ -312,6 +319,20 @@ func serveRoomMember(add bool) func(g *gate, c *call) {
 		room, err := g.cfg.RoomAdmin.Member(c.r.Context(), c.login, c.params["room"], add, req)
 		a.answer(http.StatusOK, room, err)
 	}
+}
+
+func serveRoomRename(g *gate, c *call) {
+	a := g.roomCall(c)
+	if !a.ready() {
+		return
+	}
+	var req RoomRename
+	if decodePage(c.r, &req, false) != nil || req.Name == "" {
+		a.refuse(http.StatusBadRequest, "bad-request")
+		return
+	}
+	room, err := g.cfg.RoomAdmin.Rename(c.r.Context(), c.login, c.params["room"], req.Name)
+	a.answer(http.StatusOK, room, err)
 }
 
 func serveRoomDelete(g *gate, c *call) {

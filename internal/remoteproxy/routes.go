@@ -213,6 +213,7 @@ func routeRows() []route {
 		{method: "GET", pattern: "/lever/api/rooms/instances", act: ActRoomsAdmin, serve: serveRoomInstances},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/members", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(true)},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/members/remove", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(false)},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/name", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomRename},
 		{method: "DELETE", pattern: "/lever/api/rooms/{room}", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomDelete},
 
 		// Starting an agent from a template.

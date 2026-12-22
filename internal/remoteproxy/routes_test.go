@@ -33,6 +33,7 @@ var stageRoutes = []string{
 	"POST /lever/api/rooms",
 	"POST /lever/api/rooms/{room}/members",
 	"POST /lever/api/rooms/{room}/members/remove",
+	"POST /lever/api/rooms/{room}/name",
 	"DELETE /lever/api/rooms/{room}",
 	"GET /lever/api/rooms/candidates",
 	"GET /lever/api/rooms/instances",

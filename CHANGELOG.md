@@ -7,11 +7,14 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.7] - 2026-12-22
+
 ### Upgrade
 
 - **One chat system** (T2098; see Added). The rest of this list is what an operator does to move to it.
-- **Jail ABI 38.** The in-jail code changed (`chat_rooms` lists no `kind`; the chat tools describe rooms of
-  other instances): rebuild the agent images (`make lever-image`, then any image built on it) and restart
+- **Jail ABI 38.** The agent image changed (Claude Code 2.1.354, and `lever-agent` gained the status line)
+  and so did the in-jail code (`chat_rooms` lists no `kind`; the chat tools describe rooms of other
+  instances): rebuild the agent images once (`make lever-image`, then any image built on it) and restart
   (`lever stop && lever up`). `lever doctor` fails the version row until then. The skills changed too, so
   each agent starts a new conversation at its next reset or restart.
 - **Chat protocol 2: upgrade a hub and every instance it serves together.** This version's chat server and
@@ -56,10 +59,6 @@ version bump moves the block under the new version heading.
 - **An instance with agents can no longer be a hub.** A hub is `hub: {}` and has no jail. An instance with
   agents still makes rooms with other instances on its own page, on a hub's server.
 
-- **Jail ABI 37.** The agent image changed (Claude Code 2.1.354, and `lever-agent` gained the status line):
-  rebuild the agent images once (`make lever-image`, then any image built on it) and restart (`lever stop &&
-  lever up`). `lever doctor` fails the version row until then. The skills did not change, so each agent keeps
-  its conversation.
 - **Agents with no configured model move to `claude-opus-5-6`.** The manager does at its next start. A worker
   or spawned agent keeps the model fixed in its record when it was created (none, for one created before this
   release, so Claude Code's own default) until it starts fresh (`lever worker purge`, or a recycle). Set
@@ -154,8 +153,6 @@ version bump moves the block under the new version heading.
   `/cache/<name>`. Copy files into a cache, never hard-link them: hard links that leave it are refused only
   when lever creates the manager. A dropped cache stays mounted in running agents until they stop. See
   [sharing a cache between jobs](/operations/#sharing-a-cache-between-jobs).
-
-### Added
 
 - **A status line in every agent's Claude Code:** `opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%`
   (model, git branch, context used, the subscription's 5-hour and 7-day use), the same for the manager, every

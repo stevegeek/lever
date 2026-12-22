@@ -457,3 +457,65 @@ func TestJailABIReadableByMake(t *testing.T) {
 		t.Fatal("Makefile no longer reads JailABI from internal/jailabi/jailabi.go")
 	}
 }
+
+// laterChatPaths are the files and directories the packages of the unified
+// chat work after the jail ABI step (W11 deletions, W12 page scripts, W13
+// docs, skill and e2e scripts) edit. None may be in the fingerprint: that
+// work must not need another JailABI bump. A path ending in "/" is a
+// directory and covers everything under it.
+var laterChatPaths = []string{
+	// W11: deletions in Go, the proof test.
+	"internal/broker/",
+	"internal/brokerctl/",
+	"internal/chatserver/",
+	"internal/chatclient/",
+	"internal/config/",
+	"internal/rooms/",
+	"internal/cli/host/",
+	"internal/remoteproxy/",
+	"tools/test/removed_names_test.go",
+	// W12: the page scripts.
+	"internal/remoteproxy/chatui/",
+	// W13: docs, changelog, skill, e2e scripts.
+	"docs-site/",
+	"CHANGELOG.md",
+	"Makefile",
+	"internal/skills/",
+	"tools/test/lima-shared-e2e.sh",
+	"tools/test/lima-stack-e2e-s4.sh",
+	"tools/test/lima-stack-e2e.sh",
+	"tools/test/stack-e2e-s4.py",
+	"tools/test/lima-chaos-e2e.sh",
+	"tools/test/hub-e2e.sh",
+	"tools/test/sharedpost/",
+}
+
+// TestLaterChatWorkOutsideTheJail: no file or package of laterChatPaths is
+// hashed, so the work after the jail ABI step changes no in-jail code.
+func TestLaterChatWorkOutsideTheJail(t *testing.T) {
+	root := repoRoot(t)
+	pkgs, _, files := jailSources(t, root)
+	under := func(p string) string {
+		for _, l := range laterChatPaths {
+			if p == l || (strings.HasSuffix(l, "/") && strings.HasPrefix(p, l)) {
+				return l
+			}
+		}
+		return ""
+	}
+	for _, f := range files {
+		if l := under(f); l != "" {
+			t.Errorf("hashed file %s is under %s, which later chat work edits", f, l)
+		}
+	}
+	for _, p := range pkgs {
+		if rel, ok := strings.CutPrefix(p, modulePath+"/"); ok {
+			if l := under(rel + "/"); l != "" {
+				t.Errorf("hashed package %s is under %s, which later chat work edits", p, l)
+			}
+		}
+	}
+	if len(pkgs) == 0 || len(files) == 0 {
+		t.Fatal("no hashed package or file listed")
+	}
+}

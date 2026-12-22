@@ -285,7 +285,10 @@ func TestRaisedCut(t *testing.T) {
 // TestRoomListPages: the list is triples only, at most 256 a page, in id
 // order, far below MaxResponse, and pages on from the last id.
 func TestRoomListPages(t *testing.T) {
+	q := DefaultQuota
+	q.Rooms = MaxLiveRecords
 	f := newRFix(t, nil)
+	f.start(map[string]Quota{f.o.ID(): q})
 	const n = MaxRoomList + 40
 	for i := 0; i < n; i++ {
 		id := ids.Room(f.o.ID(), ids.NamedSlot(fmt.Sprintf("r%d", i)))

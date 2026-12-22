@@ -808,6 +808,10 @@ func (s *Server) putRecord(w http.ResponseWriter, r *http.Request) {
 	case !rec.Deleted && !wasLive && live >= liveRecordsMax:
 		refuse(w, http.StatusInsufficientStorage, WordFull, fmt.Sprintf("the instance has its %d rooms", liveRecordsMax))
 		return
+	case !rec.Deleted && !wasLive && t.quota != nil && live >= t.quota.Rooms:
+		// quota.rooms: the instance's own rooms that are not deleted.
+		refuse(w, http.StatusInsufficientStorage, WordFull, fmt.Sprintf("the instance's quota of %d rooms is used", t.quota.Rooms))
+		return
 	case rec.Deleted && !wasTomb && tombs >= tombstonesMax:
 		refuse(w, http.StatusInsufficientStorage, WordFull, fmt.Sprintf("the instance has its %d deleted rooms; one is removed %v after it was deleted", tombstonesMax, TombstoneKeep))
 		return

@@ -209,10 +209,10 @@ func TestGoLinks(t *testing.T) {
 	h := newTestHandler(spawnedConfig(t, hub, nil))
 
 	rw := goGet(h, chatOp, "/lever/go/s-abc234/chat")
-	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "/lever/chat#agent=s-abc234" {
+	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "../../chat#agent=s-abc234" {
 		t.Fatalf("chat link: %d %q", rw.Code, rw.Header().Get("Location"))
 	}
-	if rw := goGet(h, chatOp, "/lever/go/w2/chat"); rw.Header().Get("Location") != "/lever/chat#agent=w2" {
+	if rw := goGet(h, chatOp, "/lever/go/w2/chat"); rw.Header().Get("Location") != "../../chat#agent=w2" {
 		t.Fatalf("a config worker's chat link: %d", rw.Code)
 	}
 

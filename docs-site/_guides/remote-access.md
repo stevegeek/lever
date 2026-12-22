@@ -331,6 +331,31 @@ about like a non-loopback `bind`.
 front. A front that does not carry WebSockets gives a page without a working terminal. A
 WebSocket through Tailscale serve was not tested; check it once by hand.
 
+### Under a path prefix
+
+A front may serve an instance under a path, such as `https://relay.example.com/s/lab/`, and strip
+that path before it forwards. It needs no key: `base_url` stays the origin with no path, and the
+page finds the prefix in its own address. The front must:
+
+- send `/s/lab` (no final `/`) to `/s/lab/`, and forward `/s/lab/<path>` as `/<path>`, WebSockets
+  included;
+- use a prefix of letters, digits and `. _ ~ -` only, in whole segments, none of them `.` or `..`.
+  On any other address (an escape such as `%20`, an empty segment) the page loads but sends no
+  request, and shows no rooms.
+
+What does not work under a prefix:
+
+- **Notifications.** The page shows no button for them. Its policy names the service worker by
+  path, and lever never learns the prefix. Open the instance without a prefix to use them.
+- **Links to an agent of another instance.** `chat.instances[].url` takes no path.
+
+**A prefix does not separate instances.** Every page on one origin can call every other one's
+routes with the same login, and the `Origin` check compares the origin only. Serve together only
+instances with the same operators, and nothing else that an agent can write a script for. The pages
+also share the browser's storage. Drafts, unsent messages and the open room are kept by room id, so
+they do not mix. These settings are shared: the read-aloud voice, "Send dictation at once" and
+"Read new replies aloud" of a login, and the live panel's width.
+
 ### Worked example: exe.dev
 
 exe.dev forwards `https://<vm>.exe.xyz:<port>/` (ports 3000-9999) to the VM, requires an exe.dev
@@ -775,7 +800,7 @@ How it is built, and its limits:
 
 - **Its own page.** `/lever/terminal/<name>` is a document of its own, with its own script and its
   own Content-Security-Policy (the chat page's, plus inline styles, which xterm.js needs; scripts
-  still come only from the page's own path, and Trusted Types allow no policy). The chat page's
+  are still only the page's own, and Trusted Types allow no policy). The chat page's
   policy does not change, and xterm.js never runs in the chat page. xterm.js runs with no addon,
   links that do nothing, and title changes and the bell ignored.
 - **Two steps to open.** `POST /lever/api/agents/<name>/terminal` (operators only, the write rule)
@@ -1222,7 +1247,8 @@ on a real device yet (Linux Chrome, iPhone).
   and its requests. The page registers it only when a login turns notifications on. With push on,
   the page's CSP gains `worker-src` for `/lever/` and allows one Trusted Types policy,
   `lever-sw`, whose only output is the worker's URL (`serviceWorker.register` is a script-URL
-  sink); with push off the CSP is the same as without push.
+  sink); with push off the CSP is the same as without push. Under a front's
+  [path prefix](#under-a-path-prefix) there is no worker and no push.
 - **Egress.** The host process connects out to the push services: `fcm.googleapis.com`,
   `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`, on 443. A
   host firewall must allow that. The proxy accepts a subscription only on those hosts (https,

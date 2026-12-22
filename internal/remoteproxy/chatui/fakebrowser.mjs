@@ -265,7 +265,7 @@ export async function load(hub, opts = {}) {
       },
     };
   }
-  globalThis.location = { origin: 'https://mac.ts.net', reload: () => env.reloads++ };
+  globalThis.location = { origin: 'https://mac.ts.net', pathname: opts.path || '/lever/chat', reload: () => env.reloads++ };
   // Push: present only when a test asks (opts.push), as in a browser
   // without it (iOS outside a Home Screen app).
   env.replaced = [];

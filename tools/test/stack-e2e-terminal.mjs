@@ -164,7 +164,7 @@ try {
   const A = await open(cfg.logins.a, { viewport: { width: 1280, height: 800 } });
   const csp = A.resp.headers()['content-security-policy'] || '';
   check('the terminal document is served (200) with its own policy', A.resp.status() === 200 && csp.includes("default-src 'none'") &&
-    csp.includes("style-src " + serveHost + "/lever/ 'unsafe-inline'") && csp.includes('wss://' + serveHost) && csp.includes('script-src ' + serveHost + '/lever/;'),
+    csp.includes("style-src " + serveHost + " 'unsafe-inline'") && csp.includes('wss://' + serveHost) && /script-src 'nonce-\w+' /.test(csp),
   { status: A.resp.status(), csp });
   check('it opens in Watch (Watching, live)', await live(A.page), await status(A.page));
   check('Watch shows the pane (the stand-in\'s marker)', await shows(A.page, cfg.mark), (await screen(A.page)).slice(0, 300));

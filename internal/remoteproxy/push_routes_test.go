@@ -296,7 +296,8 @@ func TestChatPageCSPFollowsPush(t *testing.T) {
 	if got := chatDo(newTestHandler(cfg), chatOp, "GET", chatPagePath).Header().Get("Content-Security-Policy"); !strings.Contains(got, "trusted-types lever-sw") {
 		t.Fatalf("push on: %s", got)
 	}
-	if got := chatDo(newTestHandler(chatConfig(t, hub)), chatOp, "GET", chatPagePath).Header().Get("Content-Security-Policy"); got != chatCSPFor(testServeHost, false) ||
+	rw := chatDo(newTestHandler(chatConfig(t, hub)), chatOp, "GET", chatPagePath)
+	if got := rw.Header().Get("Content-Security-Policy"); got != withNonce(chatCSPFor(testServeHost, false), documentNonce(t, rw)) ||
 		strings.Contains(got, "lever-sw") {
 		t.Fatalf("push off: %s", got)
 	}

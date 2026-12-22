@@ -288,6 +288,10 @@ keeps the instance local.
 - **The terminal library** is vendored, embedded, and pinned by SHA-256 with a test. It runs in a
   document of its own: the chat page's policy does not change, `script-src` is never widened, and
   a test fails on any outside URL in a page asset.
+- **Scripts by nonce.** Each page's `script-src` lists lever's own script paths and a nonce, new in
+  every answer, which only the page's own tags carry. The nonce lets the page run under a front's
+  [path prefix](/remote-access/#under-a-path-prefix), where the paths do not match, without
+  allowing the rest of the origin. `connect-src` stays `'self'` (and the terminal's socket).
 - **The terminal's audit** records open, take, release and close with counts. What was typed and
   what was shown are never recorded, and the proxy logs one line for the WebSocket, not one per
   frame.

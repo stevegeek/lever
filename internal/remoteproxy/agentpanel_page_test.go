@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,6 +28,10 @@ func TestRoomAdminInChromium(t *testing.T) { runPageInChromium(t, "roomadmin.bro
 // TestChatLinksInChromium runs chatui/links.browser.mjs: an address in a
 // message opens only through the "leaves Lever" dialog.
 func TestChatLinksInChromium(t *testing.T) { runPageInChromium(t, "links.browser.mjs") }
+
+// TestPagesUnderAPrefixInChromium runs chatui/prefix.browser.mjs: the chat
+// and terminal pages behind a front that serves lever under a path prefix.
+func TestPagesUnderAPrefixInChromium(t *testing.T) { runPageInChromium(t, "prefix.browser.mjs") }
 
 func runPageInChromium(t *testing.T, script string) {
 	nodePath := os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
@@ -58,6 +63,12 @@ func runPageInChromium(t *testing.T, script string) {
 	gate := newTestHandler(cfg)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Tailscale-User-Login", chatOp)
+		// A front that strips any prefix, and checks nothing about it.
+		if i := strings.Index(r.URL.Path, "/lever/"); i > 0 {
+			r.URL.Path, r.URL.RawPath = r.URL.Path[i:], ""
+		} else if r.URL.Path == "/s/one/" {
+			r.URL.Path = "/"
+		}
 		gate.ServeHTTP(w, r)
 	}))
 	srv.Listener.Close()

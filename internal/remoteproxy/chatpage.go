@@ -1,7 +1,9 @@
 package remoteproxy
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -34,7 +36,7 @@ import (
 // page.
 
 //go:generate go run chaticons_gen.go
-//go:embed chatui/chat.html chatui/chat.css chatui/chat.js chatui/chatcore.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
+//go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
 //go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
@@ -53,13 +55,17 @@ const (
 // falls back to 'self'. Opened under any name but base_url's host, the page's
 // own files are blocked; those names are not for a browser.
 //
+// A front may serve lever under a path prefix it strips (base.js), which no
+// path here can name. So the documents add a nonce (withNonce), and img-src
+// and manifest-src, which take none and load no code, name the whole host.
+//
 // With push on, worker-src names /lever/ and Trusted Types allows exactly
 // lever-sw, whose only output is the literal worker URL, because
 // serviceWorker.register is a script-URL sink.
 func chatCSPFor(serveHost string, push bool) string {
 	own, img := "'self'", "'self'"
 	if cspHost(serveHost) {
-		own, img = serveHost+chatPrefix, serveHost+chatPrefix
+		own, img = serveHost+chatPrefix, serveHost
 	}
 	worker, tt := "", "'none'"
 	if push {
@@ -68,24 +74,38 @@ func chatCSPFor(serveHost string, push bool) string {
 	// Trusted Types with no policy allowed makes every markup or script sink
 	// throw: a second guard on the same rule.
 	return "default-src 'none'; script-src " + own + "; style-src " + own + "; connect-src 'self'; " +
-		"img-src " + img + "; manifest-src " + own + "; " + worker + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
+		"img-src " + img + "; manifest-src " + img + "; " + worker + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 		"require-trusted-types-for 'script'; trusted-types " + tt
 }
 
 // terminalCSPFor is the terminal document's policy (4.4, and spike S1 in
 // the plan's section 15): the chat page's with push off, and two changes.
 // style-src adds 'unsafe-inline', because xterm.js draws its colours and
-// cell sizes with style elements and inline styles; script-src is the chat
+// cell sizes with style elements and inline styles, and so names the whole
+// host (a nonce would switch 'unsafe-inline' off); script-src is the chat
 // page's, and Trusted Types still allows no policy, so no markup or script
 // sink works. connect-src names wss://<serve host> as well as 'self'.
 func terminalCSPFor(serveHost string) string {
 	own, img, connect := "'self'", "'self'", "'self'"
 	if cspHost(serveHost) {
-		own, img, connect = serveHost+chatPrefix, serveHost+chatPrefix, "'self' wss://"+serveHost
+		own, img, connect = serveHost+chatPrefix, serveHost, "'self' wss://"+serveHost
 	}
-	return "default-src 'none'; script-src " + own + "; style-src " + own + " 'unsafe-inline'; connect-src " + connect + "; " +
-		"img-src " + img + "; manifest-src " + own + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
+	return "default-src 'none'; script-src " + own + "; style-src " + img + " 'unsafe-inline'; connect-src " + connect + "; " +
+		"img-src " + img + "; manifest-src " + img + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 		"require-trusted-types-for 'script'; trusted-types 'none'"
+}
+
+// nonceMark stands for the nonce in the embedded documents.
+const nonceMark = "@nonce@"
+
+// withNonce is csp for one answer whose own script and style tags carry
+// nonce. A module's imports inherit it. The listed paths stay beside it.
+func withNonce(csp, nonce string) string {
+	csp = strings.Replace(csp, "script-src ", "script-src 'nonce-"+nonce+"' ", 1)
+	if strings.Contains(csp, "'unsafe-inline'") {
+		return csp // the terminal's style-src, which a nonce would break
+	}
+	return strings.Replace(csp, "style-src ", "style-src 'nonce-"+nonce+"' ", 1)
 }
 
 // chatSWPolicy only turns the literal "/lever/sw.js" into a script URL
@@ -187,7 +207,6 @@ const contactAppName = "Chat"
 type chatManifest struct {
 	Name            string             `json:"name"`
 	ShortName       string             `json:"short_name"`
-	ID              string             `json:"id"`
 	StartURL        string             `json:"start_url"`
 	Scope           string             `json:"scope"`
 	Display         string             `json:"display"`
@@ -205,18 +224,20 @@ type chatManifestIcon struct {
 
 // chatManifestFor names the app after the instance (a config-validated
 // [a-z0-9-] token). Colours are chat.css's light ones; chat.html sets the
-// dark bar colour, since a manifest has one.
+// dark bar colour, since a manifest has one. Its addresses are relative to
+// the manifest's own, so they hold under a front's path prefix. It has no id:
+// the default is start_url's address.
 func chatManifestFor(instance string) chatManifest {
 	short := instance
 	if r := []rune(short); len(r) > 12 {
 		short = string(r[:12])
 	}
 	icon := func(src, sizes, purpose string) chatManifestIcon {
-		return chatManifestIcon{Src: chatPrefix + src, Sizes: sizes, Type: "image/png", Purpose: purpose}
+		return chatManifestIcon{Src: src, Sizes: sizes, Type: "image/png", Purpose: purpose}
 	}
 	return chatManifest{
 		Name: instance + " · lever", ShortName: short,
-		ID: chatPagePath, StartURL: chatPagePath, Scope: chatPrefix, Display: "standalone",
+		StartURL: "chat", Scope: "./", Display: "standalone",
 		BackgroundColor: "#f6f6f4", ThemeColor: "#ffffff",
 		Icons: []chatManifestIcon{
 			icon("icon-192.png", "192x192", "any"),
@@ -238,11 +259,15 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 		g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
 		return
 	}
+	if p == chatPagePath {
+		g.serveDocument(w, r, line, f, g.chat.csp)
+		return
+	}
 	if _, ok := terminalAssets[p]; ok {
 		// No other site may load the terminal's files.
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	}
-	g.serveFile(w, r, line, f, "")
+	g.serveFile(w, r, line, f)
 }
 
 // serveTerminal answers the terminal document under its own policy. The
@@ -253,16 +278,23 @@ func (g *gate) serveTerminal(w http.ResponseWriter, r *http.Request, line *Audit
 	// A page that opened this one keeps no handle on it.
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	g.serveFile(w, r, line, g.chat.terminal, g.chat.termCSP)
+	g.serveDocument(w, r, line, g.chat.terminal, g.chat.termCSP)
 }
 
-// serveFile answers one embedded file, or 304 for its ETag. csp, when set,
-// replaces the chat page's policy.
-func (g *gate) serveFile(w http.ResponseWriter, r *http.Request, line *AuditLine, f chatFile, csp string) {
+// serveDocument answers an embedded document with a fresh nonce. It has no
+// ETag: a 304 would put a new policy on a stored body with the old nonce.
+func (g *gate) serveDocument(w http.ResponseWriter, r *http.Request, line *AuditLine, f chatFile, csp string) {
+	nonce := rand.Text()
+	g.answerChat(w, line, DecisionAllow, http.StatusOK, func() {
+		w.Header().Set("Content-Security-Policy", withNonce(csp, nonce))
+		w.Header().Set("Content-Type", f.contentType)
+		w.Header().Set("Cache-Control", "private, no-cache")
+	}, bytes.ReplaceAll(f.body, []byte(nonceMark), []byte(nonce)), r)
+}
+
+// serveFile answers one embedded file, or 304 for its ETag.
+func (g *gate) serveFile(w http.ResponseWriter, r *http.Request, line *AuditLine, f chatFile) {
 	hdr := func() {
-		if csp != "" {
-			w.Header().Set("Content-Security-Policy", csp)
-		}
 		w.Header().Set("Content-Type", f.contentType)
 		w.Header().Set("ETag", f.etag)
 		// private: the manifest differs per tier. No Vary: the login comes

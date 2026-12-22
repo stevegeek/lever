@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **The web pages work under a front's path prefix** (`https://<host>/s/<name>/`, stripped before it reaches
+  lever), with no new key: chat, terminal, files, voice and the stable links. Notifications need an address
+  without a prefix.
+
+### Changed
+
+- The pages' Content-Security-Policy gains a script nonce, new in every answer; the chat and terminal
+  documents have no `ETag` any more. Redirects are relative.
+
 ## [2.0.0-alpha.7] - 2026-12-22
 
 ### Upgrade

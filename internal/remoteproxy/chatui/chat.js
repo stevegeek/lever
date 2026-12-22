@@ -44,6 +44,7 @@
 //     lever:room-request  no detail. Sends lever:room and lever:agents
 //                         again (a script that loaded late asks).
 
+import { under } from './base.js';
 import {
   UPLOAD_MS,
   VOICE_MIN_SAMPLES,
@@ -305,14 +306,14 @@ function stored(key) {
   }
 }
 
-// localLink is p as a link target on this origin, or ''. The browser's URL
+// localLink is p, a /lever/ path, as a link target on this origin, or ''. The browser's URL
 // parser decides (it drops tabs, newlines and dot segments a string check
 // would miss), and the parsed URL is returned whole so nothing reparses it:
 // "/.//evil.test" has the path "//evil.test", another host if read again.
 function localLink(p) {
   if (typeof p !== 'string' || !p.startsWith('/')) return '';
   try {
-    const u = new URL(p, location.origin);
+    const u = new URL(under(p), location.origin);
     return u.origin === location.origin && !u.pathname.startsWith('//') ? u.href : '';
   } catch {
     return '';
@@ -1607,7 +1608,7 @@ async function speakPart(s, agent, id, text, voice) {
   s.aborts.add(limit);
   const timer = setTimeout(() => limit.abort(), SPEAK_MS);
   try {
-    const res = await fetch(SPEAK_PATH, {
+    const res = await fetch(under(SPEAK_PATH), {
       method: 'POST',
       credentials: 'same-origin',
       redirect: 'manual',
@@ -1840,7 +1841,7 @@ function sendFile(name, file, progress) {
       }
       resolve({ ok: status >= 200 && status < 300, status, body });
     };
-    xhr.open('POST', `/lever/api/files/${encodeURIComponent(name)}`);
+    xhr.open('POST', under(`/lever/api/files/${encodeURIComponent(name)}`));
     xhr.timeout = UPLOAD_MS;
     xhr.setRequestHeader('Accept', 'application/json');
     // The proxy refuses an upload without it: a custom header needs a CORS
@@ -2058,7 +2059,7 @@ function closeChat() {
 function openStream() {
   if (!roster) return;
   if (stream) stream.close();
-  stream = new EventSource('/lever/api/events');
+  stream = new EventSource(under('/lever/api/events'));
   stream.addEventListener('update', (ev) => {
     let room = '';
     try {
@@ -2358,6 +2359,8 @@ function askManager() {
 // Notifications (remote.push). The worker is registered only when the login
 // turns them on (iOS and Chrome ask permission only on a click). It has no
 // fetch handler, so it never stands between the page and its requests.
+// Under a prefix there are none: worker-src names the worker by its path, and
+// CSP has no tight form for a path the server does not know.
 const PUSH_SCOPE = '/lever/';
 
 // serviceWorker.register is a Trusted Types script-URL sink. The CSP allows
@@ -2373,7 +2376,7 @@ function swScriptURL() {
   return swPolicy.createScriptURL('/lever/sw.js');
 }
 let push = { available: false, permission: 'default', subscribed: false, busy: false, error: '', key: null };
-const pushSupported = () => !!(navigator && navigator.serviceWorker) && typeof window.PushManager !== 'undefined' && typeof Notification !== 'undefined';
+const pushSupported = () => under('/lever/') === PUSH_SCOPE && !!(navigator && navigator.serviceWorker) && typeof window.PushManager !== 'undefined' && typeof Notification !== 'undefined';
 
 function showPush() {
   const v = pushView(push);
@@ -2526,7 +2529,7 @@ async function start() {
   openStream();
   const hashedRoom = hashRoom(location.hash);
   const hashedAgent = hashAgent(location.hash);
-  if (hashedRoom || hashedAgent) history.replaceState(null, '', '/lever/chat');
+  if (hashedRoom || hashedAgent) history.replaceState(null, '', under('/lever/chat'));
   const want = hashedRoom || stored(OPEN_KEY);
   if (hashedAgent && openAgentRoom(hashedAgent)) {
     // opened

@@ -442,7 +442,7 @@ func TestNoManagerNoPage(t *testing.T) {
 	cfg := chatConfig(t, nil)
 	cfg.ChatAgent = ""
 	h := newTestHandler(cfg)
-	if rw := chatDo(h, chatOp, "GET", "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
+	if rw := chatDo(h, chatOp, "GET", "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != "lever/chat" {
 		t.Fatalf("GET /: %d %q, want 302 to the chat page", rw.Code, rw.Header().Get("Location"))
 	}
 	for _, p := range []string{chatPagePath, chatAgentsPath, "/lever/api/rooms"} {

@@ -5,6 +5,8 @@
 // here too, so there is one copy of each: api, postJSON, shown, str, NAME
 // and REQUEST_MS.
 
+import { under } from './base.js';
+
 // MAX_MESSAGE is the cap on one message, counted in characters, not UTF-16
 // units.
 export const MAX_MESSAGE = 16000;
@@ -24,7 +26,8 @@ export const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // Longer than the proxy's 30 s wait for the broker, so its answer comes first.
 export const REQUEST_MS = 60000;
 
-// api never throws. It answers {ok, status, body, retryAfter, redirect}:
+// api requests path, a /lever/ path, under the page's own prefix (base.js).
+// It never throws. It answers {ok, status, body, retryAfter, redirect}:
 // body is the answer's JSON, else its text; a network fault or no answer in
 // time is status 0 with a sentence for body. A redirect is never followed:
 // a front that wants a new sign-in answers with one, which followed would
@@ -33,7 +36,7 @@ export async function api(path, init, ms = REQUEST_MS) {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), ms);
   try {
-    const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
+    const res = await fetch(under(path), { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
     if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
       return { ok: false, status: 0, redirect: true, retryAfter: '', body: 'sign-in is needed again: reload the page' };
     }

@@ -1204,7 +1204,9 @@ alog=$(tail -n +$((n0 + 1)) "$BLOG" | grep 'op=msg')
 # A denied send is audited at most once per caller and cause every 10 minutes
 # (with a count): the refusals above share a cause, so the log holds a deny of
 # each caller, not one line per target.
-checkx "the audit log has a deny of worker and of worker3" 'grep "decision=deny" <<<"$alog" | grep -q "caller=worker .*send->" && grep "decision=deny" <<<"$alog" | grep -q "caller=worker3 .*send->"'
+# The throttle may have audited an earlier refusal of the same cause just
+# before this window: look at the whole log.
+checkx "the audit log has a deny of worker and of worker3" 'grep "op=msg" "$BLOG" | grep "decision=deny" | grep -q "caller=worker .*send->" && grep "op=msg" "$BLOG" | grep "decision=deny" | grep -q "caller=worker3 .*send->"'
 checkx "the audit log has a deny for worker3 to worker" 'grep "decision=deny" <<<"$alog" | grep -q "send->worker:"'
 checkx "and no allowed send among them" '! grep "decision=allow" <<<"$alog" | grep -q "send->"'
 out=$(mgr agent spawn session --task probe --label e2e-room)

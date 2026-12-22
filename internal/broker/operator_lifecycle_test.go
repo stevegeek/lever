@@ -682,9 +682,9 @@ func TestPageVerbAuditNamesTheLogin(t *testing.T) {
 	}
 }
 
-// Info: the manager's model and folder come from the config, a known model
-// gives its context window and an unknown one none, and the crashes lever
-// logged for the record are counted.
+// Info: the manager's model and folder come from the config, a worker's model
+// from its runtime record, a known model gives its context window and an
+// unknown one none, and the crashes lever logged for the record are counted.
 func TestOperatorAgentsInfoWindowRestartsManager(t *testing.T) {
 	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	rt.mu.Lock()
@@ -704,6 +704,20 @@ func TestOperatorAgentsInfoWindowRestartsManager(t *testing.T) {
 	if info, body := get("worker"); info.Restarts != nil || strings.Contains(body, "restarts") {
 		t.Fatalf("restarts with no event log: %s", body)
 	}
+	// A worker's model is its record's, not the spec's: a record from before
+	// the default model names none, so the page shows no model and no share.
+	spec, _ := b.workerSpec("worker")
+	spec.Model = "claude-opus-5-6"
+	b.workers.put(spec)
+	if info, body := get("worker"); info.Model != "" || info.ContextWindow != nil {
+		t.Fatalf("old worker record with no model: %s", body)
+	}
+	rt.mu.Lock()
+	rt.models = map[string]string{"worker": "claude-sonnet-4-5"}
+	rt.mu.Unlock()
+	if info, body := get("worker"); info.Model != "claude-sonnet-4-5" || info.ContextWindow == nil || *info.ContextWindow != 200_000 {
+		t.Fatalf("worker record's model: %s", body)
+	}
 	b.activity = newFakeActivity("worker")
 	b.events = newEventLog(t.TempDir())
 	for _, e := range []AgentEvent{
@@ -718,7 +732,7 @@ func TestOperatorAgentsInfoWindowRestartsManager(t *testing.T) {
 	if info, body := get("worker"); info.Restarts == nil || *info.Restarts != 2 {
 		t.Fatalf("restarts: %s", body)
 	}
-	for model, want := range map[string]int64{"opus": 200_000, "claude-sonnet-4-5": 200_000, "haiku": 200_000, "sonnet[1m]": 1_000_000, "": 0, "gpt-9": 0, "claude-unknown-1": 0} {
+	for model, want := range map[string]int64{"opus": 200_000, "claude-sonnet-4-5": 200_000, "haiku": 200_000, "sonnet[1m]": 1_000_000, "claude-opus-5-6": 200_000, "claude-opus-5-5": 200_000, "claude-opus-5-6[1m]": 1_000_000, "claude-opus-5": 200_000, "": 0, "gpt-9": 0, "claude-unknown-1": 0} {
 		got := contextWindow(model)
 		if want == 0 && got != nil || want != 0 && (got == nil || *got != want) {
 			t.Errorf("%q: %v", model, got)

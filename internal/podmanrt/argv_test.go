@@ -199,6 +199,13 @@ func TestRunArgvRefusals(t *testing.T) {
 		"mount at root": func(r *Record, _ *Config, _, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/x", Target: "/"})
 		},
+		// A template cache is read-only, whatever the record says.
+		"a writable cache": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/caches/go-mod", Target: "/cache/go-mod"})
+		},
+		"a writable mount over the caches": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/caches", Target: "/cache"})
+		},
 		"two mounts at one target": func(r *Record, _ *Config, _, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/x", Target: "/s"}, Mount{Source: "/mnt/tree/y", Target: "/s"})
 		},

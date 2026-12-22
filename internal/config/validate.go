@@ -446,6 +446,9 @@ func (a *App) Validate() error {
 	if err := a.validateTemplates(); err != nil {
 		return err
 	}
+	if err := a.validateTemplateCaches(); err != nil {
+		return err
+	}
 	if err := a.validateRooms(); err != nil {
 		return err
 	}

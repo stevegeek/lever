@@ -43,7 +43,7 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		HostWorkspace:   filepath.Join(app.Tree, g.Dir), // <tree>/<dir>, made before start
 		TicketDir:       ticketDir,
 		Image:           app.WorkerAgentImage(g),
-		Model:           app.WorkerModel(g), // own model:, else the manager's; empty ⇒ Claude Code's default
+		Model:           app.WorkerModel(g), // own model:, else the manager's, else config.DefaultModel
 		// Own instructions_file only, never the manager's. Read at dispatch.
 		InstructionsPath: app.WorkerInstructionsPath(g),
 		TaskPath:         app.WorkerTaskPath(g),
@@ -61,6 +61,22 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 	return spec
 }
 
+// cacheMounts is t's caches as its instances mount them, each read-only,
+// built by the same function as the shared folders (apply.SharedVolumes).
+func cacheMounts(jailMount string, t config.Template) []broker.SharedMount {
+	plan := t.CacheMounts()
+	if len(plan) == 0 {
+		return nil
+	}
+	vols := apply.SharedVolumes(jailMount, plan)
+	out := make([]broker.SharedMount, len(plan))
+	for i, m := range plan {
+		vols[i].ReadOnly = true
+		out[i] = broker.SharedMount{Rel: m.Rel, Volume: vols[i]}
+	}
+	return out
+}
+
 // TemplateSpecs is every template as the broker needs it. version stamps
 // the lever skill written into each new workspace.
 func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker.TemplateSpec {
@@ -76,7 +92,9 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			OnDestroy:  t.EffectiveOnDestroy(),
 			ManagerMay: t.MaySpawn(config.SpawnerManager),
 			Worker: func(name string) broker.WorkerSpec {
-				return workerSpecOf(app, jailMount, jailUID, t.Worker(name), false)
+				spec := workerSpecOf(app, jailMount, jailUID, t.Worker(name), false)
+				spec.Cache = cacheMounts(jailMount, t)
+				return spec
 			},
 			SkillRel:     agentSkillRel,
 			Skill:        skill,

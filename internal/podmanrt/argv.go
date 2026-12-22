@@ -149,6 +149,10 @@ const InputDir = "input"
 // on, inside or above one of them.
 var fixedTargets = []string{agentrt.ContainerWorkspace, containerHome, containerStartDir}
 
+// cacheMountRoot mirrors config.CacheMountRoot: a mount at or below it is a
+// template cache, which only trusted host code writes, so it is read-only.
+const cacheMountRoot = "/cache"
+
 // runArgv is podman's argv (without "podman") for one start of rec: a
 // podman create, which launch follows with init, the mount check and start.
 // workspace is the workspace's resolved guest path (it must lie in the
@@ -342,6 +346,9 @@ func treeMountPlan(c Config, rec Record) ([]Mount, error) {
 	return out, nil
 }
 
+// bindMount is a --mount value. Its ro is not recursive: it holds the bind
+// itself, and a mount below src on the guest would stay writable inside.
+// Every source is a directory of the tree, which has no mount below it.
 func bindMount(src, dst string, ro bool) string {
 	s := "type=bind,src=" + src + ",dst=" + dst
 	if ro {
@@ -358,8 +365,9 @@ func bindMount(src, dst string, ro bool) string {
 // what the post-start check and init rely on.
 //
 // Every other source must lie strictly below the tree: an allowlist, since
-// the only extra mounts Lever makes are shared folders, which config keeps
-// in the tree, and a denylist misses whatever it did not think of. No source
+// the only extra mounts Lever makes are shared folders and template caches,
+// which config keeps in the tree, and a denylist misses whatever it did not
+// think of. A mount at, over or under /cache must be read-only. No source
 // may overlap a guarded directory either (the homes root, the run user's
 // runtime directory with every start directory and env file): a damaged
 // record must not hand one agent another's home or a token.
@@ -391,6 +399,9 @@ func extraMounts(ms []Mount, start, tree string, guarded []string) ([]Mount, err
 			if within(m.Target, t) || within(t, m.Target) {
 				return nil, fmt.Errorf("mount target %q overlaps %s", m.Target, t)
 			}
+		}
+		if (within(m.Target, cacheMountRoot) || within(cacheMountRoot, m.Target)) && !m.ReadOnly {
+			return nil, fmt.Errorf("mount target %q overlaps %s, where a mount is read-only", m.Target, cacheMountRoot)
 		}
 		if seen[m.Target] {
 			return nil, fmt.Errorf("two mounts at %q", m.Target)

@@ -293,7 +293,7 @@ consistent() {
 # starts a home holding none fresh.
 WSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 WTR="/home/lever/.claude/projects/-workspace/$WSID.jsonl"
-WLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": "chaos-worker-old"}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$WSID")
+WLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.354", "type": "user", "message": {"role": "user", "content": "chaos-worker-old"}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$WSID")
 wold() { P exec --user lever lever--worker grep -q chaos-worker-old "$WTR"; }
 wcontinued() { P exec --user lever lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
 P exec --user lever lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$WTR" "$WLINE"

@@ -65,6 +65,23 @@ func TestConfigHash(t *testing.T) {
 	if ConfigHash(workerNote) == ConfigHash(base) {
 		t.Fatal("changing a worker's after_compact_note must change the hash")
 	}
+
+	// A template's caches are baked into its instances' specs at start.
+	withTmpl := func(cache ...config.TemplateCache) *config.App {
+		a := mk()
+		a.Templates = []config.Template{{Name: "ci", DirRoot: "runs", Cache: cache}}
+		return a
+	}
+	none, goMod := withTmpl(), withTmpl(config.TemplateCache{Host: "caches/go-mod", Path: "/cache/go-mod"})
+	if ConfigHash(goMod) == ConfigHash(none) {
+		t.Fatal("adding a template cache must change the hash")
+	}
+	if ConfigHash(withTmpl(config.TemplateCache{Host: "caches/other", Path: "/cache/go-mod"})) == ConfigHash(goMod) {
+		t.Fatal("changing a cache's host must change the hash")
+	}
+	if ConfigHash(withTmpl(config.TemplateCache{Host: "caches/go-mod", Path: "/cache/go"})) == ConfigHash(goMod) {
+		t.Fatal("changing a cache's path must change the hash")
+	}
 }
 
 // A config that sets none of the claude keys keeps a golden hash, so

@@ -56,7 +56,7 @@ ENV NODE_EXTRA_CA_CERTS=/home/lever/.lever-id/ca.crt
 # containers pick it up when next recreated (manager: `lever stop && lever up`).
 # The in-container auto-updater stays disabled (DISABLE_AUTOUPDATER below):
 # updates happen by image rebuild, never at runtime.
-ARG CLAUDE_CODE_VERSION=2.1.322
+ARG CLAUDE_CODE_VERSION=2.1.354
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
   && npm cache clean --force \
   && claude --version

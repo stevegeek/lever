@@ -224,8 +224,8 @@ type Manager struct {
 	// root-confined like PromptFile: the tar decides what code runs as the
 	// agent, so an agent in the mounted tree must not be able to author it.
 	ImageTar string `yaml:"image_tar"`
-	// Model is passed verbatim as claude's --model. Empty leaves the choice
-	// to Claude Code, whose default can move with its version.
+	// Model is passed verbatim as claude's --model. Empty is DefaultModel
+	// (ManagerModel).
 	Model      string `yaml:"model"`
 	PromptFile string `yaml:"prompt_file"`
 	// InstructionsFile is the agent's standing instructions, delivered as a

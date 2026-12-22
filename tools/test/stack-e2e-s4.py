@@ -22,8 +22,10 @@ def rid(login, spec, rooms_json):
     """The id of a room in a page room list, by its members and name (the
     list has no room kind): room:<name> (a named room: configured, made on
     the page or retired), direct:<agent> (the login's own room with the
-    agent, when the list is an operator's: its member list carries logins),
-    agents:<agent> (the agent's room with the manager)."""
+    agent, when the list is an operator's: its member list carries logins;
+    the broker names it "direct"), agents:<agent> (the agent's room with the
+    manager; the broker names it "manager room").  A room:<name> lookup is
+    never answered by those two display names."""
     rooms = load(rooms_json).get("rooms") or []
     form, _, name = spec.partition(":")
     for r in rooms:
@@ -31,12 +33,12 @@ def rid(login, spec, rooms_json):
         agents = [m.get("name") for m in ms if m.get("kind") == "agent"]
         people = [m for m in ms if m.get("kind") == "user"]
         logins = [m.get("login") for m in people if m.get("login")]
-        if form == "room" and r.get("name") == name:
+        if form == "room" and r.get("name") == name and r.get("shape") == "group":
             return r.get("id", "")
-        if form == "direct" and r.get("shape") == "direct" and not r.get("name") and agents == [name] \
+        if form == "direct" and r.get("shape") == "direct" and r.get("name") in ("", None, "direct") and agents == [name] \
                 and len(people) == 1 and (not logins or login in logins):
             return r.get("id", "")
-        if form == "agents" and r.get("shape") == "agents" and not r.get("name") and name in agents and not people:
+        if form == "agents" and r.get("shape") == "agents" and r.get("name") in ("", None, "manager room") and name in agents and not people:
             return r.get("id", "")
     return ""
 

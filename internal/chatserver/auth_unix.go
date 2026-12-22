@@ -52,7 +52,10 @@ var peerCred = peerCreds
 
 // PeerUID is the user id of a Unix connection's peer, as the local server
 // reads it; it fails where the platform cannot say.
-func PeerUID(c *net.UnixConn) (int, error) { return peerCredUID(c) }
+func PeerUID(c *net.UnixConn) (int, error) {
+	uid, _, err := peerCreds(c)
+	return uid, err
+}
 
 // ownUID is the server's own user id; a variable for tests.
 var ownUID = os.Getuid

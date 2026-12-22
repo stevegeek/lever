@@ -992,6 +992,12 @@ function applyView() {
     showState('', true);
   }
   c.view = v;
+  // A room renamed since it opened shows its new name.
+  const title = roomTitle(r, roster);
+  if (el.room.textContent !== title) {
+    document.title = title;
+    setText(el.room, title);
+  }
   const many = r.shape === 'group';
   shown(el.memberline, many ? r.members.map((m) => memberName(m, roster)).join(', ') : '');
   // A change the chat server has not taken, or refused, or a retired room:

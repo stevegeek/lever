@@ -79,21 +79,21 @@ func realPath(p string) string {
 // lever up, apply, reload and hub serve call it before anything starts;
 // the broker calls it again before it writes the format file. A state
 // directory inside the tree has no chat state; a hub on another's server
-// keeps no chat/, and its rooms/ is still the room book of its rooms on
-// that server (the old path, until W9 moves it to records).
+// keeps no chat/, and keeps the rooms made on its page as records there
+// (W9), so its rooms/ is an earlier pre-release's too.
 func CheckChatState(app *config.App, st state.State) error {
 	if !app.IsHub() && StateInsideTree(app, st) {
 		return nil
 	}
 	hubNoChat := app.IsHub() && !app.ServesChat()
-	cs := st.ReadChatState(!hubNoChat)
+	cs := st.ReadChatState(true)
 	moveTo := "for example to chat.old and rooms.old"
 	if app.IsHub() {
 		moveTo = "out of the state directory, which holds nothing else on a hub"
 	}
 	switch cs.Kind {
 	case state.ChatStateEarlier:
-		if st.ReadChatState(false).Kind == state.ChatStateCurrent {
+		if hubNoChat || st.ReadChatState(false).Kind == state.ChatStateCurrent {
 			// The store is this version's: only the room book is not.
 			return fmt.Errorf("%s holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read "+
 				"(rooms made on the page are room records now): move it away (%s) and run again", state.DirName, roomsMoveTo(app))
@@ -358,14 +358,21 @@ func chatRecords(st state.State, srv broker.RecordServer) (*broker.ChatRecords, 
 }
 
 // instancePins fills the pins of chat.instances (an instance or a hub on a
-// central server): each by its fingerprint (the broker resolves the key,
-// broker/pins.go), the local name config gives it, and the joins.
+// central server): each by its card's key when it has a card (verified
+// against its fingerprint at load), else by its fingerprint (the broker
+// resolves the key, broker/pins.go); the local name config gives it; and
+// the joins.
 func instancePins(app *config.App, records *broker.ChatRecords) {
+	records.PinNames = map[string]string{}
 	for _, p := range app.Chat.Instances {
-		if records.Fingerprints == nil {
-			records.Fingerprints, records.PinNames = map[string]string{}, map[string]string{}
+		if pin, ok := p.Pin(); ok {
+			records.Pins = append(records.Pins, pin)
+		} else {
+			if records.Fingerprints == nil {
+				records.Fingerprints = map[string]string{}
+			}
+			records.Fingerprints[p.Instance] = p.Fingerprint
 		}
-		records.Fingerprints[p.Instance] = p.Fingerprint
 		if p.Name != "" {
 			records.PinNames[p.Instance] = p.Name
 		}

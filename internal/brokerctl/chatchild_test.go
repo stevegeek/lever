@@ -17,6 +17,8 @@ import (
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -505,5 +507,56 @@ func TestChatChildProveRefusesAHolderWithoutTheKey(t *testing.T) {
 	c := &chatChild{self: self, helloWait: 500 * time.Millisecond}
 	if err := c.prove(context.Background(), client, make(chan error, 1)); err == nil {
 		t.Fatal("a holder of the socket without the key passed the proof")
+	}
+}
+
+// Records are required in every child (design 3, W9): through the real
+// child a signed post, a read and a mark on a room id that has no record
+// are refused, and a post in a room whose record the instance put goes
+// in.
+func TestChatChildRecordsRequired(t *testing.T) {
+	app, st := localChat(t)
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	if s.off != "" || s.child == nil {
+		t.Fatalf("chat off: %s", s.off)
+	}
+	defer s.stop()
+	waitChat(t, "the start", s.child.Ready)
+	id := s.cfg.Identity
+	ctx := context.Background()
+	post := func(room string) error {
+		mid, err := ids.NewMessage(id.ID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := msgstore.Message{ID: mid, Room: room, From: ids.Party{Kind: ids.KindAgent, Instance: id.ID(), Name: "demo"}.String(),
+			Kind: msgstore.KindMsg, Text: "hello", Time: time.Now().UTC().Round(0)}
+		m.Sig = id.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Time: m.Time, Text: m.Text})
+		_, err = s.cfg.Server.Post(ctx, m)
+		return err
+	}
+	none := ids.Room(id.ID(), ids.AgentsSlot("nobody"))
+	var ce *chatclient.Error
+	if err := post(none); !errors.As(err, &ce) || ce.Status != 404 {
+		t.Fatalf("a post to an id with no record: %v", err)
+	}
+	if _, _, err := s.cfg.Server.History(ctx, none, 0, 0, 10); !errors.As(err, &ce) || ce.Status != 404 {
+		t.Fatalf("a read of an id with no record: %v", err)
+	}
+	// With its record put, the same kind of post goes in.
+	room := ids.Room(id.ID(), ids.DirectSlot("demo", "op@example.com"))
+	now := time.Now().UTC().Round(0)
+	span := identity.Span{Since: now}
+	raw, err := id.SignRoom(identity.Record{ID: room, Rev: 1, Time: now, Cut: now, Members: []identity.Member{{
+		Instance: id.ID(), Span: span, Keys: []identity.KeySpan{{Key: id.PublicKey(), Span: span}},
+		Agents: []identity.PartySpan{{Name: "demo", Span: span}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cfg.Records.Server.PutRecord(ctx, raw); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := post(room); err != nil {
+		t.Fatalf("a post in a room with its record: %v", err)
 	}
 }

@@ -59,11 +59,10 @@ type ChatState struct {
 }
 
 // ReadChatState says which chat state the directory holds. withBook says
-// whether rooms/ counts as chat state: true for every instance but a hub on
-// another's chat server, whose room book is still read until its rooms move
-// to records. This version keeps no room book (rooms made on the page are
-// records), so rooms/ is an earlier pre-release's whether or not the format
-// file is there. It reads and writes nothing else.
+// whether rooms/ counts as chat state (it always does since W9; false asks
+// about chat/ alone). This version keeps no room book (rooms made on the
+// page are records), so rooms/ is an earlier pre-release's whether or not
+// the format file is there. It reads and writes nothing else.
 func (s State) ReadChatState(withBook bool) ChatState {
 	if withBook {
 		switch _, err := os.Lstat(s.RoomBook()); {

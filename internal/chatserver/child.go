@@ -276,8 +276,6 @@ type ChildOptions struct {
 	// Sandbox is what to do without an enforced sandbox; "" is
 	// SandboxRequire.
 	Sandbox SandboxMode
-	// RecordsRequired is Config.RecordsRequired.
-	RecordsRequired bool
 	// Name and Description are the text of the server's card.
 	Name, Description string
 	// Probes are files outside the store the sandbox must refuse to open
@@ -366,7 +364,12 @@ func RunChild(ctx context.Context, o ChildOptions) error {
 		return errors.New("chatserver: the handoff names another supervising instance than --instance")
 	}
 	cfg := h.Config()
-	cfg.RecordsRequired, cfg.Name, cfg.Description, cfg.Sandbox = o.RecordsRequired, o.Name, o.Description, sb.String()
+	// A child always requires records (design 3, W9): no route reads,
+	// posts or marks an id with no record, and the owner bypass of
+	// accessTo and the removed routes are unreachable. Nothing turns it
+	// off (TestNoCodeTurnsRecordsOff).
+	cfg.RecordsRequired = true
+	cfg.Name, cfg.Description, cfg.Sandbox = o.Name, o.Description, sb.String()
 	srv, err := New(cfg, Listeners{Unix: unixLn, TCP: tcpLn})
 	if err != nil {
 		closeAll()

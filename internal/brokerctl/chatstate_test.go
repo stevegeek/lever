@@ -153,14 +153,12 @@ func TestChatStateInsideTree(t *testing.T) {
 	}
 }
 
-// A hub on another's server keeps no chat/: its room book is still read;
-// a hub with chat.serve refuses an earlier store and its room book, with
-// advice that keeps its state directory to what a hub holds.
+// A hub on another's server keeps no chat/, and keeps its rooms on
+// records (W9): its room book is refused; a hub with chat.serve refuses an
+// earlier store and its room book, with advice that keeps its state
+// directory to what a hub holds.
 func TestCheckChatStateHub(t *testing.T) {
 	app, st := hubTestApp(t)
-	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := CheckChatState(app, st); err != nil {
 		t.Fatalf("a hub on another's server: %v", err)
 	}
@@ -169,6 +167,12 @@ func TestCheckChatStateHub(t *testing.T) {
 	}
 	if _, err := os.Lstat(st.ChatDir()); err == nil {
 		t.Fatal("chat/ made on a hub on another's server")
+	}
+	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckChatState(app, st); err == nil || !strings.Contains(err.Error(), "rooms/, the room book") || !strings.Contains(err.Error(), "out of the state directory") {
+		t.Fatalf("a room book on a hub on another's server: %v", err)
 	}
 	app.Chat.Serve = &config.ChatServe{}
 	err := CheckChatState(app, st)

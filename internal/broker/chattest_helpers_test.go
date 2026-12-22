@@ -31,6 +31,7 @@ type fakeChat struct {
 	fail   error
 	tamper func([]msgstore.Message) []msgstore.Message
 	posts  int
+	nmarks int
 	dir    []chatclient.SharedRoom
 	// dirCalls counts the Directory calls answered.
 	dirCalls int
@@ -163,10 +164,20 @@ func (f *fakeChat) Mark(_ context.Context, room string, mk chatclient.Mark) erro
 	if err := f.err(); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	f.nmarks++
+	f.mu.Unlock()
 	if mk.Kind == chatserver.MarkRead {
 		return f.st.MarkRead(room, mk.Reader, mk.Upto)
 	}
 	return f.st.SetState(room, mk.ID, mk.Party, mk.State)
+}
+
+// marks counts the mark calls answered.
+func (f *fakeChat) marks() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nmarks
 }
 
 func (f *fakeChat) Summary(_ context.Context, reader string, rooms []string) (map[string]chatclient.Summary, error) {

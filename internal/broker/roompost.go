@@ -123,12 +123,12 @@ func parseLocal(s string) (rooms.Party, bool) {
 // roomID is the chat server's id of the local room key.
 // A shared room's id is the central server's, not this instance's.
 //
-// With the standing rooms on records, a standing key's id is the new
-// slot's (ids.DirectSlot, AgentsSlot, NamedSlot), so no id equals one of
-// alpha.6.
+// With the rooms on records, a standing key's id is the new slot's
+// (ids.DirectSlot, AgentsSlot, NamedSlot), and a page or retired key names
+// its id (roomspage.go), so no id equals one of alpha.6.
 func (b *Broker) roomID(key string) string {
 	if b.recRooms != nil {
-		if id, ok := b.recRooms.standingID(key); ok {
+		if id, ok := b.recRooms.keyID(key); ok {
 			return id
 		}
 	}
@@ -157,6 +157,11 @@ func (b *Broker) roomKey(id string, keys []string) (string, bool) {
 // room: a page room by its name in the book, a hub room by the name derived
 // from its id (never the server's).
 func (b *Broker) roomName(key string) string {
+	if b.recRooms != nil {
+		if name, ok := b.recRooms.roomName(key); ok {
+			return name
+		}
+	}
 	switch {
 	case strings.HasPrefix(key, "room:"):
 		return strings.TrimPrefix(key, "room:")
@@ -175,7 +180,7 @@ func (b *Broker) roomName(key string) string {
 	return "direct"
 }
 
-// roomKind is a key's kind: dm, agent, room or page.
+// roomKind is a key's kind: dm, agent, room, page, or rec (a retired room).
 func roomKind(key string) string {
 	kind, _, _ := strings.Cut(key, ":")
 	return kind
@@ -401,11 +406,12 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 		return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room changed during the post; send again")
 	}
-	if b.recRooms != nil && isStandingKey(room) {
+	if b.recRooms != nil && isOwnKey(room) {
 		// A standing room's record holds its sender before its first row
 		// (lazy, design 4.3): written, brought in line and put on the
-		// server here, or the post is refused. Before the post's time is
-		// taken, so the row is never before the record's cut.
+		// server here, or the post is refused; a room made on the page has
+		// its record put here when the server lacks it. Before the post's
+		// time is taken, so the row is never before the record's cut.
 		if err := b.recRooms.ensure(b.background(), room); err != nil {
 			b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: the room's record: "+err.Error())
 			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record cannot be written now; send again in a moment")
@@ -869,6 +875,12 @@ func (b *Broker) setState(roomID, msgID string, from, to rooms.Party, state stri
 }
 
 func (b *Broker) markState(w stateWrite) error {
+	if b.recRooms != nil && b.recRooms.closedFor(w.room, w.to) {
+		// The agent's span closed (it left the room) or the room is gone:
+		// the server takes no state for it, so it is not kept to retry.
+		b.audit("chat", "lever", "allow", "deliver "+w.id+": recording "+w.state+": dropped, the recipient is no longer in the room")
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
 	err := b.chat.Mark(ctx, w.room, chatclient.Mark{Kind: chatserver.MarkDelivery, ID: w.id, Party: b.fullParty(w.to), State: w.state})
@@ -1045,10 +1057,19 @@ func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 	if _, shared := b.roomq().SharedID(room); shared {
 		return nil // a shared room takes messages only: the server refuses a system line
 	}
-	if b.recRooms != nil && isStandingKey(room) && !b.recRooms.systemOK(room) {
-		// A system line goes only where a record exists and allows it; it
-		// never makes one (design 4.3).
-		return nil
+	if b.recRooms != nil && isOwnKey(room) {
+		if !b.recRooms.systemOK(room) {
+			// A system line goes only where a record exists and allows it;
+			// it never makes one (design 4.3).
+			return nil
+		}
+		if isPageKey(room) {
+			// The record of a room made on the page is on the server before
+			// its line (a change whose put failed is put here).
+			if err := b.recRooms.ensurePage(ctx, room); err != nil {
+				return err
+			}
+		}
 	}
 	if err := msgstore.CheckText(text, msgstore.MaxText); err != nil {
 		return err

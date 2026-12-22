@@ -58,8 +58,9 @@ type ChatConfig struct {
 	// OperatorSeenPath persists the ids of messages counted as an operator's
 	// across restarts, against a replay. "": memory only.
 	OperatorSeenPath string
-	// Records puts the standing rooms on room records (roomsnew.go); nil:
-	// the rooms table of alpha.6 answers every room question.
+	// Records puts the standing rooms and the rooms made on the page on
+	// room records (roomsnew.go, roomspage.go), and the room book is not
+	// opened; nil: the rooms table of alpha.6 answers every room question.
 	Records *ChatRecords
 }
 
@@ -77,6 +78,12 @@ type ChatRecords struct {
 	// to it (a rotation that stopped half way) is left out.
 	Retired    identity.RetiredKeys
 	PinHistory identity.PinHistory
+	// Pins are the current pins of the other instances this one may make
+	// rooms with: a hub's chat.serve.instances (an instance with agents has
+	// none until W9). PinNames is the local name config gives each (the
+	// page's label; never the other instance's own word).
+	Pins     []identity.Pin
+	PinNames map[string]string
 }
 
 // RecordServer is the chat server's record routes as the broker uses them

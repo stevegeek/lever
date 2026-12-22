@@ -744,7 +744,11 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.roomsCfg = d.Rooms
-	b.openRoomBook(c.Chat.RoomBookDir)
+	if c.Chat.Records == nil {
+		b.openRoomBook(c.Chat.RoomBookDir)
+	} else {
+		b.bookSince = time.Now()
+	}
 	if c.Chat.Records != nil && b.chat != nil && b.chatID != nil {
 		// The standing rooms on records (roomsnew.go): brokerctl asks for
 		// them where the keyed chat child runs.

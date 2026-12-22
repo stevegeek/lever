@@ -14,42 +14,41 @@ package broker
 // whenever the registry changed (agentRegistry.gen), so a seal, a destroy or
 // a lost reach takes effect at the next question, as it did in the table.
 // The room keys stay the table's, so no caller changes; only roomID maps a
-// standing key to its new id, ids.Room(self, slot). Page rooms, the config
-// policy (Tier, Handle, Pin) and the joins are still the table's until W8
-// and W9. A config with a shared room or a hub join is not one this type
-// takes (newRecordRooms refuses it): those need a central server, where the
-// table still answers.
+// standing key to its new id, ids.Room(self, slot). Rooms made on the page
+// are records too (roomspage.go, W8): keys "page:<hex>" of the ids
+// ids.Room(self, ids.PageSlot(random)), and a retired standing room, which
+// operators still read, is listed as "rec:<hex>". The config policy (Tier,
+// Handle, Pin) and the joins are still the table's until W9. A config with
+// a shared room or a hub join is not one this type takes (newRecordRooms
+// refuses it): those need a central server, where the table still answers.
+// A hub that runs its own chat server (chat.serve) has no standing rooms:
+// only rooms made on its page, with member instances it pins.
 //
 // Before W9 turns records required on (t2098-w7a-review.md, list at its
-// end), W8 and W9 must still:
+// end), W9 must still:
 //
-//  1. W8: give page rooms records, then delete acceptOld: until then their
-//     rows are checked by acceptOld (no cut, no spans, no class), and with
-//     records required every post and read there fails.
-//  2. W9: wire SpanOpen, the skew guard and the pin rules for rows of other
-//     instances (hubs and the central-client path still use the table and
-//     the old feed).
-//  3. W9: remote/ rooms (standingConfig sets no Remote, trust.Pins is
-//     empty) and the 24 hour re-sign of rooms with another member.
-//  4. W9: lever identity records (the remedy errServerAhead names) and the
+//  1. W9: wire SpanOpen, the skew guard and the pin rules for rows of other
+//     instances (hubs on another's server and the central-client path
+//     still use the table and the old feed), and the member side of rooms
+//     a hub makes (an instance's own checks on the hub's records).
+//  2. W9: remote/ rooms (standingConfig sets no Remote) and the 24 hour
+//     re-sign of rooms with another member.
+//  3. W9: lever identity records (the remedy errServerAhead names) and the
 //     doctor rows over FailedRooms and RoomsOff.
-//  5. W8: list retired rooms on the page for operators (design 4.3): today
-//     nobody reads them, and the cap of 256 then removes history unseen.
-//  6. W8/W9: answer a read mark in a room with no record locally, and
-//     handle a delivery mark for an agent whose span closed: the server
-//     refuses both and the state retry list keeps them.
-//  7. Upgrade (5.3): every standing room has a new id, so rows, marks,
+//  4. Upgrade (5.3): every standing room has a new id, so rows, marks,
 //     queued deliveries and files of alpha.6 ids are unreachable until
 //     5.3's refusal or import lands; nothing may be released in between.
-//  8. W9: confirm that a key rotation always restarts the broker (trust is
+//  5. W9: confirm that a key rotation always restarts the broker (trust is
 //     built once, at start).
 
 import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -71,12 +70,20 @@ var errNotPut = errors.New("the record was not put on the chat server")
 // recordRooms is the broker's rooms with the standing rooms on records.
 type recordRooms struct {
 	b     *Broker
-	table *rooms.Table // page rooms and the config policy
+	table *rooms.Table // the config policy
 	cfg   rooms.StandingConfig
+	// hub is a hub on its own chat server: no standing rooms, only rooms
+	// made on its page.
+	hub   bool
 	rs    *roomSet
 	srv   RecordServer
 	trust identity.Trust
-	cur   atomic.Pointer[standingSnap] // set's cache
+	// pinNames is the local name of each pinned instance, for the page.
+	pinNames map[string]string
+	cur      atomic.Pointer[standingSnap] // set's cache
+	// pageMu orders the changes of rooms made on the page (roomspage.go):
+	// each from its checks to its put.
+	pageMu sync.Mutex
 
 	mu sync.Mutex
 	// cache is the verified local record of each id read since its last
@@ -90,6 +97,10 @@ type recordRooms struct {
 	// is put again, and nothing is signed above a server that is ahead.
 	synced map[string]serverRec
 	epoch  uint64 // counts writes and forgets: a read that raced one is not cached
+	// own is the live own records by id (their names and cuts), kept by
+	// every write (wrote) and read again after each reconcile (rescan): the
+	// list of rooms made on the page and of retired standing rooms.
+	own map[string]ownInfo
 	// failed is the rooms the last reconcile, repair or post could not
 	// bring in line, with why: audited, shown by FailedRooms, and tried
 	// again by the records loop. "" is a whole pass. A room whose server
@@ -150,18 +161,20 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	if b.chatID == nil || cr.Server == nil {
 		return nil, errors.New("rooms on records: no identity or no record server")
 	}
-	sc, err := standingConfig(b.chatID.ID(), c)
-	if err != nil {
-		return nil, err
+	// A hub on its own chat server: no manager, no standing room.
+	hub := c.NoManager && c.Hub == nil && c.SharedServer == ""
+	sc := rooms.StandingConfig{Self: b.chatID.ID(), Operators: slices.Clone(c.Operators)}
+	if !hub {
+		var err error
+		if sc, err = standingConfig(b.chatID.ID(), c); err != nil {
+			return nil, err
+		}
+		if _, err := rooms.Standing(sc, spawnedRegistry{b}); err != nil {
+			return nil, err
+		}
 	}
-	if _, err := rooms.Standing(sc, spawnedRegistry{b}); err != nil {
-		return nil, err
-	}
-	var book rooms.Book
-	if b.book != nil {
-		book = b.book
-	}
-	t, err := rooms.New(c, spawnedRegistry{b}, book, nil)
+	// No room book: rooms made on the page are records here.
+	t, err := rooms.New(c, spawnedRegistry{b}, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -178,12 +191,23 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 			trust.Retired.Keys = append(trust.Retired.Keys, k)
 		}
 	}
-	r := &recordRooms{b: b, table: t, cfg: sc, rs: newRoomSet(nil, recs), srv: cr.Server, trust: trust,
+	for _, p := range cr.Pins {
+		if p.ID == trust.Self || !ids.ValidInstance(p.ID) {
+			return nil, fmt.Errorf("rooms on records: the pin of %q is not another instance's", p.ID)
+		}
+		if trust.Pins == nil {
+			trust.Pins = map[string]ed25519.PublicKey{}
+		}
+		trust.Pins[p.ID] = slices.Clone(p.Key)
+	}
+	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, trust: trust,
+		pinNames: maps.Clone(cr.PinNames), own: map[string]ownInfo{},
 		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{}}
 	r.rs.fresh = r.set
 	if r.set() == nil {
 		return nil, errors.New("rooms on records: the standing rooms cannot be built")
 	}
+	r.rescan()
 	return r, nil
 }
 
@@ -202,6 +226,9 @@ type standingSnap struct {
 // every standing question. It takes no lock of the room set, so no
 // question waits for a record write.
 func (r *recordRooms) set() *rooms.StandingSet {
+	if r.hub {
+		return noStanding
+	}
 	g := r.b.workers.gen.Load()
 	if snap := r.cur.Load(); snap != nil && snap.gen == g {
 		return snap.set
@@ -214,6 +241,9 @@ func (r *recordRooms) set() *rooms.StandingSet {
 	r.cur.Store(&standingSnap{set: s, gen: g})
 	return s
 }
+
+// noStanding is a hub's standing set: no room.
+var noStanding = &rooms.StandingSet{}
 
 // The key of each standing slot: the table's keys stay the broker's.
 
@@ -306,7 +336,12 @@ func (r *recordRooms) standingRoom(key string) (rooms.StandingRoom, bool) {
 // The room questions.
 
 func (r *recordRooms) May(p rooms.Party, act rooms.Action, room string) bool {
-	if !isStandingKey(room) {
+	switch {
+	case isPageKey(room):
+		return r.pageMay(p, act, room)
+	case isRetiredKey(room):
+		return r.retiredMay(p, act, room)
+	case !isStandingKey(room):
 		return r.table.May(p, act, room)
 	}
 	id, ok := r.standingID(room)
@@ -315,7 +350,12 @@ func (r *recordRooms) May(p rooms.Party, act rooms.Action, room string) bool {
 }
 
 func (r *recordRooms) Members(room string) ([]rooms.Party, bool) {
-	if !isStandingKey(room) {
+	switch {
+	case isPageKey(room):
+		return r.pageMembers(room)
+	case isRetiredKey(room):
+		return r.retiredMembers(room)
+	case !isStandingKey(room):
 		return r.table.Members(room)
 	}
 	sr, ok := r.standingRoom(room)
@@ -347,24 +387,44 @@ func (r *recordRooms) standingKeys(keep func(rooms.StandingRoom) bool) []string 
 	return out
 }
 
-// tableOnly is the keys the table answers for: page and hub rooms.
+// tableOnly is the keys the table answers for: hub rooms (the table has
+// no room book here).
 func tableOnly(keys []string) []string {
-	return slices.DeleteFunc(keys, isStandingKey)
+	return slices.DeleteFunc(keys, func(k string) bool { return isStandingKey(k) || isPageKey(k) })
 }
 
+// AllRooms is the standing rooms, then the rooms made on the page (by cut,
+// then id), then the retired standing rooms operators still read (by id).
 func (r *recordRooms) AllRooms() []string {
 	out := r.standingKeys(func(rooms.StandingRoom) bool { return true })
+	out = append(out, r.pageKeys()...)
+	out = append(out, r.retiredKeys()...)
 	return append(out, tableOnly(r.table.AllRooms())...)
 }
 
+// Rooms is the rooms p is a member of: a retired room has no member that
+// posts, so it is none of them.
 func (r *recordRooms) Rooms(p rooms.Party) []string {
 	ip := r.idParty(p)
 	out := r.standingKeys(func(sr rooms.StandingRoom) bool { return slices.Contains(sr.Members, ip) })
+	for _, k := range r.pageKeys() {
+		if r.pageMember(k, p) {
+			out = append(out, k)
+		}
+	}
 	return append(out, tableOnly(r.table.Rooms(p))...)
 }
 
 func (r *recordRooms) HoldsContact(room string) bool {
-	if !isStandingKey(room) {
+	switch {
+	case isPageKey(room):
+		m, _ := r.pageMembers(room)
+		return slices.ContainsFunc(m, func(p rooms.Party) bool {
+			return p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierContact
+		})
+	case isRetiredKey(room):
+		return false
+	case !isStandingKey(room):
 		return r.table.HoldsContact(room)
 	}
 	sr, ok := r.standingRoom(room)
@@ -372,7 +432,8 @@ func (r *recordRooms) HoldsContact(room string) bool {
 }
 
 // Between is the table's rule (roomsiface.go) over the standing rooms and
-// then the page rooms, in that order.
+// then the rooms made on the page (in AllRooms' order), with the same
+// contact rules.
 func (r *recordRooms) Between(a, b rooms.Party) (string, error) {
 	a, b = normLocal(a), normLocal(b)
 	if a == b {
@@ -394,11 +455,7 @@ func (r *recordRooms) Between(a, b rooms.Party) (string, error) {
 	for _, n := range r.cfg.Named {
 		cands = append(cands, rooms.NamedRoom(n.Name))
 	}
-	for _, k := range r.table.AllRooms() {
-		if strings.HasPrefix(k, "page:") {
-			cands = append(cands, k)
-		}
-	}
+	cands = append(cands, r.pageKeys()...)
 	var withPeople []string
 	contactOnly := false
 	for _, k := range cands {
@@ -457,7 +514,7 @@ func (r *recordRooms) Peers(p rooms.Party) []rooms.Party {
 }
 
 func (r *recordRooms) Address(sender rooms.Party, room string, names []string, first string) (rooms.Addressing, bool) {
-	if !isStandingKey(room) {
+	if !isStandingKey(room) && !isPageKey(room) {
 		return r.table.Address(sender, room, names, first)
 	}
 	if !r.May(sender, rooms.Post, room) {
@@ -543,6 +600,11 @@ func (r *recordRooms) wrote(rec *identity.Record) {
 		return
 	}
 	r.cache[rec.ID] = rec
+	if rec.Deleted {
+		delete(r.own, rec.ID)
+	} else {
+		r.own[rec.ID] = ownInfo{name: rec.Name, cut: rec.Cut}
+	}
 }
 
 // forget drops id from the cache, after a write that may have failed half
@@ -623,6 +685,9 @@ func (r *recordRooms) put(ctx context.Context, raw []byte) error {
 // that is ahead of the local file refuses with a *serverAheadError
 // (errServerAhead), and nothing is signed above it.
 func (r *recordRooms) ensure(ctx context.Context, key string) error {
+	if isPageKey(key) {
+		return r.ensurePage(ctx, key)
+	}
 	id, ok := r.standingID(key)
 	if !ok {
 		return fmt.Errorf("chat records: %s is not a standing room", key)
@@ -699,7 +764,7 @@ func (r *recordRooms) audit(what, id string, dropped []string) {
 // key now: only where a live record exists that allows one (4.3); it never
 // makes a record.
 func (r *recordRooms) systemOK(key string) bool {
-	id, ok := r.standingID(key)
+	id, ok := r.keyID(key)
 	if !ok {
 		return false
 	}
@@ -752,7 +817,7 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 	return out, v.forAgents(), true
 }
 
-// joined is the read bound of p in the standing room key: an agent or a
+// joined is the read bound of p in the own room key: an agent or a
 // contact reads only from the start of its open span in the room's record
 // (a member added again, or a name used again, reads nothing of before);
 // an operator reads the whole room. A member with no open span reads
@@ -761,7 +826,7 @@ func (r *recordRooms) joined(key string, p rooms.Party) (time.Time, bool) {
 	if p.Kind == rooms.KindUser && r.table.Tier(p.Name) != rooms.TierContact {
 		return time.Time{}, false
 	}
-	id, ok := r.standingID(key)
+	id, ok := r.keyID(key)
 	if !ok {
 		return r.b.now(), true
 	}
@@ -791,26 +856,14 @@ func (r *recordRooms) noRecord(id string) bool {
 }
 
 // onRecords reports whether the rows of id are checked against a local
-// record: every id this instance owns that is not a page room's. It goes
-// by the id and the local file, never by the standing set now, so a room
-// that left the set (a destroy, a seal, a lost reach) between a reader's
-// May and the check is still checked against its record, and an id with
-// no record has no row. Page rooms have no records until W8 and are
-// checked by acceptOld meanwhile.
+// record: every id this instance owns, standing or made on the page. It
+// goes by the id alone, never by the standing set now, so a room that left
+// the set (a destroy, a seal, a lost reach) between a reader's May and the
+// check is still checked against its record, and an id with no record (or
+// a file that does not read) has no row.
 func (r *recordRooms) onRecords(id string) bool {
-	if owner, ok := ids.RoomOwner(id); !ok || owner != r.cfg.Self {
-		return false
-	}
-	if rec, err := r.record(id); err != nil || rec != nil {
-		return true // a record, or a file that does not read: no row passes
-	}
-	return !r.pageRoomID(id)
-}
-
-// pageRoomID reports whether id is a page room's (the book's, hidden
-// rooms included).
-func (r *recordRooms) pageRoomID(id string) bool {
-	return r.b.book != nil && r.b.book.keyOfID(id, r.b.roomID) != ""
+	owner, ok := ids.RoomOwner(id)
+	return ok && owner == r.cfg.Self
 }
 
 // recordJoins is the join bound with the standing rooms on records: the
@@ -821,7 +874,7 @@ type recordJoins struct {
 }
 
 func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
-	if isStandingKey(room) {
+	if isStandingKey(room) || isPageKey(room) || isRetiredKey(room) {
 		return j.r.joined(room, p)
 	}
 	return j.other.joined(room, p)

@@ -83,7 +83,7 @@ func (w *hubWorld) post(t *testing.T, path string, v any) *httptest.ResponseReco
 	return w.call(http.MethodPost, path, string(raw))
 }
 
-// The hub's socket serves its twelve routes and nothing else: no note,
+// The hub's socket serves its thirteen routes and nothing else: no note,
 // worker, agent, terminal, live, info or health route, no admin route, no
 // /llm proxy and no capability or tool route.
 func TestHubMuxAllowlist(t *testing.T) {
@@ -91,7 +91,8 @@ func TestHubMuxAllowlist(t *testing.T) {
 	want := []string{
 		"GET /operator/chat/rooms", "POST /operator/chat/send", "GET /operator/chat/history", "POST /operator/chat/read",
 		"GET /operator/chat/events", "GET /operator/chat/dropped", "POST /operator/rooms/create", "POST /operator/rooms/add",
-		"POST /operator/rooms/remove", "POST /operator/rooms/delete", "GET /operator/rooms/candidates", "GET /operator/rooms/instances",
+		"POST /operator/rooms/remove", "POST /operator/rooms/delete", "POST /operator/rooms/rename", "GET /operator/rooms/candidates",
+		"GET /operator/rooms/instances",
 	}
 	if !slices.Equal(HubRoutes, want) {
 		t.Fatalf("HubRoutes = %q", HubRoutes)

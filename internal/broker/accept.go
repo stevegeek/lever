@@ -32,13 +32,13 @@ func (b *Broker) acceptMessage(room string, m msgstore.Message) (msgstore.Messag
 }
 
 // acceptRow is acceptMessage that also says whether an agent may see the
-// row. With the standing rooms on records, every row of an own id that is
-// not a page room's is checked against the id's local record
-// (verifyMessage), whether or not the room is a standing room now (one
-// that left the set after the reader's May still has its record), and
-// refused when the id has no record: a row of class past (a retired key)
-// is shown to people only. Any other row (a page room's until W8, a
-// central server's) is acceptMessage's, and an agent may see it.
+// row. With the rooms on records, every row of an own id (standing or made
+// on the page) is checked against the id's local record (verifyMessage),
+// whether or not the room is in the set now (one that left the set after
+// the reader's May still has its record), and refused when the id has no
+// record: a row of class past (a retired key) is shown to people only.
+// acceptOld is only for a broker with no records (a central server's rows
+// until W9), and an agent may see what it passes.
 func (b *Broker) acceptRow(room string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	if b.chatID == nil {
 		return msgstore.Message{}, false, false

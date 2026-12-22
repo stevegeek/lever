@@ -121,6 +121,7 @@ const (
 	PathOperatorRoomsAdd       = "/operator/rooms/add"        // operator_rooms.go
 	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // operator_rooms.go
 	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // operator_rooms.go
+	PathOperatorRoomsRename    = "/operator/rooms/rename"     // pagerooms.go
 	PathOperatorRoomsCands     = "/operator/rooms/candidates" // operator_rooms.go
 	PathOperatorRoomsInstances = "/operator/rooms/instances"  // operator_rooms.go: the server's instances, on a hub
 )
@@ -244,7 +245,7 @@ type ChatRoom struct {
 	Name   string `json:"name"`
 	Kind   string `json:"kind"`             // dm | agent | room | page; for the room admin routes only
 	Shape  string `json:"shape,omitempty"`  // direct | agents | group: how the page draws the room
-	Source string `json:"source,omitempty"` // config | page | hub; "" for a room of two
+	Source string `json:"source,omitempty"` // config | page | hub | retired; "" for a room of two
 	// Shared says the room is on the central server; Label is the name the
 	// server or the hub gives it, shown on pages only (its own word).
 	Shared    bool         `json:"shared,omitempty"`
@@ -266,8 +267,8 @@ const (
 
 // roomShape is the shape of a room of the given kind: a room of two is
 // direct, a manager room is agents, a configured or page room is a group
-// (a hub's room reaches here as kind "room"); "" for a kind the page does
-// not show.
+// (a hub's room and a retired room reach here as kind "room"); "" for a
+// kind the page does not show.
 func roomShape(kind string) string {
 	switch kind {
 	case "dm":
@@ -524,6 +525,12 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := b.roomID(room)
+	if b.recRooms != nil && b.recRooms.noRecord(id) {
+		// A room with no record has no row (design 4.3): the mark names no
+		// message, and the server is not asked about an id it does not hold.
+		refuse(w, ReasonChatBadID, "no such message, or before the current mark", http.StatusBadRequest)
+		return
+	}
 	err := b.chat.Mark(r.Context(), id, chatclient.Mark{Kind: chatserver.MarkRead, Reader: b.fullParty(reader), Upto: req.ID})
 	var ce *chatclient.Error
 	if errors.As(err, &ce) && ce.Status == http.StatusBadRequest {
@@ -569,6 +576,10 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			cr.Source = "config"
 		case "page":
 			cr.Source, cr.CanChange = "page", tier == rooms.TierOperator
+		case "rec":
+			// A retired room (design 4.3): its operators read it; nobody
+			// posts or changes it.
+			cr.Kind, cr.Source = "room", "retired"
 		case "hub":
 			// A room of the hub: a room to the page, named by its id; the
 			// hub's own name for it is the label.
@@ -590,6 +601,13 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		if id, shared := b.roomq().SharedID(key); shared {
 			cr.Shared = true
 			cr.Members = append(cr.Members, b.foreignMembers(id)...)
+		}
+		if b.recRooms != nil {
+			// The other instances of a room made on the page, from its record.
+			if others := b.recRooms.otherMembers(key); len(others) > 0 {
+				cr.Shared = true
+				cr.Members = append(cr.Members, others...)
+			}
 		}
 		if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
 			last := b.viewMessage(msgs[0], login)

@@ -113,6 +113,18 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 		return []roomFailure{{ID: "", Err: err}}
 	}
 	r.ok("")
+	r.rescan()
+	// The rooms made on the page drop the members that may no longer be
+	// members (roomspage.go), against the same server state.
+	failed = append(failed, r.prunePages(func(id string) serverRec {
+		if listed {
+			if s, ok := list[id]; ok {
+				return s
+			}
+			return serverRec{Known: true}
+		}
+		return r.serverOf(id)
+	})...)
 	for _, f := range failed {
 		r.fail(f.ID, f.Err)
 	}

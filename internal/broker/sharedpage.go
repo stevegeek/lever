@@ -535,6 +535,10 @@ func (b *Broker) handleOperatorRoomsInstances(w http.ResponseWriter, r *http.Req
 		b.writeRoomRefusal(w, login, "instances", rf)
 		return
 	}
+	if b.recRooms != nil {
+		b.pageInstances(w)
+		return
+	}
 	if rf := b.sharedAdminOn(); rf != nil {
 		b.writeRoomRefusal(w, login, "instances", rf)
 		return

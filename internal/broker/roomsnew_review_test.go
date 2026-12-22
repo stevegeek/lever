@@ -73,14 +73,14 @@ func TestRecordRoomsRowsOfARoomThatLeftTheSet(t *testing.T) {
 	}
 }
 
-// Page rooms have no records until W8: with the standing rooms on records
-// their rows are still read (acceptOld), and they are candidates of
-// Between and Peers after the standing rooms, as in the table.
-func TestRecordRoomsPageRooms(t *testing.T) {
-	f := recBroker(t, filepath.Join(t.TempDir(), "recs"), newFakeRecs(), nil, bookOpts(filepath.Join(t.TempDir(), "rooms"))...)
+// Rooms made on the page are records (W8): their rows are checked against
+// the record, and they are candidates of Between and Peers after the
+// standing rooms, as in the table.
+func TestRecordRoomsMadeOnThePage(t *testing.T) {
+	f := recBroker(t, filepath.Join(t.TempDir(), "recs"), newFakeRecs(), nil, pageRoomOpts()...)
 	pr := f.create(t, opLogin, "pair", []string{"scratch", "worker"}, nil, true)
 	key := id2key(f, pr.ID)
-	if !strings.HasPrefix(key, "page:") || f.b.recRooms.onRecords(pr.ID) {
+	if !strings.HasPrefix(key, "page:") || !f.b.recRooms.onRecords(pr.ID) || f.localRecord(t, key) == nil {
 		t.Fatalf("page room %+v key %q", pr, key)
 	}
 	if rec := f.post(t, opLogin, key, "@scratch in the page room", "k1"); rec.Code != http.StatusCreated {
@@ -94,25 +94,11 @@ func TestRecordRoomsPageRooms(t *testing.T) {
 	if got := texts(ah); !slices.Contains(got, "@scratch in the page room") {
 		t.Fatalf("chat_history = %v", got)
 	}
-	// The room questions, page room included, are the table's.
-	tbl, err := rooms.New(f.b.roomsCfg, spawnedRegistry{f.b}, f.b.book, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parties := []rooms.Party{rooms.Agent("assistant"), rooms.Agent("scratch"), rooms.Agent("worker"),
-		rooms.User(opLogin), rooms.User(op2Login), rooms.User(contactLogin)}
-	keys := append(tbl.AllRooms(), "page:00")
-	want, got := recordQuestions(tbl, parties, keys), recordQuestions(f.b.recRooms, parties, keys)
-	if !slices.Equal(want, got) {
-		for i := range min(len(want), len(got)) {
-			if want[i] != got[i] {
-				t.Errorf("got  %s\nwant %s", got[i], want[i])
-			}
-		}
-		t.Fatalf("%d answers, want %d", len(got), len(want))
-	}
-	if r, err := f.b.recRooms.Between(rooms.Agent("scratch"), rooms.Agent("worker")); err != nil || r == "" {
+	if r, err := f.b.recRooms.Between(rooms.Agent("scratch"), rooms.Agent("worker")); err != nil || r != key {
 		t.Fatalf("between = %q %v", r, err)
+	}
+	if !slices.Contains(f.b.recRooms.Peers(rooms.Agent("worker")), rooms.Agent("scratch")) {
+		t.Fatal("the page room makes no peers")
 	}
 }
 

@@ -2,7 +2,9 @@ package broker
 
 // The page's room routes on the 0600 operator socket (plan 4.8): make a
 // page room, add or remove a member, delete a room, and list who may be
-// added. The remote proxy passes the login it verified; the broker checks,
+// added. Where the rooms are on records (ChatConfig.Records) each route
+// goes to pagerooms.go, which adds rename; the book below is for a broker
+// with no records (a hub on another's chat server, until W9). The remote proxy passes the login it verified; the broker checks,
 // in this order, and refuses with one word: (1) the login is an operator;
 // (2) the room, when one is named, is a page room (a configured room
 // answers config-room, a room of two the same as an unknown room); (3) a
@@ -328,14 +330,15 @@ func (b *Broker) partyWords(p rooms.Party, logins bool) string {
 
 // confirmNote is the question the page asks before a contact gains reach
 // (plan 4.8), or "" when nobody does: a contact is added, or an agent is
-// added to a room that holds a contact. r is the room as it would be.
-func (b *Broker) confirmNote(r bookRoom, added []rooms.Party) string {
+// added to a room that holds a contact. members is the room's members as
+// they would be.
+func (b *Broker) confirmNote(members []rooms.Party, added []rooms.Party) string {
 	var contacts, agents []string
-	for _, m := range r.Members {
-		if m.Party.Kind == rooms.KindAgent {
-			agents = append(agents, m.Party.Name)
-		} else if b.roomq().Tier(m.Party.Name) == rooms.TierContact {
-			contacts = append(contacts, b.partyWords(m.Party, true))
+	for _, m := range members {
+		if m.Kind == rooms.KindAgent {
+			agents = append(agents, m.Name)
+		} else if b.roomq().Tier(m.Name) == rooms.TierContact {
+			contacts = append(contacts, b.partyWords(m, true))
 		}
 	}
 	if len(contacts) == 0 {
@@ -369,8 +372,8 @@ func (b *Broker) confirmNote(r bookRoom, added []rooms.Party) string {
 // the question shown and the time it was given. Any other change, the same
 // one after the room moved on, or a token older than confirmLife is asked
 // again with a fresh token.
-func (b *Broker) needConfirm(login, ref string, r bookRoom, added []rooms.Party, token string) *refusal {
-	note := b.confirmNote(r, added)
+func (b *Broker) needConfirm(login, ref string, members []rooms.Party, added []rooms.Party, token string) *refusal {
+	note := b.confirmNote(members, added)
 	if note == "" {
 		return nil
 	}
@@ -379,13 +382,13 @@ func (b *Broker) needConfirm(login, ref string, r bookRoom, added []rooms.Party,
 		if secs, err := strconv.ParseInt(at, 10, 64); err == nil {
 			given := time.Unix(secs, 0)
 			if age := now.Sub(given); age >= -time.Minute && age <= confirmLife &&
-				hmac.Equal([]byte(token), []byte(b.confirmToken(login, ref, r, added, note, given))) {
+				hmac.Equal([]byte(token), []byte(b.confirmToken(login, ref, members, added, note, given))) {
 				return nil
 			}
 		}
 	}
 	rf := roomRefusal(http.StatusConflict, ReasonRoomConfirm, note)
-	rf.token = b.confirmToken(login, ref, r, added, note, now)
+	rf.token = b.confirmToken(login, ref, members, added, note, now)
 	return rf
 }
 
@@ -396,7 +399,7 @@ const confirmLife = 10 * time.Minute
 // confirmToken is the time it was given (Unix seconds), a dot, and an
 // HMAC, under a key drawn at each start, of that time and what a confirm
 // shows.
-func (b *Broker) confirmToken(login, ref string, r bookRoom, added []rooms.Party, note string, at time.Time) string {
+func (b *Broker) confirmToken(login, ref string, members []rooms.Party, added []rooms.Party, note string, at time.Time) string {
 	names := func(ps []rooms.Party) string {
 		out := make([]string, 0, len(ps))
 		for _, p := range ps {
@@ -405,14 +408,19 @@ func (b *Broker) confirmToken(login, ref string, r bookRoom, added []rooms.Party
 		slices.Sort(out)
 		return strings.Join(out, ",")
 	}
-	members := make([]rooms.Party, 0, len(r.Members))
-	for _, m := range r.Members {
-		members = append(members, m.Party)
-	}
 	secs := strconv.FormatInt(at.Unix(), 10)
 	mac := hmac.New(sha256.New, b.confirmKey[:])
 	mac.Write([]byte("lever-room-confirm-v2\n" + secs + "\n" + strings.ToLower(login) + "\n" + ref + "\n" + names(added) + "\n" + names(members) + "\n" + note))
 	return secs + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+// partiesOf is the members of a room of the book.
+func partiesOf(r bookRoom) []rooms.Party {
+	out := make([]rooms.Party, 0, len(r.Members))
+	for _, m := range r.Members {
+		out = append(out, m.Party)
+	}
+	return out
 }
 
 // roomSystem writes one fixed sentence into a room after a change; the
@@ -495,6 +503,10 @@ func (b *Broker) handleOperatorRoomsCreate(w http.ResponseWriter, r *http.Reques
 		b.writeRoomRefusal(w, req.Login, "create", rf)
 		return
 	}
+	if b.recRooms != nil {
+		b.pageCreate(w, r, req)
+		return
+	}
 	if !b.bookOn(w, req.Login, "create") {
 		return
 	}
@@ -510,7 +522,7 @@ func (b *Broker) handleOperatorRoomsCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	room, rf := b.book.create(req.Login, req.Name, members, b.roomChange(req.Login, func(nr bookRoom) *refusal {
-		return b.needConfirm(req.Login, "new:"+req.Name, nr, members, req.Token)
+		return b.needConfirm(req.Login, "new:"+req.Name, partiesOf(nr), members, req.Token)
 	}))
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, "create", rf)
@@ -544,6 +556,18 @@ func (b *Broker) roomMember(w http.ResponseWriter, r *http.Request, add bool) {
 	what := map[bool]string{true: "add", false: "remove"}[add]
 	var req RoomMemberRequest
 	err := decodeStrict(w, r, smallBodyLimit, &req)
+	if b.recRooms != nil {
+		if err != nil {
+			b.writeRoomRefusal(w, req.Login, what, roomRefusal(http.StatusBadRequest, ReasonBadRequest, "bad request"))
+			return
+		}
+		if rf := b.roomOperator(req.Login); rf != nil {
+			b.writeRoomRefusal(w, req.Login, what, rf)
+			return
+		}
+		b.pageMember(w, r, req, add)
+		return
+	}
 	if err == nil && req.Instance != "" {
 		b.sharedPageMember(w, r, req, add)
 		return
@@ -567,7 +591,7 @@ func (b *Broker) roomMember(w http.ResponseWriter, r *http.Request, add bool) {
 	}
 	if add {
 		rf = b.book.add(req.Login, key, p, b.roomChange(req.Login, func(nr bookRoom) *refusal {
-			return b.needConfirm(req.Login, key, nr, []rooms.Party{p}, req.Token)
+			return b.needConfirm(req.Login, key, partiesOf(nr), []rooms.Party{p}, req.Token)
 		}))
 	} else {
 		rf = b.book.remove(req.Login, key, p, b.roomChange(req.Login, nil))
@@ -595,6 +619,10 @@ func (b *Broker) handleOperatorRoomsDelete(w http.ResponseWriter, r *http.Reques
 	}
 	if rf := b.roomOperator(req.Login); rf != nil {
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
+		return
+	}
+	if b.recRooms != nil {
+		b.pageDelete(r.Context(), w, req)
 		return
 	}
 	if !b.bookOn(w, req.Login, "delete") {

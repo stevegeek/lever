@@ -200,6 +200,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorRoomsAdd, b.handleOperatorRoomsAdd)
 	mux.HandleFunc("POST "+PathOperatorRoomsRemove, b.handleOperatorRoomsRemove)
 	mux.HandleFunc("POST "+PathOperatorRoomsDelete, b.handleOperatorRoomsDelete)
+	mux.HandleFunc("POST "+PathOperatorRoomsRename, b.handleOperatorRoomsRename)
 	mux.HandleFunc("GET "+PathOperatorRoomsCands, b.handleOperatorRoomsCandidates)
 	mux.HandleFunc("GET "+PathOperatorRoomsInstances, b.handleOperatorRoomsInstances)
 	return mux

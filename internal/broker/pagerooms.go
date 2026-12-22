@@ -1,0 +1,416 @@
+package broker
+
+// The operator routes of rooms made on the page (operator_rooms.go) where
+// the rooms are on records (roomspage.go, design 4.4): make, add or remove
+// a member (an agent, a login, or on a hub another instance with its
+// agents), rename and delete. The checks are the book's, in its order: the
+// login is an operator (checked by the caller); the room, when one is
+// named, is a room made on the page; a new name is well formed and free;
+// each party may be a member; the caps and the rate; a contact's new
+// reach is confirmed. Then the record is signed and written here, and put
+// on the chat server; only then does the change count and its system line
+// go into the room (a room with another instance takes none: design 2.4).
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
+)
+
+// RoomRenameRequest is the body of POST PathOperatorRoomsRename.
+type RoomRenameRequest struct {
+	Login string `json:"login"`
+	Room  string `json:"room"`
+	Name  string `json:"name"`
+}
+
+// newPageID draws the id of a new room made on the page.
+func (r *recordRooms) newPageID() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return ids.Room(r.cfg.Self, ids.PageSlot(hex.EncodeToString(buf[:]))), nil
+}
+
+// pageNameFree refuses a name that breaks the room name rule, or that a
+// configured room or another live room made on the page (but self) has.
+func (b *Broker) pageNameFree(name, self string) *refusal {
+	if !pageNameRE.MatchString(name) || slices.Contains(reservedRoomNames, name) {
+		return roomRefusal(http.StatusBadRequest, ReasonRoomBadName, "a room name is 1 to 63 of a-z, 0-9 and -, starting with a letter or digit")
+	}
+	taken := slices.ContainsFunc(b.roomsCfg.Named, func(n rooms.Named) bool { return n.Name == name })
+	_, names := b.recRooms.pageIDs()
+	for id, n := range names {
+		if n == name && id != self {
+			taken = true
+		}
+	}
+	if taken {
+		return roomRefusal(http.StatusConflict, ReasonRoomNameTaken, "a room is already called "+name)
+	}
+	return nil
+}
+
+// pageOwnMembers checks each own party of w (memberOK) and the member cap.
+func (b *Broker) pageMembersOK(w pageWant) *refusal {
+	n := len(w.agents) + len(w.people)
+	for _, p := range w.parties() {
+		if _, word := b.bookMember(p); word != "" {
+			return memberRefusal(p, word)
+		}
+	}
+	for _, agents := range w.others {
+		n += len(agents)
+	}
+	if n > maxPageMembers {
+		return roomRefusal(http.StatusConflict, ReasonRoomTooManyMembers, fmt.Sprintf("a room holds at most %d members", maxPageMembers))
+	}
+	if len(w.others) > 0 {
+		if len(w.others) > maxSharedPageMembers-1 {
+			return roomRefusal(http.StatusConflict, ReasonRoomTooManyMembers, fmt.Sprintf("a room holds at most %d instances, this one included", maxSharedPageMembers))
+		}
+		for _, p := range w.parties() {
+			if p.Kind == rooms.KindUser && b.roomq().Tier(p.Name) == rooms.TierContact {
+				return roomRefusal(http.StatusForbidden, ReasonRoomContactBarred, "a room with other instances holds no contact")
+			}
+		}
+	}
+	return nil
+}
+
+// pageInstanceOK refuses an instance a room made on the page may not hold
+// (not an instance this one pins, or this one) and an agent list it may
+// not name for it.
+func (b *Broker) pageInstanceOK(inst string, agents []string) *refusal {
+	if inst == b.chatID.ID() || !slices.Contains(b.recRooms.pinned(), inst) {
+		return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "an instance this one does not pin: "+boundedLogin(inst))
+	}
+	return checkInstanceAgents(agents)
+}
+
+// pageRate is the rate check and its commit for a change by login.
+func (b *Broker) pageRate(login string) (*refusal, func()) {
+	key := strings.ToLower(login)
+	if !b.roomChanges.fits(key, b.now(), 0, roomChangesPerHour, 0) {
+		return roomRefusal(http.StatusTooManyRequests, ReasonRoomRate, fmt.Sprintf("at most %d room changes an hour", roomChangesPerHour)), nil
+	}
+	return nil, func() { b.roomChanges.take(key, b.now(), 0, 0, 0) }
+}
+
+// pageRoomKey is the key of the live room made on the page id; a
+// configured room answers config-room, anything else no-room.
+func (b *Broker) pageRoomKey(id string) (string, *refusal) {
+	key, ok := b.roomKey(id, b.roomq().AllRooms())
+	switch {
+	case ok && isPageKey(key):
+		return key, nil
+	case ok && strings.HasPrefix(key, "room:"):
+		return "", roomRefusal(http.StatusConflict, ReasonRoomConfig, "This room is set in lever.yaml.")
+	}
+	return "", refusedNoPageRoom
+}
+
+// pageView is a room made on the page as its maker's answer shows it.
+func (b *Broker) pageView(key string) ChatRoom {
+	cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: "page", Shape: ShapeGroup, Source: "page", CanPost: true, CanChange: true,
+		Contacts: b.roomq().HoldsContact(key), Members: []ChatMember{}}
+	members, _ := b.roomq().Members(key)
+	for _, m := range members {
+		cm := ChatMember{Kind: string(m.Kind)}
+		if m.Kind == rooms.KindAgent {
+			cm.Name = m.Name
+		} else {
+			cm.Handle, cm.Tier, cm.Login = b.roomq().Handle(m), b.roomq().Tier(m.Name), m.Name
+		}
+		cr.Members = append(cr.Members, cm)
+	}
+	if others := b.recRooms.otherMembers(key); len(others) > 0 {
+		cr.Shared = true
+		cr.Members = append(cr.Members, others...)
+	}
+	return cr
+}
+
+// pageCreate is handleOperatorRoomsCreate on records.
+func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCreateRequest) {
+	want := pageWant{name: req.Name, people: []string{strings.ToLower(req.Login)}, others: map[string][]string{}}
+	for _, a := range req.Agents {
+		if !slices.Contains(want.agents, a) {
+			want.agents = append(want.agents, a)
+		}
+	}
+	for _, l := range req.People {
+		if l = strings.ToLower(l); !slices.Contains(want.people, l) {
+			want.people = append(want.people, l)
+		}
+	}
+	for _, in := range req.Shared {
+		if _, twice := want.others[in.Instance]; twice {
+			b.writeRoomRefusal(w, req.Login, "create", roomRefusal(http.StatusBadRequest, ReasonBadRequest, "bad request: an instance twice"))
+			return
+		}
+		if rf := b.pageInstanceOK(in.Instance, in.Agents); rf != nil {
+			b.writeRoomRefusal(w, req.Login, "create", rf)
+			return
+		}
+		want.others[in.Instance] = slices.Clone(in.Agents)
+	}
+	id, err := b.recRooms.newPageID()
+	if err != nil {
+		b.writeRoomRefusal(w, req.Login, "create", roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "no room id could be drawn"))
+		return
+	}
+	var commit func()
+	rec, rf := b.recRooms.writePage(r.Context(), id, true, func(*identity.Record) (pageWant, *refusal) {
+		if rf := b.pageNameFree(want.name, id); rf != nil {
+			return pageWant{}, rf
+		}
+		if rf := b.pageMembersOK(want); rf != nil {
+			return pageWant{}, rf
+		}
+		if live, _ := b.recRooms.pageIDs(); len(live) >= maxPageRooms {
+			return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomTooMany, fmt.Sprintf("there are %d page rooms, the most allowed; delete one first", maxPageRooms))
+		}
+		var rf *refusal
+		if rf, commit = b.pageRate(req.Login); rf != nil {
+			return pageWant{}, rf
+		}
+		parties := want.parties()
+		if rf := b.needConfirm(req.Login, "new:"+req.Name, parties, parties, req.Token); rf != nil {
+			return pageWant{}, rf
+		}
+		return want, nil
+	}, func() { commit() })
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, "create", rf)
+		return
+	}
+	key := keyPage + b.recRooms.hexOf(rec.ID)
+	b.audit("rooms", chatActor(req.Login), "allow", "made page room "+rec.Name, "room", rec.ID, "members", len(want.parties()), "instances", len(want.others))
+	b.roomSystem(r.Context(), key, b.partyWords(rooms.User(req.Login), false)+" made this room")
+	writeJSONStatus(w, http.StatusCreated, b.pageView(key))
+}
+
+// pageMember is roomMember on records: one agent or person, or (Instance)
+// another instance with the agents of it the room names.
+func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemberRequest, add bool) {
+	what := map[bool]string{true: "add", false: "remove"}[add]
+	p, one := memberParty(req)
+	switch {
+	case req.Instance != "" && (req.Agent != "" || req.Person != "" || req.Token != "" || !add && len(req.Agents) > 0):
+		one = false
+	case req.Instance != "":
+		one = true
+	case !add && req.Token != "" || len(req.Agents) > 0:
+		one = false
+	}
+	if !one {
+		b.writeRoomRefusal(w, req.Login, what, roomRefusal(http.StatusBadRequest, ReasonBadRequest, "bad request: name one agent, one person or one instance"))
+		return
+	}
+	key, rf := b.pageRoomKey(req.Room)
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, what, rf)
+		return
+	}
+	id, _ := b.recRooms.keyID(key)
+	if req.Instance != "" && add {
+		if rf := b.pageInstanceOK(req.Instance, req.Agents); rf != nil {
+			b.writeRoomRefusal(w, req.Login, what, rf)
+			return
+		}
+	}
+	var commit func()
+	_, rf = b.recRooms.writePage(r.Context(), id, false, func(prev *identity.Record) (pageWant, *refusal) {
+		cur := b.recRooms.wantOf(prev)
+		next := cur
+		next.agents, next.people = slices.Clone(cur.agents), slices.Clone(cur.people)
+		next.others = map[string][]string{}
+		for k, v := range cur.others {
+			next.others[k] = slices.Clone(v)
+		}
+		var added []rooms.Party
+		switch {
+		case req.Instance != "":
+			_, in := next.others[req.Instance]
+			switch {
+			case add:
+				next.others[req.Instance] = slices.Clone(req.Agents)
+			case !in:
+				return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomNotMember, "not a member of this room")
+			default:
+				delete(next.others, req.Instance)
+			}
+		default:
+			member := slices.Contains(cur.parties(), normLocal(p))
+			switch {
+			case add && member:
+				return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomAlreadyMember, "already a member of this room")
+			case !add && !member:
+				return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomNotMember, "not a member of this room")
+			}
+			list := &next.agents
+			if p.Kind == rooms.KindUser {
+				list = &next.people
+			}
+			name := normLocal(p).Name
+			if add {
+				*list = append(*list, name)
+				added = []rooms.Party{normLocal(p)}
+			} else {
+				*list = slices.DeleteFunc(*list, func(n string) bool { return n == name })
+			}
+		}
+		if add {
+			if rf := b.pageMembersOK(next); rf != nil {
+				return pageWant{}, rf
+			}
+		}
+		var rf *refusal
+		if rf, commit = b.pageRate(req.Login); rf != nil {
+			return pageWant{}, rf
+		}
+		if len(added) > 0 {
+			if rf := b.needConfirm(req.Login, key, next.parties(), added, req.Token); rf != nil {
+				return pageWant{}, rf
+			}
+		}
+		return next, nil
+	}, func() { commit() })
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, what, rf)
+		return
+	}
+	who := boundedLogin(p.String())
+	if req.Instance != "" {
+		who = "instance " + boundedLogin(req.Instance)
+	}
+	b.audit("rooms", chatActor(req.Login), "allow", what+" "+who+" in page room "+b.roomName(key), "room", id)
+	by := b.partyWords(rooms.User(req.Login), false)
+	switch {
+	case req.Instance != "":
+		// A room with another instance takes no system line (design 2.4).
+	case add:
+		b.markJoined(r.Context(), key, p)
+		b.roomSystem(r.Context(), key, by+" added "+b.partyWords(p, false))
+	default:
+		b.roomSystem(r.Context(), key, by+" removed "+b.partyWords(p, false))
+	}
+	writeJSON(w, b.pageView(key))
+}
+
+// handleOperatorRoomsRename renames a room made on the page: one rev of
+// its record, the same id.
+func (b *Broker) handleOperatorRoomsRename(w http.ResponseWriter, r *http.Request) {
+	var req RoomRenameRequest
+	if err := decodeStrict(w, r, smallBodyLimit, &req); err != nil {
+		b.writeRoomRefusal(w, req.Login, "rename", roomRefusal(http.StatusBadRequest, ReasonBadRequest, "bad request"))
+		return
+	}
+	if rf := b.roomOperator(req.Login); rf != nil {
+		b.writeRoomRefusal(w, req.Login, "rename", rf)
+		return
+	}
+	if b.recRooms == nil || b.chatID == nil {
+		b.writeRoomRefusal(w, req.Login, "rename", roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "rooms made on the page are not on records here"))
+		return
+	}
+	key, rf := b.pageRoomKey(req.Room)
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, "rename", rf)
+		return
+	}
+	id, _ := b.recRooms.keyID(key)
+	old := b.roomName(key)
+	var commit func()
+	_, rf = b.recRooms.writePage(r.Context(), id, false, func(prev *identity.Record) (pageWant, *refusal) {
+		if rf := b.pageNameFree(req.Name, id); rf != nil {
+			return pageWant{}, rf
+		}
+		if req.Name == prev.Name {
+			return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomNameTaken, "the room is already called "+req.Name)
+		}
+		var rf *refusal
+		if rf, commit = b.pageRate(req.Login); rf != nil {
+			return pageWant{}, rf
+		}
+		next := b.recRooms.wantOf(prev)
+		next.name = req.Name
+		return next, nil
+	}, func() { commit() })
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, "rename", rf)
+		return
+	}
+	b.audit("rooms", chatActor(req.Login), "allow", "renamed page room "+old+" to "+req.Name, "room", id)
+	b.roomSystem(r.Context(), key, b.partyWords(rooms.User(req.Login), false)+" renamed this room to "+req.Name)
+	writeJSON(w, b.pageView(key))
+}
+
+// pageDelete is handleOperatorRoomsDelete on records: a signed tombstone,
+// kept here; the server drops the room's rows.
+func (b *Broker) pageDelete(ctx context.Context, w http.ResponseWriter, req RoomDeleteRequest) {
+	key, rf := b.pageRoomKey(req.Room)
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, "delete", rf)
+		return
+	}
+	id, _ := b.recRooms.keyID(key)
+	name := b.roomName(key)
+	var commit func()
+	_, rf = b.recRooms.writePage(ctx, id, false, func(*identity.Record) (pageWant, *refusal) {
+		var rf *refusal
+		if rf, commit = b.pageRate(req.Login); rf != nil {
+			return pageWant{}, rf
+		}
+		return pageWant{delete: true}, nil
+	}, func() { commit() })
+	if rf != nil {
+		b.writeRoomRefusal(w, req.Login, "delete", rf)
+		return
+	}
+	b.audit("rooms", chatActor(req.Login), "allow", "deleted page room "+name, "room", id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// pageInstances is handleOperatorRoomsInstances on records: the instances
+// this one pins (a hub's chat.serve.instances), each with the local name
+// config gives it and the agents of it this instance's rooms name.
+func (b *Broker) pageInstances(w http.ResponseWriter) {
+	agents := map[string][]string{}
+	idList, _ := b.recRooms.pageIDs()
+	for _, id := range idList {
+		rec, err := b.recRooms.record(id)
+		if err != nil || rec == nil {
+			continue
+		}
+		for inst, as := range b.recRooms.otherInstances(rec) {
+			for _, a := range as {
+				if !slices.Contains(agents[inst], a) {
+					agents[inst] = append(agents[inst], a)
+				}
+			}
+		}
+	}
+	out := RoomInstancesResponse{Instances: []RoomInstanceView{}}
+	for _, inst := range b.recRooms.pinned() {
+		as := agents[inst]
+		slices.Sort(as)
+		if as == nil {
+			as = []string{}
+		}
+		fp := normFingerprint(identity.Fingerprint(inst, b.recRooms.trust.Pins[inst]))
+		out.Instances = append(out.Instances, RoomInstanceView{ID: inst, Name: safeInstanceName(b.recRooms.pinNames[inst]), Fingerprint: fp,
+			Pinned: true, Agents: as})
+	}
+	writeJSON(w, out)
+}

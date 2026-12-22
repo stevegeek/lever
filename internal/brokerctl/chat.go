@@ -132,6 +132,13 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		held.Unlock()
 		return off(err.Error())
 	}
+	// The broker (or lever hub serve) now holds the instance key, on every
+	// path (local, a hub's chat.serve, a central server): no other process
+	// of this user reads its memory or gets a core file of it (design 3.3;
+	// a no-op where the system has no such setting).
+	if err := chatserver.SetNotDumpable(); err != nil {
+		slog.Warn("chat: not-dumpable", "err", err)
+	}
 	if h := app.Chat.Hub; h != nil && h.Instance == id.ID() {
 		// Config cannot check it (the id is this state directory's): an
 		// instance is never its own hub.
@@ -213,12 +220,6 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	if err := child.listeners(); err != nil {
 		child.closeListeners()
 		return fail(err.Error())
-	}
-	// The broker holds the instance key: no other process of this user
-	// reads its memory (design 3.3; a no-op where the system has no such
-	// setting).
-	if err := chatserver.SetNotDumpable(); err != nil {
-		slog.Warn("chat: not-dumpable", "err", err)
 	}
 	child.onUp = func() { recordChatServer(app, st, st.Log()) }
 	cctx, cancel := context.WithCancel(ctx)

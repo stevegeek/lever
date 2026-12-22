@@ -128,23 +128,25 @@ func instanceCard(id *identity.Identity, app *config.App) identity.Card {
 	return id.Card(identity.KindInstance, app.Name, app.Description)
 }
 
-// printHubBlock writes the chat.instances entry and the chat.hub block that
-// another instance pastes into its lever.yaml to join the rooms this one
-// makes: this instance's id and fingerprint, with operators and agents for
-// that instance's operator to fill in. Every line but the comments is
-// indented, so no column-0 "fingerprint:" line is printed.
+// printHubBlock writes the chat.instances entry, with its join block, that
+// another instance pastes into its lever.yaml to take part in the rooms
+// this one makes: this instance's id and fingerprint, and the join keys for
+// that instance's operator to fill in (agents is required). Every line but
+// the comments is indented, so no column-0 "fingerprint:" line is printed.
 func printHubBlock(w io.Writer, c identity.Card) {
-	fmt.Fprintf(w, "# For the lever.yaml of an instance of the same chat server whose agents\n"+
-		"# join the rooms this instance makes; merge it into that file's chat: block.\n"+
+	fmt.Fprintf(w, "# For the lever.yaml of an instance whose agents take part in the rooms\n"+
+		"# this instance makes; merge it into that file's chat: block, and list\n"+
+		"# in join.agents the agents there that may take part (required).\n"+
 		"chat:\n"+
 		"  instances:\n"+
 		"    - instance: %s\n"+
 		"      fingerprint: \"%s\"\n"+
-		"  hub:\n"+
-		"    instance: %s\n"+
-		"    operators: []  # logins of this instance whose word counts there as an operator's\n"+
-		"    agents: []     # that instance's agents that may join these rooms\n",
-		c.ID, c.Fingerprint(), c.ID)
+		"      join:\n"+
+		"        agents: []      # required: the agents of that instance that may take part\n"+
+		"        operators: []   # logins of this instance whose word counts there as an operator's\n"+
+		"        max_rooms: %d\n"+
+		"        wake: false     # true lets those operators start a stopped agent\n",
+		c.ID, c.Fingerprint(), config.DefaultJoinRooms)
 }
 
 func newIdentityShowCmd() *cobra.Command {
@@ -154,8 +156,8 @@ func newIdentityShowCmd() *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Print the instance's identity card and its fingerprint",
 		Long: "Print the instance's identity card and its fingerprint.\n\n" +
-			"With --hub, print instead the chat.instances entry and the chat.hub block that another\n" +
-			"instance of the same chat server pastes into its lever.yaml to join the rooms this one makes.\n\n" +
+			"With --hub, print instead the chat.instances entry, with its join block, that another instance\n" +
+			"of the same chat server pastes into its lever.yaml to take part in the rooms this one makes.\n\n" +
 			"With --server, on a hub with chat.serve, print the hub's chat server card and its fingerprint: the card\n" +
 			"each instance it serves pins as chat.server.card.",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -183,7 +185,7 @@ func newIdentityShowCmd() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().BoolVar(&hub, "hub", false, "print the chat.instances and chat.hub block for another instance's lever.yaml")
+	c.Flags().BoolVar(&hub, "hub", false, "print the chat.instances entry with join for another instance's lever.yaml")
 	c.Flags().BoolVar(&server, "server", false, "print the chat server card of a hub with chat.serve")
 	c.MarkFlagsMutuallyExclusive("hub", "server")
 	return c

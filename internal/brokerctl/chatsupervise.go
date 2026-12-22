@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
@@ -171,6 +172,14 @@ func (c *chatChild) listeners() error {
 	}
 	if c.listen != "" && c.tcp == nil {
 		ln, err := net.Listen("tcp", c.listen)
+		if errors.Is(err, syscall.EADDRINUSE) {
+			// Without the seccomp filter a chat server child of an earlier
+			// start may live on and keep the address (and serve with the
+			// stable key); or another program uses it.
+			return fmt.Errorf("chat.serve.listen %s: another process holds this address. If it is a chat server left from an earlier start "+
+				"(a process `lever broker chat`), stop it and run `lever identity rotate --server`, since it holds the server key; "+
+				"otherwise free the address or pick another", c.listen)
+		}
 		if err != nil {
 			return fmt.Errorf("chat.serve.listen %s: %w", c.listen, err)
 		}

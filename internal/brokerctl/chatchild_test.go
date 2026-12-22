@@ -265,37 +265,13 @@ func TestChatChildEnv(t *testing.T) {
 // instance reaches it over TCP with the key in identity/server/, and the
 // hub's state keeps only what a hub may keep.
 func TestServeHubChatServe(t *testing.T) {
-	oldFirst, oldMost := chatBackoffFirst, chatBackoffMost
-	chatBackoffFirst, chatBackoffMost = 20*time.Millisecond, 200*time.Millisecond
-	t.Cleanup(func() { chatBackoffFirst, chatBackoffMost = oldFirst, oldMost })
-	lab := newID(t)
-	card := lab.Card(identity.KindInstance, "lab", "")
-	root, err := os.MkdirTemp("/tmp", "lhs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(root) })
-	if err := os.WriteFile(filepath.Join(root, "lab.card.json"), card.Marshal(), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	free, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := free.Addr().String()
 	free.Close()
-	body := "name: hub\nhub: {}\nchat:\n  serve:\n    listen: " + addr + "\n    instances:\n      - {instance: " + lab.ID() +
-		", fingerprint: \"" + card.Fingerprint() + "\", card: lab.card.json, quota: {posts: 10}}\n" +
-		"remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@example.com]\n"
-	p := filepath.Join(root, "lever.yaml")
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.LoadHubAware(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := state.ForConfig(root)
+	app, st, lab := hubServeConfig(t, addr)
 	// Twice: the second start reads the key the first made.
 	var pins []identity.Pin
 	for range 2 {
@@ -357,6 +333,58 @@ func TestServeHubChatServe(t *testing.T) {
 	}
 	if err := CheckHubState(st, os.Geteuid()); err != nil {
 		t.Fatalf("after a run: %v", err)
+	}
+}
+
+// hubServeConfig is a hub with chat.serve on addr, serving lab, with a
+// short backoff.
+func hubServeConfig(t *testing.T, addr string) (*config.App, state.State, *identity.Identity) {
+	t.Helper()
+	oldFirst, oldMost := chatBackoffFirst, chatBackoffMost
+	chatBackoffFirst, chatBackoffMost = 20*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { chatBackoffFirst, chatBackoffMost = oldFirst, oldMost })
+	lab := newID(t)
+	card := lab.Card(identity.KindInstance, "lab", "")
+	root, err := os.MkdirTemp("/tmp", "lhs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	if err := os.WriteFile(filepath.Join(root, "lab.card.json"), card.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "name: hub\nhub: {}\nchat:\n  serve:\n    listen: " + addr + "\n    instances:\n      - {instance: " + lab.ID() +
+		", fingerprint: \"" + card.Fingerprint() + "\", card: lab.card.json, quota: {posts: 10}}\n" +
+		"remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@example.com]\n"
+	p := filepath.Join(root, "lever.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app, err := config.LoadHubAware(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app, state.ForConfig(root), lab
+}
+
+// A hub whose chat.serve.listen is held by another process exits with the
+// reason at its start, naming what may hold it, rather than retrying for
+// ever; it leaves no socket behind.
+func TestServeHubChatServeHeldPort(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	app, st, _ := hubServeConfig(t, held.Addr().String())
+	ran := false
+	err = ServeHub(context.Background(), app, st, "test", func(context.Context) error { ran = true; return nil })
+	if err == nil || ran || !strings.Contains(err.Error(), "another process holds this address") ||
+		!strings.Contains(err.Error(), "lever identity rotate --server") {
+		t.Fatalf("ServeHub on a held port: %v (page ran: %v)", err, ran)
+	}
+	if _, err := os.Lstat(st.ChatSock()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the chat socket after the refusal: %v", err)
 	}
 }
 

@@ -207,6 +207,13 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	if err := os.MkdirAll(st.ChatDir(), 0o700); err != nil {
 		return fail(err.Error())
 	}
+	// The first bind runs here, not in the supervisor's loop: an address
+	// that cannot be bound (not this host's, in use) is a reason for no
+	// chat, and lever hub serve exits with it, rather than a retry for ever.
+	if err := child.listeners(); err != nil {
+		child.closeListeners()
+		return fail(err.Error())
+	}
 	// The broker holds the instance key: no other process of this user
 	// reads its memory (design 3.3; a no-op where the system has no such
 	// setting).

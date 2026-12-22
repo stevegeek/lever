@@ -421,8 +421,11 @@ func (c *chatChild) logAt(level slog.Level, msg string) {
 // ChatChildState is the chat server child's state as its supervisor last
 // wrote it (state.ChatChildStatus), for doctor.
 type ChatChildState struct {
-	Up      bool      `json:"up"`
-	PID     int       `json:"pid,omitempty"`
+	Up  bool `json:"up"`
+	PID int  `json:"pid,omitempty"`
+	// Parent is the supervisor's process (the broker, or lever hub
+	// serve): a child whose parent is gone is not up, whatever PID says.
+	Parent  int       `json:"parent,omitempty"`
 	Starts  int       `json:"starts"`
 	At      time.Time `json:"at"`
 	Mode    string    `json:"mode"`
@@ -437,7 +440,7 @@ func (c *chatChild) writeStatusSandbox(up bool, why, sandbox string) {
 	if c.status == "" {
 		return
 	}
-	s := ChatChildState{Up: up, Starts: c.starts, At: time.Now().UTC(), Mode: string(c.sandbox), Sandbox: sandbox, Why: why,
+	s := ChatChildState{Up: up, Parent: os.Getpid(), Starts: c.starts, At: time.Now().UTC(), Mode: string(c.sandbox), Sandbox: sandbox, Why: why,
 		Central: c.listen != ""}
 	if up {
 		s.PID = int(c.pid.Load())
@@ -449,18 +452,20 @@ func (c *chatChild) writeStatusSandbox(up bool, why, sandbox string) {
 	_ = fsutil.WriteFileAtomic(c.status, append(b, '\n'), 0o600)
 }
 
-// ReadChatChildState reads the status file; false when there is none.
-func ReadChatChildState(st state.State) (ChatChildState, bool) {
+// ReadChatChildState reads the status file. An error wrapping
+// fs.ErrNotExist means there is none (no child started yet); any other
+// error is a file that cannot be read or is malformed.
+func ReadChatChildState(st state.State) (ChatChildState, error) {
 	f, err := os.Open(st.ChatChildStatus())
 	if err != nil {
-		return ChatChildState{}, false
+		return ChatChildState{}, err
 	}
 	defer f.Close()
 	var s ChatChildState
 	if err := json.NewDecoder(io.LimitReader(f, 4<<10)).Decode(&s); err != nil {
-		return ChatChildState{}, false
+		return ChatChildState{}, fmt.Errorf("%s is malformed: %w", st.ChatChildStatus(), err)
 	}
-	return s, true
+	return s, nil
 }
 
 // swapClient is the broker's chat server: the client of the running start,

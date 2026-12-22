@@ -100,8 +100,8 @@ func TestChatChildThreeKills(t *testing.T) {
 		if err != nil || h.Caller != id.ID() {
 			t.Fatalf("start %d: hello %+v %v", i, h, err)
 		}
-		if st, ok := ReadChatChildState(st); !ok || !st.Up || st.PID != int(pid) || st.Starts != i+1 || st.Mode != string(ChatSandboxMode()) {
-			t.Fatalf("start %d: status %+v %v", i, st, ok)
+		if st, err := ReadChatChildState(st); err != nil || !st.Up || st.PID != int(pid) || st.Starts != i+1 || st.Mode != string(ChatSandboxMode()) || st.Parent != os.Getpid() {
+			t.Fatalf("start %d: status %+v %v", i, st, err)
 		}
 		if i == 3 {
 			break
@@ -137,8 +137,8 @@ func TestChatChildThreeKills(t *testing.T) {
 	if _, err := os.Lstat(st.ChatSock()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the socket after the stop: %v", err)
 	}
-	if st, ok := ReadChatChildState(st); !ok || st.Up {
-		t.Fatalf("status after the stop %+v", st)
+	if st, err := ReadChatChildState(st); err != nil || st.Up {
+		t.Fatalf("status after the stop %+v %v", st, err)
 	}
 }
 
@@ -307,8 +307,8 @@ func TestServeHubChatServe(t *testing.T) {
 			}
 			// The supervisor's own hello may follow the instance's.
 			for {
-				s, ok := ReadChatChildState(st)
-				if ok && s.Up && s.Central {
+				s, err := ReadChatChildState(st)
+				if err == nil && s.Up && s.Central {
 					break
 				}
 				if time.Now().After(deadline) {

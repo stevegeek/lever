@@ -366,12 +366,24 @@ func TestDoctorChatChild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(brokerctl.ChatChildState{Up: true, PID: 42, Starts: 3, At: time.Now()})
+	write(brokerctl.ChatChildState{Up: true, PID: 42, Parent: 41, Starts: 3, At: time.Now()})
 	if r := checkChatChild(app, st, alive); !r.ok || !strings.Contains(r.detail, "process 42, 3 start(s)") {
 		t.Fatalf("up: %+v", r)
 	}
-	if r := checkChatChild(app, st, func(int) bool { return false }); r.fix == "" || !strings.Contains(r.detail, "which is gone") {
+	if r := checkChatChild(app, st, func(int) bool { return false }); r.fix == "" || !strings.Contains(r.detail, "is gone") {
 		t.Fatalf("gone: %+v", r)
+	}
+	// The child's process id alive, its broker's not (a child that
+	// outlived a killed broker, or a reused id): not up.
+	if r := checkChatChild(app, st, func(pid int) bool { return pid == 42 }); r.fix == "" || !strings.Contains(r.detail, "is gone") {
+		t.Fatalf("broker gone: %+v", r)
+	}
+	// A status file that cannot be read is not "not started yet".
+	if err := os.WriteFile(st.ChatChildStatus(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatChild(app, st, alive); r.ok || !strings.Contains(r.detail, "cannot read its status") {
+		t.Fatalf("corrupt: %+v", r)
 	}
 	write(brokerctl.ChatChildState{Starts: 2, Why: "it exited: signal: killed"})
 	if r := checkChatChild(app, st, alive); r.ok || !strings.Contains(r.detail, "signal: killed") {
@@ -400,6 +412,54 @@ func TestDoctorChatKeys(t *testing.T) {
 	if r := checkChatKeys(app, st); r.ok || !strings.Contains(r.detail, "not 0600") {
 		t.Fatalf("0640: %+v", r)
 	}
+	// Tighter than 0600 is what the loader takes too.
+	key := identity.Path(identity.Dir(st.Dir))
+	if err := os.Chmod(key, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatKeys(app, st); !r.ok {
+		t.Fatalf("0400: %+v", r)
+	}
+	if err := os.Chmod(key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An empty file fails.
+	pins := filepath.Join(identity.Dir(st.Dir), identity.PinsFile)
+	if err := os.WriteFile(pins, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatKeys(app, st); r.ok || !strings.Contains(r.detail, "is empty") {
+		t.Fatalf("empty: %+v", r)
+	}
+	if err := os.Remove(pins); err != nil {
+		t.Fatal(err)
+	}
+	// The directory open to others fails.
+	if err := os.Chmod(identity.Dir(st.Dir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatKeys(app, st); r.ok || !strings.Contains(r.detail, "open to other users") {
+		t.Fatalf("0750 directory: %+v", r)
+	}
+	if err := os.Chmod(identity.Dir(st.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A rotation that stopped after retired.json: the current key is
+	// listed there.
+	id, err := identity.Load(identity.Dir(st.Dir), mustReadInstanceID(t, st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := identity.RetiredKeys{}.Add(id.PublicKey(), time.Unix(0, 0), time.Now().Truncate(time.Second), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.WriteRetired(identity.Dir(st.Dir), r2); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatKeys(app, st); !r.ok || r.fix == "" || !strings.Contains(r.detail, "a rotation did not finish") {
+		t.Fatalf("current key retired: %+v", r)
+	}
 }
 
 // The chat server row of a hub that serves names its address and count.
@@ -410,8 +470,13 @@ func TestDoctorChatServerServes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := checkChatServer(app, st)
-	if !r.ok || !strings.Contains(r.detail, "127.0.0.1:7443 for 1 instance(s)") {
-		t.Fatalf("%+v", r)
+	if !r.ok || !strings.Contains(r.detail, "127.0.0.1:7443 for 1 instance(s)") || !strings.Contains(r.detail, "loopback") || r.fix == "" {
+		t.Fatalf("loopback: %+v", r)
+	}
+	// A correct chat.serve passes, without a standing warning.
+	app.Chat.Serve.Listen = "100.64.0.5:7443"
+	if r := checkChatServer(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "100.64.0.5:7443") {
+		t.Fatalf("tailnet address: %+v", r)
 	}
 }
 

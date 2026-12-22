@@ -289,10 +289,19 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 		change = brokerctl.ChatServerRecentChange(app, st, time.Now())
 	}
 	if app.ServesChat() {
-		return warnResult(name, fmt.Sprintf("central, run by this hub (chat.serve): it listens on %s for %d instance(s), "+
+		detail := fmt.Sprintf("central, run by this hub (chat.serve): it listens on %s for %d instance(s), "+
 			"its key in %s/; the hub reads every room of its own and keeps every instance's messages in %s/",
 			termsafe.Sanitize(app.Chat.Serve.Listen), len(app.Chat.Serve.Instances),
-			stateRel(st, identity.ServerDir(identity.Dir(st.Dir))), stateRel(st, st.ChatStore())), "")
+			stateRel(st, identity.ServerDir(identity.Dir(st.Dir))), stateRel(st, st.ChatStore()))
+		if host, _, err := net.SplitHostPort(app.Chat.Serve.Listen); err == nil {
+			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+				// Design 8, threat 9: agent containers on this host may
+				// reach a loopback address.
+				return warnResult(name, detail+": a loopback address, which agent containers on this host may reach",
+					"listen on the address the served instances reach this hub by (a tailnet or LAN address)")
+			}
+		}
+		return checkResult{name, true, detail, ""}
 	}
 	if !app.Chat.Central() {
 		if change != "" {
@@ -1765,18 +1774,25 @@ func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode ch
 
 // checkChatChild reports the chat server child as its supervisor last
 // wrote it (brokerctl.ReadChatChildState): up with its process, or why it
-// is down. alive says whether a process id still runs.
+// is down. alive says whether a process id still runs. Up needs both the
+// child and its supervisor alive: a child whose broker is gone, or a
+// process id the system gave to another process after both ended, is not
+// a running chat server.
 func checkChatChild(app *config.App, st state.State, alive func(pid int) bool) checkResult {
 	const name = "chat server child"
 	if !chatChildRuns(app) {
 		return checkResult{}
 	}
-	s, ok := brokerctl.ReadChatChildState(st)
+	s, err := brokerctl.ReadChatChildState(st)
+	logs := "read " + stateRel(st, st.ChatLog()) + " and " + stateRel(st, st.Log())
 	switch {
-	case !ok:
+	case errors.Is(err, fs.ErrNotExist):
 		return checkResult{name, true, "not started yet (the broker starts it)", ""}
-	case s.Up && !alive(s.PID):
-		return warnResult(name, fmt.Sprintf("last seen up as process %d, which is gone: the broker stopped without a word", s.PID),
+	case err != nil:
+		return checkResult{name, false, "cannot read its status: " + termsafe.Sanitize(boundedField(err.Error())),
+			"remove " + st.ChatChildStatus() + " and restart the broker (lever stop, then lever up; a hub: restart lever hub serve)"}
+	case s.Up && (!alive(s.Parent) || !alive(s.PID)):
+		return warnResult(name, fmt.Sprintf("last seen up as process %d under process %d, and one of them is gone: the broker stopped without a word", s.PID, s.Parent),
 			"start the broker again (lever up, or the hub's service)")
 	case s.Up:
 		return checkResult{name, true, fmt.Sprintf("up: process %d, %d start(s), since %s", s.PID, s.Starts, s.At.Format("2006-01-02 15:04 UTC")), ""}
@@ -1784,7 +1800,7 @@ func checkChatChild(app *config.App, st state.State, alive func(pid int) bool) c
 		return checkResult{name, true, "stopped with the broker at " + s.At.Format("2006-01-02 15:04 UTC"), ""}
 	}
 	return checkResult{name, false, fmt.Sprintf("down after %d start(s): %s", s.Starts, termsafe.Sanitize(boundedField(s.Why))),
-		"read " + stateRel(st, st.Log()) + "; chat and agent messages are off until it is up"}
+		logs + "; chat and agent messages are off until it is up"}
 }
 
 // processAlive reports a process that exists (signal 0).
@@ -1794,16 +1810,37 @@ func processAlive(pid int) bool {
 
 // checkChatKeys proves the chat key files by size and mode only (design
 // 5.2): the identity key, retired.json, pins.json and, on a hub with
-// chat.serve, the chat server key. Each is 0600 and this user's, or absent.
+// chat.serve, the chat server key. Each is a regular file of this user's,
+// not empty, 0600 or tighter (as the loader takes it), or absent; their
+// directories are this user's and closed to others. It also warns when the
+// current key is listed in retired.json: a rotation stopped midway.
 func checkChatKeys(app *config.App, st state.State) checkResult {
 	const name = "chat keys"
 	if inside, _, _ := stateInTree(app, st); inside {
 		return checkResult{}
 	}
 	dir := identity.Dir(st.Dir)
+	dirs := []string{dir}
 	files := []string{identity.Path(dir), filepath.Join(dir, identity.RetiredFile), filepath.Join(dir, identity.PinsFile)}
 	if app.ServesChat() {
+		dirs = append(dirs, identity.ServerDir(dir))
 		files = append(files, identity.Path(identity.ServerDir(dir)))
+	}
+	for _, d := range dirs {
+		fi, err := os.Lstat(d)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return checkResult{name, false, "cannot read " + stateRel(st, d) + ": " + termsafe.Sanitize(err.Error()), "check " + d}
+		case !fi.IsDir():
+			return checkResult{name, false, stateRel(st, d) + " is not a directory (a symlink?)", "check " + d}
+		case fi.Mode().Perm()&0o077 != 0:
+			return checkResult{name, false, fmt.Sprintf("%s/ is %v, open to other users", stateRel(st, d), fi.Mode().Perm()), "chmod 700 " + d}
+		}
+		if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
+			return checkResult{name, false, fmt.Sprintf("%s/ belongs to uid %d, not to you", stateRel(st, d), owner), "check " + d}
+		}
 	}
 	var parts []string
 	for _, p := range files {
@@ -1816,21 +1853,34 @@ func checkChatKeys(app *config.App, st state.State) checkResult {
 			return checkResult{name, false, "cannot read " + stateRel(st, p) + ": " + termsafe.Sanitize(err.Error()), "check " + p}
 		case !fi.Mode().IsRegular():
 			return checkResult{name, false, stateRel(st, p) + " is not a regular file (a symlink?)", "check " + p}
-		case fi.Mode().Perm() != 0o600:
-			return checkResult{name, false, fmt.Sprintf("%s is %v, not 0600", stateRel(st, p), fi.Mode().Perm()), "chmod 600 " + p}
+		case fi.Mode().Perm()&^0o600 != 0:
+			return checkResult{name, false, fmt.Sprintf("%s is %v, not 0600 or tighter", stateRel(st, p), fi.Mode().Perm()), "chmod 600 " + p}
+		case fi.Size() == 0:
+			return checkResult{name, false, stateRel(st, p) + " is empty", "check " + p + "; restore it from a backup of the state directory"}
 		}
 		if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
 			return checkResult{name, false, fmt.Sprintf("%s belongs to uid %d, not to you", stateRel(st, p), owner), "check " + p}
 		}
-		parts = append(parts, fmt.Sprintf("%s %d bytes, 0600", stateRel(st, p), fi.Size()))
+		parts = append(parts, fmt.Sprintf("%s %d bytes, %#o", stateRel(st, p), fi.Size(), fi.Mode().Perm()))
 	}
-	return checkResult{name, true, strings.Join(parts, "; "), ""}
+	detail := strings.Join(parts, "; ")
+	if iid, err := st.ReadInstanceID(); err == nil {
+		if id, err := identity.Load(dir, iid); err == nil {
+			if r, err := identity.ReadRetired(dir); err == nil {
+				if _, listed := r.Lookup(id.PublicKey()); listed {
+					return warnResult(name, detail+": the current key is listed in "+identity.RetiredFile+": a rotation did not finish",
+						"run lever identity rotate again (lever stop first; a hub: stop lever hub serve)")
+				}
+			}
+		}
+	}
+	return checkResult{name, true, detail, ""}
 }
 
 // lastChatSandbox is what the running child said of its sandbox, "" when
 // none is known.
 func lastChatSandbox(st state.State) string {
-	if s, ok := brokerctl.ReadChatChildState(st); ok && s.Up {
+	if s, err := brokerctl.ReadChatChildState(st); err == nil && s.Up {
 		return s.Sandbox
 	}
 	return ""

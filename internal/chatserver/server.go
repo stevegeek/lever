@@ -81,13 +81,6 @@ type Config struct {
 	Server *identity.Identity
 	// Pins are the instances a central server serves.
 	Pins []identity.Pin
-	// Requests lets an instance the server does not know connect and send a
-	// request, which waits for the operator (Server.Approve). Off: only
-	// pinned and approved instances connect, as before.
-	Requests bool
-	// AdminListen is the loopback address (ip:port) of the admin web page;
-	// "" leaves it off (admin.go, adminweb.go).
-	AdminListen string
 	// Quotas is each pinned instance's quota, by its UUID; DefaultQuota
 	// for one not named.
 	Quotas map[string]Quota
@@ -98,8 +91,7 @@ type Config struct {
 	SharedStore int64
 	// RecordsRequired: no route reads, posts or marks a room that has no
 	// record, every access follows the matrix of design 3.1, and the
-	// routes of the shared book (POST /v1/connect, GET /v1/shared) answer
-	// 404. Off, the routes of messages and marks work as before; the record
+	// shared book's directory route answers 404. Off, the routes of messages and marks work as before; the record
 	// routes work either way.
 	RecordsRequired bool
 	// SupervisorKey is the public key of the local instance (local mode
@@ -140,9 +132,6 @@ func (cfg Config) quotaOf(instance string) Quota {
 type Caller struct {
 	Instance string
 	Key      ed25519.PublicKey
-	// Pending: the key is not one the server serves; it may send a request
-	// (POST /v1/connect) and nothing else. Instance is "".
-	Pending bool
 	// Unix: the connection came over the Unix listener.
 	Unix bool
 }
@@ -175,12 +164,10 @@ type Server struct {
 	// stays, so approving it again reuses the one store (a second would
 	// keep its own room state over the same directory).
 	stores   map[string]*msgstore.Store
-	reg      *Registry      // central mode: who is served and who asked
-	book     *sharedBook    // central mode: the shared rooms
-	sharedT  *tenant        // central mode: the store they live in, and its quota
-	serverID string         // central mode: the server's own id, which owns shared rooms
-	admin    *unixTransport // central mode: the operator's socket
-	web      *adminWeb      // central mode: the admin web page (admin_listen), or nil
+	reg      *Registry   // central mode: who is served
+	book     *sharedBook // central mode: the shared rooms
+	sharedT  *tenant     // central mode: the store they live in, and its quota
+	serverID string      // central mode: the server's own id, which owns shared rooms
 	card     json.RawMessage
 	now      func() time.Time
 	// refused is the keys TLS handshakes refused; equalRev the records
@@ -221,11 +208,10 @@ func Serve(ctx context.Context, cfg Config) error {
 // Once it returns, clients can connect. The caller must run Serve, which
 // releases everything when it returns, or Close.
 //
-// Listen is the compat constructor of the standalone server and of the old
-// local child (`lever chat serve`): it binds, locks and serves the Unix
-// socket without TLS. A keyed server is made with New, from listeners and a
-// key its caller holds. Listen goes when the old commands go (design 10,
-// W11).
+// Listen is the compat constructor of the old room model's tests: it binds,
+// locks and serves the Unix socket without TLS. No production path calls
+// it. A keyed server is made with New, from listeners and a key its caller
+// holds. Listen goes with the broker's old room model (W11b).
 func Listen(cfg Config) (*Server, error) {
 	central := cfg.Listen != ""
 	if err := cfg.check(central); err != nil {
@@ -276,18 +262,8 @@ func Listen(cfg Config) (*Server, error) {
 	// bound to its pinned key, so one instance's rooms never share a
 	// directory, a cache or a quota with another's, nor pass to a later
 	// card that claims the same UUID.
-	reg, err := openRegistry(cfg.StateDir, cfg.Pins, s.now)
-	if err != nil {
-		unlock()
-		return nil, err
-	}
+	reg := newRegistry(cfg.Pins)
 	s.reg = reg
-	reg.canServe = func(p identity.Pin) error {
-		if p.ID == cfg.Server.ID() {
-			return errors.New("an instance cannot have the server's own id")
-		}
-		return storeBoundTo(filepath.Join(s.root, p.ID), p)
-	}
 	for _, p := range reg.Pins() {
 		if err := s.addTenant(p); err != nil {
 			unlock()
@@ -311,33 +287,8 @@ func Listen(cfg Config) (*Server, error) {
 	sst.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
 	sq := sharedQuotaFor(cfg.SharedStore)
 	s.sharedT = &tenant{instance: s.serverID, store: sst, quota: &sq}
-	adir := filepath.Dir(AdminSocket(cfg.StateDir))
-	if err = os.MkdirAll(adir, 0o700); err == nil {
-		err = os.Chmod(adir, 0o700)
-	}
-	if err != nil {
-		unlock()
-		return nil, fmt.Errorf("chatserver: %w", err)
-	}
-	if s.admin, err = listenUnix(AdminSocket(cfg.StateDir), adminInstance); err != nil {
-		unlock()
-		return nil, err
-	}
-	if cfg.AdminListen != "" {
-		if s.web, err = listenAdminWeb(cfg.AdminListen, cfg.StateDir); err != nil {
-			_ = s.admin.Close()
-			unlock()
-			return nil, err
-		}
-	}
-	// With records required no route takes a connection request, so a key
-	// no pin lists fails the handshake, and is counted, as 3.1 says.
-	requests := cfg.Requests && !cfg.RecordsRequired
-	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, requests, func(inst string) int { return cfg.quotaOf(inst).Conns }, s.refused.add); err != nil {
-		_ = s.admin.Close()
-		if s.web != nil {
-			_ = s.web.ln.Close()
-		}
+	// A key no pin lists fails the handshake, and is counted, as 3.1 says.
+	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, func(inst string) int { return cfg.quotaOf(inst).Conns }, s.refused.add); err != nil {
 		unlock()
 		return nil, err
 	}
@@ -401,11 +352,8 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 		s.t = u
 		return s, nil
 	}
-	// The served list is the whole of who is served: no registry file is
-	// read, and nothing is ever approved.
-	reg := &Registry{path: filepath.Join(root, registryFile), static: append([]identity.Pin(nil), cfg.Pins...), now: s.now,
-		canServe: func(identity.Pin) error { return errors.New("this server serves its served list only") }}
-	reg.publishLocked()
+	// The served list is the whole of who is served.
+	reg := newRegistry(cfg.Pins)
 	s.reg = reg
 	for _, p := range reg.Pins() {
 		if err := s.addTenant(p); err != nil {
@@ -428,7 +376,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 		return nil, err
 	}
 	s.stores[cfg.Local], s.tenants[cfg.Local] = st, t
-	conf, err := serverTLSConfig(cfg.Server, reg, false, s.refused.add)
+	conf, err := serverTLSConfig(cfg.Server, reg, s.refused.add)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +385,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 		return nil, err
 	}
 	s.local = u
-	s.t = newTLSTransport(ls.TCP, conf, reg, false, func(inst string) int { return cfg.quotaOf(inst).Conns }, false)
+	s.t = newTLSTransport(ls.TCP, conf, reg, func(inst string) int { return cfg.quotaOf(inst).Conns }, false)
 	return s, nil
 }
 
@@ -501,23 +449,6 @@ func (s *Server) openRecords(t *tenant, dir string) error {
 	return nil
 }
 
-// storeBoundTo is nil when no store of p's id exists, or the one that does is
-// bound to p's key: a card that claims the id of a store another key owns is
-// refused when it asks, not when the operator tries to approve it.
-func storeBoundTo(dir string, p identity.Pin) error {
-	got, err := os.ReadFile(dir + ".key")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if string(got) != base64.StdEncoding.EncodeToString(p.Key)+"\n" {
-		return errors.New("a store of this id belongs to another key")
-	}
-	return nil
-}
-
 // bindStore ties an instance's store to its pinned key: the store's
 // directory holds a file naming the key (dir + ".key"), written before the
 // store is first made. A card that claims the UUID with another key (a new
@@ -551,7 +482,7 @@ func bindStore(dir string, p identity.Pin) error {
 
 // totalCachedRooms is how many parsed rooms a central server keeps in
 // memory across its instances (each up to 8 MiB of log), shared evenly,
-// at least one each (chat-server.yaml pins at most 64 instances).
+// at least one each (a server serves at most MaxInstances).
 const totalCachedRooms = 64
 
 // check refuses a config that does not make a server of its mode.
@@ -583,8 +514,8 @@ func (cfg Config) check(central bool) error {
 		return errors.New("chatserver: a central server takes no socket and no local instance")
 	case cfg.Server == nil:
 		return errors.New("chatserver: a central server needs its own identity")
-	case len(cfg.Pins) == 0 && !cfg.Requests:
-		return errors.New("chatserver: a central server needs at least one pinned instance card, or requests: true")
+	case len(cfg.Pins) == 0:
+		return errors.New("chatserver: a central server needs at least one pinned instance card")
 	case cfg.SharedStore < 0:
 		return errors.New("chatserver: the shared store's size must be positive")
 	case len(cfg.SupervisorKey) != 0:
@@ -618,8 +549,8 @@ func (cfg Config) check(central bool) error {
 // by id and by key.
 func (cfg Config) checkKeyed(central bool) error {
 	switch {
-	case cfg.StateDir != "" || cfg.Socket != "" || cfg.Listen != "" || cfg.AdminListen != "" || cfg.Requests:
-		return errors.New("chatserver: a keyed server takes its listeners and store from its caller: no state directory, socket, address, admin page or requests")
+	case cfg.StateDir != "" || cfg.Socket != "" || cfg.Listen != "":
+		return errors.New("chatserver: a keyed server takes its listeners and store from its caller: no state directory, socket or address")
 	case cfg.SharedStore != 0:
 		return errors.New("chatserver: a keyed server keeps no shared book")
 	case identity.CheckText("name", cfg.Name, identity.MaxName) != nil ||
@@ -702,49 +633,13 @@ func (s *Server) Serve(ctx context.Context) error {
 	if s.local != nil {
 		go func() { errc <- hs.Serve(s.local.Listener()) }()
 	}
-	var ads *http.Server
-	aerr := make(chan error, 2)
-	if s.admin != nil {
-		ads = &http.Server{Handler: s.adminHandler(), ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout,
-			WriteTimeout: writeTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
-			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn)}
-		go func() { aerr <- ads.Serve(s.admin.Listener()) }()
-	}
-	var web *http.Server
-	if s.web != nil {
-		web = &http.Server{Handler: s.webHandler(), ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout,
-			WriteTimeout: writeTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
-			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn)}
-		go func() { aerr <- web.Serve(s.web.ln) }()
-	}
 	select {
 	case err := <-errc:
-		if ads != nil {
-			_ = ads.Close()
-		}
-		if web != nil {
-			_ = web.Close()
-		}
 		return fmt.Errorf("chatserver: %w", err)
-	case err := <-aerr:
-		_ = hs.Close()
-		if ads != nil {
-			_ = ads.Close()
-		}
-		if web != nil {
-			_ = web.Close()
-		}
-		return fmt.Errorf("chatserver: admin: %w", err)
 	case <-ctx.Done():
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if ads != nil {
-		_ = ads.Shutdown(sctx)
-	}
-	if web != nil {
-		_ = web.Shutdown(sctx)
-	}
 	if err := hs.Shutdown(sctx); err != nil {
 		_ = hs.Close()
 	}
@@ -766,12 +661,6 @@ func (s *Server) Close() error {
 				err = lerr
 			}
 		}
-		if s.admin != nil {
-			_ = s.admin.Close()
-		}
-		if s.web != nil {
-			_ = s.web.ln.Close()
-		}
 		s.tenantsMu.RLock()
 		for _, t := range s.tenants {
 			if t.guests != nil {
@@ -791,7 +680,7 @@ type callerKey struct{}
 // callerOf is the request's proved caller.
 func callerOf(r *http.Request) (Caller, bool) {
 	c, ok := r.Context().Value(callerKey{}).(Caller)
-	return c, ok && (c.Pending || ids.ValidInstance(c.Instance))
+	return c, ok && ids.ValidInstance(c.Instance)
 }
 
 // tenantOf is the proved caller and its store, or answers 401. A caller
@@ -802,7 +691,7 @@ func (s *Server) tenantOf(w http.ResponseWriter, r *http.Request) (Caller, *tena
 	s.tenantsMu.RLock()
 	t := s.tenants[who.Instance]
 	s.tenantsMu.RUnlock()
-	if !ok || who.Pending || t == nil {
+	if !ok || t == nil {
 		refuse(w, http.StatusUnauthorized, WordUnauthenticated, "")
 		return Caller{}, nil, false
 	}
@@ -824,13 +713,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/rooms/{room}", s.getRecord)
 	mux.HandleFunc("PUT /v1/rooms/{room}", s.putRecord)
 	mux.HandleFunc("GET /v1/status", s.status)
-	// A keyed server serves its served list only: no card is approved and
-	// there is no book, so these have no caller there.
-	if s.cfg.RecordsRequired || s.keyed {
-		mux.HandleFunc("POST /v1/connect", notFound)
-		mux.HandleFunc("GET /v1/shared", notFound)
-	} else {
-		mux.HandleFunc("POST /v1/connect", s.connect)
+	// A keyed server has no book, so the directory has no caller there.
+	if !s.cfg.RecordsRequired && !s.keyed {
 		mux.HandleFunc("GET /v1/shared", s.directory)
 	}
 	mux.HandleFunc("/", notFound)
@@ -936,10 +820,6 @@ func authenticate(next http.Handler) http.Handler {
 			refuse(w, http.StatusUnauthorized, WordUnauthenticated, "")
 			return
 		}
-		if c, _ := callerOf(r); c.Pending && r.URL.Path != "/v1/hello" && r.URL.Path != "/v1/connect" {
-			refuse(w, http.StatusForbidden, WordPending, "this instance asked to connect and the server's operator has not approved it")
-			return
-		}
 		if r.URL.RawQuery != "" && !(r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/messages") || r.URL.Path == "/v1/rooms")) {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "this route takes no query")
 			return
@@ -954,92 +834,10 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := Hello{Protocol: Protocol, Caller: who.Instance, Card: s.card}
-	if who.Pending {
-		h.State = StatePending
-		if s.reg != nil {
-			// A refused or revoked key is told so; an unknown one is pending.
-			if st := s.reg.State(who.Key); st == StateRefused || st == StateRevoked {
-				h.State = st
-			}
-		}
-	} else if s.reg != nil {
+	if s.reg != nil {
 		h.State = StateApproved
 	}
 	writeJSON(w, h)
-}
-
-// connect takes a connection request: the instance's card, from a key the
-// server does not serve yet (or one it serves, which is told so). Nothing
-// else about the instance is trusted: the card must be its own, and a
-// request that claims another instance's id is refused. The request waits
-// for the operator.
-func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
-	who, _ := callerOf(r)
-	if s.reg == nil {
-		refuse(w, http.StatusNotFound, WordNotFound, "")
-		return
-	}
-	var req ConnectRequest
-	if !decode(w, r, &req) {
-		return
-	}
-	state, card, err := s.reg.Request(req.Card, who.Key, hostOf(remoteAddr(r)))
-	switch {
-	case errors.Is(err, ErrCardClaim):
-		refuse(w, http.StatusBadRequest, WordBadRequest, "the card is not this connection's, or its id or key belongs to another instance")
-		return
-	case errors.Is(err, ErrRegistryFull):
-		refuse(w, http.StatusTooManyRequests, WordQuota, "the server holds as many requests as it keeps")
-		return
-	case err != nil:
-		slog.Error("chat server: registry", "err", err)
-		refuse(w, http.StatusInternalServerError, WordStore, "")
-		return
-	}
-	writeJSON(w, ConnectAnswer{State: state, Fingerprint: card.Fingerprint()})
-}
-
-// remoteAddr is the peer address of a request.
-func remoteAddr(r *http.Request) net.Addr {
-	if a, err := net.ResolveTCPAddr("tcp", r.RemoteAddr); err == nil {
-		return a
-	}
-	return &net.TCPAddr{}
-}
-
-// Pending lists the requests waiting for the operator.
-func (s *Server) Pending() []Pending {
-	if s.reg == nil {
-		return nil
-	}
-	return s.reg.Pending()
-}
-
-// Members lists the instances the server serves.
-func (s *Server) Members() []Member {
-	if s.reg == nil {
-		return nil
-	}
-	return s.reg.Members()
-}
-
-func (s *Server) refusedList() []AdminRefused {
-	out := []AdminRefused{}
-	if s.reg == nil {
-		return out
-	}
-	for _, x := range s.reg.Refused() {
-		out = append(out, AdminRefused{ID: x.ID, State: x.State, At: x.At})
-	}
-	return out
-}
-
-// SharedRooms lists the shared rooms.
-func (s *Server) SharedRooms() []SharedRoom {
-	if s.book == nil {
-		return nil
-	}
-	return s.book.list()
 }
 
 // CreateSharedRoom makes a shared room with no members.
@@ -1048,55 +846,6 @@ func (s *Server) CreateSharedRoom(name string) (SharedRoom, error) {
 		return SharedRoom{}, ErrNoRoom
 	}
 	return s.book.create(name)
-}
-
-// OpenSharedRoom makes a room a hub opens, with all its members at once:
-// every member is an instance the server serves, none is the server
-// itself, none is named twice, and hub is one of them. The room keeps the
-// hub shape (MaxHubMembers, MaxHubAgents) from then on.
-func (s *Server) OpenSharedRoom(name, hub string, members []SharedMember) (SharedRoom, error) {
-	if s.book == nil {
-		return SharedRoom{}, ErrNoRoom
-	}
-	in := map[string]bool{}
-	for _, m := range members {
-		if in[m.Instance] {
-			return SharedRoom{}, ErrBadRoom
-		}
-		in[m.Instance] = true
-		if m.Instance == s.serverID || !s.served(m.Instance) {
-			return SharedRoom{}, ErrNotServed
-		}
-	}
-	if !in[hub] {
-		return SharedRoom{}, ErrBadRoom
-	}
-	return s.book.open(name, hub, members)
-}
-
-// DeleteSharedRoom stops serving a shared room and deletes its messages.
-// It holds the shared store's write lock across both, as a post does across
-// its room check and its write, so no post that raced the delete makes the
-// room's directory again.
-func (s *Server) DeleteSharedRoom(id string) error {
-	if s.book == nil {
-		return ErrNoRoom
-	}
-	t := s.sharedT
-	t.write.Lock()
-	defer t.write.Unlock()
-	if err := s.book.remove(id); err != nil {
-		return err
-	}
-	err := t.store.DeleteRoom(id)
-	// The store's size is read from disk again at the next post.
-	t.mu.Lock()
-	t.read = time.Time{}
-	t.mu.Unlock()
-	if err != nil {
-		slog.Error("chat server: delete a shared room's messages", "err", err)
-	}
-	return err
 }
 
 // SetRoomMember adds a served instance to a shared room, or sets which of its
@@ -1132,99 +881,25 @@ func (s *Server) directory(w http.ResponseWriter, r *http.Request) {
 		for _, p := range s.reg.Pins() {
 			keys[p.ID] = p.Key
 		}
-		names := map[string]string{}
-		for _, m := range s.reg.Members() {
-			names[m.ID] = m.Name
-		}
-		out = directoryOf(s.book.roomsOf(who.Instance), keys, names)
+		out = directoryOf(s.book.roomsOf(who.Instance), keys)
 	}
 	writeJSON(w, out)
 }
 
 // directoryOf is the directory of rooms: each member the server serves
-// (keys) with its key and its card's name.
-func directoryOf(rooms []SharedRoom, keys map[string][]byte, names map[string]string) SharedDirectory {
+// (keys) with its key.
+func directoryOf(rooms []SharedRoom, keys map[string][]byte) SharedDirectory {
 	out := SharedDirectory{Rooms: []SharedRoomView{}}
 	for _, sr := range rooms {
 		v := SharedRoomView{ID: sr.ID, Name: sr.Name, Members: []SharedMemberView{}}
 		for _, m := range sr.Members {
 			if k, ok := keys[m.Instance]; ok {
-				v.Members = append(v.Members, SharedMemberView{Instance: m.Instance, Name: names[m.Instance], Key: k, Agents: m.Agents})
+				v.Members = append(v.Members, SharedMemberView{Instance: m.Instance, Key: k, Agents: m.Agents})
 			}
 		}
 		out.Rooms = append(out.Rooms, v)
 	}
 	return out
-}
-
-// Approve serves the instance whose request is id, once the operator types
-// the fingerprint of the request they compared. Its store is made and it may
-// read and post from its next request.
-func (s *Server) Approve(id, fingerprint string) error {
-	if s.reg == nil {
-		return ErrNoRequest
-	}
-	pin, err := s.reg.Approve(id, fingerprint)
-	if err != nil {
-		return err
-	}
-	if err := s.addTenant(pin); err != nil {
-		// Not served: the request goes back among the requests, for the
-		// operator to look at again.
-		s.reg.unapprove(id)
-		return err
-	}
-	if tt, ok := s.t.(*tlsTransport); ok {
-		tt.dropPending(pin.Key)
-	}
-	return nil
-}
-
-// Refuse drops a request; its key is remembered as refused.
-func (s *Server) Refuse(id string) error {
-	if s.reg == nil {
-		return ErrNoRequest
-	}
-	var key ed25519.PublicKey
-	for _, p := range s.reg.pendingCards() {
-		if p.ID == id {
-			key = p.PublicKey()
-		}
-	}
-	if err := s.reg.Refuse(id); err != nil {
-		return err
-	}
-	if tt, ok := s.t.(*tlsTransport); ok && key != nil {
-		tt.dropPending(key)
-	}
-	return nil
-}
-
-// Revoke stops serving an approved instance at once: its connections close,
-// and its store stays on disk. A pinned instance is revoked by removing its
-// pin from chat-server.yaml.
-func (s *Server) Revoke(id string) error {
-	if s.reg == nil {
-		return ErrNoInstance
-	}
-	if err := s.reg.Revoke(id); err != nil {
-		return err
-	}
-	s.tenantsMu.Lock()
-	delete(s.tenants, id)
-	s.tenantsMu.Unlock()
-	if tt, ok := s.t.(*tlsTransport); ok {
-		tt.dropInstance(id)
-	}
-	return nil
-}
-
-// Forget lets a refused or revoked instance ask again.
-func (s *Server) Forget(id string) error {
-	if s.reg == nil {
-		return ErrNoInstance
-	}
-	return s.reg.Forget(id)
 }
 
 // noBody refuses a GET that carries a body.

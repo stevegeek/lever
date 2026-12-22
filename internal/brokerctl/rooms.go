@@ -10,7 +10,8 @@ import (
 
 // RoomsConfig is the host config the broker's rooms are built from: the
 // manager (by its slug, the app name), the config workers, the configured
-// rooms, the central server's id, the pins of chat.instances, and the logins of remote.allowed_users with their handles, and
+// rooms, the central server's id, the pins of chat.instances,
+// and the logins of remote.allowed_users with their handles, and
 // remote.room_contacts. The logins count only while remote
 // access is on: with it off no person signs in, so no person is in a room,
 // and a configured room's people are left out.
@@ -59,7 +60,7 @@ func RoomsConfig(app *config.App) rooms.Config {
 
 // chatPins fills the central server's id and the pins of chat.instances.
 // The server's id is the verified card's; with no card (local chat, or an
-// App not loaded from a file) there is no shared server.
+// App not loaded from a file) there is no central server.
 func chatPins(app *config.App, c *rooms.Config) {
 	card, ok := app.ChatServerCard()
 	if !ok {
@@ -70,7 +71,7 @@ func chatPins(app *config.App, c *rooms.Config) {
 		if c.Pins == nil {
 			c.Pins = map[string]string{}
 		}
-		c.Pins[p.Instance] = config.SharedOperatorFingerprint(p.Fingerprint)
+		c.Pins[p.Instance] = config.PinFingerprint(p.Fingerprint)
 	}
 }
 

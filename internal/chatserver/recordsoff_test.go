@@ -16,7 +16,7 @@ import (
 // caller can pass a Config with records off by leaving the field out. A
 // constructor taken as a value counts as a call, a dot import is refused,
 // and RunChild is allowed in the chatserver package only. The off state is
-// reachable from tests only, until W11 deletes it.
+// reachable from tests only, until W11b deletes it.
 func TestNoCodeTurnsRecordsOff(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -39,13 +39,6 @@ func TestNoCodeTurnsRecordsOff(t *testing.T) {
 	// The server's constructors, and the functions that may call them:
 	// RunChild, and the constructors themselves (Serve calls Listen).
 	ctors := map[string]bool{"New": true, "Serve": true, "Listen": true}
-	// The removed `lever chat serve`: every command under `lever chat` is
-	// refused before it runs (cli/host/chat.go, refuseCmd), so these are
-	// unreachable; W11 deletes them, and this list with them.
-	legacy := map[string]bool{
-		filepath.Join("internal", "cli", "host", "chat.go") + " runChatServe":        true,
-		filepath.Join("internal", "cli", "host", "chat.go") + " runCentralChatServe": true,
-	}
 	const pkgPath = `"github.com/stevegeek/lever/internal/chatserver"`
 	sets, builds := 0, 0
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -94,7 +87,7 @@ func TestNoCodeTurnsRecordsOff(t *testing.T) {
 					continue
 				}
 				body, who = fd.Body, fd.Name.Name
-				allowed = fd.Recv == nil && (inPkg && (fd.Name.Name == "RunChild" || ctors[fd.Name.Name]) || legacy[rel+" "+fd.Name.Name])
+				allowed = fd.Recv == nil && (inPkg && (fd.Name.Name == "RunChild" || ctors[fd.Name.Name]))
 			}
 			// Any use of a constructor counts, a call or a value
 			// (f := chatserver.New): a selector of the package, or in

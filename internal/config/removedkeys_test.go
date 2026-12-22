@@ -5,8 +5,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 // Keys lever 2.0 removed fail the load, naming the release.
@@ -137,26 +135,5 @@ func TestRemovedKeysRefusedInEveryForm(t *testing.T) {
 	}
 	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.hub was removed") {
 		t.Errorf("hub alias: %v\n%s", err, hs)
-	}
-	// The decoders alone, with no scan.
-	for body, want := range map[string]string{
-		"chat: {hub: {instance: x}}":                                          "chat.hub was removed (line 1)",
-		"rooms: [{name: a, shared: {id: x}}]":                                 "rooms[].shared was removed (line 1)",
-		"chat: {server: {url: u, card: c, fingerprint: f, admin_socket: /x}}": "chat.server.admin_socket was removed (line 1)",
-	} {
-		var a App
-		if err := yaml.Unmarshal([]byte(body), &a); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("decode %q: %v, want %q", body, err, want)
-		}
-	}
-	// Validate refuses a removed field however it was set.
-	for _, a := range []App{
-		{Name: "x", Chat: Chat{Hub: &ChatHub{}}},
-		{Name: "x", Chat: Chat{Server: ChatServer{AdminSocket: "/x"}}},
-		{Name: "x", Rooms: []Room{{Name: "a", Shared: &RoomShared{}}}},
-	} {
-		if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "was removed") {
-			t.Errorf("Validate %+v: %v", a, err)
-		}
 	}
 }

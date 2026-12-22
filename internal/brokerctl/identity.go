@@ -48,9 +48,8 @@ func ConfigHash(app *config.App) string {
 		// MemoryBudget derives from memory and the manager's limit, which
 		// are not hashed otherwise: a change must reach the broker.
 		MemoryBudget int64 `json:",omitempty"`
-		// ChatServer: the broker dials the URL, pins the fingerprint and
-		// opens the admin socket at start, so a change (removing
-		// admin_socket to take hub power away included) must restart it.
+		// ChatServer: the broker dials the URL and pins the fingerprint at
+		// start, so a change must restart it.
 		// Rooms holds only the server card's id.
 		ChatServer *chatServerStamp `json:",omitempty"`
 		// ChatInstances: the broker builds its pins, their local names and
@@ -63,13 +62,13 @@ func ConfigHash(app *config.App) string {
 // chatServerStamp is the part of chat.server the broker bakes in at start
 // beyond the card's id.
 type chatServerStamp struct {
-	URL, Fingerprint, AdminSocket string
+	URL, Fingerprint string
 }
 
 // chatServerStampOf is nil while chat.server sets none of them (local chat),
 // so an instance that does not use a central server keeps its hash.
 func chatServerStampOf(app *config.App) *chatServerStamp {
-	s := chatServerStamp{URL: app.Chat.Server.URL, Fingerprint: app.Chat.Server.Fingerprint, AdminSocket: app.Chat.Server.AdminSocket}
+	s := chatServerStamp{URL: app.Chat.Server.URL, Fingerprint: app.Chat.Server.Fingerprint}
 	if s == (chatServerStamp{}) {
 		return nil
 	}

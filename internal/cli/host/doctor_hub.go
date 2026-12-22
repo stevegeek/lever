@@ -4,49 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
-	"slices"
-	"strings"
 
-	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-// Doctor rows of the chat hub (T2083): the hub rooms an agent instance
-// joined or ignored, and the operator record.
-
-// hubDetail is the "chat" row's words on chat.hub: the hub rooms joined, the
-// rooms of the directory not joined by why, and whether the directory gives
-// the hub its pinned key. "" with no chat.hub.
-func hubDetail(h *broker.ChatHubStatus) string {
-	if h == nil {
-		return ""
-	}
-	s := fmt.Sprintf("; hub rooms: %d joined", h.Joined)
-	if len(h.Ignored) > 0 {
-		var parts []string
-		for _, why := range slices.Sorted(maps.Keys(h.Ignored)) {
-			if len(parts) == 10 {
-				break
-			}
-			parts = append(parts, fmt.Sprintf("%s %d", termsafe.Sanitize(boundedField(why)), h.Ignored[why]))
-		}
-		s += ", not joined: " + strings.Join(parts, ", ")
-	}
-	switch h.HubKey {
-	case broker.HubKeyMatch:
-		s += "; the hub's key matches its pin"
-	case broker.HubKeyMismatch:
-		s += "; the hub's key does not match its pin"
-	default:
-		s += "; the hub is in no room of this instance"
-	}
-	return s
-}
+// Doctor row of the operator record.
 
 // checkOperatorSeen reports the record of messages delivered as an
 // operator's from another instance (the replay record): private and the

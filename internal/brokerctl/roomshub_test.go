@@ -55,14 +55,14 @@ func testServerCard(t *testing.T) identity.Card {
 	return id.Card(identity.KindServer, "relay", "a chat server")
 }
 
-// The server's id and the pins reach the rooms config, and its config
-// hash: a pin that changes restarts the broker, one never set does not
-// move the hash.
+// The server's id and the pins reach the rooms config, and its config hash:
+// a pin that changes restarts the broker, one never set does not move the
+// hash.
 func TestRoomsConfigPins(t *testing.T) {
 	card := testServerCard(t)
 	pins := "  instances:\n    - {instance: " + hubTestID + ", fingerprint: \"" + hubTestFP + "\"}\n"
 	c := RoomsConfig(centralApp(t, card, pins))
-	if c.SharedServer != card.ID || c.Pins[hubTestID] != config.SharedOperatorFingerprint(hubTestFP) || len(c.Pins) != 1 {
+	if c.SharedServer != card.ID || c.Pins[hubTestID] != config.PinFingerprint(hubTestFP) || len(c.Pins) != 1 {
 		t.Fatalf("server %q pins %v", c.SharedServer, c.Pins)
 	}
 	if err := checkRooms(c); err != nil {
@@ -81,7 +81,7 @@ func TestRoomsConfigPins(t *testing.T) {
 	if ConfigHash(centralApp(t, card, other)) == withPins {
 		t.Fatal("a changed pin does not change the hash")
 	}
-	// Unset fields add nothing to the rooms config.
+	// Unset fields add nothing to the table's config.
 	if c := RoomsConfig(centralApp(t, card, "")); c.Pins != nil {
 		t.Fatalf("unset pins: %+v", c)
 	}

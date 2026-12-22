@@ -12,8 +12,8 @@ is what it takes to run agents safely:
 - a **jail** that contains the whole stack,
 - a **capability broker** that keeps real credentials out of every container,
 - a **chat server** that keeps every message as a post in a room: local to
-  the host by default, or one central server you run and pin by its identity
-  card ([the chat server](/chat-server/)),
+  the host by default, or one central server that a hub runs for several
+  instances, pinned by its card ([the chat system](/chat-server/)),
 - a **web page**, opt-in with `remote.enabled`, that serves the rooms to you
   behind Tailscale or another authenticating front
   ([remote access](/remote-access/)),

@@ -187,9 +187,10 @@ e2e-lock-free:
 	@$(E2E_LOCKED) true || $(E2E_HELD)
 
 # A hub with no jail (lever hub serve) on the host alone: no VM, no podman.
-# A central chat server, a hub and a stand-in member instance in a temporary
-# directory; it builds its own binaries and measures the hub's peak resident
-# memory (over 64 MiB fails). It holds the e2e lock like the Lima targets.
+# A hub that runs the central chat server (chat.serve) and a stand-in member
+# instance in a temporary directory; it builds its own binaries and measures
+# the peak resident memory of the hub and of its chat child (over 64 MiB
+# fails). It holds the e2e lock like the Lima targets.
 .PHONY: test-hub-e2e
 test-hub-e2e: e2e-lock-free
 	@$(E2E_LOCKED) bash tools/test/e2e-watchdog.sh 900 bash tools/test/hub-e2e.sh || $(E2E_HELD)
@@ -207,8 +208,9 @@ test-lima-e2e: e2e-lock-free install
 test-lima-stack-e2e: e2e-lock-free install
 	@$(E2E_LOCKED) bash tools/test/lima-stack-e2e.sh || $(E2E_HELD)
 
-# Shared rooms (T2031): two instances on two Lima VMs and one central chat
-# server on the host; see the script's header. Needs IMAGE_CACHE or IMAGE_TAR
+# Rooms with other instances: a hub with no jail that runs the central chat
+# server on the host, and two instances on two Lima VMs; see the script's
+# header. Needs IMAGE_CACHE or IMAGE_TAR
 # for the agent image (or builds it in the first VM).
 .PHONY: test-lima-shared-e2e
 test-lima-shared-e2e: e2e-lock-free install

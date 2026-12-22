@@ -201,7 +201,7 @@ func TestRoomAdminClientPending(t *testing.T) {
 	if err != nil || !room.Pending || room.Name != "duo" {
 		t.Fatalf("rename: %+v %v", room, err)
 	}
-	if err := c.Delete(t.Context(), "op@x", "r1"); err != nil {
+	if err := c.Delete(t.Context(), "op@x", "r1", false); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	_, err = c.Member(t.Context(), "op@x", "r1", true, remoteproxy.RoomMember{Agent: "w2"})

@@ -386,14 +386,13 @@ func TestPageWhereBounded(t *testing.T) {
 	}
 }
 
-// TestRequestsOffWithRecords (S6): with records required, a server that
-// takes connection requests still refuses an unpinned key at the
-// handshake, and counts it.
-func TestRequestsOffWithRecords(t *testing.T) {
+// TestUnpinnedRefusedWithRecords (S6): with records required, a central
+// server refuses an unpinned key at the handshake, and counts it.
+func TestUnpinnedRefusedWithRecords(t *testing.T) {
 	srvID, a, stranger := newIdentity(t), newIdentity(t), newIdentity(t)
 	dir := t.TempDir()
 	srv, err := Listen(Config{StateDir: dir, Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{a.Pin()},
-		Requests: true, RecordsRequired: true})
+		RecordsRequired: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -80,10 +80,8 @@ type Hello struct {
 	// the server sent none. Whether it is the pinned one is the caller's
 	// check.
 	Card *identity.Card
-	// State is what the server says of this client's key: "approved", or
-	// "pending", "refused" or "revoked" (the instance asked to connect and
-	// has not been, or is no longer, served). "" from a server with no such
-	// notion.
+	// State is "approved" from a central server, which serves this
+	// client's key; "" from a local server.
 	State string
 }
 
@@ -298,15 +296,6 @@ func (c *Client) Hello(ctx context.Context) (Hello, error) {
 		h.Card = &card
 	}
 	return h, nil
-}
-
-// Connect sends this instance's identity card to a server that does not
-// serve it yet, so its operator can approve it. The answer is the key's state
-// and the fingerprint the operator will compare.
-func (c *Client) Connect(ctx context.Context, card []byte) (chatserver.ConnectAnswer, error) {
-	var ans chatserver.ConnectAnswer
-	err := c.call(ctx, http.MethodPost, "/v1/connect", chatserver.ConnectRequest{Card: card}, &ans, nil)
-	return ans, err
 }
 
 // Post stores one signed message, with its recipients' first delivery

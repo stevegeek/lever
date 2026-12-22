@@ -368,7 +368,7 @@ func TestProtocolHeader(t *testing.T) {
 func TestUnpinnedKeyCounted(t *testing.T) {
 	srvID, a := newIdentity(t), newIdentity(t)
 	rk := &refusedKeys{}
-	conf, err := serverTLSConfig(srvID, staticPins{a.Pin()}, false, rk.add)
+	conf, err := serverTLSConfig(srvID, staticPins{a.Pin()}, rk.add)
 	if err != nil {
 		t.Fatal(err)
 	}

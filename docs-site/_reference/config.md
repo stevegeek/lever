@@ -162,7 +162,7 @@ For subscription mode instead: drop `egress`, set `broker.llm_auth: subscription
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `name` | string | **yes** | - | Instance identity. The jail machine is named `lever-<name>` and the manager's agent name is `<name>` (its container is `<project>--<name>`). (Its capability identity at the broker is separate: `broker.manager_identity`, default `manager`.) Must match `^[a-z0-9][a-z0-9-]{0,62}$` (it becomes a machine name and a shell token). |
-| `description` | string | no | `""` | A line about the instance, at most 500 characters, with no control or hidden character. It is put on the instance's [identity card](/chat-server/#the-identity-card), which a central chat server's operator sees. Text only: it decides nothing. |
+| `description` | string | no | `""` | A line about the instance, at most 500 characters, with no control or hidden character. It is put on the instance's [identity card](/chat-server/#the-identity-card), which a hub's operator and the operators of other instances see. Text only: it decides nothing. |
 | `backend` | string | **yes** | - | Containment backend (the jail substrate). `orbstack` and `lima` are the *implemented* values today; any other name is **rejected at load** rather than silently substituted. Run `lever backends` for the guarantee matrix. See [containment backends](/reference/backends/). |
 | `tree` | path | **yes** | - | A **confined relative subdirectory** of the instance root, bind-mounted **in place** into the jail (agents edit these real files live). Must not be `.` (the root itself is never mounted), absolute, or contain `..`. Must not itself be a git repository (a `.git` entry directly in the tree is rejected at load); a plain subdirectory inside a larger git repo is fine, ancestors are not checked. |
 | `manager` | object | **yes** | - | The manager agent (see below). |
@@ -306,8 +306,8 @@ message is a post in a room, stored on the [chat server](/chat-server/), and eve
 room can read it; mentions choose the agents it is delivered to (no mention: every agent in the
 room but the sender; see [rooms and mentions](/remote-access/#rooms-and-mentions)). Rooms come from
 this file, from the broker's record of each spawned agent, and from the rooms operators make on
-the chat page ([rooms made on the page](/remote-access/#rooms-made-on-the-page)), which live in the
-broker's room book and never mix with these. No agent and no contact can make a room or join one.
+the chat page ([rooms made on the page](/remote-access/#rooms-made-on-the-page)), which never mix
+with these. Each room has a record this instance signs ([the chat system](/chat-server/)). No agent and no contact can make a room or join one.
 The rooms that exist without a `rooms[]` entry:
 
 - **A worker and the manager.** Every declared worker shares a room with the manager.
@@ -341,65 +341,81 @@ write to itself while it is in any room (the manager always may). The broker rea
 start; `lever apply` restarts it when a room or `remote.room_contacts` changes, and a queued
 message whose sender or recipient left the room is dropped at delivery and its sender told. An
 agent or a contact added to a room reads it from when it joined. **Renaming a room makes a new room
-with no history**: a room's id is derived from its name.
+with no history**: a room's id is derived from its name. The old room is retired: its agents leave it,
+and operators can still read it until the cap of 256 retired rooms deletes it.
 
 ### `chat`
 
-Where the instance's chat is kept: every room's messages, read marks and delivery states. See [the
-chat server](/chat-server/). The block refuses unknown keys.
+Where the instance's chat is kept, and which other instances it trusts. See [the chat
+system](/chat-server/). The block refuses unknown keys.
 
 ```yaml
 chat:
   server: local                                # the default
-  # server:                                    # opt-in: a central chat server
+  # server:                                    # opt-in: a central chat server, run by a hub
   #   url: https://relay.example.com:7443
-  #   card: pins/relay.card.json
+  #   card: pins/relay-server.card.json        # lever identity show --server, on the hub
   #   fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9"
-  #   admin_socket: /var/lib/lever-chat/admin/admin.sock   # a hub only
-  # instances:                                 # pins of other instances' keys
+  # instances:                                 # pins of other instances
   #   - instance: "<id: lever identity show on that instance>"
   #     fingerprint: "<its fingerprint>"
-  # hub:                                       # join the rooms a hub makes
-  #   instance: "<the hub's id, pinned in instances>"
-  #   operators: [you@example.com]
-  #   agents: [planner]
-  #   max_rooms: 16
+  #     card: pins/relay.card.json             # optional
+  #     name: relay                            # optional label
+  #     url: https://relay-lab.example.com     # optional: its own page
+  #     join:                                  # optional: take part in its rooms
+  #       agents: [planner]
+  #       operators: [you@example.com]
+  #       max_rooms: 16
+  #       wake: false
 ```
 
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `server` | `local` or object | no | `local` | `local`: a child of the broker on the host, with its store in `.lever-state/chat/store/`. An object names a central server, and all three of its keys are required. The broker never falls back from one to the other. Changing it moves no history: the rooms start empty on the new server. A change to any of its keys takes effect at the next `lever apply`, which restarts the broker. |
-| `server.url` | string | yes, central | - | `https://<host>[:<port>]`, no path. |
-| `server.card` | path | yes, central | - | The server's card (`lever chat card` on its host). Read at load; it may not be in the tree or reached through a symbolic link, and it must be a server's card with a valid signature. |
-| `server.fingerprint` | string | yes, central | - | The card's fingerprint, eight groups of four hex digits, got from the server's operator by another channel. A card whose fingerprint differs fails the load: this is the pin. |
-| `server.admin_socket` | path | no | - | Makes this instance a [hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances), or lets a [hub with no jail](/hub/) make rooms: the absolute, clean path of the central server's admin socket (`<state>/admin/admin.sock`) on this host, through which operators make shared rooms on the chat page. Any process that reaches the socket is the server's full admin: it must lie outside the tree and every jail mount. With it set, `remote.allow_wildcard_bind` and `remote.trust_forwarded_host` are refused, and `lever doctor` fails on any warning about the proxy's exposure. |
-| `instances` | list | no | `[]` | Pins of other instances of the central server: `{instance, fingerprint}`, the id and fingerprint `lever identity show` prints on that instance, got from its operator by another channel. A message of another instance counts as that instance's only while the server gives the id the key with this fingerprint; otherwise it is marked "unverified" ([pinning](/chat-server/#pinning-other-instances-chatinstances)). At most 64, each id once; an id that a room's `shared.operators` also pins must have the same fingerprint. Needs a central `server`. |
-| `hub` | object | no | - | Join the rooms a hub makes, with no `rooms[]` entry for each ([a hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances)). Needs a central `server`. |
-| `hub.instance` | string | yes, with `hub` | - | The hub's instance id. It must be pinned in `instances`, and may not be the chat server's own id. |
-| `hub.operators` | list | no | `[]` | Logins of the hub whose posts in its rooms count as this instance's operator's, while the hub's key matches its pin. At most 32. Every other person of the hub is information. |
-| `hub.agents` | list | **yes**, with `hub` | - | This instance's agents (declared workers, or the manager by the app name) that may join the hub's rooms. Only the ones the server lists for this instance in a room join it. |
-| `hub.max_rooms` | int | no | `16` | The most hub rooms joined, in the order of their ids; 1 to 48. |
+| `server` | `local` or object | no | `local` | `local`: a child of the broker on the host, with its store in `.lever-state/chat/store/`. An object names a central server, run by a [hub](/hub/), and all three of its keys are required. The broker never falls back from one to the other. Changing it moves no message: the broker writes this instance's room records to the new server, and the rooms start empty there. A change to any of its keys takes effect at the next `lever apply`, which restarts the broker. |
+| `server.url` | string | yes, central | - | `https://<host>[:<port>]`, no path, query or user. |
+| `server.card` | path | yes, central | - | The hub's chat server card (`lever identity show --server`, or `lever identity card --server`, on the hub). Read at load; it may not be in the tree or reached through a symbolic link, and it must be a card of kind `server` with a valid signature. |
+| `server.fingerprint` | string | yes, central | - | The card's fingerprint, eight groups of four lower-case hex digits, got from the hub's operator by another channel. A card whose fingerprint differs fails the load: this is the pin. |
+| `instances` | list | no | `[]` | Pins of other instances of the central server ([pinning](/chat-server/#pinning-other-instances)). A key is trusted only as this instance's own or a key pinned here: a message signed by any other key is unverified (shown, marked, never for an agent). At most 64, each id once; two ids that share their first 16 hex digits are refused. Needs a central `server`. On a hub with `serve` it is refused: `serve.instances` are the hub's pins. |
+| `instances[].instance` | string | **yes** | - | The instance's id (`lever identity show` on it). |
+| `instances[].fingerprint` | string | **yes** | - | Its fingerprint, from its operator by another channel. With no `card`, the key is learnt from that instance's own entry in a record it owns that lists this instance, on a full fingerprint match; until then its records do not verify, no `remote` room with it is written, and `lever doctor`'s `chat` row says "its key is not known yet". After that instance rotates its key, change this (or `card`); the new key is learnt the same way at the next start. |
+| `instances[].card` | path | no | - | That instance's card (`lever identity card` on it), checked at load against `instance` and `fingerprint`: the key is known at once. Same file rules as `server.card`. |
+| `instances[].name` | string | no | - | This instance's label for it, shown on pages and in a `remote` room's name in place of the id's digits. Lower-case letters, digits and hyphens, at most 63, starting with a letter or digit; two pins may not share one. |
+| `instances[].url` | string | no | - | The address of that instance's own page, `https://<host>[:<port>]` written exactly (a host name, no IP v6 literal, path, final `/`, query, fragment or user). The chat page then gives an operator, beside an agent of that instance in a room's member list, links to its chat and terminal there (`<url>/lever/go/<agent>/chat` and `/terminal`), through the "This link leaves Lever" dialog, in a new tab; the person signs in there. Unique among the pins, not this instance's own `remote.base_url`, and needs `remote.enabled`. Nothing calls it. |
+| `instances[].join` | object | no | - | Take part in the rooms that instance owns ([joining another instance's rooms](/chat-server/#joining-another-instances-rooms)), and own a `remote` room for each agent in `agents`. Refused on a hub. |
+| `instances[].join.agents` | list | **yes**, with `join` | - | This instance's agents (declared workers, or the manager by the app name) that may take part. Only the ones a room's record lists take part in it. |
+| `instances[].join.operators` | list | no | `[]` | Logins of that instance whose messages count here as an operator's: in rooms it owns and this instance joined, and in this instance's `remote` rooms with it, while its key matches the pin. At most 32. Every other person of that instance is information. |
+| `instances[].join.max_rooms` | int | no | `16` | The most rooms of that instance joined, counting by room id; 1 to 64. At most 64 live rooms of one owner are kept, and at most 32 are shown to people. |
+| `instances[].join.wake` | bool | no | `false` | `true` gives `join.operators` a local operator's wake: their message to a stopped agent in a `remote` room starts it. Off, it is queued until the agent runs. |
+| `serve` | object | hub only | - | This hub runs the central chat server ([a hub](/hub/)). Refused without `hub:` ("config: chat.serve needs hub: (an instance with agents never listens for chat)"); a hub sets exactly one of `serve` and a central `server`. |
+| `serve.listen` | string | **yes**, with `serve` | - | One literal IP address of this host and a port. An unspecified address in any form, an empty host, a host name, or the hub page's own address is refused. |
+| `serve.instances` | list | **yes**, with `serve` | - | The instances served: 1 to 64 entries, each `{instance, card, fingerprint, name, quota}`. The only way in: a key no entry pins fails the handshake. `card` is that instance's card (`lever identity card` on it) and is required. |
+| `serve.instances[].url` | string | no | - | As `instances[].url`: the hub page links that instance's agents to its own page. |
+| `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `rooms` (256), `store_mib` (256). 0 or left out is the default. |
+
+**Removed keys.** The keys of an earlier pre-release's shared rooms, hub joins and standalone server
+are refused at load, each in one line that names the key, its line and its replacement: make the room
+on its owner's page and give the other instances `chat.instances[].join`; run the server on a hub
+with `chat.serve`. The list is in the
+[changelog](https://github.com/stevegeek/lever/blob/main/CHANGELOG.md).
 
 ### `hub`
 
-`hub: {}` marks a [hub with no jail](/hub/): no backend, tree, manager, agents or credential, only
-the chat page of its operators and the rooms they make with other instances' agents. It is run by
-`lever hub serve [CONFIG]`; every command that acts on a jail (`up`, `apply`, `reload`, `stop`,
-`destroy`, `health` and the rest) refuses it in one line.
+`hub: {}` marks a [hub](/hub/): no backend, tree, manager, agents or credential. It runs the central
+chat server (`chat.serve`) and the chat page of its operators, who make rooms there with agents of the
+instances it serves. It is run by `lever hub serve [CONFIG]`; every command that acts on a jail (`up`,
+`apply`, `reload`, `stop`, `destroy`, `health` and the rest) refuses it in one line.
 
 ```yaml
-name: hub
+name: relay
 hub: {}
 chat:
-  server:
-    url: https://relay.example.com:7443
-    card: relay.card.json
-    fingerprint: "<the server's fingerprint>"
-    admin_socket: /var/lib/lever-chat/admin/admin.sock   # optional; without it the hub makes no rooms
-  instances: [{instance: "<id>", fingerprint: "<fp>"}]   # optional pins of member instances
+  serve:
+    listen: 100.64.0.5:7443
+    instances:
+      - {instance: "<id>", card: lab.card.json, fingerprint: "<fp>", name: lab, url: "https://lab.example.com"}
 remote:
   enabled: true
-  base_url: https://hub.example.ts.net
+  base_url: https://relay.example.com
   allowed_users: [you@example.com, {login: other@example.com, handle: other}]
 ```
 
@@ -408,9 +424,8 @@ remote:
 | `hub` | `{}` only. `hub:` with no value, a scalar or any key under it fails the load, with the form to write. |
 | top level | Only `name`, `description`, `hub`, `chat` and `remote`. Any other key fails the load, naming it and its line. |
 | `name` | Required, as for any instance; it is the name on the hub's identity card, not an agent. |
-| `chat.server` | Required and central (`url`, `card`, `fingerprint`). `card` and `admin_socket` must be absolute after resolution (`card` relative to `lever.yaml`), with no `..`, and not symbolic links. Without `admin_socket` the hub makes no rooms. |
-| `chat.instances` | Optional pins of member instances, as on any instance. |
-| `chat.hub` | Refused: it is how an agent instance joins a hub's rooms. |
+| `chat` | Exactly one of `serve` and a central `server`. With `serve`, `chat.instances` is refused. Cards are absolute after resolution (relative to `lever.yaml`), with no `..`, and not symbolic links. |
+| `chat.instances[].join` | Refused: a hub has no agents. |
 | `remote.enabled` | Must be `true`. |
 | `remote` | Only `enabled`, `port`, `base_url`, `allowed_users`, `identity_header` and `bind`. `bind` must be a loopback address (and the listener is loopback in code whatever it says). Every other key (`files`, `voice`, `push`, `room_contacts`, `labels_file`, `agent_messages`, `allow_wildcard_bind`, `trust_forwarded_host`) is refused. |
 | `remote.allowed_users` | Operator logins only, each with an optional `handle`: a hub has no agents, so no contacts, and no `agents`, `see`, `files` or `voice`. Every login may make and delete the hub's rooms. |

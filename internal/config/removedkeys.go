@@ -57,10 +57,9 @@ func refuseRemovedKeys(b []byte, lever1x bool) error {
 	return nil
 }
 
-// The keys of an earlier 2.0 pre-release that are still fields of App until
-// W11 deletes them. Their decoders refuse them too (removedKeyErr), so no
-// form of the document the scan above misses (an alias as a key, a merge)
-// sets one, and Validate refuses an App that has one.
+// The keys of an earlier 2.0 pre-release. App has no field for any of
+// them, so a form of the document the scan above misses (an alias as a
+// key, a merge) sets nothing; the scan is there for the one-line refusal.
 const (
 	keyShared      = "rooms[].shared"
 	keyChatHub     = "chat.hub"
@@ -81,23 +80,6 @@ func removedKeyErr(key string, line int) error {
 		at = fmt.Sprintf(" (line %d)", line)
 	}
 	return fmt.Errorf("config: %s was removed%s: %s", key, at, removedKeyHelp[key])
-}
-
-// refuseRemovedFields refuses an App in which a removed key's field is set,
-// however it was set.
-func (a *App) refuseRemovedFields() error {
-	switch {
-	case a.Chat.Hub != nil:
-		return removedKeyErr(keyChatHub, 0)
-	case a.Chat.Server.AdminSocket != "":
-		return removedKeyErr(keyAdminSocket, 0)
-	}
-	for _, r := range a.Rooms {
-		if r.Shared != nil {
-			return removedKeyErr(keyShared, 0)
-		}
-	}
-	return nil
 }
 
 // keyIn finds key in the mapping m, through aliases and merge keys, and

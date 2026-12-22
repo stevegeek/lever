@@ -3,7 +3,11 @@
 // that opens only through the "leaves Lever" dialog; Cancel opens nothing;
 // Open goes to a new tab with no opener; javascript:, mailto: and ftp: stay
 // text; an international host is shown in its ASCII form; the text is never
-// markup. The page is lever's own, served by the real gate with its real
+// markup. An agent of another instance in a shared room's member list has
+// links to its chat and terminal on that instance's own page when this
+// instance pins it with an address (the agent list's peers), through the
+// same dialog; a top-level tab with no Origin and no Referer; an unpinned or
+// unverified member has none. The page is lever's own, served by the real gate with its real
 // policy; the API is scripted here.
 //
 //   NODE_PATH=<dir holding playwright-core> node links.browser.mjs <base URL> <chrome binary> [screenshot dir]
@@ -31,11 +35,18 @@ async function until(f, ms = 5000) {
 }
 
 const ROOM = '11111111-2222-4333-8444-555555555555.r' + '0'.repeat(31) + '1';
+const LAB = '22222222-3333-4444-8555-666666666666';
+const FAR = '33333333-3333-4444-8555-666666666666';
+const PEER = 'https://lab.example.com:8445';
 const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation: false, agents: [
   { name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'idle' },
-] };
+], peers: [{ instance: LAB, name: 'lab', url: PEER }] };
+const JOINT = '11111111-2222-4333-8444-555555555555.r' + '0'.repeat(31) + '2';
 const rooms = { rooms: [{ id: ROOM, name: 'direct', shape: 'direct', canPost: true,
-  members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }] }] };
+  members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }] },
+{ id: JOINT, name: 'joint', shape: 'group', source: 'hub', shared: true, canPost: true,
+  members: [{ kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }, { kind: 'agent', name: 'w9', instance: LAB, instanceName: 'Lab <b>' },
+    { kind: 'agent', name: 'x1', instance: FAR, instanceName: 'Far' }, { kind: 'agent', name: 'u1', instance: LAB, instanceName: 'Lab', unverified: true }] }] };
 const text = 'read https://example.com/a?b=1, then javascript:alert(1) or mailto:a@b.example or ftp://x.example/f ' +
   'and https://аpple.com/x and https://user:pw@evil.test/p and <b>not markup</b>';
 const msgs = [{ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'w1', text, time: new Date().toISOString() },
@@ -46,8 +57,10 @@ const errors = [];
 const external = [];
 
 const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 800 } });
+const externalHeaders = [];
 await ctx.route((url) => url.origin !== origin, (route) => {
   external.push(route.request().url());
+  externalHeaders.push(route.request().headers());
   return route.fulfill({ status: 200, contentType: 'text/plain', body: 'external' });
 });
 await ctx.addInitScript(() => {
@@ -122,6 +135,27 @@ check('Open goes to a new tab at that address', popup.url() === 'https://example
 check('with no opener', (await popup.evaluate(() => window.opener)) === null);
 check('the dialog closed, and its link has no address left', (await page.evaluate(() => !document.getElementById('extlink').open)) && (await page.getAttribute('#extopen', 'href')) === null);
 await popup.close();
+
+// Another instance's agent in a shared room's member list (W14a).
+await page.goto(`${base}/lever/chat#room=${JOINT}`);
+const peerLinks = () => page.$$eval('#members a.peerlink', (as) => as.map((a) => ({ text: a.textContent, href: a.getAttribute('href'), ext: a.getAttribute('data-ext') })));
+const pl = await until(async () => ((await peerLinks()).length >= 2 ? await peerLinks() : null));
+check('a pinned instance\'s agent has Open and Terminal links to its own page', pl && pl.length === 2 &&
+  pl[0].ext === `${PEER}/lever/go/w9/chat` && pl[1].ext === `${PEER}/lever/go/w9/terminal` && pl.every((l) => l.href === '#'), pl);
+check('an unpinned instance\'s agent has a note, no link', (await page.$$eval('#members .peernote', (n) => n.map((x) => x.textContent))).join() === 'no address configured for this instance');
+check('the instance\'s own name is text, never a link', (await page.$$eval('#members b', (b) => b.length)) === 0);
+const before = external.length;
+await page.click('#members a.peerlink >> nth=1', { button: 'middle' });
+check('a middle click on a peer link opens the dialog, not a tab', (await until(() => page.evaluate(() => document.getElementById('extlink').open))) && ctx.pages().length === 1);
+check('it names the terminal link and whose page it is', (await page.textContent('#extaddr')) === `${PEER}/lever/go/w9/terminal` &&
+  (await page.textContent('#extnote')).includes('the page of lab'), await page.textContent('#extnote'));
+const [tab] = await Promise.all([page.waitForEvent('popup'), page.click('#extopen')]);
+await tab.waitForLoadState().catch(() => {});
+const sentHeaders = externalHeaders[before] || {};
+check('it opens a top-level tab at the instance with no opener', tab.url() === `${PEER}/lever/go/w9/terminal` && (await tab.evaluate(() => window.opener)) === null, tab.url());
+check('the navigation carries no Origin and no Referer', !('origin' in sentHeaders) && !('referer' in sentHeaders), sentHeaders);
+check('the page itself made no request to the instance', external.slice(before).every((u) => u === `${PEER}/lever/go/w9/terminal`), external.slice(before));
+await tab.close();
 
 const v = await page.evaluate(() => window.__violations);
 check('no policy violation', v.length === 0, v);

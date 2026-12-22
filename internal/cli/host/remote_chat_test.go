@@ -365,7 +365,7 @@ func TestRemoteChatRoomsBounds(t *testing.T) {
 			{ID: chatRoomCore, Name: "page room 0123abcd", Shape: "group",
 				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0, Text: long}},
 		}
-		for i := range maxPageRooms {
+		for i := range maxRoomList {
 			rs = append(rs, broker.ChatRoom{ID: ids.Room(chatInst, "room:r"+strconv.Itoa(i)), Name: "r", Shape: "group"})
 		}
 		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: rs})
@@ -374,8 +374,8 @@ func TestRemoteChatRoomsBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != maxPageRooms {
-		t.Fatalf("%d rooms, want %d", len(got), maxPageRooms)
+	if len(got) != maxRoomList {
+		t.Fatalf("%d rooms, want %d", len(got), maxRoomList)
 	}
 	if got[0].Name != "" || got[0].Members[0].Login != "" || got[0].Members[1].Login != "" {
 		t.Fatalf("an unchecked name or login passed: %+v", got[0])
@@ -426,7 +426,7 @@ func TestPageMessageRemote(t *testing.T) {
 // the page can show, the hub source, and each agent of another instance
 // with its instance's id and name; a foreign member with a bad id or name
 // is dropped, and a bad instance name is left out.
-func TestPageRoomShared(t *testing.T) {
+func TestRoomListShared(t *testing.T) {
 	const inst = "11111111-2222-4333-8444-555555555555"
 	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789abcdef0123456789abcdef", Kind: "room", Shape: "group",
 		Source: "hub", Shared: true, Label: "Plans", Members: []broker.ChatMember{

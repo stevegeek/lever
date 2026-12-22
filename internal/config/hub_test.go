@@ -149,7 +149,6 @@ func TestValidateHubStructural(t *testing.T) {
 		"operator":       {func(a *App) { a.Operator.SigningKey = "k" }, "operator is not allowed"},
 		"tree_backup":    {func(a *App) { a.TreeBackup.Enabled = true }, "tree_backup is not allowed"},
 		"cpus":           {func(a *App) { a.CPUs = 2 }, "cpus is not allowed"},
-		"chat.hub":       {func(a *App) { a.Chat.Hub = &ChatHub{} }, "chat.hub was removed"},
 		"local chat":     {func(a *App) { a.Chat.Server = ChatServer{} }, "a hub needs chat.serve"},
 		"remote off":     {func(a *App) { a.Remote.Enabled = false }, "needs remote.enabled: true"},
 		"room_contacts":  {func(a *App) { a.Remote.RoomContacts = []string{"x"} }, "remote.room_contacts is not available"},
@@ -201,7 +200,7 @@ func TestHubRemoteRules(t *testing.T) {
 			t.Errorf("%s: %v (want %q)", name, err, tc.want)
 		}
 	}
-	// chat.hub is refused, a pin of a member instance is kept.
+	// A pin of a member instance is kept.
 	p := writeHub(t, "hub: {}\n", "", hubRemote)
 	b, _ := os.ReadFile(p)
 	withPin := strings.Replace(string(b), "remote:", "  instances: [{instance: "+hubID+", fingerprint: \""+hubFP+"\"}]\nremote:", 1)
@@ -210,13 +209,6 @@ func TestHubRemoteRules(t *testing.T) {
 	}
 	if app, err := LoadHubAware(p); err != nil || len(app.Chat.Instances) != 1 {
 		t.Fatalf("pin: %v", err)
-	}
-	withHub := strings.Replace(withPin, "remote:", "  hub: {instance: "+hubID+", agents: [hub]}\nremote:", 1)
-	if err := os.WriteFile(p, []byte(withHub), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.hub was removed") {
-		t.Fatalf("chat.hub: %v", err)
 	}
 }
 

@@ -16,11 +16,11 @@ import (
 )
 
 // allActions is every Action. A new one must be added here and given a rule.
-var allActions = []Action{ActPage, ActChat, ActLive, ActInfo, ActTerminal, ActLifecycle, ActRoomsAdmin,
+var allActions = []Action{ActPage, ActChat, ActLive, ActInfo, ActTerminal, ActLifecycle, ActRoomEdit,
 	ActSpawn, ActFiles, ActVoice, ActPush, ActWake, ActAudit}
 
 // operatorOnly are the actions of 4.1's table a contact may not take.
-var operatorOnly = []Action{ActLive, ActInfo, ActTerminal, ActLifecycle, ActRoomsAdmin, ActSpawn, ActAudit}
+var operatorOnly = []Action{ActLive, ActInfo, ActTerminal, ActLifecycle, ActRoomEdit, ActSpawn, ActAudit}
 
 // stageRoutes are the routes the stage's packages build on: each must be a
 // row from the start, so a later package changes one line of the table.
@@ -443,7 +443,7 @@ func TestAuthorize(t *testing.T) {
 		{"c@x", ActInfo, "w1", false},
 		{"c@x", ActTerminal, "w1", false},
 		{"c@x", ActLifecycle, "w1", false},
-		{"c@x", ActRoomsAdmin, "", false},
+		{"c@x", ActRoomEdit, "", false},
 		{"c@x", ActSpawn, "", false},
 		{"c@x", ActAudit, "", false},
 	} {

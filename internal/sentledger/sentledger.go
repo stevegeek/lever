@@ -74,7 +74,7 @@ const (
 	// not list that person as its operator there: information from outside.
 	KindRemotePersonPrefix = "remoteperson:"
 	// KindRemoteOperatorPrefix is the same, for a person this instance's
-	// config lists as its operator in that room (rooms[].shared.operators).
+	// config lists as its operator in that room (chat.instances[].join.operators).
 	// The broker writes it at delivery from its own config, never from
 	// anything the sender or the server said.
 	KindRemoteOperatorPrefix = "remoteop:"

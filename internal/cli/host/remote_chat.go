@@ -226,8 +226,8 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 const maxPageNames = 128
 
 const (
-	// maxPageRooms bounds a room list.
-	maxPageRooms = 512
+	// maxRoomList bounds a room list.
+	maxRoomList = 512
 	// lastPreview bounds, in characters, the text of a room's last
 	// message in a room list: a preview, not the message.
 	lastPreview = 200
@@ -364,7 +364,7 @@ func (c *chatClient) rooms(ctx context.Context, login string) ([]remoteproxy.Cha
 	}
 	out := make([]remoteproxy.ChatRoom, 0, len(ans.Rooms))
 	for _, r := range ans.Rooms {
-		if len(out) >= maxPageRooms {
+		if len(out) >= maxRoomList {
 			break
 		}
 		if pr, ok := pageRoom(r); ok {

@@ -11,7 +11,6 @@ import (
 	"net"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
@@ -86,13 +85,12 @@ const (
 const ALPN = "http/1.1"
 
 type tlsTransport struct {
-	raw      net.Listener
-	conf     *tls.Config
-	src      pinSource
-	requests bool                      // an unknown key may connect, to send a request
-	conns    func(instance string) int // an instance's connection quota
-	unix     bool                      // raw is the Unix listener (newUnixTLS)
-	parent   string                    // on unix: the supervising process's group ("pid N"), or ""
+	raw    net.Listener
+	conf   *tls.Config
+	src    pinSource
+	conns  func(instance string) int // an instance's connection quota
+	unix   bool                      // raw is the Unix listener (newUnixTLS)
+	parent string                    // on unix: the supervising process's group ("pid N"), or ""
 
 	ready chan net.Conn
 	done  chan struct{}
@@ -116,11 +114,10 @@ type tlsTransport struct {
 // VerifyConnection, tickets off, HTTP/1.1. pins must have passed
 // identity.CheckPins.
 func ServerTLSConfig(self *identity.Identity, pins []identity.Pin) (*tls.Config, error) {
-	return serverTLSConfig(self, staticPins(append([]identity.Pin(nil), pins...)), false, nil)
+	return serverTLSConfig(self, staticPins(append([]identity.Pin(nil), pins...)), nil)
 }
 
-// pinSource is the pins a server serves now: fixed for a static list, and
-// changing for a registry.
+// pinSource is the pins a server serves.
 type pinSource interface{ Pins() []identity.Pin }
 
 type staticPins []identity.Pin
@@ -139,12 +136,10 @@ func clientKey(cs tls.ConnectionState) ed25519.PublicKey {
 	return key
 }
 
-// serverTLSConfig is ServerTLSConfig over a pin source. With requests, a
-// client whose key is not pinned still completes the handshake: the server
-// then serves it the one route that takes a connection request, and no other.
-// refused, when set, counts the key of each handshake refused for a key no
-// pin lists (GET /v1/status).
-func serverTLSConfig(self *identity.Identity, src pinSource, requests bool, refused func(ed25519.PublicKey)) (*tls.Config, error) {
+// serverTLSConfig is ServerTLSConfig over a pin source. refused, when set,
+// counts the key of each handshake refused for a key no pin lists (GET
+// /v1/status).
+func serverTLSConfig(self *identity.Identity, src pinSource, refused func(ed25519.PublicKey)) (*tls.Config, error) {
 	cert, err := self.TLSCertificate()
 	if err != nil {
 		return nil, err
@@ -158,9 +153,6 @@ func serverTLSConfig(self *identity.Identity, src pinSource, requests bool, refu
 		NextProtos:             []string{ALPN},
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if _, ok := pinOf(cs, src.Pins()); ok {
-				return nil
-			}
-			if requests && clientKey(cs) != nil {
 				return nil
 			}
 			if key := clientKey(cs); key != nil && refused != nil {
@@ -219,8 +211,8 @@ func pinOfCert(c *x509.Certificate, pins []identity.Pin) (identity.Pin, bool) {
 
 // listenTLS binds addr for the pinned instances (the compat Listen).
 // conns is each instance's connection quota.
-func listenTLS(addr string, self *identity.Identity, src pinSource, requests bool, conns func(string) int, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
-	conf, err := serverTLSConfig(self, src, requests, refused)
+func listenTLS(addr string, self *identity.Identity, src pinSource, conns func(string) int, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
+	conf, err := serverTLSConfig(self, src, refused)
 	if err != nil {
 		return nil, err
 	}
@@ -228,19 +220,19 @@ func listenTLS(addr string, self *identity.Identity, src pinSource, requests boo
 	if err != nil {
 		return nil, fmt.Errorf("chatserver: listen: %w", err)
 	}
-	return newTLSTransport(raw, conf, src, requests, conns, false), nil
+	return newTLSTransport(raw, conf, src, conns, false), nil
 }
 
 // newTLSTransport serves TLS on raw, a listener its caller bound: a TCP
 // listener, or the peer-checked Unix listener (unix). Connections of the
 // one are never callers of the other.
-func newTLSTransport(raw net.Listener, conf *tls.Config, src pinSource, requests bool, conns func(string) int, unix bool) *tlsTransport {
+func newTLSTransport(raw net.Listener, conf *tls.Config, src pinSource, conns func(string) int, unix bool) *tlsTransport {
 	shakes := maxHandshakes
 	if unix {
 		shakes = maxLocalHandshakes
 	}
 	t := &tlsTransport{
-		raw: raw, conf: conf, src: src, requests: requests, conns: conns, unix: unix,
+		raw: raw, conf: conf, src: src, conns: conns, unix: unix,
 		ready: make(chan net.Conn, acceptBacklog), done: make(chan struct{}),
 		shake:   make(chan struct{}, shakes),
 		perAddr: map[string]int{}, byInst: map[string]int{}, instAddr: map[string]string{},
@@ -261,41 +253,7 @@ func (t *tlsTransport) Caller(c net.Conn) (Caller, bool) {
 	if !ok || tc.t != t {
 		return Caller{}, false
 	}
-	if tc.pending {
-		return Caller{Key: tc.pin.Key, Pending: true}, true
-	}
 	return Caller{Instance: tc.pin.ID, Key: tc.pin.Key, Unix: t.unix}, true
-}
-
-// dropPending closes the pending connections of key (its request was
-// answered): the instance connects again and is served, or refused.
-func (t *tlsTransport) dropPending(key ed25519.PublicKey) {
-	t.mu.Lock()
-	var cs []*tlsConn
-	for c := range t.open {
-		if c.pending && c.pin.Key.Equal(key) {
-			cs = append(cs, c)
-		}
-	}
-	t.mu.Unlock()
-	for _, c := range cs {
-		_ = c.Close()
-	}
-}
-
-// dropInstance closes every connection of instance id (a revoked one).
-func (t *tlsTransport) dropInstance(id string) {
-	t.mu.Lock()
-	var cs []*tlsConn
-	for c := range t.open {
-		if !c.pending && c.pin.ID == id {
-			cs = append(cs, c)
-		}
-	}
-	t.mu.Unlock()
-	for _, c := range cs {
-		_ = c.Close()
-	}
 }
 
 // stop stops accepting: it closes the socket and every connection still
@@ -481,12 +439,6 @@ func (t *tlsTransport) handshake(c net.Conn, ip, group string) {
 	if err == nil {
 		_ = c.SetDeadline(time.Time{})
 		pin, ok = pinOf(tc.ConnectionState(), t.src.Pins())
-		if !ok && t.requests {
-			if key := clientKey(tc.ConnectionState()); key != nil {
-				t.handshakePending(tc, key, ip, group)
-				return
-			}
-		}
 	}
 	if !ok {
 		// A refused handshake is the ordinary lot of a listener on the
@@ -505,54 +457,6 @@ func (t *tlsTransport) handshake(c net.Conn, ip, group string) {
 		}
 		return
 	}
-	select {
-	case t.ready <- pc:
-	case <-t.done:
-		_ = pc.Close()
-	}
-}
-
-// Bounds on the connections of keys the server does not know yet.
-const (
-	// maxPendingConns bounds them across all addresses.
-	maxPendingConns = 16
-	// maxPendingPerAddr bounds them for one address group.
-	maxPendingPerAddr = 2
-)
-
-// pendingLifetime is how long a connection of an unknown key lives; a
-// variable for tests.
-var pendingLifetime = 30 * time.Second
-
-// handshakePending queues a connection whose key is not pinned, which may
-// send a request and nothing else.
-func (t *tlsTransport) handshakePending(tc *tls.Conn, key ed25519.PublicKey, ip, group string) {
-	t.mu.Lock()
-	acct := "pending:" + group
-	total := 0
-	for k, n := range t.byInst {
-		if len(k) > 8 && k[:8] == "pending:" {
-			total += n
-		}
-	}
-	if t.byInst[acct] >= maxPendingPerAddr || total >= maxPendingConns {
-		n, show := t.rateLogLocked("pending\x00" + group)
-		t.mu.Unlock()
-		if show {
-			slog.Warn("chat server: refused requests: too many connections from unknown instances", "addr", ip, "count", n)
-		}
-		_ = tc.Close()
-		t.release(group)
-		return
-	}
-	t.byInst[acct]++
-	t.releaseLocked(group)
-	pc := &tlsConn{Conn: tc, pin: identity.Pin{Key: key}, t: t, pending: true, acct: acct}
-	t.open[pc] = struct{}{}
-	// A request is one round trip: an unknown key does not hold a connection
-	// for longer, so it cannot hold the few there are.
-	pc.timer.Store(time.AfterFunc(pendingLifetime, func() { _ = pc.Close() }))
-	t.mu.Unlock()
 	select {
 	case t.ready <- pc:
 	case <-t.done:
@@ -587,7 +491,7 @@ func (t *tlsTransport) prove(tc *tls.Conn, pin identity.Pin, group string) (*tls
 	t.byInst[pin.ID]++
 	t.instAddr[pin.ID] = group
 	t.releaseLocked(group)
-	pc := &tlsConn{Conn: tc, pin: pin, t: t, acct: pin.ID}
+	pc := &tlsConn{Conn: tc, pin: pin, t: t}
 	t.open[pc] = struct{}{}
 	return pc, "", 0
 }
@@ -628,9 +532,9 @@ func (t *tlsTransport) closed(c *tlsConn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.open, c)
-	if t.byInst[c.acct]--; t.byInst[c.acct] <= 0 {
-		delete(t.byInst, c.acct)
-		delete(t.instAddr, c.acct)
+	if t.byInst[c.pin.ID]--; t.byInst[c.pin.ID] <= 0 {
+		delete(t.byInst, c.pin.ID)
+		delete(t.instAddr, c.pin.ID)
 	}
 }
 
@@ -684,17 +588,9 @@ type tlsConn struct {
 	pin  identity.Pin
 	t    *tlsTransport
 	once sync.Once
-	// pending: the key is not pinned; it may only send a request. acct is
-	// the key its connections are counted under.
-	pending bool
-	acct    string
-	timer   atomic.Pointer[time.Timer] // ends a pending connection
 }
 
 func (c *tlsConn) Close() error {
-	if tm := c.timer.Load(); tm != nil {
-		tm.Stop()
-	}
 	err := c.Conn.Close()
 	c.once.Do(func() { c.t.closed(c) })
 	return err

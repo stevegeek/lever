@@ -227,12 +227,6 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 	if err := chatserver.SetNotDumpable(); err != nil {
 		slog.Warn("chat: not-dumpable", "err", err)
 	}
-	if h := app.Chat.Hub; h != nil && h.Instance == id.ID() {
-		// Config cannot check it (the id is this state directory's): an
-		// instance is never its own hub.
-		held.Unlock()
-		return off("chat.hub.instance is this instance's own id; name the instance that makes the rooms, or remove chat.hub")
-	}
 	if app.Chat.Central() && !app.ServesChat() {
 		card, ok := app.ChatServerCard()
 		if !ok {
@@ -245,7 +239,6 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 			return off(err.Error())
 		}
 		remote := &chatRemote{client: client, instance: id.ID(), server: pin, logPath: st.Log(),
-			card:  id.Card(identity.KindInstance, app.Name, app.Description).Marshal(),
 			first: chatBackoffFirst, most: chatBackoffMost, every: chatRemoteEvery, done: make(chan struct{}),
 			onUp: func() { recordChatServer(app, st, st.Log()) }}
 		// Every room of this instance is a record it owns on the central

@@ -19,13 +19,10 @@ import (
 )
 
 // Shared rooms (T2031, stage 3; T2083): a room on a central server that more
-// than one of its instances may read and post in. A room is made on the
-// server's admin socket, in one of two ways: `lever chat admin room` makes an
-// empty room and adds members one by one (create, setMember), and a hub
-// instance's broker opens a room with all its members at once (open), which
-// marks the room with the hub's id and holds it to a smaller shape. Each
-// member is an instance and the agents of it that may be in the room; nothing
-// is shared by default. A shared room's id is owned by the server
+// than one of its instances may read and post in, made empty and given members
+// one by one (create, setMember). Only the compat Listen keeps a book; it
+// goes with Listen. Each member is an instance and the agents of it that may
+// be in the room; nothing is shared by default. A shared room's id is owned by the server
 // (ids.Room(<server id>, "shared:<random>")), its messages live in one store
 // of the server's own (<state>/shared/), and a message in it is signed by the
 // instance that posted it, as ever. Deleting a room deletes its messages.
@@ -41,12 +38,6 @@ const (
 	MaxMemberAgents  = 32
 	MaxSharedNameLen = 64
 
-	// MaxHubMembers and MaxHubAgents bound a room a hub opened, on open and
-	// on every later change: a post to the whole room then names at most
-	// 7*8 = 56 agents of other instances, under msgstore.MaxParties.
-	MaxHubMembers = 8
-	MaxHubAgents  = 8
-
 	// MaxBookMembers and MaxBookAgents bound the whole book: the member
 	// entries and the agent names over all rooms. They keep the book file
 	// far under its 4 MiB read cap and the directory answer under
@@ -57,7 +48,7 @@ const (
 
 const sharedFile = "shared-rooms.json"
 
-// Errors of the shared-room admin.
+// Errors of the shared rooms.
 var (
 	ErrNoRoom      = errors.New("chatserver: no such shared room")
 	ErrNotServed   = errors.New("chatserver: the instance is not one this server serves")
@@ -80,10 +71,6 @@ type SharedRoom struct {
 	Name    string         `json:"name"`
 	Members []SharedMember `json:"members"`
 	Created time.Time      `json:"created"`
-	// Hub is the instance whose broker opened the room (open), or "" for a
-	// room made with `lever chat admin`. A hub's room keeps the hub shape
-	// (MaxHubMembers, MaxHubAgents).
-	Hub string `json:"hub,omitempty"`
 }
 
 // bookFits reports whether rooms stay within the book's budget.
@@ -96,19 +83,6 @@ func bookFits(rooms []SharedRoom) bool {
 		}
 	}
 	return members <= MaxBookMembers && agents <= MaxBookAgents
-}
-
-// hubShape reports whether members fit a hub's room.
-func hubShape(members []SharedMember) bool {
-	if len(members) > MaxHubMembers {
-		return false
-	}
-	for _, m := range members {
-		if len(m.Agents) > MaxHubAgents {
-			return false
-		}
-	}
-	return true
 }
 
 // sameMembers reports whether two member lists are the same.
@@ -211,8 +185,7 @@ func openSharedBook(dir, server string, now func() time.Time) (*sharedBook, erro
 	}
 	seen := map[string]bool{}
 	for _, r := range f.Rooms {
-		if owner, ok := ids.RoomOwner(r.ID); !ok || owner != server || seen[r.ID] || !validRoomName(r.Name) || len(r.Members) > MaxRoomMembers ||
-			r.Hub != "" && (!ids.ValidInstance(r.Hub) || !hubShape(r.Members)) {
+		if owner, ok := ids.RoomOwner(r.ID); !ok || owner != server || seen[r.ID] || !validRoomName(r.Name) || len(r.Members) > MaxRoomMembers {
 			return nil, fmt.Errorf("chatserver: the shared rooms file %s holds a room it cannot read", b.path)
 		}
 		seen[r.ID] = true
@@ -299,33 +272,6 @@ func (b *sharedBook) create(name string) (SharedRoom, error) {
 	return b.add(SharedRoom{Name: name, Members: []SharedMember{}})
 }
 
-// open makes a hub's room with all its members in one save: the room and
-// its members are there, or nothing is. The hub must be one of the members;
-// the room keeps the hub shape. Whether each member is served is the
-// server's check (Server.OpenSharedRoom).
-func (b *sharedBook) open(name, hub string, members []SharedMember) (SharedRoom, error) {
-	if !validRoomName(name) || !ids.ValidInstance(hub) || len(members) == 0 || !hubShape(members) {
-		return SharedRoom{}, ErrBadRoom
-	}
-	in := map[string]bool{}
-	ms := make([]SharedMember, 0, len(members))
-	for _, m := range members {
-		if !ids.ValidInstance(m.Instance) || in[m.Instance] || !validAgents(m.Agents) {
-			return SharedRoom{}, ErrBadRoom
-		}
-		in[m.Instance] = true
-		agents := slices.Clone(m.Agents)
-		if agents == nil {
-			agents = []string{}
-		}
-		ms = append(ms, SharedMember{Instance: m.Instance, Agents: agents})
-	}
-	if !in[hub] {
-		return SharedRoom{}, ErrBadRoom
-	}
-	return b.add(SharedRoom{Name: name, Members: ms, Hub: hub})
-}
-
 // add saves r as a new room under a fresh id, within the room limit and the
 // book's budget. Its id is random, so a deleted room's id is never made
 // again and no one can guess a room's id from its name.
@@ -355,26 +301,7 @@ func (b *sharedBook) add(r SharedRoom) (SharedRoom, error) {
 	return r, nil
 }
 
-// remove deletes a room from the list. The server deletes its messages
-// (Server.DeleteSharedRoom).
-func (b *sharedBook) remove(id string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	i := slices.IndexFunc(b.rooms, func(r SharedRoom) bool { return r.ID == id })
-	if i < 0 {
-		return ErrNoRoom
-	}
-	prev := b.rooms
-	b.rooms = slices.Delete(slices.Clone(b.rooms), i, i+1)
-	if err := b.saveLocked(); err != nil {
-		b.rooms = prev
-		return err
-	}
-	return nil
-}
-
-// setMember adds the instance to the room or sets its agents. A hub's room
-// keeps the hub shape.
+// setMember adds the instance to the room or sets its agents.
 func (b *sharedBook) setMember(id, instance string, agents []string) error {
 	if !ids.ValidInstance(instance) || !validAgents(agents) {
 		return ErrBadRoom
@@ -400,12 +327,6 @@ func (b *sharedBook) setMember(id, instance string, agents []string) error {
 		}
 		r.Members = append(r.Members, SharedMember{Instance: instance, Agents: slices.Clone(agents)})
 	}
-	if r.Hub != "" && !hubShape(r.Members) {
-		if len(r.Members) > MaxHubMembers {
-			return ErrMemberLimit
-		}
-		return ErrBadRoom
-	}
 	rooms[i] = r
 	if !bookFits(rooms) {
 		return ErrBookFull
@@ -428,7 +349,7 @@ func (b *sharedBook) removeMember(id, instance string) error {
 	}
 	j := slices.IndexFunc(b.rooms[i].Members, func(m SharedMember) bool { return m.Instance == instance })
 	if j < 0 {
-		return ErrNoInstance
+		return ErrNotServed
 	}
 	prev := b.rooms
 	rooms := slices.Clone(b.rooms)

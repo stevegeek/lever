@@ -1173,6 +1173,8 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		}
 		am, forAgents, ok := b.acceptRow(id, m)
 		if !ok && foreign && b.recRooms == nil {
+			// Only with the old rooms table of the tests
+			// (oldRoomsForTests): production has no rooms without records.
 			am, ok = b.shownForeign(id, m)
 		}
 		if ok && !forAgents && reader.Kind == rooms.KindAgent {

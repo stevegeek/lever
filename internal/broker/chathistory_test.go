@@ -83,10 +83,11 @@ func roomOf(t *testing.T, b *Broker, rs wire.ChatRoomsResponse, key string) wire
 // of this broker would have left it.
 func seedMsg(t *testing.T, b *Broker, key string, from rooms.Party, at time.Time, text string, to ...rooms.Party) msgstore.Message {
 	t.Helper()
+	recordSince(t, b, key, at)
 	id, _ := ids.NewMessage(testID.ID())
 	m := msgstore.Message{ID: id, Room: b.roomID(key), From: b.fullParty(from), Kind: msgstore.KindMsg, Text: text, Time: at.UTC()}
 	if from.Kind == rooms.KindUser {
-		m.Tier = b.rooms.Tier(from.Name)
+		m.Tier = b.roomq().Tier(from.Name)
 	}
 	for _, p := range to {
 		m.To = append(m.To, b.fullParty(p))
@@ -468,6 +469,9 @@ func TestChatReadsRateAndChatOff(t *testing.T) {
 	if h, _ := historyAs(t, off.b, "scratch", wire.ChatHistoryRequest{Room: "anything"}); h.Reason != refuseUnavailable || !strings.Contains(h.Note, historyNote) {
 		t.Fatalf("off history: %+v", h)
 	}
+	// A room with its record, so the read asks the server (a room with
+	// none has no row, and is answered without it).
+	recordSince(t, f.b, rooms.DM("worker", opLogin), now.Add(-time.Minute))
 	f.chat.setFail(fmt.Errorf("down"))
 	if h, _ := historyAs(t, f.b, "worker", wire.ChatHistoryRequest{Room: f.id(rooms.DM("worker", opLogin))}); h.Reason != refuseUnavailable {
 		t.Fatalf("a failing server: %+v", h)
@@ -632,6 +636,7 @@ func TestChatHistoryUnreadAfterAShortRead(t *testing.T) {
 // seedImported stores an imported row from p in the room key at at.
 func seedImported(t *testing.T, b *Broker, key string, p rooms.Party, at time.Time, text string) {
 	t.Helper()
+	recordSince(t, b, key, at)
 	id, _ := ids.NewMessage(testID.ID())
 	m := msgstore.Message{ID: id, Room: b.roomID(key), From: b.fullParty(p), Text: text, Time: at.UTC(), Imported: true}
 	m.Sig = testID.SignImport(identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text})

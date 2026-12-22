@@ -117,13 +117,7 @@ func TestChatSendSealedCaller(t *testing.T) {
 			c.Workers = append(c.Workers, n)
 		}
 	}
-	tbl, err := rooms.New(c, spawnedRegistry{e.b}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The start's sweep reads these fields: let it end before the swap.
-	e.b.sweepJob.Wait()
-	e.b.rooms = tbl
+	setRoomsConfig(t, e.b, c)
 	if out := chatSendAs(t, e.b, "s-mine", e.b.roomID(rooms.DM("s-mine", opLogin)), "hi"); !out.OK {
 		t.Fatalf("unsealed: %+v", out)
 	}

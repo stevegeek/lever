@@ -13,8 +13,11 @@ import (
 
 // Each row of acceptMessage's table refuses one message that breaks it,
 // whatever the server says; a good message passes in its local form.
+//
+// It runs acceptOld and checkMessage, which W11 deletes: on the old rooms
+// table. The check on records is verifyMessage's (roomverify_test.go).
 func TestAcceptMessageTable(t *testing.T) {
-	f := chatBroker(t)
+	f := chatBroker(t, withoutRecords())
 	b := f.b
 	room := b.roomID(rooms.DM("scratch", opLogin))
 	other := "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa"

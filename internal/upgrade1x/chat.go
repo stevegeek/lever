@@ -103,13 +103,13 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	if err != nil {
 		return err
 	}
-	table, err := rooms.New(brokerctl.RoomsConfig(e.App), nil, nil, nil)
+	set, err := broker.StandingRooms(id.ID(), brokerctl.RoomsConfig(e.App))
 	if err != nil {
 		return fmt.Errorf("the rooms of lever.yaml: %w", err)
 	}
 	total := 0
 	for _, r := range chat.Rooms {
-		n, skipped, note, err := e.importRoom(store, table, id, retired, r)
+		n, skipped, note, err := e.importRoom(store, set, id, retired, r)
 		if err != nil {
 			return fmt.Errorf("chat: %s with %s: %w", safe(r.Login), safe(r.Agent), err)
 		}
@@ -136,23 +136,22 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 // no time or one past now and chatImportSkew, text the store refuses, a
 // time before the cut of a record the room already had) is skipped, never
 // the whole room. The newest chatImportRows rows are kept, in time order.
-func (e *Env) importRoom(store *msgstore.Store, table *rooms.Table, id *identity.Identity, retired identity.RetiredKeys, r ChatRoom) (imported, skipped int, note string, err error) {
-	if r.Login == "" || !agentNameRE.MatchString(r.Agent) || table.Tier(r.Login) == "" {
+func (e *Env) importRoom(store *msgstore.Store, set *rooms.StandingSet, id *identity.Identity, retired identity.RetiredKeys, r ChatRoom) (imported, skipped int, note string, err error) {
+	if r.Login == "" || !agentNameRE.MatchString(r.Agent) || set == nil || set.Tier(r.Login) == "" {
 		return 0, 0, "the login or the agent is not in lever.yaml", nil
 	}
 	user := rooms.User(r.Login)
-	key := rooms.DM(r.Agent, user.Name)
-	if !table.May(user, rooms.Post, key) || !table.May(rooms.Agent(r.Agent), rooms.Post, key) {
+	inst := id.ID()
+	up := ids.Party{Kind: ids.KindUser, Instance: inst, Name: user.Name}
+	ap := ids.Party{Kind: ids.KindAgent, Instance: inst, Name: r.Agent}
+	direct := ids.Room(inst, ids.DirectSlot(r.Agent, user.Name))
+	if !set.May(up, rooms.Post, direct) || !set.May(ap, rooms.Post, direct) {
 		return 0, 0, "the room does not exist for this login", nil
 	}
-	if e.App.AgentMessagesOn() && table.Tier(user.Name) == rooms.TierContact {
+	if e.App.AgentMessagesOn() && set.Tier(user.Name) == rooms.TierContact {
 		return 0, 0, "a contact gets no import while agent messages are on", nil
 	}
-	inst := id.ID()
-	party := map[string]string{
-		"user":  ids.Party{Kind: ids.KindUser, Instance: inst, Name: user.Name}.String(),
-		"agent": ids.Party{Kind: ids.KindAgent, Instance: inst, Name: r.Agent}.String(),
-	}
+	party := map[string]string{"user": up.String(), "agent": ap.String()}
 	type row struct {
 		ChatRow
 		from string

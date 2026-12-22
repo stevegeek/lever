@@ -21,7 +21,8 @@ package broker
 // joins (design 4.5) are standing rooms with keys
 // "remote:<agent>/<instance>", and the rooms of other owners this
 // instance joined or is shown (roomsjoin.go, W9) have keys "hub:<id>". The
-// config policy (Tier, Handle) is still the table's. Since W9 every room is
+// config policy (Tier, Handle, Pin) is rooms.Policy's; no rooms table is
+// built (gate B, S2), and a key of no kind above is no room. Since W9 every room is
 // on records, on the local chat server or a central one, and the chat
 // server requires them: config refuses a room shared by config and
 // chat.hub, and a hub (its own chat server or another's) has no standing
@@ -70,8 +71,10 @@ var errNotPut = errors.New("the record was not put on the chat server")
 
 // recordRooms is the broker's rooms with the standing rooms on records.
 type recordRooms struct {
-	b     *Broker
-	table *rooms.Table // the config policy
+	b *Broker
+	// table is the config policy (Tier, Handle, Pin), no longer a rooms
+	// table: the name is kept for the files that read it.
+	table *rooms.Policy
 	cfg   rooms.StandingConfig
 	// hub is a hub on its own chat server: no standing rooms, only rooms
 	// made on its page.
@@ -197,8 +200,23 @@ func CheckStandingRooms(c rooms.Config, joins map[string]JoinPolicy) error {
 	return err
 }
 
-// newRecordRooms builds the rooms of a broker with records: the table for
-// page rooms and policy, and the standing set over the registry. Any error
+// StandingRooms is the standing set of config c for the instance self,
+// with no spawned agent and no remote/ room: the importer's (upgrade1x)
+// answer to whether a direct room exists and a login's tier, with no rooms
+// table (gate B, S2). A hub has no standing rooms: nil.
+func StandingRooms(self string, c rooms.Config) (*rooms.StandingSet, error) {
+	if c.NoManager {
+		return nil, nil
+	}
+	sc, err := standingConfig(self, c, nil)
+	if err != nil {
+		return nil, err
+	}
+	return rooms.Standing(sc, nil)
+}
+
+// newRecordRooms builds the rooms of a broker with records: the config
+// policy, and the standing set over the registry. Any error
 // leaves the broker with no rooms (fail closed).
 func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, error) {
 	if b.chatID == nil || cr.Server == nil {
@@ -217,8 +235,9 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 			return nil, err
 		}
 	}
-	// No room book: rooms made on the page are records here.
-	t, err := rooms.New(c, spawnedRegistry{b}, nil, nil)
+	// No rooms table and no room book: rooms made on the page are records
+	// here.
+	t, err := rooms.NewPolicy(c)
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +460,7 @@ func (r *recordRooms) May(p rooms.Party, act rooms.Action, room string) bool {
 	case isJoinedKey(room):
 		return r.joinedMay(p, act, room)
 	case !isStandingKey(room):
-		return r.table.May(p, act, room)
+		return false
 	}
 	id, ok := r.standingID(room)
 	s := r.set()
@@ -461,7 +480,7 @@ func (r *recordRooms) Members(room string) ([]rooms.Party, bool) {
 		}
 		return jr.members(), true
 	case !isStandingKey(room):
-		return r.table.Members(room)
+		return nil, false
 	}
 	sr, ok := r.standingRoom(room)
 	if !ok {
@@ -528,7 +547,7 @@ func (r *recordRooms) HoldsContact(room string) bool {
 	case isRetiredKey(room), isJoinedKey(room):
 		return false // a room of another owner never lists a contact (joinRule)
 	case !isStandingKey(room):
-		return r.table.HoldsContact(room)
+		return false
 	}
 	sr, ok := r.standingRoom(room)
 	return ok && sr.Contact
@@ -618,7 +637,7 @@ func (r *recordRooms) Peers(p rooms.Party) []rooms.Party {
 
 func (r *recordRooms) Address(sender rooms.Party, room string, names []string, first string) (rooms.Addressing, bool) {
 	if !isStandingKey(room) && !isPageKey(room) && !isJoinedKey(room) {
-		return r.table.Address(sender, room, names, first)
+		return rooms.Addressing{}, false
 	}
 	if !r.May(sender, rooms.Post, room) {
 		return rooms.Addressing{}, false
@@ -628,15 +647,16 @@ func (r *recordRooms) Address(sender rooms.Party, room string, names []string, f
 }
 
 func (r *recordRooms) Pin(instance string) (string, bool) { return r.table.Pin(instance) }
-func (r *recordRooms) SharedRooms() []string              { return r.table.SharedRooms() }
-func (r *recordRooms) SharedID(key string) (string, bool) { return r.table.SharedID(key) }
-func (r *recordRooms) SharedKey(id string) string         { return r.table.SharedKey(id) }
-func (r *recordRooms) SharedSource(key string) string     { return r.table.SharedSource(key) }
 func (r *recordRooms) Tier(login string) string           { return r.table.Tier(login) }
 func (r *recordRooms) Handle(p rooms.Party) string        { return r.table.Handle(p) }
-func (r *recordRooms) SharedOperatorPin(id, instance, login string) (string, bool) {
-	return r.table.SharedOperatorPin(id, instance, login)
-}
+
+// The shared rooms of config and of a hub are removed (config refuses
+// them with records): none is a room here.
+func (r *recordRooms) SharedRooms() []string                           { return nil }
+func (r *recordRooms) SharedID(string) (string, bool)                  { return "", false }
+func (r *recordRooms) SharedKey(string) string                         { return "" }
+func (r *recordRooms) SharedSource(string) string                      { return "" }
+func (r *recordRooms) SharedOperatorPin(_, _, _ string) (string, bool) { return "", false }
 
 // The records.
 
@@ -1102,8 +1122,9 @@ func (r *recordRooms) onRecords(id string) bool {
 	return ok && (owner == r.cfg.Self || r.pins.pinned(owner))
 }
 
-// recordJoins is the join bound with the standing rooms on records: the
-// record's spans for a standing key, the old bound for any other.
+// recordJoins is the join bound with the rooms on records: the record's
+// spans for an own key, the first-seen bound for a room of another owner,
+// and other's bound for any other key; with no other (production), now.
 type recordJoins struct {
 	r     *recordRooms
 	other roomJoins
@@ -1115,6 +1136,10 @@ func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 	}
 	if isJoinedKey(room) {
 		return j.r.joinedBound(room, p), true
+	}
+	if j.other == nil {
+		// A key of no room on records: nothing before now (fail closed).
+		return j.r.b.now(), true
 	}
 	return j.other.joined(room, p)
 }

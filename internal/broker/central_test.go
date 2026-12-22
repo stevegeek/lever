@@ -73,8 +73,18 @@ func centralBrokers(t *testing.T, opts ...configOpt) *centralWorld {
 	}
 	w.ca = client(w.ida)
 	cb := client(w.idb)
-	w.a = chatBroker(t, append([]configOpt{func(c *Config) { c.Chat.Server, c.Chat.Identity = w.ca, w.ida }}, opts...)...)
-	w.b = chatBroker(t, append([]configOpt{func(c *Config) { c.Chat.Server, c.Chat.Identity = cb, w.idb }}, opts...)...)
+	// The rooms on records on the real server: each broker's record routes
+	// are its own client.
+	on := func(cl *chatclient.Client, id *identity.Identity) configOpt {
+		return func(c *Config) {
+			c.Chat.Server, c.Chat.Identity = cl, id
+			c.Chat.Records = &ChatRecords{Dir: filepath.Join(t.TempDir(), "recs"), Server: cl}
+		}
+	}
+	w.a = chatBroker(t, append([]configOpt{on(w.ca, w.ida)}, opts...)...)
+	w.b = chatBroker(t, append([]configOpt{on(cb, w.idb)}, opts...)...)
+	stopRecords(t, w.a.b)
+	stopRecords(t, w.b.b)
 	return w
 }
 
@@ -127,7 +137,8 @@ func TestCentralTwoInstances(t *testing.T) {
 		t.Fatalf("A posts in B's room: %v", err)
 	}
 	for _, id := range []*identity.Identity{w.ida, w.idb} {
-		msgs, _, err := w.store(t, id).Page(ids.Room(id.ID(), room), 0, 0, 0)
+		f := map[*identity.Identity]*chatFixture{w.ida: w.a, w.idb: w.b}[id]
+		msgs, _, err := w.store(t, id).Page(f.id(room), 0, 0, 0)
 		if err != nil || len(msgs) != 1 {
 			t.Fatalf("store of %s: %d %v", id.ID(), len(msgs), err)
 		}

@@ -107,15 +107,15 @@ func ChatJoins(app *config.App) map[string]broker.JoinPolicy {
 	return out
 }
 
-// checkRooms builds the table once with no spawned agents, so a config
-// the table refuses stops the broker at start instead of leaving it with
-// no table, which would refuse every message. For an instance with agents
-// it builds the standing set as well, which refuses more (a configured
-// room past rooms.MaxRoomParties members), for the same reason
-// (t2098-w7a-review.md, S4); dispatchConfig adds the remote/ rooms of the
-// joins (broker.CheckStandingRooms).
+// checkRooms builds config's policy (rooms.Policy) once, so a config it
+// refuses stops the broker at start instead of leaving it with no rooms,
+// which would refuse every message. For an instance with agents it builds
+// the standing set with no spawned agents as well, which checks the
+// configured rooms (a configured room past rooms.MaxRoomParties members,
+// t2098-w7a-review.md, S4); dispatchConfig adds the remote/ rooms of the
+// joins (broker.CheckStandingRooms). No rooms table is built (gate B, S2).
 func checkRooms(c rooms.Config) error {
-	if _, err := rooms.New(c, nil, nil, nil); err != nil {
+	if _, err := rooms.NewPolicy(c); err != nil {
 		return err
 	}
 	if c.NoManager || c.Hub != nil {

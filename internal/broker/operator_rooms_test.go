@@ -393,8 +393,9 @@ func TestRoomBookFile(t *testing.T) {
 	if at, ok := g.b.joins.joined("room:core", rooms.Agent("scratch")); !ok || !at.Equal(g.b.bookSince) {
 		t.Fatalf("join with no book: %v %v", at, ok)
 	}
-	// No book directory at all fails closed the same way.
-	n := chatBroker(t)
+	// No book directory at all fails closed the same way (the old rooms
+	// table: on records the bound is the record's).
+	n := chatBroker(t, withoutRecords())
 	if n.b.book != nil || n.b.joins == nil {
 		t.Fatalf("no book dir: book %v joins %v", n.b.book, n.b.joins)
 	}

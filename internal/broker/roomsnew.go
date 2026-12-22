@@ -126,6 +126,12 @@ type recordRooms struct {
 	// notOrphan is the ids the server lists with no local file that were
 	// found tombstones there, at the rev listed (orphans).
 	notOrphan map[string]uint64
+
+	// joinMu guards the join pass's memory (roomsjoin.go): the records
+	// that failed, by id, and each owner's backoff.
+	joinMu     sync.Mutex
+	joinFailed map[string]joinFailure
+	joinWait   map[string]joinBackoff
 }
 
 var _ brokerRooms = (*recordRooms)(nil)

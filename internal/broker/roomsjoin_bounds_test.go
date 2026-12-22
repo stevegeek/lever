@@ -1,0 +1,159 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
+)
+
+// countRecs counts the record fetches and list calls of fakeRecs.
+type countRecs struct {
+	*fakeRecs
+	fetches, lists atomic.Int64
+}
+
+func (c *countRecs) Record(ctx context.Context, id string) ([]byte, error) {
+	c.fetches.Add(1)
+	return c.fakeRecs.Record(ctx, id)
+}
+
+func (c *countRecs) Rooms(ctx context.Context, owner, after string) ([]chatclient.RoomTriple, bool, error) {
+	c.lists.Add(1)
+	return c.fakeRecs.Rooms(ctx, owner, after)
+}
+
+// The join pass's bounds (S5 and S9.6 of the W9 review), against a hub
+// with records that do not verify listed first: at most maxJoinFetches
+// fetches of one owner a pass, a refused record is not fetched again
+// until its triple changes, an unchanged floor is not written again,
+// join.max_rooms counts by id order, an owner whose list fails is read
+// again only after a backoff with its rooms kept, the 64 live rooms of an
+// owner are the first by id, and an old floor no list names is removed.
+func TestJoinPassBounds(t *testing.T) {
+	hub, me := newInstanceKey(t), newInstanceKey(t)
+	forger := newKeyOf(t, hub) // the hub's id, another key: rule 4
+	recs := &countRecs{fakeRecs: newFakeRecs()}
+	dir := filepath.Join(t.TempDir(), "chat-records")
+	ctx := context.Background()
+	start := func(maxRooms int) *recFixture {
+		f := recBroker(t, dir, recs.fakeRecs, nil, func(c *Config) {
+			c.Chat.Identity = me
+			c.Chat.Records.Server = recs
+			c.Chat.Records.Pins = []identity.Pin{hub.Pin()}
+			c.Chat.Records.Joins = map[string]JoinPolicy{hub.ID(): {Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: maxRooms}}
+		})
+		f.halt()
+		return f
+	}
+	at := signedNow(time.Now())
+	span := []identity.KeySpan{{Key: hub.PublicKey(), Span: identity.Span{Since: at}}}
+	aKeys := []identity.KeySpan{{Key: me.PublicKey(), Span: identity.Span{Since: at}}}
+	// Room ids are a hash of their slots: the order below is by id.
+	room := func(prefix string, i int) string {
+		return ids.Room(hub.ID(), ids.PageSlot(fmt.Sprintf("%s%030x", prefix, i)))
+	}
+	for i := range 80 {
+		putRaw(t, recs.fakeRecs, hubRoom(t, forger, room("00", i), 1, at, at, []identity.KeySpan{{Key: forger.PublicKey(), Span: identity.Span{Since: at}}}, me.ID(), aKeys))
+	}
+	var good []string
+	for i := range 5 {
+		good = append(good, room("ff", i))
+		putRaw(t, recs.fakeRecs, hubRoom(t, hub, good[i], 1, at, at, span, me.ID(), aKeys))
+	}
+	a := start(3)
+	pass := func() (int64, JoinedOwner) {
+		recs.fetches.Store(0)
+		a.b.recRooms.joinPass(ctx)
+		js := a.b.JoinedRooms()
+		if len(js) != 1 {
+			t.Fatalf("owners %+v", js)
+		}
+		return recs.fetches.Load(), js[0]
+	}
+	slices.Sort(good)
+	if n, o := pass(); n != maxJoinFetches || o.Refused["fetch budget"] != 85-maxJoinFetches {
+		t.Fatalf("pass 1: %d fetches, %+v", n, o)
+	}
+	if n, o := pass(); n != 85-maxJoinFetches || o.Refused["rule 4"] != 80 || o.Joined != 3 || o.Refused["max_rooms"] != 2 {
+		t.Fatalf("pass 2: %d fetches, %+v", n, o)
+	}
+	for i, id := range good {
+		if joined := a.b.roomq().May(rooms.Agent("worker"), rooms.Post, joinedKey(id)); joined != (i < 3) {
+			t.Fatalf("room %d joined %v: max_rooms is not by id order", i, joined)
+		}
+	}
+	floor := filepath.Join(dir, roomRecordsJoined, good[0]+".json")
+	before, err := os.Stat(floor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, o := pass(); n != 0 || o.Joined != 3 {
+		t.Fatalf("pass 3: %d fetches, %+v", n, o)
+	}
+	if after, err := os.Stat(floor); err != nil || !os.SameFile(before, after) {
+		t.Fatal("an unchanged floor was written again")
+	}
+
+	// The server fails: the owner's rooms stay; it is not read again until
+	// its backoff has passed.
+	recs.mu.Lock()
+	recs.fail = errors.New("down")
+	recs.mu.Unlock()
+	recs.lists.Store(0)
+	if _, o := pass(); o.Error == "" || o.Joined != 0 || !a.b.roomq().May(rooms.Agent("worker"), rooms.Post, joinedKey(good[0])) {
+		t.Fatalf("a failed list: %+v", o)
+	}
+	recs.mu.Lock()
+	recs.fail = nil
+	recs.mu.Unlock()
+	pass()
+	if n := recs.lists.Load(); n != 1 {
+		t.Fatalf("listed %d times inside the backoff", n)
+	}
+	later := time.Now().Add(joinBackoffFirst + time.Second)
+	a.b.clock = func() time.Time { return later }
+	if _, o := pass(); o.Error != "" || o.Joined != 3 || recs.lists.Load() != 2 {
+		t.Fatalf("after the backoff: %+v, %d lists", o, recs.lists.Load())
+	}
+	a.b.clock = nil
+
+	// 66 live rooms with max_rooms 64: the first 64 by id; and a floor
+	// nobody lists, 8 days old, is removed.
+	for i := 5; i < 66; i++ {
+		good = append(good, room("ff", i))
+		putRaw(t, recs.fakeRecs, hubRoom(t, hub, good[i], 1, at, at, span, me.ID(), aKeys))
+	}
+	slices.Sort(good)
+	old := room("aa", 0)
+	oldAt := at.Add(-8 * 24 * time.Hour)
+	raw := hubRoom(t, hub, old, 1, oldAt, oldAt, []identity.KeySpan{{Key: hub.PublicKey(), Span: identity.Span{Since: oldAt}}},
+		me.ID(), []identity.KeySpan{{Key: me.PublicKey(), Span: identity.Span{Since: oldAt}}})
+	if err := writeJoined(filepath.Join(dir, roomRecordsJoined), old, raw, nil); err != nil {
+		t.Fatal(err)
+	}
+	b := start(64)
+	a = b
+	pass() // a new start fetches the refused records again, 64 a pass
+	pass()
+	_, o := pass()
+	if o.Joined != 64 || o.Refused["cap"] != 2 {
+		t.Fatalf("64 rooms: %+v", o)
+	}
+	if b.b.roomq().May(rooms.Agent("worker"), rooms.Read, joinedKey(good[65])) || !b.b.roomq().May(rooms.Agent("worker"), rooms.Read, joinedKey(good[63])) {
+		t.Fatal("the cap of 64 is not by id order")
+	}
+	if _, err := os.Stat(filepath.Join(dir, roomRecordsJoined, old+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an old floor nobody lists was kept: %v", err)
+	}
+}

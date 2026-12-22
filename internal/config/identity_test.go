@@ -457,6 +457,8 @@ func TestChatInstancesJoin(t *testing.T) {
 		"bad name":       {entry(", name: Relay X"), "must match"},
 		"name twice": {entry(", name: relay") + "    - {instance: 22222222-2222-4222-8222-222222222222, fingerprint: \"" + hubFP + "\", name: relay}\n",
 			"two instances are named"},
+		"same digits": {entry("") + "    - {instance: 11111111-1111-4111-8111-111111111112, fingerprint: \"" + hubFP + "\"}\n",
+			"share their first 16 hex digits"},
 	} {
 		if err := load(tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v (want %q)", name, err, tc.want)

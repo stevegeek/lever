@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/stevegeek/lever/internal/hostledger"
@@ -328,6 +329,9 @@ func (a *App) validateChatInstances() (map[string]string, error) {
 	if err := checkPinNames("chat.instances", a.Chat.Instances, func(p ChatInstancePin) string { return p.Name }); err != nil {
 		return nil, err
 	}
+	if err := checkPinDigits("chat.instances", a.Chat.Instances, func(p ChatInstancePin) string { return p.Instance }); err != nil {
+		return nil, err
+	}
 	for _, p := range a.Chat.Instances {
 		if err := a.validateJoin(p); err != nil {
 			return nil, err
@@ -344,6 +348,24 @@ func (a *App) validateChatInstances() (map[string]string, error) {
 		}
 	}
 	return pins, nil
+}
+
+// checkPinDigits refuses two pins whose ids start with the same 16 hex
+// digits: an unnamed instance is named by them in room names and
+// envelopes, and an instance chooses its own id.
+func checkPinDigits[T any](key string, entries []T, id func(T) string) error {
+	seen := map[string]string{}
+	for _, e := range entries {
+		d := strings.ToLower(strings.ReplaceAll(id(e), "-", ""))
+		if len(d) < 16 {
+			continue
+		}
+		if other, ok := seen[d[:16]]; ok && other != id(e) {
+			return fmt.Errorf("config: %s: instances %s and %s share their first 16 hex digits, which name an instance in rooms; pin at most one of them", key, other, id(e))
+		}
+		seen[d[:16]] = id(e)
+	}
+	return nil
 }
 
 // checkPinNames refuses a local label that is not a name (nameRE), or that
@@ -442,6 +464,9 @@ func (a *App) validateChatServe() error {
 				}
 			}
 		}
+	}
+	if err := checkPinDigits("chat.serve.instances", s.Instances, func(in ChatServeInstance) string { return in.Instance }); err != nil {
+		return err
 	}
 	return checkPinNames("chat.serve.instances", s.Instances, func(in ChatServeInstance) string { return in.Name })
 }

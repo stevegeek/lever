@@ -52,6 +52,9 @@ type pinSet struct {
 	// is refused or a pins.json that cannot be written.
 	note func(instance, fingerprint string)
 	warn func(line string)
+	// resolved counts the resolutions: a record refused before one may
+	// verify after it (joinFailure).
+	resolved atomic.Uint64
 	// startErr is why pins.json could not be written at the start, or nil:
 	// newPinSet runs before warn is set, so its caller reports it.
 	startErr error
@@ -209,6 +212,7 @@ func (p *pinSet) learn(instance string, key ed25519.PublicKey) bool {
 	pins[instance] = slices.Clone(key)
 	t.Pins = pins
 	p.cur.Store(&t)
+	p.resolved.Add(1)
 	if err := p.observe(p.now()); err != nil && p.warn != nil {
 		p.warn("chat pins: " + identity.PinsFile + " not written after the key of instance " + instance + " was resolved: " + err.Error())
 	}

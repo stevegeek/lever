@@ -468,9 +468,12 @@ func (b *Broker) FailedRooms() []RecordFailure {
 	return out
 }
 
-// maxResignPerPass bounds the re-signs of one repair, so 512 records of a
-// rotation stay under the server's record write rate (600 an hour, design
-// 3.2) at a repair every few minutes.
+// maxResignPerPass bounds the re-signs of one repair. A repair runs each
+// minute, so this is up to 960 an hour, above the server's record write
+// rate (600 an hour, design 3.2); what keeps a rotation under that rate is
+// the bound of 512 live and retired records (maxResignPerPass spreads
+// them over 32 minutes), and the daily re-sign is spread by each record's
+// own time.
 const maxResignPerPass = 16
 
 // resign signs again, with the same content, each own live record with

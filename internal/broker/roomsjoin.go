@@ -31,6 +31,7 @@ package broker
 // span (design 2.1, backdating).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,7 +73,86 @@ const (
 	// maxJoinedFile bounds a joined file: a record and its first-seen
 	// times.
 	maxJoinedFile = 64 << 10
+	// maxJoinFetches bounds the records one pass fetches of one owner,
+	// and joinOwnerWait the time it spends on one owner (its list and
+	// fetches): a slow or hostile server or owner delays that owner only.
+	// A record past the budget keeps the last pass's decision.
+	maxJoinFetches = 64
+	joinOwnerWait  = 30 * time.Second
+	// joinBackoffFirst and joinBackoffMost bound the wait before an owner
+	// whose list or a fetch failed is read again: it doubles while it
+	// fails. Its rooms keep the last pass's decision meanwhile, still
+	// checked for age at every use.
+	joinBackoffFirst = 2 * time.Minute
+	joinBackoffMost  = 32 * time.Minute
+	// maxJoinFailed bounds the remembered refusals.
+	maxJoinFailed = 4096
 )
+
+// joinFailure is a record the join pass refused, by the triple the server
+// listed and the resolutions so far: it is not fetched again until the
+// server lists another triple for its id or a pin resolves.
+type joinFailure struct {
+	rev        uint64
+	hash, why  string
+	resolution uint64
+}
+
+// joinBackoff is when an owner is read again, and the wait after that.
+type joinBackoff struct {
+	next time.Time
+	wait time.Duration
+}
+
+// failedBefore is why the triple t was refused before, if it was.
+func (r *recordRooms) failedBefore(t chatclient.RoomTriple) (string, bool) {
+	r.joinMu.Lock()
+	defer r.joinMu.Unlock()
+	f, ok := r.joinFailed[t.ID]
+	if !ok || f.rev != t.Rev || f.hash != t.Hash || f.resolution != r.pins.resolved.Load() {
+		return "", false
+	}
+	return f.why, true
+}
+
+// rememberFailure keeps the refusal of t, unless a later clock could take
+// it (rule 7: a time ahead).
+func (r *recordRooms) rememberFailure(t chatclient.RoomTriple, why string, rule int) {
+	if rule == 7 {
+		return
+	}
+	r.joinMu.Lock()
+	defer r.joinMu.Unlock()
+	if r.joinFailed == nil || len(r.joinFailed) >= maxJoinFailed {
+		r.joinFailed = map[string]joinFailure{}
+	}
+	r.joinFailed[t.ID] = joinFailure{rev: t.Rev, hash: t.Hash, why: why, resolution: r.pins.resolved.Load()}
+}
+
+// ownerDue reports whether owner is read this pass, and why not.
+func (r *recordRooms) ownerDue(owner string, now time.Time) bool {
+	r.joinMu.Lock()
+	defer r.joinMu.Unlock()
+	w, ok := r.joinWait[owner]
+	return !ok || !now.Before(w.next)
+}
+
+// ownerResult starts owner's backoff after a failure, or ends it.
+func (r *recordRooms) ownerResult(owner string, failed bool, now time.Time) {
+	r.joinMu.Lock()
+	defer r.joinMu.Unlock()
+	if !failed {
+		delete(r.joinWait, owner)
+		return
+	}
+	if r.joinWait == nil {
+		r.joinWait = map[string]joinBackoff{}
+	}
+	w := r.joinWait[owner]
+	w.wait = min(max(2*w.wait, joinBackoffFirst), joinBackoffMost)
+	w.next = now.Add(w.wait)
+	r.joinWait[owner] = w
+}
 
 // isJoinedKey reports a key of a room of another owner.
 func isJoinedKey(k string) bool { return strings.HasPrefix(k, keyJoined) }
@@ -238,15 +318,26 @@ func (r *recordRooms) fetchRecord(ctx context.Context, id string, floor *identit
 	if err != nil {
 		return nil, nil, err
 	}
-	if pre, err := identity.ParseRecord(raw); err == nil {
-		r.pins.learnFrom(pre)
+	pre, err := identity.ParseRecord(raw)
+	if err != nil {
+		return nil, nil, err
 	}
+	// The server answers for the id asked (N1 of the W9 review): another
+	// room's record would be judged under this owner's join and written
+	// as a floor that never reads again.
+	if pre.ID != id {
+		return nil, nil, errOtherRecord
+	}
+	r.pins.learnFrom(pre)
 	rec, err := identity.VerifyRoom(raw, r.trustNow(), identity.VerifyCheck{Now: r.b.now(), Floor: floor, Reader: true})
 	if err != nil {
 		return nil, nil, err
 	}
 	return rec, raw, nil
 }
+
+// errOtherRecord is a record served for an id that is not its own.
+var errOtherRecord = errors.New("chat records: the server answered with the record of another id")
 
 // joinPass is one pass over every pinned owner. An owner whose list cannot
 // be read keeps the rooms of the last pass, which are still checked for
@@ -265,21 +356,47 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 	now := r.b.now()
 	next := &joinedSnap{at: now, rooms: map[string]*joinedRoom{}, owners: map[string]JoinedOwner{}}
 	listed := map[string]bool{}
+	// keepPrev keeps the last pass's decision for owner's room id ("":
+	// every room of owner), and returns the room kept.
+	keepPrev := func(owner, id string) *joinedRoom {
+		if prev == nil {
+			return nil
+		}
+		for k, jr := range prev.rooms {
+			if jr.owner == owner && (id == "" || jr.id == id) {
+				next.rooms[k] = jr
+				listed[jr.id] = true
+				if id != "" {
+					return jr
+				}
+			}
+		}
+		return nil
+	}
 	for _, owner := range r.pins.all() {
 		st := JoinedOwner{Instance: owner}
-		triples, err := r.listOwner(ctx, owner)
+		if !r.ownerDue(owner, now) {
+			// A failure in an earlier pass: read again after its backoff.
+			st.Error = "waiting after a failed read"
+			if p := prev; p != nil {
+				if o, ok := p.owners[owner]; ok && o.Error != "" {
+					st.Error = o.Error
+				}
+			}
+			st.Unresolved = r.pins.unresolved(owner)
+			next.owners[owner] = st
+			keepPrev(owner, "")
+			continue
+		}
+		octx, cancel := context.WithTimeout(ctx, joinOwnerWait)
+		triples, err := r.listOwner(octx, owner)
 		if err != nil {
+			cancel()
+			r.ownerResult(owner, true, now)
 			st.Error = err.Error()
 			st.Unresolved = r.pins.unresolved(owner)
 			next.owners[owner] = st
-			if prev != nil {
-				for k, jr := range prev.rooms {
-					if jr.owner == owner {
-						next.rooms[k] = jr
-						listed[jr.id] = true
-					}
-				}
-			}
+			keepPrev(owner, "")
 			continue
 		}
 		st.Listed = len(triples)
@@ -289,7 +406,27 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			}
 			st.Refused[why]++
 		}
-		live, joinedN, shownN := 0, 0, 0
+		live, joinedN, shownN, fetches, troubled := 0, 0, 0, 0, false
+		// kept counts a room whose last decision stands this pass, within
+		// the caps: past them it is not kept.
+		kept := func(id string) {
+			jr := keepPrev(owner, id)
+			if jr == nil {
+				return
+			}
+			j := r.joins[owner]
+			if len(jr.agents) > 0 && joinedN >= j.MaxRooms || len(jr.logins) > 0 && shownN >= maxShownPerOwner {
+				delete(next.rooms, joinedKey(id))
+				return
+			}
+			live++
+			if len(jr.agents) > 0 {
+				joinedN++
+			}
+			if len(jr.logins) > 0 {
+				shownN++
+			}
+		}
 		for _, t := range triples {
 			if live >= maxJoinedPerOwner {
 				refuse("cap")
@@ -303,6 +440,7 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			}
 			var rec *identity.Record
 			var raw []byte
+			fetched := false
 			if floor != nil && floor.Rev == t.Rev && floor.DigestHex() == t.Hash {
 				// Unchanged: verified again with the trust of now. A key
 				// in it may resolve a fingerprint pin config changed
@@ -310,27 +448,46 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 				r.pins.learnFrom(floor)
 				rec, err = identity.VerifyRoom(floorRaw, r.trustNow(), identity.VerifyCheck{Now: now, Reader: true})
 				raw = floorRaw
+			} else if why, failed := r.failedBefore(t); failed {
+				refuse(why)
+				continue
+			} else if fetches >= maxJoinFetches {
+				refuse("fetch budget")
+				kept(t.ID)
+				continue
 			} else {
-				rec, raw, err = r.fetchRecord(ctx, t.ID, floor)
+				fetches++
+				fetched = true
+				rec, raw, err = r.fetchRecord(octx, t.ID, floor)
 			}
 			if err != nil {
 				var ce *chatclient.Error
+				why, rule := "fetch", identity.RecordRule(err)
 				switch {
 				case errors.As(err, &ce) && ce.Status == http.StatusNotFound:
-					refuse("gone")
-				case identity.RecordRule(err) != 0:
-					refuse(fmt.Sprintf("rule %d", identity.RecordRule(err)))
+					why = "gone"
+				case errors.Is(err, errOtherRecord):
+					why = "another id's record"
+				case rule != 0:
+					why = fmt.Sprintf("rule %d", rule)
 					if errors.Is(err, identity.ErrEqualRev) {
 						r.b.audit("rooms", "broker", "deny", "chat records: "+t.ID+": the server offers another record at the floor's rev; refused")
 					}
-				default:
-					refuse("fetch")
+				}
+				refuse(why)
+				switch {
+				case why == "fetch":
+					troubled = true
+					kept(t.ID)
+				case fetched:
+					r.rememberFailure(t, why, rule)
 				}
 				continue
 			}
 			if !rec.Deleted {
 				live++
 			}
+			before := maps.Clone(first)
 			if first == nil {
 				first = map[string]time.Time{}
 			}
@@ -346,10 +503,13 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 					}
 				}
 			}
-			// The floor is on disk before the record is used.
-			if err := writeJoined(dir, t.ID, raw, first); err != nil {
-				refuse("file")
-				continue
+			// The floor is on disk before the record is used; a file that
+			// would not change is not written again.
+			if floor == nil || !bytes.Equal(raw, floorRaw) || !maps.EqualFunc(first, before, time.Time.Equal) {
+				if err := writeJoined(dir, t.ID, raw, first); err != nil {
+					refuse("file")
+					continue
+				}
 			}
 			jr := &joinedRoom{id: t.ID, owner: owner, rec: rec, first: first}
 			agents, logins, why := r.joinRule(rec, owner, now)
@@ -376,6 +536,8 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 				next.rooms[joinedKey(t.ID)] = jr
 			}
 		}
+		cancel()
+		r.ownerResult(owner, troubled, now)
 		st.Joined, st.Shown = joinedN, shownN
 		st.Unresolved = r.pins.unresolved(owner)
 		next.owners[owner] = st

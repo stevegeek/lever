@@ -88,6 +88,9 @@ func TestUnknownTopAndRoomKeysAreRefused(t *testing.T) {
 		"room typo":    {templateBase + strings.Replace(rooms, "KEY", "shard: true", 1), `rooms[plans] has unknown key "shard"`},
 		"room removed": {templateBase + strings.Replace(rooms, "KEY", "shared: true", 1), "].shared was removed"},
 		"top removed":  {templateBase + "ssh: {}\n", "ssh was removed"},
+		// A list brought in by a top-level merge key is checked too.
+		"room merged list":     {"x-b: &b\n  rooms:\n    - {name: plans, members: [app, scratch], member: [app]}\n" + templateBase + "<<: *b\n", `rooms[plans] has unknown key "member"`},
+		"template merged list": {"x-t: &t\n  templates:\n    - {name: session, prefix: s, dir_root: sessions, egres: closed}\n" + templateBase + "<<: *t\n", `templates[session] has unknown key "egres"`},
 	} {
 		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
 	}

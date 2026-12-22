@@ -32,11 +32,11 @@ var ErrSharedFolder = errors.New("shared folder is missing or reached through a 
 // the record's volumes, so a resume would hand the old access back.
 var ErrStaleSharedMount = errors.New("worker record holds a shared folder mount the config no longer grants")
 
-// verifySharedSources requires each shared folder to be a real directory
+// verifySharedFolders requires each shared folder to be a real directory
 // under the tree, reached through no symlink: the tree is agent-writable and
 // the guest resolves a bind source through links. The cache dirs are
 // verifyCacheSources'.
-func (b *Broker) verifySharedSources(spec WorkerSpec) error {
+func (b *Broker) verifySharedFolders(spec WorkerSpec) error {
 	if b.tree == "" {
 		return nil
 	}

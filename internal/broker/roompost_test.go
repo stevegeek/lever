@@ -371,7 +371,7 @@ func TestRoomEnvelopeAndVerify(t *testing.T) {
 		{"op@x", "room:club", "@scratch look", "[lever: room club (contacts) from op (operator)]", "operator", "club", "op", true, []string{"scratch"}},
 		{"c@x", "room:club", "@scratch a question", "[lever: room club (contacts) from cee (contact)]", "contact", "club", "cee", true, []string{"scratch"}},
 		{"op@x", "room:core", "@scratch look", "[lever: room core from op (operator)]", "operator", "core", "op", false, []string{"scratch"}},
-		{"op@x", rooms.DM("scratch", "op@x"), "just us", "[lever: web chat from op (operator)]", "operator", "direct", "op", false, nil},
+		{"op@x", rooms.DirectKey("scratch", "op@x"), "just us", "[lever: web chat from op (operator)]", "operator", "direct", "op", false, nil},
 	} {
 		before := len(f.sentTo("scratch"))
 		if code, out := f.postAs(t, tc.login, tc.key, tc.text, "k"+strconv.Itoa(before), false); code != http.StatusCreated {
@@ -402,7 +402,7 @@ func TestRoomEnvelopeAndVerify(t *testing.T) {
 	got := f.sentTo("scratch")
 	o := got[len(got)-1]
 	if v := verify("scratch", o); v.Source != wire.VerifyLever || v.Kind != sentledger.KindManager || v.Room != "manager room" || !slices.Equal(v.To, []string{"scratch"}) ||
-		v.RoomID != f.b.roomID(rooms.AgentRoom("scratch")) {
+		v.RoomID != f.b.roomID(rooms.AgentsKey("scratch")) {
 		t.Fatalf("manager's message: %+v", v)
 	}
 	res, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:club", "@scratch done", "", postOpts{})
@@ -571,7 +571,7 @@ func (s keyReusedServer) Post(context.Context, msgstore.Message) (uint64, error)
 // pass acceptMessage and be the sender's own.
 func TestRoomPostHostileKeyReused(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	theirs := f.seed(t, room, rooms.Agent("scratch"), time.Now(), nil)
 	forged := theirs
 	forged.Text = "changed"
@@ -593,7 +593,7 @@ func TestRoomPostHostileKeyReused(t *testing.T) {
 func TestFailedPostDeliversNothing(t *testing.T) {
 	f := chatBroker(t)
 	f.chat.setFail(errors.New("the store is full"))
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, room, "hello", "k1"); rec.Code != http.StatusServiceUnavailable || rec.Header().Get(ReasonHeader) != ReasonChatUnavailable {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
@@ -614,7 +614,7 @@ func TestFailedPostDeliversNothing(t *testing.T) {
 // forged one is dropped and counted.
 func TestReadPathDeliversNothing(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	decodeSend(t, f.post(t, opLogin, room, "hello", "k1"))
 	settle(f.b)
 	sends := len(f.rt.sends())
@@ -685,10 +685,10 @@ func otherIdentity(t *testing.T) *identity.Identity {
 // pending state newer than the start.
 func TestPendingFromBeforeTheStartFails(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	scratch := f.b.fullParty(rooms.Agent("scratch"))
 	old := f.seed(t, room, rooms.User(opLogin), time.Now().Add(-time.Hour), map[string]string{scratch: msgstore.StatePending})
-	queued := f.seed(t, rooms.AgentRoom("scratch"), rooms.Agent("assistant"), time.Now().Add(-time.Hour), map[string]string{scratch: msgstore.StateQueued})
+	queued := f.seed(t, rooms.AgentsKey("scratch"), rooms.Agent("assistant"), time.Now().Add(-time.Hour), map[string]string{scratch: msgstore.StateQueued})
 	newer := f.seed(t, room, rooms.User(opLogin), time.Now().Add(time.Hour), map[string]string{scratch: msgstore.StatePending})
 	// A second broker on the same chat server and records, as after a
 	// restart.
@@ -706,7 +706,7 @@ func TestPendingFromBeforeTheStartFails(t *testing.T) {
 	if got := f.statesOf(t, room, old.ID); got["scratch"] != msgstore.StateFailed {
 		t.Fatalf("old pending: %v", got)
 	}
-	if got := f.statesOf(t, rooms.AgentRoom("scratch"), queued.ID); got["scratch"] != msgstore.StateQueued {
+	if got := f.statesOf(t, rooms.AgentsKey("scratch"), queued.ID); got["scratch"] != msgstore.StateQueued {
 		t.Fatalf("queued: %v", got)
 	}
 	if got := f.statesOf(t, room, newer.ID); got["scratch"] != msgstore.StatePending {
@@ -795,7 +795,7 @@ func TestRoomPostLostThenReplayed(t *testing.T) {
 	f := chatBroker(t)
 	f.b.sweepJob.Wait()
 	f.b.chat = &failOnceChat{fakeChat: f.chat}
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, room, "deploy", "k1"); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("first %d", rec.Code)
 	}
@@ -817,7 +817,7 @@ func TestRoomPostLostThenReplayed(t *testing.T) {
 // message (with other numbers) shows it once.
 func TestReadRoomShowsEachIDOnce(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	decodeSend(t, f.post(t, opLogin, room, "hello", "k1"))
 	settle(f.b)
 	f.chat.mu.Lock()
@@ -976,7 +976,7 @@ func TestRoomPostReadsBeforeTheLocks(t *testing.T) {
 // that lies: refused, nothing delivered.
 func TestRoomPostKeyReusedWithNoKey(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	mine := f.seed(t, room, rooms.Agent("scratch"), time.Now(), nil)
 	f.b.sweepJob.Wait()
 	f.b.chat = keyReusedServer{fakeChat: f.chat, held: mine}
@@ -1005,7 +1005,7 @@ func (p pagingLiar) History(ctx context.Context, room string, before, after uint
 func TestSweepStopsOnBadPaging(t *testing.T) {
 	f := chatBroker(t)
 	f.b.sweepJob.Wait()
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	f.seed(t, room, rooms.User(opLogin), time.Now(), nil)
 	f.b.chat = pagingLiar{f.chat}
 	done := make(chan error, 1)
@@ -1066,7 +1066,7 @@ func TestDeliveryStatesAreWrittenBackLater(t *testing.T) {
 		var fail atomic.Bool
 		fail.Store(true)
 		f.b.chat = markFails{fakeChat: f.chat, fail: &fail}
-		room := rooms.DM("scratch", opLogin)
+		room := rooms.DirectKey("scratch", opLogin)
 		first := decodeSend(t, f.post(t, opLogin, room, "one", "k1"))
 		settle(f.b)
 		if got := f.statesOf(t, room, first.Message.ID); got["scratch"] != msgstore.StatePending || f.b.states.len() != 1 {
@@ -1082,7 +1082,7 @@ func TestDeliveryStatesAreWrittenBackLater(t *testing.T) {
 	t.Run("chat is down", func(t *testing.T) {
 		f := chatBroker(t)
 		f.b.sweepJob.Wait()
-		room := rooms.DM("scratch", opLogin)
+		room := rooms.DirectKey("scratch", opLogin)
 		m := f.seed(t, room, rooms.User(opLogin), time.Now(), map[string]string{f.b.fullParty(rooms.Agent("scratch")): msgstore.StatePending})
 		var up atomic.Bool
 		f.b.chatReady = up.Load
@@ -1148,7 +1148,7 @@ func TestDropCountsAuditOncePerInterval(t *testing.T) {
 // Doctor's route: chat on or off, and the drops by room key.
 func TestChatDroppedRoute(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	bad := f.seed(t, room, rooms.User(opLogin), time.Now(), nil)
 	bad.Text = "changed"
 	f.b.acceptMessage(f.id(room), bad)

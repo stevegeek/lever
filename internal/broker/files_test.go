@@ -92,12 +92,12 @@ func TestFilesListNamesOneLoginAndItsDirs(t *testing.T) {
 	for name, tc := range map[string]struct{ login, handle, tier string }{
 		"op":     {"op@example.com", "op", "operator"},
 		"client": {"client@example.org", "client", "contact"},
-		f.b.roomID(rooms.DM("scratch", "client@example.org")): {"client@example.org", "client", "contact"},
+		f.b.roomID(rooms.DirectKey("scratch", "client@example.org")): {"client@example.org", "client", "contact"},
 	} {
 		out := f.list(t, "scratch", name)
 		k := chatfiles.Key(tc.login)
 		if !out.Enabled || out.Note != "" || out.MaxBytes != 64 || len(out.Contacts) != 1 || out.Contacts[0].Tier != tc.tier ||
-			out.Contacts[0].Handle != tc.handle || out.Contacts[0].Room != f.b.roomID(rooms.DM("scratch", tc.login)) ||
+			out.Contacts[0].Handle != tc.handle || out.Contacts[0].Room != f.b.roomID(rooms.DirectKey("scratch", tc.login)) ||
 			out.Contacts[0].OutDir != "/workspace/.lever-files/out/"+k+"/" || out.Contacts[0].InDir != "/workspace/.lever-files/in/"+k+"/" {
 			t.Fatalf("%s: %+v", name, out)
 		}
@@ -115,7 +115,7 @@ func TestFilesListNeedsAContactOfTheCaller(t *testing.T) {
 	// A login is never a name for a person: agents never see one.
 	for contact, word := range map[string]string{"": "contact-required", "dee": "not-a-contact", "x": "not-a-contact",
 		"client@example.org": "not-a-contact", "op@example.com": "not-a-contact",
-		f.b.roomID(rooms.DM("worker", "client@example.org")): "not-a-contact", f.b.roomID(rooms.DM("worker", "d@example.org")): "not-a-contact"} {
+		f.b.roomID(rooms.DirectKey("worker", "client@example.org")): "not-a-contact", f.b.roomID(rooms.DirectKey("worker", "d@example.org")): "not-a-contact"} {
 		out := f.list(t, "scratch", contact)
 		if !out.Enabled || out.Note != word || len(out.Contacts) != 0 || len(out.Shares) != 0 || len(out.Uploads) != 0 {
 			t.Fatalf("%q: %+v", contact, out)
@@ -258,7 +258,7 @@ func TestFilesShareNamesThePersonByHandleOrRoom(t *testing.T) {
 			t.Fatalf("%q: %+v", to, res)
 		}
 	}
-	res := f.share(t, "scratch", f.b.roomID(rooms.DM("scratch", "client@example.org")), outPath("client@example.org", "a.pdf"))
+	res := f.share(t, "scratch", f.b.roomID(rooms.DirectKey("scratch", "client@example.org")), outPath("client@example.org", "a.pdf"))
 	if !res.OK {
 		t.Fatalf("%+v", res)
 	}

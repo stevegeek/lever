@@ -326,7 +326,7 @@ func (r *recordRooms) standingID(key string) (string, bool) {
 	self := r.cfg.Self
 	switch {
 	case strings.HasPrefix(key, "dm:"):
-		agent, login, ok := rooms.ParseDM(key)
+		agent, login, ok := rooms.ParseDirectKey(key)
 		if !ok {
 			return "", false
 		}
@@ -392,11 +392,11 @@ func keyOf(sr rooms.StandingRoom) string {
 		if !ok {
 			return ""
 		}
-		return rooms.DM(agent, login)
+		return rooms.DirectKey(agent, login)
 	case strings.HasPrefix(sr.Slot, ids.SlotAgents):
-		return rooms.AgentRoom(strings.TrimPrefix(sr.Slot, ids.SlotAgents))
+		return rooms.AgentsKey(strings.TrimPrefix(sr.Slot, ids.SlotAgents))
 	case strings.HasPrefix(sr.Slot, ids.SlotNamed):
-		return rooms.NamedRoom(strings.TrimPrefix(sr.Slot, ids.SlotNamed))
+		return rooms.NamedKey(strings.TrimPrefix(sr.Slot, ids.SlotNamed))
 	case strings.HasPrefix(sr.Slot, ids.SlotRemote):
 		return keyRemote + strings.TrimPrefix(sr.Slot, ids.SlotRemote)
 	}
@@ -554,7 +554,7 @@ func (r *recordRooms) Between(a, b rooms.Party) (string, error) {
 	both := func(k string) bool { return r.May(a, rooms.Post, k) && r.May(b, rooms.Post, k) }
 	switch {
 	case a.Kind == rooms.KindAgent && b.Kind == rooms.KindUser:
-		if k := rooms.DM(a.Name, b.Name); both(k) {
+		if k := rooms.DirectKey(a.Name, b.Name); both(k) {
 			return k, nil
 		}
 		return "", rooms.ErrNoRoom
@@ -563,9 +563,9 @@ func (r *recordRooms) Between(a, b rooms.Party) (string, error) {
 	case a.Kind != rooms.KindAgent || b.Kind != rooms.KindAgent:
 		return "", rooms.ErrNoRoom
 	}
-	cands := []string{rooms.AgentRoom(a.Name), rooms.AgentRoom(b.Name)}
+	cands := []string{rooms.AgentsKey(a.Name), rooms.AgentsKey(b.Name)}
 	for _, n := range r.cfg.Named {
-		cands = append(cands, rooms.NamedRoom(n.Name))
+		cands = append(cands, rooms.NamedKey(n.Name))
 	}
 	cands = append(cands, r.pageKeys()...)
 	var withPeople []string

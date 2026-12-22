@@ -410,7 +410,7 @@ func (f *fixture) chatRows(t *testing.T) []msgstore.Message {
 	}
 	// The direct room's new id (design 4.2), never the 1.x key's.
 	room := ids.Room(id.ID(), ids.DirectSlot("w1", "op@example.com"))
-	if old, _, _ := store.Page(ids.Room(id.ID(), rooms.DM("w1", "op@example.com")), 0, 0, 100); len(old) != 0 {
+	if old, _, _ := store.Page(ids.Room(id.ID(), rooms.DirectKey("w1", "op@example.com")), 0, 0, 100); len(old) != 0 {
 		t.Fatal("rows under the room's earlier id")
 	}
 	msgs, _, err := store.Page(room, 0, 0, 100)

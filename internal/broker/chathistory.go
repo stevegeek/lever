@@ -57,7 +57,7 @@ func (b *Broker) agentRoom(p rooms.Party, s string) (string, bool) {
 	}
 	found := ""
 	for _, k := range keys {
-		switch roomKind(k) {
+		switch keyKind(k) {
 		case "room", "page", "hub", "remote":
 			if b.roomName(k) != s {
 				continue
@@ -115,7 +115,7 @@ func (b *Broker) contactFenced(slug string) bool {
 // text). A room of an agent and one person, or of the manager and a
 // worker, has none: its id names it.
 func (b *Broker) agentRoomName(key string) string {
-	switch roomKind(key) {
+	switch keyKind(key) {
 	case "room", "page", "hub", "remote":
 		return b.roomName(key)
 	}
@@ -390,7 +390,7 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 	if markable && len(ans.Messages) > 0 && (reached || !ans.More) {
 		b.markAgentRead(r.Context(), p, id, ans.Messages[0].ID)
 	}
-	b.audit("chat", caller, "allow", "chat_history in "+roomKind(room)+" room", "count", len(ans.Messages))
+	b.audit("chat", caller, "allow", "chat_history in "+keyKind(room)+" room", "count", len(ans.Messages))
 	writeJSON(w, ans)
 }
 

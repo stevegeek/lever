@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	// maxPageRooms and maxPageMembers are 3.9's caps: 64 page rooms beside
+	// maxRoomsOnPage and maxPageMembers are 3.9's caps: 64 page rooms beside
 	// the 64 configured ones, 64 members a room.
-	maxPageRooms   = 64
+	maxRoomsOnPage = 64
 	maxPageMembers = 64
 	// maxSharedPageMembers and maxSharedPageAgents bound the shape of a
 	// room made on the page with other instances, at the make and at every
@@ -61,7 +61,7 @@ func roomRefusal(status int, word, note string) *refusal {
 	return &refusal{status: status, word: word, note: note}
 }
 
-var refusedNoPageRoom = roomRefusal(http.StatusNotFound, ReasonRoomNoRoom, "no such room")
+var refusedNoRoomOnPage = roomRefusal(http.StatusNotFound, ReasonRoomNoRoom, "no such room")
 
 func memberRefusal(p rooms.Party, word string) *refusal {
 	if word == ReasonRoomContactBarred {

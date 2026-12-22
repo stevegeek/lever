@@ -273,9 +273,9 @@ func TestRecordRoomsIDs(t *testing.T) {
 	f := newRecFixture(t, withNamed(rooms.Named{Name: "docs", Members: []string{"assistant", "scratch"}}))
 	self := testID.ID()
 	for key, slot := range map[string]string{
-		rooms.DM("scratch", opLogin): ids.DirectSlot("scratch", opLogin),
-		rooms.AgentRoom("scratch"):   ids.AgentsSlot("scratch"),
-		rooms.NamedRoom("docs"):      ids.NamedSlot("docs"),
+		rooms.DirectKey("scratch", opLogin): ids.DirectSlot("scratch", opLogin),
+		rooms.AgentsKey("scratch"):          ids.AgentsSlot("scratch"),
+		rooms.NamedKey("docs"):              ids.NamedSlot("docs"),
 	} {
 		if got := f.b.roomID(key); got != ids.Room(self, slot) || got == ids.Room(self, key) {
 			t.Errorf("roomID(%s) = %s", key, got)
@@ -345,9 +345,9 @@ func TestRecordRoomsFollowTheRegistry(t *testing.T) {
 	parties := []rooms.Party{rooms.Agent(b.managerSlug), rooms.Agent("worker"), rooms.Agent("s-mine"), rooms.Agent("s-mine2"),
 		rooms.Agent("s-theirs"), rooms.Agent("s-sealed"), rooms.Agent("s-dead"), rooms.Agent("nobody"),
 		rooms.User(opLogin), rooms.User("second@example.com"), rooms.User(contactLogin), rooms.User(otherContact), rooms.User("stranger@x")}
-	keys := append(rr.AllRooms(), rooms.DM("s-sealed", opLogin), rooms.AgentRoom("s-theirs"), rooms.NamedRoom("nope"), "dm:bad", "page:00")
+	keys := append(rr.AllRooms(), rooms.DirectKey("s-sealed", opLogin), rooms.AgentsKey("s-theirs"), rooms.NamedKey("nope"), "dm:bad", "page:00")
 	before := recordQuestions(rr, parties, keys)
-	if !rr.May(rooms.Agent("s-mine"), rooms.Read, rooms.NamedRoom("pool")) || len(rr.Rooms(rooms.Agent("s-mine2"))) == 0 {
+	if !rr.May(rooms.Agent("s-mine"), rooms.Read, rooms.NamedKey("pool")) || len(rr.Rooms(rooms.Agent("s-mine2"))) == 0 {
 		t.Fatal("the fixture's spawned agents are in no room")
 	}
 	if _, err := b.workers.update("s-mine", func(r *AgentRecord) { r.Sealed = true }); err != nil {
@@ -359,7 +359,7 @@ func TestRecordRoomsFollowTheRegistry(t *testing.T) {
 	if slices.Equal(recordQuestions(rr, parties, keys), before) {
 		t.Fatal("a seal and a destroy changed no answer")
 	}
-	if rr.May(rooms.Agent("s-mine"), rooms.Read, rooms.NamedRoom("pool")) {
+	if rr.May(rooms.Agent("s-mine"), rooms.Read, rooms.NamedKey("pool")) {
 		t.Fatal("a sealed agent still reads its room")
 	}
 	if r := rr.Rooms(rooms.Agent("s-mine2")); len(r) != 0 {
@@ -373,7 +373,7 @@ func TestRecordRoomsFollowTheRegistry(t *testing.T) {
 // system line is written only once a record exists.
 func TestRecordRoomsLazy(t *testing.T) {
 	f := newRecFixture(t)
-	key := rooms.DM("scratch", opLogin)
+	key := rooms.DirectKey("scratch", opLogin)
 	f.b.lifecycleLine(rooms.Agent("scratch"), PageStop, opLogin)
 	settle(f.b)
 	if f.localRecord(t, key) != nil || f.recs.get(t, f.id(key)) != nil || f.roomLen(t, key) != 0 {
@@ -418,7 +418,7 @@ func TestRecordRoomsLazy(t *testing.T) {
 // stored, and the next post writes the record again.
 func TestRecordRoomsPostFailsWithoutRecord(t *testing.T) {
 	f := newRecFixture(t)
-	key := rooms.DM("scratch", opLogin)
+	key := rooms.DirectKey("scratch", opLogin)
 	f.recs.mu.Lock()
 	f.recs.fail = errors.New("down")
 	f.recs.mu.Unlock()
@@ -450,7 +450,7 @@ func TestRecordRoomsRetiredKeyRowsArePageOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := rooms.DM("scratch", opLogin)
+	key := rooms.DirectKey("scratch", opLogin)
 	before := recBroker(t, dir, recs, chat, func(c *Config) { c.Chat.Identity = old })
 	if rec := before.post(t, opLogin, key, "@scratch signed by the old key", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
@@ -495,7 +495,7 @@ func TestRecordRoomsRetiredKeyRowsArePageOnly(t *testing.T) {
 // session is not fresh when the contact is re-tiered or removed.
 func TestRecordRoomsContactFence(t *testing.T) {
 	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
-	key := rooms.DM("scratch", contactLogin)
+	key := rooms.DirectKey("scratch", contactLogin)
 	first := recBroker(t, dir, recs, chat)
 	if rec := first.post(t, contactLogin, key, "from the contact", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
@@ -566,7 +566,7 @@ func TestRecordRoomsReconcile(t *testing.T) {
 	// test acts, so only the reconciles the test runs touch the directory.
 	f := recBroker(t, dir, recs, chat, team)
 	f.halt()
-	key := rooms.NamedRoom("team")
+	key := rooms.NamedKey("team")
 	if out := chatSendAs(t, f.b, "worker", f.id(key), "first"); !out.OK {
 		t.Fatalf("send %+v", out)
 	}
@@ -634,7 +634,7 @@ func TestRecordRoomsReconcile(t *testing.T) {
 // failure names a room the new agent is in.
 func TestRecordRoomsSpawnFailsClosed(t *testing.T) {
 	f := newRecFixture(t, withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}}))
-	key := rooms.NamedRoom("team")
+	key := rooms.NamedKey("team")
 	if out := chatSendAs(t, f.b, "worker", f.id(key), "first"); !out.OK {
 		t.Fatalf("send %+v", out)
 	}
@@ -660,7 +660,7 @@ func TestRecordRoomsSpawnFailsClosed(t *testing.T) {
 // a higher rev is reported, never overwritten.
 func TestRecordRoomsRepair(t *testing.T) {
 	f := newRecFixture(t)
-	key := rooms.DM("scratch", opLogin)
+	key := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, key, "hello", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
 	}
@@ -706,7 +706,7 @@ func TestRecordRoomsFilesUseTheNewDirectID(t *testing.T) {
 	recs := newFakeRecs()
 	f := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(tree, dir), withRecordsOpt(filepath.Join(dir, "recs"), recs)), tree: tree, dir: dir}
 	stopRecords(t, f.b)
-	newID := f.b.roomID(rooms.DM("scratch", "client@example.org"))
+	newID := f.b.roomID(rooms.DirectKey("scratch", "client@example.org"))
 	if newID != ids.Room(testID.ID(), ids.DirectSlot("scratch", "client@example.org")) {
 		t.Fatalf("direct room id %s", newID)
 	}
@@ -716,7 +716,7 @@ func TestRecordRoomsFilesUseTheNewDirectID(t *testing.T) {
 	if login, ok := f.b.filePerson("scratch", newID); !ok || login != "client@example.org" {
 		t.Fatalf("filePerson(new id) = %q %v", login, ok)
 	}
-	if _, ok := f.b.filePerson("scratch", ids.Room(testID.ID(), rooms.DM("scratch", "client@example.org"))); ok {
+	if _, ok := f.b.filePerson("scratch", ids.Room(testID.ID(), rooms.DirectKey("scratch", "client@example.org"))); ok {
 		t.Fatal("an alpha.6 room id still names the person")
 	}
 }

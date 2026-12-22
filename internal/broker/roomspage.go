@@ -591,7 +591,7 @@ func (r *recordRooms) signPage(id string, pw pageWrite, change func(prev *identi
 	case pw.fresh && prev != nil:
 		return nil, nil, unavailable(errors.New("a new room's id is taken"))
 	case !pw.fresh && (prev == nil || prev.Deleted || prev.Name == ""):
-		return nil, nil, refusedNoPageRoom
+		return nil, nil, refusedNoRoomOnPage
 	case !pw.fresh:
 		if err := r.aheadFailure(id); err != nil && !pw.keepLocal {
 			return nil, nil, ahead()

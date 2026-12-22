@@ -253,7 +253,7 @@ func TestPageStartPathChosenByTheProxy(t *testing.T) {
 			t.Fatalf("%s: changed", tc.phase)
 		}
 		settle(b)
-		if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+		if msgs := f.all(t, b.roomID(rooms.DirectKey("worker", "c@x"))); len(msgs) != 0 {
 			t.Fatalf("%s: a line for a refused start: %+v", tc.phase, msgs)
 		}
 	}
@@ -293,7 +293,7 @@ func TestPageHaltAlreadyHalted(t *testing.T) {
 			t.Fatalf("%s on %s: %+v", tc.verb, tc.phase, r)
 		}
 		settle(b)
-		if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+		if msgs := f.all(t, b.roomID(rooms.DirectKey("worker", "c@x"))); len(msgs) != 0 {
 			t.Fatalf("%s on %s: a line: %+v", tc.verb, tc.phase, msgs)
 		}
 		if r := pageCall(t, b, tc.verb, `{"worker":"worker"}`); r.code != http.StatusOK {
@@ -327,7 +327,7 @@ func (s slowChat) Post(ctx context.Context, m msgstore.Message) (uint64, error) 
 func TestPageVerbLineDoesNotHoldTheAnswer(t *testing.T) {
 	b, _, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	b.sweepJob.Wait()
-	recordSince(t, b, rooms.DM("worker", "c@x"), time.Now().Add(-time.Minute))
+	recordSince(t, b, rooms.DirectKey("worker", "c@x"), time.Now().Add(-time.Minute))
 	f := chatOf(t, b)
 	release := make(chan struct{})
 	b.chat = slowChat{fakeChat: f, release: release}
@@ -344,7 +344,7 @@ func TestPageVerbLineDoesNotHoldTheAnswer(t *testing.T) {
 	}
 	close(release)
 	settle(b)
-	if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 1 || msgs[0].Text != "worker was suspended by an operator" {
+	if msgs := f.all(t, b.roomID(rooms.DirectKey("worker", "c@x"))); len(msgs) != 1 || msgs[0].Text != "worker was suspended by an operator" {
 		t.Fatalf("%+v", msgs)
 	}
 }
@@ -355,7 +355,7 @@ func TestPageVerbLineDoesNotHoldTheAnswer(t *testing.T) {
 // manager has none) or a bad body write nothing.
 func TestOperatorManagerLine(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("assistant", opLogin)
+	room := rooms.DirectKey("assistant", opLogin)
 	recordSince(t, f.b, room, time.Now().Add(-time.Minute))
 	call := func(body string) int {
 		return callOperator(t, f.b, http.MethodPost, PathOperatorManagerLine, body).Code
@@ -391,9 +391,9 @@ func TestOperatorManagerLine(t *testing.T) {
 // writes none.
 func TestPageVerbSystemLine(t *testing.T) {
 	b, _, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
-	room := b.roomID(rooms.DM("worker", "c@x"))
+	room := b.roomID(rooms.DirectKey("worker", "c@x"))
 	// A system line goes only where the room has its record (lazy).
-	recordSince(t, b, rooms.DM("worker", "c@x"), time.Now().Add(-time.Minute))
+	recordSince(t, b, rooms.DirectKey("worker", "c@x"), time.Now().Add(-time.Minute))
 	f := chatOf(t, b)
 	if r := pageCall(t, b, PageSuspend, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK {
 		t.Fatalf("%+v", r)
@@ -580,7 +580,7 @@ func TestPageStartPhaseChangedMeanwhile(t *testing.T) {
 			if list, _ := store.List("worker"); slices.ContainsFunc(list, func(i workersession.Info) bool { return !i.Active }) {
 				t.Fatalf("a session was stored: %+v", list)
 			}
-			if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+			if msgs := f.all(t, b.roomID(rooms.DirectKey("worker", "c@x"))); len(msgs) != 0 {
 				t.Fatalf("a system line for a refused start: %+v", msgs)
 			}
 		})
@@ -596,7 +596,7 @@ func TestPageStartAlreadyRunningUnderTheLock(t *testing.T) {
 	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusConflict || r.reason != ReasonAlreadyRunning || !untouched(rt) {
 		t.Fatalf("%+v", r)
 	}
-	if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+	if msgs := f.all(t, b.roomID(rooms.DirectKey("worker", "c@x"))); len(msgs) != 0 {
 		t.Fatalf("a system line for a start that did nothing: %+v", msgs)
 	}
 	// The host's own start keeps its no-op.

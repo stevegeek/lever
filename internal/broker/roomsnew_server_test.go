@@ -108,7 +108,7 @@ func TestRecordRoomsTwoBrokersOneServer(t *testing.T) {
 	idA, idB := newInstanceKey(t), newInstanceKey(t)
 	ca, cb := realChat(t, idA, idB)
 	a, b := onServer(t, idA, ca), onServer(t, idB, cb)
-	key := rooms.DM("scratch", opLogin)
+	key := rooms.DirectKey("scratch", opLogin)
 	ctx := context.Background()
 	for name, f := range map[string]*chatFixture{"a": a, "b": b} {
 		if rec := f.post(t, opLogin, key, "@scratch hello from "+name, "k1"); rec.Code != http.StatusCreated {
@@ -159,7 +159,7 @@ func TestRecordRoomsTwoBrokersOneServer(t *testing.T) {
 	}
 	// Records required: a row in a standing room with no record is refused
 	// by the server itself; the broker writes the record first.
-	empty := a.id(rooms.DM("worker", opLogin))
+	empty := a.id(rooms.DirectKey("worker", opLogin))
 	mid, _ := ids.NewMessage(idA.ID())
 	m := msgstore.Message{ID: mid, Room: empty, From: ids.Party{Kind: ids.KindUser, Instance: idA.ID(), Name: opLogin}.String(),
 		Kind: msgstore.KindMsg, Text: "x", Time: a.b.now().UTC(), Tier: rooms.TierOperator}
@@ -167,11 +167,11 @@ func TestRecordRoomsTwoBrokersOneServer(t *testing.T) {
 	if _, err := ca.Post(ctx, m); err == nil {
 		t.Fatal("the server took a row into a room with no record")
 	}
-	if rec := a.post(t, opLogin, rooms.DM("worker", opLogin), "now with a record", "k2"); rec.Code != http.StatusCreated {
+	if rec := a.post(t, opLogin, rooms.DirectKey("worker", opLogin), "now with a record", "k2"); rec.Code != http.StatusCreated {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
 	}
 	// A room never posted in reads as empty, without asking the server.
-	if h, code := b.history(t, opLogin, rooms.DM("worker", opLogin)); code != http.StatusOK || len(h.Messages) != 0 {
+	if h, code := b.history(t, opLogin, rooms.DirectKey("worker", opLogin)); code != http.StatusOK || len(h.Messages) != 0 {
 		t.Fatalf("empty room = %d %+v", code, h)
 	}
 	// A restart of a (same records, same server): the records still verify,
@@ -195,7 +195,7 @@ func TestRecordRoomsRealServerRooms(t *testing.T) {
 	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
 	a, halt := onServerIn(t, dir, idA, ca, team)
 	halt()
-	named, direct := rooms.NamedRoom("team"), rooms.DM("scratch", opLogin)
+	named, direct := rooms.NamedKey("team"), rooms.DirectKey("scratch", opLogin)
 	if out := chatSendAs(t, a.b, "worker", a.id(named), "@assistant from the worker"); !out.OK {
 		t.Fatalf("send %+v", out)
 	}

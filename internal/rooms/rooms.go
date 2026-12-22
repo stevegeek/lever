@@ -115,9 +115,9 @@ type Registry interface {
 
 // Room key prefixes.
 const (
-	dmPrefix    = "dm:"
-	agentPrefix = "agent:"
-	namedPrefix = "room:"
+	directPrefix = "dm:"
+	agentsPrefix = "agent:"
+	roomPrefix   = "room:"
 )
 
 // SourceHub is the room list's source of a room of another owner this
@@ -132,14 +132,17 @@ var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // hex32RE is a fingerprint as config pins it.
 var hex32RE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// DM is the key of the room of an agent and a login: "dm:<agent>:<lowercased
-// login>". Neither an agent name nor a login holds a colon.
-func DM(agent, login string) string { return dmPrefix + agent + ":" + strings.ToLower(login) }
+// DirectKey is the key of the room of an agent and a login:
+// "dm:<agent>:<lowercased login>". Neither an agent name nor a login holds
+// a colon.
+func DirectKey(agent, login string) string {
+	return directPrefix + agent + ":" + strings.ToLower(login)
+}
 
-// ParseDM splits a dm: key. It accepts only keys DM makes: a well-formed
-// agent name and a valid, lowercased login.
-func ParseDM(room string) (agent, login string, ok bool) {
-	rest, ok := strings.CutPrefix(room, dmPrefix)
+// ParseDirectKey splits a dm: key. It accepts only keys DirectKey makes: a
+// well-formed agent name and a valid, lowercased login.
+func ParseDirectKey(room string) (agent, login string, ok bool) {
+	rest, ok := strings.CutPrefix(room, directPrefix)
 	if !ok {
 		return "", "", false
 	}
@@ -150,11 +153,11 @@ func ParseDM(room string) (agent, login string, ok bool) {
 	return agent, login, true
 }
 
-// AgentRoom is the key of an agent's room with the manager: "agent:<name>".
-func AgentRoom(name string) string { return agentPrefix + name }
+// AgentsKey is the key of an agent's room with the manager: "agent:<name>".
+func AgentsKey(name string) string { return agentsPrefix + name }
 
-// NamedRoom is the key of a configured room: "room:<name>".
-func NamedRoom(name string) string { return namedPrefix + name }
+// NamedKey is the key of a configured room: "room:<name>".
+func NamedKey(name string) string { return roomPrefix + name }
 
 // Why there is no room between two parties.
 var (

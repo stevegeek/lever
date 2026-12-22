@@ -78,7 +78,7 @@ func agentParty(name string) ids.Party {
 // record names the room, its maker and its members; a rename keeps the
 // id; a delete is a signed tombstone kept here; a room made again of the
 // same name is a new id that shows nothing of before.
-func TestPageRoomChanges(t *testing.T) {
+func TestRoomOnPageChanges(t *testing.T) {
 	f := newPageFixture(t)
 	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
 	if owner, ok := ids.RoomOwner(cr.ID); !ok || owner != testID.ID() || cr.Shape != ShapeGroup || cr.Kind != "page" {
@@ -171,7 +171,7 @@ func TestPageRoomChanges(t *testing.T) {
 // The records layer keeps a reopen of a page room's id safe: written over
 // its tombstone, the next record keeps the tombstone's cut, so no row of
 // before it verifies again.
-func TestPageRoomReopenKeepsCut(t *testing.T) {
+func TestRoomOnPageReopenKeepsCut(t *testing.T) {
 	f := newPageFixture(t)
 	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
 	key := id2key(f, cr.ID)
@@ -209,7 +209,7 @@ func TestPageRoomReopenKeepsCut(t *testing.T) {
 // here, is answered 202 with pending (the list marks the room pending), the
 // room is failed, and the next post (or the repair of a broker started
 // again) puts the record first.
-func TestPageRoomFileBeforePut(t *testing.T) {
+func TestRoomOnPageFileBeforePut(t *testing.T) {
 	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
 	f := recBroker(t, dir, recs, chat, pageRoomOpts()...)
 	f.halt()
@@ -271,7 +271,7 @@ func TestPageRoomFileBeforePut(t *testing.T) {
 // lists, after a confirm; it reads from its own span; a room with a
 // contact is no room for msg send between agents; a room with another
 // instance holds no contact.
-func TestPageRoomContacts(t *testing.T) {
+func TestRoomOnPageContacts(t *testing.T) {
 	f := newPageFixture(t)
 	wantRefusal(t, "an unlisted contact", roomsPost(t, f.b, PathOperatorRoomsCreate,
 		RoomCreateRequest{Login: opLogin, Name: "x", People: []string{otherContact}}), http.StatusForbidden, ReasonRoomContactBarred)
@@ -320,7 +320,7 @@ func TestPageRoomContacts(t *testing.T) {
 
 // Only an operator changes a room made on the page, on the operator socket
 // only; a refused change writes nothing.
-func TestPageRoomRoutesOperatorsOnly(t *testing.T) {
+func TestRoomOnPageRoutesOperatorsOnly(t *testing.T) {
 	f := newPageFixture(t)
 	cr := f.create(t, opLogin, "plans", nil, nil, false)
 	before := f.pageRec(t, cr.ID).Rev
@@ -337,7 +337,7 @@ func TestPageRoomRoutesOperatorsOnly(t *testing.T) {
 		}
 	}
 	// A configured room is not one to change.
-	core := f.id(rooms.NamedRoom("core"))
+	core := f.id(rooms.NamedKey("core"))
 	wantRefusal(t, "rename a configured room", roomsPost(t, f.b, PathOperatorRoomsRename, RoomRenameRequest{Login: opLogin, Room: core, Name: "y"}),
 		http.StatusConflict, ReasonRoomConfig)
 	if live, _ := f.b.recRooms.pageIDs(); len(live) != 1 || f.pageRec(t, cr.ID).Rev != before {
@@ -348,7 +348,7 @@ func TestPageRoomRoutesOperatorsOnly(t *testing.T) {
 // The page's room list: a room made on the page is a group the operator
 // may change; a retired standing room is listed for operators only, read
 // only; a read mark in a room with no record is answered here.
-func TestPageRoomList(t *testing.T) {
+func TestRoomOnPageList(t *testing.T) {
 	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
 	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
 	f := recBroker(t, dir, recs, chat, pageRoomOpts(team)...)
@@ -361,7 +361,7 @@ func TestPageRoomList(t *testing.T) {
 	if r, ok := findRoom(f.roomList(t, op2Login), cr.ID); !ok || !r.CanPost {
 		t.Fatalf("a member operator %+v", r)
 	}
-	teamKey := rooms.NamedRoom("team")
+	teamKey := rooms.NamedKey("team")
 	if out := chatSendAs(t, f.b, "worker", f.id(teamKey), "in the team"); !out.OK {
 		t.Fatalf("send %+v", out)
 	}
@@ -396,7 +396,7 @@ func TestPageRoomList(t *testing.T) {
 		t.Fatal("a post in a retired room")
 	}
 	// A read mark in a standing room with no record: answered here.
-	direct := rooms.DM("scratch", opLogin)
+	direct := rooms.DirectKey("scratch", opLogin)
 	marks := chat.marks()
 	raw, _ := json.Marshal(ChatReadRequest{Login: opLogin, Room: g.id(direct), ID: cr.ID[:36] + "." + strings.Repeat("0", 32)})
 	if rec := callOperator(t, g.b, http.MethodPost, PathOperatorChatRead, string(raw)); rec.Code != http.StatusBadRequest || reasonOf(rec) != ReasonChatBadID {
@@ -410,7 +410,7 @@ func TestPageRoomList(t *testing.T) {
 // A member that may no longer be one (a destroyed agent) leaves every room
 // made on the page at the next reconcile: its span closes; a delivery
 // state for it is not kept to retry.
-func TestPageRoomPrune(t *testing.T) {
+func TestRoomOnPagePrune(t *testing.T) {
 	t0 := time.Now().Add(-time.Hour).UTC()
 	f := newPageFixture(t, func(c *Config) {
 		c.Persistence.Agents = AgentsState{Agents: []AgentRecord{{Name: "s-aaaaaa", Template: "session", CreatedAt: t0, State: AgentActive, Dir: "sessions/s-aaaaaa"}}}

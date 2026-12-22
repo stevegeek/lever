@@ -76,7 +76,7 @@ var unavailable = &chatclient.Error{Status: http.StatusServiceUnavailable, Word:
 // is signed again (a new tombstone at now) and taken; the same bytes are
 // refused for ever. An expired tombstone stays here while the server
 // lists the id, and goes once it lists none.
-func TestPageRoomLateDeleteSignedAgain(t *testing.T) {
+func TestRoomOnPageLateDeleteSignedAgain(t *testing.T) {
 	f, clk := clockedPageFixture(t)
 	ctx := context.Background()
 	r := f.b.recRooms
@@ -119,7 +119,7 @@ func TestPageRoomLateDeleteSignedAgain(t *testing.T) {
 // B1: an instance added while the put fails is put late with its spans
 // restarted at now; one added and removed before any put is dropped, since
 // the server never held it. The records put verify the clock rules.
-func TestPageRoomLateInstanceSignedAgain(t *testing.T) {
+func TestRoomOnPageLateInstanceSignedAgain(t *testing.T) {
 	member := newInstanceKey(t)
 	f, clk := clockedPageFixture(t, withPins(member.Pin()))
 	ctx := context.Background()
@@ -171,7 +171,7 @@ func TestPageRoomLateInstanceSignedAgain(t *testing.T) {
 // nothing counted); another change it refuses stands here and the room is
 // marked failed; a failure that passes is 202 and pending; a server ahead
 // is its own word; a delete of such a room is the operator's choice.
-func TestPageRoomRefusedOrFailed(t *testing.T) {
+func TestRoomOnPageRefusedOrFailed(t *testing.T) {
 	f := newPageFixture(t)
 	f.halt()
 	ctx := context.Background()
@@ -230,7 +230,7 @@ func TestPageRoomRefusedOrFailed(t *testing.T) {
 // S1: a live room the server holds with no local file is reported (an
 // orphan), and the operator deletes it with force; a tombstone the server
 // holds with no local file is no orphan.
-func TestPageRoomOrphan(t *testing.T) {
+func TestRoomOnPageOrphan(t *testing.T) {
 	f := newPageFixture(t)
 	f.halt()
 	ctx := context.Background()
@@ -343,7 +343,7 @@ func TestRecordRoomsPutBudget(t *testing.T) {
 	team := rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}}
 	f := newRecFixture(t, withNamed(team))
 	f.halt()
-	key := rooms.NamedRoom("team")
+	key := rooms.NamedKey("team")
 	if rec := f.post(t, opLogin, key, "first", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
 	}
@@ -406,7 +406,7 @@ func TestRecordRoomsPutBudget(t *testing.T) {
 // instance, and an instance no longer pinned, leave the room at the next
 // prune (the start's reconcile): the contact reads it no more, and later
 // changes are written. A contact is never a reader of such a room.
-func TestPageRoomContactAndUnpinnedLeave(t *testing.T) {
+func TestRoomOnPageContactAndUnpinnedLeave(t *testing.T) {
 	member := newInstanceKey(t)
 	f := newPageFixture(t, withPins(member.Pin()))
 	f.halt()
@@ -460,7 +460,7 @@ func TestPageRoomContactAndUnpinnedLeave(t *testing.T) {
 // S8: no room is made on the page while maxTombstonesForNew own
 // tombstones are kept, with a word that says so; the count is of the
 // tombstones here.
-func TestPageRoomTombstoneCap(t *testing.T) {
+func TestRoomOnPageTombstoneCap(t *testing.T) {
 	f := newPageFixture(t)
 	f.halt()
 	r := f.b.recRooms
@@ -491,7 +491,7 @@ func TestPageRoomTombstoneCap(t *testing.T) {
 // S4, S7: changes by two operators, posts (ensurePage) and reconciles at
 // once: every rev is put in order, the server ends at the local rev, and
 // no room is failed (never "server ahead"). Run with -race.
-func TestPageRoomConcurrentChanges(t *testing.T) {
+func TestRoomOnPageConcurrentChanges(t *testing.T) {
 	f := newPageFixture(t)
 	f.halt()
 	ctx := context.Background()

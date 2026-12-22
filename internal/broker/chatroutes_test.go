@@ -274,7 +274,7 @@ func TestChatRoutesFollowTheRooms(t *testing.T) {
 // member; a read mark moves only for a member.
 func TestChatHistoryAndReadMarks(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	a := decodeSend(t, f.post(t, contactLogin, room, "first", "k1")).Message
 	settle(f.b)
 	f.seed(t, room, rooms.Agent("scratch"), time.Now(), nil)
@@ -436,7 +436,7 @@ func TestChatEvents(t *testing.T) {
 			}
 		}
 	}
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	m := decodeSend(t, f.post(t, opLogin, room, "the secret text", "k1")).Message
 	settle(f.b)
 	e := next()
@@ -452,7 +452,7 @@ func TestChatEvents(t *testing.T) {
 func TestChatRoutesWhileChatIsDown(t *testing.T) {
 	up := true
 	f := chatBroker(t, func(c *Config) { c.Chat.Ready = func() bool { return up } })
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, room, "hi", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("up: %d", rec.Code)
 	}

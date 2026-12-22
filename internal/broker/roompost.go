@@ -166,8 +166,8 @@ func (b *Broker) roomName(key string) string {
 	return "direct"
 }
 
-// roomKind is a key's kind: dm, agent, room, page, or rec (a retired room).
-func roomKind(key string) string {
+// keyKind is a key's kind: dm, agent, room, page, or rec (a retired room).
+func keyKind(key string) string {
 	kind, _, _ := strings.Cut(key, ":")
 	return kind
 }
@@ -399,7 +399,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// its record put here when the server lacks it. Before the post's
 		// time is taken, so the row is never before the record's cut.
 		if err := b.recRooms.ensure(b.background(), room, sender); err != nil {
-			b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: the room's record: "+err.Error())
+			b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: the room's record: "+err.Error())
 			if errors.Is(err, errRecordBudget) {
 				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record waits for the chat server's record writes of this hour; send again later")
 			}
@@ -488,7 +488,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// The server may have stored it anyway; a replay of its key then
 		// answers it failed (replay), never on its way.
 		b.lostPosts.add(m.ID, now)
-		b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: "+err.Error())
+		b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: "+err.Error())
 		return postResult{}, refusedNoStore
 	}
 	m.Seq = seq
@@ -523,7 +523,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		p.notice = &postNotice{left: 1, sender: scn, gen: b.senderGeneration(scn), msgID: m.ID}
 		notice = p.notice // postRoom's hold, released once every delivery is queued
 	}
-	b.audit("chat", sender.String(), "allow", "post in "+roomKind(room)+" room", "id", m.ID, "tier", tier,
+	b.audit("chat", sender.String(), "allow", "post in "+keyKind(room)+" room", "id", m.ID, "tier", tier,
 		"chars", utf8.RuneCountInString(text), "to", len(a.To), "deliver", len(a.Deliver))
 	for _, to := range a.Deliver {
 		state, qa := b.deliverRoom(p, to, phases[to.Name])
@@ -611,7 +611,7 @@ func (b *Broker) roomMarker(room string, sender rooms.Party, tier string, contac
 		who = "agent"
 	}
 	from := b.senderWords(sender, tier) + " (" + who + ")"
-	switch roomKind(room) {
+	switch keyKind(room) {
 	case "dm":
 		if sender.Kind == rooms.KindUser {
 			// A person's message in the web chat says so: the agent must not

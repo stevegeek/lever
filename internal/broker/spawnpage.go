@@ -63,7 +63,7 @@ func (b *Broker) pageSpawn(w http.ResponseWriter, r *http.Request, req SpawnRequ
 		if json.Unmarshal(cw.body.Bytes(), &res) == nil && res.Name != "" {
 			b.audit("agent", actor, "allow", "spawn from the page: started "+res.Name)
 			// The room of two exists only when the table has the agent.
-			dm := rooms.DM(res.Name, login)
+			dm := rooms.DirectKey(res.Name, login)
 			if _, ok := b.roomq().Members(dm); ok {
 				b.roomSystem(r.Context(), dm, b.partyWords(rooms.User(login), false)+" started "+res.Name+" from the template "+res.Template)
 			}

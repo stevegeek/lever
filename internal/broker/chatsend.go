@@ -70,7 +70,7 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		case msgstore.ReasonBadText, msgstore.ReasonEmpty, msgstore.ReasonTooLong:
 			note = "the text is refused: see the skill's text rules"
 		}
-		refuse(rf.word, note, rf.word+" in "+roomKind(room)+" room", rf.next, rf.handles)
+		refuse(rf.word, note, rf.word+" in "+keyKind(room)+" room", rf.next, rf.handles)
 		return
 	}
 	writeJSON(w, sendAnswer(res))

@@ -197,24 +197,24 @@ func TestAddressWithMentions(t *testing.T) {
 
 func TestKeys(t *testing.T) {
 	for _, l := range []string{"op@x", "Op.Er+1@x.y", "x"} {
-		agent, login, ok := ParseDM(DM("worker-1", l))
+		agent, login, ok := ParseDirectKey(DirectKey("worker-1", l))
 		if !ok || agent != "worker-1" || login != strings.ToLower(l) {
-			t.Errorf("ParseDM(DM(worker-1, %q)) = %q %q %v", l, agent, login, ok)
+			t.Errorf("ParseDirectKey(DirectKey(worker-1, %q)) = %q %q %v", l, agent, login, ok)
 		}
 	}
 	// A login holds no separator, control character or hidden line break.
 	for _, l := range []string{"", "a:b@x", "a/b@x", "a,b@x", "a b@x", "a\tb", "a\u2028b", "a\u2029b", "a\u0085b", "a\u00a0b", "a\x7fb", "a\u200db", "a\ufeffb"} {
-		if _, _, ok := ParseDM("dm:a:" + l); ok {
-			t.Errorf("ParseDM accepts login %q", l)
+		if _, _, ok := ParseDirectKey("dm:a:" + l); ok {
+			t.Errorf("ParseDirectKey accepts login %q", l)
 		}
 	}
-	if _, _, ok := ParseDM("dm:a:alice@example.com"); !ok {
-		t.Error("ParseDM refuses a plain login")
+	if _, _, ok := ParseDirectKey("dm:a:alice@example.com"); !ok {
+		t.Error("ParseDirectKey refuses a plain login")
 	}
-	if _, _, ok := ParseDM("dm:a:é@x"); !ok {
-		t.Error("ParseDM refuses a non-ASCII login")
+	if _, _, ok := ParseDirectKey("dm:a:é@x"); !ok {
+		t.Error("ParseDirectKey refuses a non-ASCII login")
 	}
-	if AgentRoom("a") != "agent:a" || NamedRoom("pair") != "room:pair" || DM("a", "B@x") != "dm:a:b@x" {
+	if AgentsKey("a") != "agent:a" || NamedKey("pair") != "room:pair" || DirectKey("a", "B@x") != "dm:a:b@x" {
 		t.Error("keys")
 	}
 	if Agent("a").String() != "agent:a" || User("B@x").String() != "user:b@x" {

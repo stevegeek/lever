@@ -143,7 +143,7 @@ func (b *Broker) pageRoomKey(id string) (string, *refusal) {
 	case ok && strings.HasPrefix(key, "room:"):
 		return "", roomRefusal(http.StatusConflict, ReasonRoomConfig, "This room is set in lever.yaml.")
 	}
-	return "", refusedNoPageRoom
+	return "", refusedNoRoomOnPage
 }
 
 // maxTombstonesForNew is the own tombstones kept (30 days each) at which
@@ -234,8 +234,8 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 		if rf := b.pageMembersOK(want); rf != nil {
 			return pageWant{}, rf
 		}
-		if live, _ := b.recRooms.pageIDs(); len(live) >= maxPageRooms {
-			return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomTooMany, fmt.Sprintf("there are %d page rooms, the most allowed; delete one first", maxPageRooms))
+		if live, _ := b.recRooms.pageIDs(); len(live) >= maxRoomsOnPage {
+			return pageWant{}, roomRefusal(http.StatusConflict, ReasonRoomTooMany, fmt.Sprintf("there are %d page rooms, the most allowed; delete one first", maxRoomsOnPage))
 		}
 		if rf := b.recRooms.tombstoneRoom(); rf != nil {
 			return pageWant{}, rf

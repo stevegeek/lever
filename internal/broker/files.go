@@ -130,7 +130,7 @@ func (b *Broker) filePerson(slug, name string) (string, bool) {
 		if h := b.roomq().Handle(p); h != "" && h == name {
 			return p.Name, true
 		}
-		if b.chatID != nil && ids.ValidRoom(name) && b.roomID(rooms.DM(slug, p.Name)) == name {
+		if b.chatID != nil && ids.ValidRoom(name) && b.roomID(rooms.DirectKey(slug, p.Name)) == name {
 			return p.Name, true
 		}
 	}
@@ -143,7 +143,7 @@ func (b *Broker) directRoom(slug, login string) string {
 	if b.chatID == nil {
 		return ""
 	}
-	return b.roomID(rooms.DM(slug, login))
+	return b.roomID(rooms.DirectKey(slug, login))
 }
 
 func (b *Broker) fileTargets(slug, ws, login string) []wire.FileContact {

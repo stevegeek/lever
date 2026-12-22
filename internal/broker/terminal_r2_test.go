@@ -282,7 +282,7 @@ func TestTerminalPasteWaitGivesUp(t *testing.T) {
 		func(string) string { return "x" }, agentrt.MsgOpts{To: "agent:scratch"}); !errors.Is(err, errPaneWait) {
 		t.Fatalf("err %v", err)
 	}
-	if rec := f.post(t, opLogin, rooms.DM("scratch", opLogin), "while typing", "k1"); rec.Code != http.StatusCreated {
+	if rec := f.post(t, opLogin, rooms.DirectKey("scratch", opLogin), "while typing", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post: %d %s", rec.Code, rec.Body)
 	}
 	time.Sleep(50 * time.Millisecond)

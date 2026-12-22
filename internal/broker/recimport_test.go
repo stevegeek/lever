@@ -152,7 +152,7 @@ func TestImportedHistoryOnTheRealServer(t *testing.T) {
 	if r, _ := identity.ParseRecord(raw); r == nil || !r.Cut.Equal(imp.Record.Cut) {
 		t.Fatalf("server record %+v", r)
 	}
-	key0 := rooms.DM("scratch", opLogin)
+	key0 := rooms.DirectKey("scratch", opLogin)
 	if f.id(key0) != imp.ID {
 		t.Fatalf("the broker's direct id %s, the importer's %s", f.id(key0), imp.ID)
 	}

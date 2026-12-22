@@ -30,7 +30,7 @@ func TestRecordRoomsRowsOfARoomThatLeftTheSet(t *testing.T) {
 	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
 	f := recBroker(t, dir, recs, chat, team)
 	f.halt()
-	key := rooms.NamedRoom("team")
+	key := rooms.NamedKey("team")
 	id := f.id(key)
 	if out := chatSendAs(t, f.b, "worker", id, "first"); !out.OK {
 		t.Fatalf("send %+v", out)
@@ -63,7 +63,7 @@ func TestRecordRoomsRowsOfARoomThatLeftTheSet(t *testing.T) {
 	}
 	// An own id with no record (an alpha.6 id) has no row, and is read
 	// without the server.
-	old := ids.Room(testID.ID(), rooms.DM("scratch", opLogin))
+	old := ids.Room(testID.ID(), rooms.DirectKey("scratch", opLogin))
 	row := signedRow(t, testID, old, worker, msgstore.KindMsg, "", time.Now().UTC())
 	if !signedByTestID(row) {
 		t.Fatal("the test row is not signed")
@@ -114,7 +114,7 @@ func TestRecordRoomsMadeOnThePage(t *testing.T) {
 func TestRecordRoomsRepairRacesAWrite(t *testing.T) {
 	f := newRecFixture(t)
 	f.halt()
-	key := rooms.DM("scratch", opLogin)
+	key := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, key, "hello", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
 	}
@@ -186,7 +186,7 @@ func TestRecordRoomsServerAheadFailsClosed(t *testing.T) {
 	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
 	f := recBroker(t, dir, recs, chat, team)
 	f.halt()
-	key := rooms.NamedRoom("team")
+	key := rooms.NamedKey("team")
 	if rec := f.post(t, opLogin, key, "hello", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post = %d %s", rec.Code, rec.Body)
 	}
@@ -230,7 +230,7 @@ func TestRecordRoomsServerAheadFailsClosed(t *testing.T) {
 // with no repair first.
 func TestRecordRoomsRestartPutsAnUnsentRecord(t *testing.T) {
 	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
-	key := rooms.DM("scratch", opLogin)
+	key := rooms.DirectKey("scratch", opLogin)
 	f := recBroker(t, dir, recs, chat)
 	f.halt()
 	if rec := f.post(t, opLogin, key, "hello", "k1"); rec.Code != http.StatusCreated {
@@ -295,7 +295,7 @@ func TestRecordRoomsLoopRetriesFailures(t *testing.T) {
 	team := withNamed(rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}})
 	f := recBroker(t, dir, recs, chat, team)
 	f.halt()
-	key := rooms.NamedRoom("team")
+	key := rooms.NamedKey("team")
 	id := f.id(key)
 	if out := chatSendAs(t, f.b, "worker", id, "first"); !out.OK {
 		t.Fatalf("send %+v", out)

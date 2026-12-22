@@ -86,11 +86,11 @@ func TestPageSpawnStarts(t *testing.T) {
 	}
 	// The agent's room of two with the caller has no record yet, and a
 	// system line makes none (design 4.3, lazy): the line is not written.
-	msgs, _, err := e.b.readRoom(t.Context(), rooms.User("op@x"), rooms.DM(got.Name, "op@x"), 0, 0)
+	msgs, _, err := e.b.readRoom(t.Context(), rooms.User("op@x"), rooms.DirectKey(got.Name, "op@x"), 0, 0)
 	if err != nil || len(msgs) != 0 {
 		t.Fatalf("system line %+v %v", msgs, err)
 	}
-	if id, _ := e.b.recRooms.keyID(rooms.DM(got.Name, "op@x")); !e.b.recRooms.noRecord(id) {
+	if id, _ := e.b.recRooms.keyID(rooms.DirectKey(got.Name, "op@x")); !e.b.recRooms.noRecord(id) {
 		t.Fatal("a system line made a record")
 	}
 }

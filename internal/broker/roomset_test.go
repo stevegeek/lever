@@ -223,7 +223,7 @@ func TestRoomSetReconcile(t *testing.T) {
 }
 
 // A page room (a record with a name) is never touched by reconcile.
-func TestRoomSetLeavesPageRooms(t *testing.T) {
+func TestRoomSetLeavesRoomsOnPage(t *testing.T) {
 	f := newSfx(t)
 	me := f.me.ID()
 	id := ids.Room(me, "page/"+fmt.Sprint(1))

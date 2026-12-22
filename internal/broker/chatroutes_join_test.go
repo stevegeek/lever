@@ -31,7 +31,7 @@ func (j joinsAt) joined(room string, p rooms.Party) (time.Time, bool) {
 // reads every room, is not bounded.
 func TestChatRoutesJoinBound(t *testing.T) {
 	f := chatBroker(t, withNamed(rooms.Named{Name: "core", Members: []string{"assistant", "scratch"}, People: []string{opLogin, contactLogin}}))
-	room := rooms.NamedRoom("core")
+	room := rooms.NamedKey("core")
 	join := time.Now().Add(-time.Hour)
 	old1 := f.seed(t, room, rooms.User(opLogin), join.Add(-2*time.Minute), nil)
 	old2 := f.seed(t, room, rooms.Agent("scratch"), join.Add(-time.Minute), nil)

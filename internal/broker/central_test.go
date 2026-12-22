@@ -104,7 +104,7 @@ func (w *centralWorld) store(t *testing.T, id *identity.Identity) *msgstore.Stor
 // stores are apart.
 func TestCentralTwoInstances(t *testing.T) {
 	w := centralBrokers(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	for name, f := range map[string]*chatFixture{"A": w.a, "B": w.b} {
 		rec := f.post(t, opLogin, room, "hello from "+name, "k1")
 		if rec.Code != http.StatusCreated {
@@ -151,7 +151,7 @@ func TestCentralTwoInstances(t *testing.T) {
 // counted; the read path never delivers, however often a message is shown.
 func TestCentralHostileStore(t *testing.T) {
 	w := centralBrokers(t)
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := w.a.post(t, opLogin, room, "genuine", "k1"); rec.Code != http.StatusCreated {
 		t.Fatalf("post %d", rec.Code)
 	}
@@ -214,7 +214,7 @@ func TestCentralNoServer(t *testing.T) {
 		cfg.Chat.Server, cfg.Chat.Identity = c, a
 		cfg.Chat.Ready = func() bool { return false }
 	})
-	room := rooms.DM("scratch", opLogin)
+	room := rooms.DirectKey("scratch", opLogin)
 	if rec := f.post(t, opLogin, room, "nobody keeps this", "k1"); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("post %d %s", rec.Code, rec.Body)
 	}
@@ -228,7 +228,7 @@ func TestCentralNoServer(t *testing.T) {
 // not loosen the reply rule: the broker counts the posts it stored.
 func TestContactRuleCountsHiddenOwnPosts(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 	for i := range contactRepliesPerPost {
 		if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
@@ -256,7 +256,7 @@ func TestContactRuleCountsHiddenOwnPosts(t *testing.T) {
 // reopen the answers: the rule reads signed times, not the server's order.
 func TestContactRuleIgnoresServerOrder(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 	for i := range contactRepliesPerPost {
 		if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
@@ -292,7 +292,7 @@ func TestContactRuleIgnoresServerOrder(t *testing.T) {
 // count: the newest contact post by signed time decides.
 func TestContactRuleIgnoresReplayedOlderPost(t *testing.T) {
 	f := chatBroker(t)
-	room := rooms.DM("scratch", contactLogin)
+	room := rooms.DirectKey("scratch", contactLogin)
 	older := f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-2*time.Hour), nil)
 	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 	for i := range contactRepliesPerPost {

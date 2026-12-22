@@ -162,7 +162,7 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 	if ok && tier == rooms.TierContact {
 		// A contact's agents: list decides wake, as it decides its rooms of
 		// two: the room of two exists only for a listed agent.
-		ok = !b.workers.spawned(who.Worker) && b.roomq().May(rooms.User(who.Login), rooms.Post, rooms.DM(who.Worker, who.Login))
+		ok = !b.workers.spawned(who.Worker) && b.roomq().May(rooms.User(who.Login), rooms.Post, rooms.DirectKey(who.Worker, who.Login))
 	}
 	if !ok {
 		b.audit("worker", actor, "deny", "wake: not a declared worker")

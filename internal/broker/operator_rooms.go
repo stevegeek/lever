@@ -250,7 +250,7 @@ func (b *Broker) roomSystem(ctx context.Context, key, text string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatCallTimeout)
 	defer cancel()
 	if err := b.postSystem(ctx, key, text); err != nil {
-		b.audit("rooms", "broker", "error", "system line in "+roomKind(key)+" room: "+err.Error())
+		b.audit("rooms", "broker", "error", "system line in "+keyKind(key)+" room: "+err.Error())
 	}
 }
 

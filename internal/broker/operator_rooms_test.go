@@ -165,7 +165,7 @@ func TestRoomCreateRefusals(t *testing.T) {
 // hour for one login, each counted only once written.
 func TestRoomCapsAndRate(t *testing.T) {
 	f := pageBroker(t)
-	for i := range maxPageRooms {
+	for i := range maxRoomsOnPage {
 		login := opLogin
 		if i >= 40 {
 			login = op2Login
@@ -203,8 +203,8 @@ func TestRoomMembersAndDelete(t *testing.T) {
 		return roomsPost(t, f.b, path, RoomMemberRequest{Login: login, Room: cr.ID, Agent: agent, Person: person})
 	}
 	wantRefusal(t, "a configured room", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: f.id("room:core"), Agent: "worker"}), http.StatusConflict, ReasonRoomConfig)
-	wantRefusal(t, "a room of two", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: f.id(rooms.DM("scratch", opLogin)), Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
-	wantRefusal(t, "the manager's room", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: f.id(rooms.AgentRoom("scratch"))}), http.StatusNotFound, ReasonRoomNoRoom)
+	wantRefusal(t, "a room of two", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: f.id(rooms.DirectKey("scratch", opLogin)), Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
+	wantRefusal(t, "the manager's room", roomsPost(t, f.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: f.id(rooms.AgentsKey("scratch"))}), http.StatusNotFound, ReasonRoomNoRoom)
 	wantRefusal(t, "an unknown id", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: "nope", Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
 	wantRefusal(t, "a contact adds", member(contactLogin, "worker", "", true), http.StatusForbidden, ReasonRoomNotAllowed)
 	wantRefusal(t, "a contact's add to a configured room", roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: contactLogin, Room: f.id("room:core"), Agent: "worker"}), http.StatusForbidden, ReasonRoomNotAllowed)

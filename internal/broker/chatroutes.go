@@ -49,10 +49,6 @@ type ChatDroppedResponse struct {
 	Rooms       map[string]uint64 `json:"rooms"`
 	Breaches    uint64            `json:"breaches,omitempty"`
 	LastContact *time.Time        `json:"last_contact,omitempty"`
-	// Shared and HubRooms are no longer set: they go once doctor stops
-	// reading them.
-	Shared   []ChatSharedStatus `json:"shared,omitempty"`
-	HubRooms *ChatHubStatus     `json:"hub_rooms,omitempty"`
 	// OperatorRecord is the record of other instances' messages counted as
 	// an operator's (sharedseen.go); nil when no instance is pinned.
 	OperatorRecord *ChatOperatorRecord `json:"operator_record,omitempty"`
@@ -83,35 +79,6 @@ type ChatOperatorRecord struct {
 	Entries int    `json:"entries"`
 	Full    bool   `json:"full,omitempty"`
 	Error   string `json:"error,omitempty"`
-}
-
-// ChatHubStatus is no longer set (ChatDroppedResponse.HubRooms).
-type ChatHubStatus struct {
-	Joined  int            `json:"joined"`
-	Ignored map[string]int `json:"ignored,omitempty"`
-	HubKey  string         `json:"hub_key"`
-}
-
-// The words of ChatHubStatus.HubKey.
-const (
-	HubKeyMatch    = "match"
-	HubKeyMismatch = "mismatch"
-	HubKeyAbsent   = "absent"
-)
-
-// ChatSharedStatus is no longer set (ChatDroppedResponse.Shared).
-type ChatSharedStatus struct {
-	Room      string            `json:"room"`
-	Delivered uint64            `json:"delivered"`
-	Dropped   map[string]uint64 `json:"dropped,omitempty"`
-	LastPoll  *time.Time        `json:"last_poll,omitempty"`
-	Member    bool              `json:"member"` // the server lists this instance as a member
-	DirError  string            `json:"dir_error,omitempty"`
-	// Source is where the room comes from: config, page or hub.
-	Source string `json:"source,omitempty"`
-	// Unlisted is the room's local agents the server does not allow for this
-	// instance there: a post from or to one is refused by the server.
-	Unlisted []string `json:"unlisted,omitempty"`
 }
 
 // The operator-socket routes of the live panel, the terminal, agent info,
@@ -415,7 +382,7 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 	}
 	res, rf := b.postRoom(r.Context(), rooms.User(req.Login), room, req.Text, req.Key, postOpts{wholeRoom: req.WholeRoom})
 	if rf != nil {
-		b.audit("chat", actor, "deny", "send in "+roomKind(room)+" room: "+rf.word)
+		b.audit("chat", actor, "deny", "send in "+keyKind(room)+" room: "+rf.word)
 		writeChatRefusal(w, rf)
 		return
 	}
@@ -560,7 +527,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		if !ok {
 			continue
 		}
-		cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: roomKind(key), Contacts: b.roomq().HoldsContact(key),
+		cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: keyKind(key), Contacts: b.roomq().HoldsContact(key),
 			CanPost: b.roomq().May(reader, rooms.Post, key), Members: []ChatMember{}}
 		switch cr.Kind {
 		case "room":

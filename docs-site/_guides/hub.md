@@ -17,7 +17,9 @@ agents and no Claude credential. It does two things:
 Nothing an agent controls runs on that host. An instance with agents never runs a chat server for
 others: `chat.serve` needs `hub:`.
 
-Showing an agent's terminal and preview on the hub's page is planned and not built yet.
+An agent's terminal, files, activity and lifecycle stay on its own instance's page. The hub's page
+links to them: see [Links to an instance's own page](#links-to-an-instances-own-page). Showing them
+inside the hub's page is planned and not built yet.
 
 ## What runs
 
@@ -66,6 +68,7 @@ chat:
         card: lab.card.json              # lever identity card, on that instance
         fingerprint: "<its fingerprint, from its operator by another channel>"
         name: lab
+        url: https://lab.example.com     # optional: that instance's own page
 remote:
   enabled: true
   base_url: https://relay.example.com
@@ -87,8 +90,8 @@ remote:
   by (a tailnet or LAN address). On a loopback address `lever doctor` warns: the agent containers of
   an instance on the same host may reach it (they still fail the handshake without a pinned key).
 - **`chat.serve.instances`**: 1 to 64, each with its card and fingerprint, an optional `name` (the
-  hub's label for it on its page) and an optional `quota` ([quotas](/chat-server/#on-the-hub)). This
-  list is the only way in: there are no connection requests.
+  hub's label for it on its page), an optional `url` (its own page, below) and an optional `quota`
+  ([quotas](/chat-server/#on-the-hub)). This list is the only way in: there are no connection requests.
 - **`remote`** must be enabled. Only `enabled`, `port`, `base_url`, `allowed_users`,
   `identity_header` and `bind` are allowed; every other key (`files`, `voice`, `push`,
   `room_contacts`, `labels_file`, `agent_messages`, `allow_wildcard_bind`, `trust_forwarded_host`) is
@@ -128,6 +131,28 @@ hub prints the `chat.instances` entry above, with `agents` empty for the instanc
 in. For each agent in `join.agents` the instance owns a `remote` room with that agent and the
 `join.operators` logins, which the hub's page lists
 ([operators of another instance](/chat-server/#operators-of-another-instance)).
+
+### Links to an instance's own page
+
+Give a pinned instance a `url` (`chat.serve.instances[].url`, or `chat.instances[].url` with a central
+`server`): the `https://<host>[:<port>]` its own chat page is served on, with no path. In a room's
+member list, an operator then sees, beside each agent of that instance, two links: **Open on**
+followed by the instance's name (its id's first 16 hex digits when the pin has no `name`), to
+`<url>/lever/go/<agent>/chat`, and **Terminal**, to `<url>/lever/go/<agent>/terminal`. A click
+opens the "This link leaves Lever" dialog, which names the address and the instance; its Open goes
+to a new tab with no opener and no referrer. You sign in there with your login on that instance, and
+its page offers the terminal, files, activity and lifecycle buttons as usual.
+
+- The address comes from this hub's `lever.yaml` only, never from a room, a record or a message. The
+  agent list gives it to operators only.
+- A member whose instance has no `url` shows the note "no address configured for this instance"; an
+  unverified member shows no link.
+- The hub never calls the instance: it does not know whether the instance is up or whether you can
+  sign in there. An agent's state on the hub's page is only what its messages' delivery states say.
+- An agent instance's own page does the same for the agents of other instances in its shared rooms,
+  with `chat.instances[].url`.
+
+`lever doctor` adds a `peer addresses` row that lists the addresses and the pins with none.
 
 ## The state directory
 
@@ -290,7 +315,7 @@ yours, the identity key 0600, nothing a hub does not write, not root), `chat sta
 format, or the refusal of an earlier pre-release's), `hub` (the process runs and its operator socket is
 0600), `remote access` (the page loads through the listener with the first login), `remote exposure` (a
 loopback listener; it fails on anything else), `chat server` (with `chat.serve`: the listener and the
-instances served), `chat sandbox`, `chat server child`, `chat keys` and `chat` (the broker has chat on,
+instances served), `peer addresses` (when a pin has a `url`), `chat sandbox`, `chat server child`, `chat keys` and `chat` (the broker has chat on,
 and what it dropped). `lever remote status` shows the process, the listener and the front command.
 
 ### Upgrade

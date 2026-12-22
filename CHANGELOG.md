@@ -97,6 +97,14 @@ version bump moves the block under the new version heading.
   a join rule checked at every read (the owner pinned, the record verified and fresh, every other member
   instance pinned with its pinned key, no contact, at most `max_rooms`), and makes the listed logins of
   that instance count as this instance's operator there.
+- **Links to an instance's own page.** `chat.serve.instances[].url` and `chat.instances[].url` give a
+  pinned instance's page address (`https://<host>[:<port>]`, no path). An operator then sees, beside that
+  instance's agent in a room's member list, **Open on** and **Terminal** links to its
+  `/lever/go/<agent>/chat` and `/terminal` there, through the "This link leaves Lever" dialog, in a new
+  tab; an instance with no `url` shows "no address configured for this instance", and an unverified
+  member no link. The address comes from config only, reaches operators only (`peers` in
+  `GET /lever/api/agents`), and is never called. `lever doctor` adds a `peer addresses` row. See
+  [the hub](/hub/#links-to-an-instances-own-page).
 - **`remote` rooms**: for every agent in a pin's `join.agents`, a room of that agent and the pin's
   `join.operators`, which the other instance's page lists. A pinned operator's message to a stopped agent
   is queued there as a local operator's is, and wakes it only with `join.wake: true`. A message the

@@ -361,6 +361,7 @@ chat:
   #     fingerprint: "<its fingerprint>"
   #     card: pins/relay.card.json             # optional
   #     name: relay                            # optional label
+  #     url: https://relay-lab.example.com     # optional: its own page
   #     join:                                  # optional: take part in its rooms
   #       agents: [planner]
   #       operators: [you@example.com]
@@ -379,6 +380,7 @@ chat:
 | `instances[].fingerprint` | string | **yes** | - | Its fingerprint, from its operator by another channel. With no `card`, the key is learnt from that instance's own entry in a record it owns that lists this instance, on a full fingerprint match; until then its records do not verify, no `remote` room with it is written, and `lever doctor`'s `chat` row says "its key is not known yet". After that instance rotates its key, change this (or `card`); the new key is learnt the same way at the next start. |
 | `instances[].card` | path | no | - | That instance's card (`lever identity card` on it), checked at load against `instance` and `fingerprint`: the key is known at once. Same file rules as `server.card`. |
 | `instances[].name` | string | no | - | This instance's label for it, shown on pages and in a `remote` room's name in place of the id's digits. Lower-case letters, digits and hyphens, at most 63, starting with a letter or digit; two pins may not share one. |
+| `instances[].url` | string | no | - | The address of that instance's own page, `https://<host>[:<port>]` written exactly (a host name, no IP v6 literal, path, final `/`, query, fragment or user). The chat page then gives an operator, beside an agent of that instance in a room's member list, links to its chat and terminal there (`<url>/lever/go/<agent>/chat` and `/terminal`), through the "This link leaves Lever" dialog, in a new tab; the person signs in there. Unique among the pins, not this instance's own `remote.base_url`, and needs `remote.enabled`. Nothing calls it. |
 | `instances[].join` | object | no | - | Take part in the rooms that instance owns ([joining another instance's rooms](/chat-server/#joining-another-instances-rooms)), and own a `remote` room for each agent in `agents`. Refused on a hub. |
 | `instances[].join.agents` | list | **yes**, with `join` | - | This instance's agents (declared workers, or the manager by the app name) that may take part. Only the ones a room's record lists take part in it. |
 | `instances[].join.operators` | list | no | `[]` | Logins of that instance whose messages count here as an operator's: in rooms it owns and this instance joined, and in this instance's `remote` rooms with it, while its key matches the pin. At most 32. Every other person of that instance is information. |
@@ -387,6 +389,7 @@ chat:
 | `serve` | object | hub only | - | This hub runs the central chat server ([a hub](/hub/)). Refused without `hub:` ("config: chat.serve needs hub: (an instance with agents never listens for chat)"); a hub sets exactly one of `serve` and a central `server`. |
 | `serve.listen` | string | **yes**, with `serve` | - | One literal IP address of this host and a port. An unspecified address in any form, an empty host, a host name, or the hub page's own address is refused. |
 | `serve.instances` | list | **yes**, with `serve` | - | The instances served: 1 to 64 entries, each `{instance, card, fingerprint, name, quota}`. The only way in: a key no entry pins fails the handshake. `card` is that instance's card (`lever identity card` on it) and is required. |
+| `serve.instances[].url` | string | no | - | As `instances[].url`: the hub page links that instance's agents to its own page. |
 | `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `rooms` (256), `store_mib` (256). 0 or left out is the default. |
 
 **Removed keys.** The keys of an earlier pre-release's shared rooms, hub joins and standalone server
@@ -409,7 +412,7 @@ chat:
   serve:
     listen: 100.64.0.5:7443
     instances:
-      - {instance: "<id>", card: lab.card.json, fingerprint: "<fp>", name: lab}
+      - {instance: "<id>", card: lab.card.json, fingerprint: "<fp>", name: lab, url: "https://lab.example.com"}
 remote:
   enabled: true
   base_url: https://relay.example.com

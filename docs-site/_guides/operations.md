@@ -1592,7 +1592,7 @@ Every agent's Claude Code shows one line under its prompt, the same for every te
 opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%
 ```
 
-- **What it shows.** The model (the model id, shortened), the git branch checked out in the
+- **What it shows.** The model (the model id, shortened; a 1M-context model keeps its `[1m]`, as in `opus-5.6[1m]`), the git branch checked out in the
   agent's working directory (the first 7 digits of the commit on a detached HEAD), how much of the
   context window is used, and how much of the subscription's 5-hour and 7-day limits is used. A
   value that is not known is left out: the context share right after a start, the branch outside a

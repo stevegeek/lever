@@ -130,15 +130,20 @@ var (
 	modelVersion = regexp.MustCompile(`-(\d{1,2})-(\d{1,2})$`)
 )
 
-// statusModel shortens model.id (claude-opus-5-5 gives opus-5.5), else uses
-// model.display_name.
+// statusModel shortens model.id (claude-opus-5-5 gives opus-5.5, and
+// claude-opus-5-6[1m] gives opus-5.6[1m]: the 1M-context marker stays, any
+// other bracket goes), else uses model.display_name.
 func statusModel(top map[string]json.RawMessage) string {
 	m := jsonString(field(top, "model", "id"))
 	if m != "" {
+		oneM := strings.HasSuffix(m, "[1m]")
 		m = strings.TrimPrefix(m, "claude-")
 		m = modelBracket.ReplaceAllString(m, "")
 		m = modelDate.ReplaceAllString(m, "")
 		m = modelVersion.ReplaceAllString(m, "-$1.$2")
+		if oneM && strings.TrimSpace(m) != "" {
+			m += "[1m]"
+		}
 	}
 	if strings.TrimSpace(m) == "" {
 		m = jsonString(field(top, "model", "display_name"))

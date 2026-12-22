@@ -454,6 +454,17 @@ func TestPageRoomShared(t *testing.T) {
 	if !ar.Shared || len(ar.Members) != 3 || ar.Members[1].Instance != inst || ar.Members[1].InstanceName != "Other one" {
 		t.Fatalf("admin room %+v", ar)
 	}
+	// The room-admin answer passes the room list's field checks (N9 of
+	// gate C).
+	r.Name, r.Source = "<b>x</b>", "elsewhere"
+	r.Members = append(r.Members, broker.ChatMember{Kind: "user", Handle: "<i>", Tier: "boss", Login: "Not A Login"}, broker.ChatMember{Kind: "other"})
+	ar = adminRoom(r)
+	if ar.Name != "" || ar.Source != "" || len(ar.Members) != 4 {
+		t.Fatalf("admin room %+v", ar)
+	}
+	if m := ar.Members[3]; m.Kind != "user" || m.Handle != "" || m.Tier != "" || m.Login != "" {
+		t.Fatalf("admin member %+v", m)
+	}
 }
 
 // Gate C S8: the room lists of one login share calls. While one runs, any

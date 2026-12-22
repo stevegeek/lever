@@ -118,7 +118,6 @@ func (m RoomMember) valid(add bool) bool {
 type AdminRoom struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
-	Kind      string        `json:"kind"`
 	Source    string        `json:"source,omitempty"`
 	Shared    bool          `json:"shared,omitempty"`
 	CanPost   bool          `json:"canPost"`

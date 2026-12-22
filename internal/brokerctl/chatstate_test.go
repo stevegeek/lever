@@ -59,6 +59,11 @@ func TestCheckChatStateEarlier(t *testing.T) {
 			err := CheckChatState(app, st)
 			want := ".lever-state holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read; " +
 				"2 queued chat messages will be dropped: move both away (for example to chat.old and rooms.old) and run again"
+			if what == "book" {
+				// No chat/ at all: only rooms/ is named (N7 of gate C).
+				want = ".lever-state holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read " +
+					"(rooms made on the page are room records now); 2 queued chat messages will be dropped: move it away (for example to rooms.old) and run again"
+			}
 			if err == nil || err.Error() != want {
 				t.Fatalf("got %v\nwant %s", err, want)
 			}

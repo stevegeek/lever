@@ -239,8 +239,7 @@ func TestPreBringupChecksRefuseAnEarlierChatState(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := preBringupChecks(&cobra.Command{}, app, st)
-	if err == nil || !strings.HasPrefix(err.Error(), ".lever-state holds chat state of an earlier 2.0 pre-release (chat/store, rooms/)") ||
-		!strings.Contains(err.Error(), "0 queued chat messages will be dropped") {
+	if err == nil || !strings.HasPrefix(err.Error(), ".lever-state holds rooms/, the room book of an earlier 2.0 pre-release") {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := os.Lstat(st.ChatFormat()); err == nil {

@@ -304,23 +304,25 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 			to = append(to, q)
 		}
 	}
-	if catchup {
-		var keep []rooms.Party
-		for _, q := range to {
-			switch {
-			case handled(m.States[r.idParty(q).String()]):
-				// Handled before this look: the feed writes a state for
-				// every row to an agent it handles (a queued one is in the
-				// persisted queue).
-			case !m.Time.After(b.feedBound(fr, rec, q)):
-				f.drop(fr.id, "before the reader's bound")
+	// The read bound holds on both paths (N4 of gate C): a live row dated
+	// before it, inside the skew, is not for q either.
+	var keep []rooms.Party
+	for _, q := range to {
+		switch {
+		case catchup && handled(m.States[r.idParty(q).String()]):
+			// Handled before this look: the feed writes a state for every
+			// row to an agent it handles (a queued one is in the persisted
+			// queue).
+		case !m.Time.After(b.feedBound(fr, rec, q)):
+			f.drop(fr.id, "before the reader's bound")
+			if !handled(m.States[r.idParty(q).String()]) {
 				b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateExpired)
-			default:
-				keep = append(keep, q)
 			}
+		default:
+			keep = append(keep, q)
 		}
-		to = keep
 	}
+	to = keep
 	if len(to) == 0 {
 		return // not for an agent here: read on the page, not delivered
 	}
@@ -330,9 +332,12 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 	if now.Sub(m.Time) > sharedMaxSkew || m.Time.Sub(now) > sharedMaxSkew {
 		// Too old (or new) to deliver as new: the sender's page shows it
 		// expired and offers a retry, which is a new message (S6).
+		// The row's own states say whether it was marked: a stale row
+		// never enters the seen set, so a flood of old rows cannot push
+		// out the ids that were delivered (N3 of gate C).
 		f.drop(fr.id, "stale")
-		if f.firstSight(m.ID, now) {
-			for _, q := range to {
+		for _, q := range to {
+			if !handled(m.States[r.idParty(q).String()]) {
 				b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateExpired)
 			}
 		}
@@ -642,7 +647,9 @@ func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bo
 		return v, false
 	}
 	for _, t := range m.To {
-		if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
+		// An unverified row names no addressee (N9 of gate C): it reaches
+		// none, and the page must not show it as said to one.
+		if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent && !v.Unverified {
 			v.To = append(v.To, p.Name)
 		}
 	}

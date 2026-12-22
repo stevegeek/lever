@@ -437,6 +437,9 @@ func (a *App) validateChatServe() error {
 	if err := checkServeListen(s.Listen); err != nil {
 		return err
 	}
+	if s.Listen == a.RemoteListenAddr() {
+		return fmt.Errorf("config: chat.serve.listen %s is the hub page's own address (remote.bind, remote.port): give the chat server another port", s.Listen)
+	}
 	if len(s.Instances) > MaxChatInstances {
 		return fmt.Errorf("config: chat.serve.instances lists %d instances; at most %d", len(s.Instances), MaxChatInstances)
 	}

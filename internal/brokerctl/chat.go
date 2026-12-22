@@ -93,10 +93,18 @@ func CheckChatState(app *config.App, st state.State) error {
 	}
 	switch cs.Kind {
 	case state.ChatStateEarlier:
-		if hubNoChat || st.ReadChatState(false).Kind == state.ChatStateCurrent {
-			// The store is this version's: only the room book is not.
+		if k := st.ReadChatState(false).Kind; hubNoChat || k == state.ChatStateCurrent || k == state.ChatStateNew {
+			// The store is this version's, or there is none (N7 of gate C):
+			// only the room book is not. With no store, earlier queued
+			// messages are dropped too.
+			dropped := ""
+			if k == state.ChatStateNew && !hubNoChat {
+				if q, err := broker.ReadQueue(st.MessageQueue()); err == nil && q.Earlier() > 0 {
+					dropped = fmt.Sprintf("; %d queued chat messages will be dropped", q.Earlier())
+				}
+			}
 			return fmt.Errorf("%s holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read "+
-				"(rooms made on the page are room records now): move it away (%s) and run again", state.DirName, roomsMoveTo(app))
+				"(rooms made on the page are room records now)%s: move it away (%s) and run again", state.DirName, dropped, roomsMoveTo(app))
 		}
 		q, err := broker.ReadQueue(st.MessageQueue())
 		if err != nil {
@@ -107,7 +115,11 @@ func CheckChatState(app *config.App, st state.State) error {
 			"%d queued chat messages will be dropped: move both away (%s) and run again", state.DirName, q.Earlier(), moveTo)
 	case state.ChatStateOther:
 		if cs.Err != nil {
-			return fmt.Errorf("%s/chat/format cannot be read (%v): check that it is a file of yours with mode 0600 and run again", state.DirName, cs.Err)
+			what := "a file of yours with mode 0600"
+			if cs.Path != "chat/format" {
+				what = "a directory of yours with mode 0700"
+			}
+			return fmt.Errorf("%s/%s cannot be read (%v): check that it is %s and run again", state.DirName, strings.TrimSuffix(cs.Path, "/"), cs.Err, what)
 		}
 		return fmt.Errorf("%s/chat/format says format %q and this version reads format %s only: run the lever version that wrote it, "+
 			"or move chat and rooms away (%s) and run again", state.DirName, cs.Format, state.ChatFormatVersion, moveTo)

@@ -539,6 +539,30 @@ func (s *swapClient) Summary(ctx context.Context, reader string, rooms []string)
 	return c.Summary(ctx, reader, rooms)
 }
 
+func (s *swapClient) Record(ctx context.Context, id string) ([]byte, error) {
+	c, err := s.get()
+	if err != nil {
+		return nil, err
+	}
+	return c.Record(ctx, id)
+}
+
+func (s *swapClient) PutRecord(ctx context.Context, rec []byte) (uint64, error) {
+	c, err := s.get()
+	if err != nil {
+		return 0, err
+	}
+	return c.PutRecord(ctx, rec)
+}
+
+func (s *swapClient) Rooms(ctx context.Context, owner, after string) ([]chatclient.RoomTriple, bool, error) {
+	c, err := s.get()
+	if err != nil {
+		return nil, false, err
+	}
+	return c.Rooms(ctx, owner, after)
+}
+
 // Directory is empty: a keyed server keeps no shared book.
 func (s *swapClient) Directory(context.Context) ([]chatclient.SharedRoom, error) {
 	return nil, nil

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -132,4 +133,31 @@ func remoteUsers(logins ...string) []config.RemoteUser {
 		out[i] = config.RemoteUser{Login: l}
 	}
 	return out
+}
+
+// chatRecords reads the key history: missing files are empty; a
+// retired.json that does not read stops chat; a pins.json that does not
+// read counts as empty.
+func TestChatRecordsKeyHistory(t *testing.T) {
+	st := state.State{Dir: t.TempDir()}
+	rec, err := chatRecords(st, &swapClient{})
+	if err != nil || rec.Dir != st.ChatRecords() || len(rec.Retired.Keys) != 0 || rec.Server == nil {
+		t.Fatalf("chatRecords = %+v, %v", rec, err)
+	}
+	dir := identity.Dir(st.Dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, identity.PinsFile), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chatRecords(st, &swapClient{}); err != nil {
+		t.Fatalf("an unreadable pins.json stopped chat: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, identity.RetiredFile), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chatRecords(st, &swapClient{}); err == nil || !strings.Contains(err.Error(), "retired.json") {
+		t.Fatalf("an unreadable retired.json: %v", err)
+	}
 }

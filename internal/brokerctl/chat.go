@@ -231,6 +231,12 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	if err := os.MkdirAll(st.ChatDir(), 0o700); err != nil {
 		return fail(err.Error())
 	}
+	var records *broker.ChatRecords
+	if !app.IsHub() {
+		if records, err = chatRecords(st, child.client); err != nil {
+			return fail(err.Error())
+		}
+	}
 	// The first bind runs here, not in the supervisor's loop: an address
 	// that cannot be bound (not this host's, in use) is a reason for no
 	// chat, and lever hub serve exits with it, rather than a retry for ever.
@@ -242,6 +248,12 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	cctx, cancel := context.WithCancel(ctx)
 	go child.run(cctx)
 	cfg := broker.ChatConfig{Server: child.client, Identity: id, Ready: child.Ready, Why: child.Why, ContactSession: env.ContactSession}
+	if !app.IsHub() {
+		// An instance with agents keeps its standing rooms on records on
+		// its keyed local server (design 4.1 to 4.3). A hub keeps the rooms
+		// table until W8 and W9: it has no standing rooms.
+		cfg.Records = records
+	}
 	if app.ServesChat() {
 		// The hub's own broker is a client of the server it runs, on the
 		// socket; its rooms are the hub's.
@@ -256,6 +268,25 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 			held.Unlock()
 		},
 	}
+}
+
+// chatRecords is the broker's records config: the records directory, the
+// record routes of the chat server, and the key history. A retired.json
+// that does not read stops chat (it is needed to trust the instance's own
+// past rows and records); a pins.json that does not read counts as empty,
+// so rows of other instances are only unverified.
+func chatRecords(st state.State, srv broker.RecordServer) (*broker.ChatRecords, error) {
+	dir := identity.Dir(st.Dir)
+	retired, err := identity.ReadRetired(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%v: retired.json cannot be read; check its owner and mode (0600), or restore it", err)
+	}
+	pins, err := identity.ReadPins(dir)
+	if err != nil {
+		slog.Warn("chat: pins.json cannot be read; rows of other instances count as unverified", "err", err)
+		pins = identity.PinHistory{}
+	}
+	return &broker.ChatRecords{Dir: st.ChatRecords(), Server: srv, Retired: retired, PinHistory: pins}, nil
 }
 
 // hubServerKey is a hub's chat server key, the stable one in

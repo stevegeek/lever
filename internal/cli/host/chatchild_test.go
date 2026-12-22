@@ -318,10 +318,6 @@ func TestDoctorChatSandbox(t *testing.T) {
 		!strings.Contains(r.detail, "landlock 6") || !strings.Contains(r.detail, "mode require") || !strings.Contains(r.detail, "the running child says") {
 		t.Fatalf("enforced: %+v", r)
 	}
-	if r := checkChatSandbox(local, chatserver.SandboxStatus{Missing: "no landlock"}, chatserver.SandboxRequire, ""); r.ok ||
-		!strings.Contains(r.detail, "refuses to run") {
-		t.Fatalf("required and absent: %+v", r)
-	}
 	if r := checkChatSandbox(local, chatserver.SandboxStatus{Missing: "no sandbox on this system"}, chatserver.SandboxBest, ""); !r.ok ||
 		!strings.Contains(r.detail, "mode best") || !strings.Contains(r.detail, "nothing confines") {
 		t.Fatalf("best: %+v", r)

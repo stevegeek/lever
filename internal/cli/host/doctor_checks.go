@@ -1773,7 +1773,9 @@ func chatChildRuns(app *config.App) bool { return app.ServesChat() || !app.Chat.
 // them (mode). support is what this lever and kernel give; last is what the
 // running child reported (brokerctl.ChatChildState.Sandbox), "" when none
 // runs. The child requires its sandbox where support has one, and serves
-// without it elsewhere, which this row warns of for as long as it lasts.
+// without it elsewhere, which this row warns of for as long as it lasts:
+// mode follows support (brokerctl.ChatSandboxMode), so a missing sandbox
+// never turns chat off.
 func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode chatserver.SandboxMode, last string) checkResult {
 	const name = "chat sandbox"
 	if !chatChildRuns(app) {
@@ -1784,9 +1786,6 @@ func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode ch
 		detail += "; the running child says: " + termsafe.Sanitize(last)
 	}
 	switch {
-	case !support.Enforced() && mode != chatserver.SandboxBest:
-		return checkResult{name, false, detail + ": the chat server child refuses to run without its sandbox, so chat is off",
-			"run lever on a Linux kernel with Landlock (5.13 or later, enabled in the lsm= boot list)"}
 	case last != "" && last != support.String():
 		return warnResult(name, detail+": the running chat server child does not have what this lever and kernel give: "+
 			"the broker runs from another build of lever, or a sandbox layer failed in the child",

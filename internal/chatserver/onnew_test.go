@@ -56,6 +56,7 @@ func TestOnNew(t *testing.T) {
 		{"TombstoneCrashKeepsBounds", TestTombstoneCrashKeepsBounds},
 		{"GuestReadsBounded", TestGuestReadsBounded},
 		{"RestartDropsRowsBeforeCut", TestRestartDropsRowsBeforeCut},
+		{"ReplayBeforeBound", TestReplayBeforeBound},
 	} {
 		t.Run(c.name, c.run)
 	}

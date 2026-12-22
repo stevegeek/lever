@@ -832,7 +832,15 @@ func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *
 		return
 	}
 	s.guestCount(rv, who, int64(size))
-	writeJSON(w, PostAnswer{Seq: rv.relative(stored).Seq, Epoch: rv.b.epoch})
+	rel := rv.relative(stored)
+	if rel.Seq == 0 {
+		// A replay of a post stored before the caller's current bound (a
+		// span closed and opened again since): it has no number the
+		// caller may see, and seq 0 would read as a broken server.
+		refuse(w, http.StatusConflict, WordConflict, "the message was stored before this instance's current span in the room")
+		return
+	}
+	writeJSON(w, PostAnswer{Seq: rel.Seq, Epoch: rv.b.epoch})
 }
 
 // readable is the rows a caller may read in a room (3.1): none dated

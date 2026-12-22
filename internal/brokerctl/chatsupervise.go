@@ -292,11 +292,15 @@ func (c *chatChild) once(ctx context.Context) error {
 		stop()
 		return err
 	}
-	sandbox := ""
+	sandbox := "unknown"
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	if s, err := client.Status(sctx); err == nil {
 		// The child's word: bounded before the log and the status file.
 		sandbox = boundedReason(errors.New(s.Sandbox))
+	} else {
+		// Recorded as unknown, never as nothing: doctor's row chat
+		// sandbox then warns rather than trusting its own probe.
+		c.warn("the chat server's status could not be read, so its sandbox is unknown: " + boundedReason(err))
 	}
 	cancel()
 	// onUp first: a reader that sees the child up in the status file sees

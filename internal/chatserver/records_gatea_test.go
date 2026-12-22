@@ -240,3 +240,25 @@ func TestRestartDropsRowsBeforeCut(t *testing.T) {
 		t.Fatalf("a row before the cut survived a restart: %v %v", ok, err)
 	}
 }
+
+// TestReplayBeforeBound (gate A N5): a replay of a post stored before the
+// caller's current bound (dated ahead into a span opened since) has no
+// number the caller may see: refused as a conflict, never answered with
+// seq 0.
+func TestReplayBeforeBound(t *testing.T) {
+	f := newRFix(t, nil)
+	oe := ent(f.o, rt0, time.Time{}, "alpha")
+	f.mustPut(f.o, sign(t, f.o, f.room, 1, rt0, rt0, oe, ent(f.m, rt0, time.Time{}, "beta")))
+	f.clock = rt0.Add(time.Minute)
+	ahead := f.msg(f.m, f.room, agentP(f.m, "beta"), nil, nil)
+	ahead.Time = rt0.Add(5 * time.Minute)
+	ahead.Sig = f.m.SignMessage(identity.MessageFields{ID: ahead.ID, Room: ahead.Room, From: ahead.From, To: ahead.To, Kind: ahead.Kind, Time: ahead.Time, Text: ahead.Text})
+	f.mustPost(f.m, ahead)
+	f.clock = rt0.Add(2 * time.Minute)
+	f.mustPut(f.o, sign(t, f.o, f.room, 2, f.clock, rt0, oe, ent(f.m, rt0, f.clock, "beta")))
+	f.clock = rt0.Add(3 * time.Minute)
+	f.mustPut(f.o, sign(t, f.o, f.room, 3, f.clock, rt0, oe, ent(f.m, f.clock, time.Time{}, "beta")))
+	if a := f.post(f.m, ahead); a.code != 409 || a.word() != WordConflict {
+		t.Fatalf("a replay from before the bound = %d %s", a.code, a.body)
+	}
+}

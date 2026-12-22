@@ -130,6 +130,9 @@ type recordRooms struct {
 	// whole list (syncedFromList).
 	notOrphan map[string]uint64
 	orphanAt  map[string]uint64
+	// puts is the times of the record puts of the last hour, oldest
+	// first: at most recordPutsHour (put).
+	puts []time.Time
 
 	// joinMu guards the join pass's memory (roomsjoin.go): the records
 	// that failed, by id, and each owner's backoff.
@@ -810,7 +813,26 @@ func (r *recordRooms) aheadFailure(id string) error {
 // put sends the signed record to the server. A refusal by a newer or other
 // record there (409) is a restored state directory: the operator's choice
 // (lever identity records), never this broker's.
+//
+// Every put counts against the chat server's record writes of the hour
+// (chatserver.MaxRecordWrites), as this run counts them: a put of the
+// records loop (backgroundPuts) waits once recordPutsBackground are used,
+// so posts and the page keep the rest; no put is tried once the server's
+// bound is used. Both answers are errRecordBudget (gate B, S7).
 func (r *recordRooms) put(ctx context.Context, raw []byte) error {
+	now := r.b.now()
+	r.mu.Lock()
+	n := r.putsInHour(now)
+	switch {
+	case n >= recordPutsHour:
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %d of the chat server's %d this hour", errRecordBudget, n, recordPutsHour)
+	case n >= recordPutsBackground && ctx.Value(backgroundPutsKey{}) != nil:
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %d of the chat server's %d this hour; the rest is kept for posts", errRecordBudget, n, recordPutsHour)
+	}
+	r.puts = append(r.puts, now)
+	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, recordCallTimeout)
 	defer cancel()
 	_, err := r.srv.PutRecord(ctx, raw)
@@ -824,7 +846,15 @@ func (r *recordRooms) put(ctx context.Context, raw []byte) error {
 // row goes into a room whose record does not hold its sender. A server
 // that is ahead of the local file refuses with a *serverAheadError
 // (errServerAhead), and nothing is signed above it.
-func (r *recordRooms) ensure(ctx context.Context, key string) error {
+//
+// A put that did not happen (errNotPut: the record writes of the hour are
+// used, or the server is busy) does not refuse the post when the server
+// holds a record of the room, signed here and not newer than the local
+// one, in which sender has an open span: the server takes the row on it,
+// and this instance reads the row on its local record. The change the
+// server lacks then only adds or closes other spans; the records loop
+// puts it (gate B, S7).
+func (r *recordRooms) ensure(ctx context.Context, key string, sender rooms.Party) error {
 	if isPageKey(key) {
 		return r.ensurePage(ctx, key)
 	}
@@ -866,8 +896,24 @@ func (r *recordRooms) ensure(ctx context.Context, key string) error {
 		r.ok(id)
 		return nil
 	}
-	_, err = r.syncOwn(ctx, id, srv)
+	if _, err = r.syncOwn(ctx, id, srv); errors.Is(err, errNotPut) && r.serverHolds(ctx, rec, sender) {
+		return nil
+	}
 	return err
+}
+
+// serverHolds reports whether the server's record of rec's room is one
+// this instance signed for that id, live, at a rev not above rec's, with
+// sender's span open in it.
+func (r *recordRooms) serverHolds(ctx context.Context, rec *identity.Record, sender rooms.Party) bool {
+	ctx, cancel := context.WithTimeout(ctx, recordCallTimeout)
+	defer cancel()
+	raw, err := r.srv.Record(ctx, rec.ID)
+	if err != nil || !ownSigned(r.trustNow(), rec.ID, raw).Signed {
+		return false
+	}
+	held, err := identity.ParseRecord(raw)
+	return err == nil && !held.Deleted && held.Rev <= rec.Rev && held.PartyOpen(r.idParty(sender))
 }
 
 func (r *recordRooms) fail(id string, err error) {

@@ -64,6 +64,10 @@ type ChatDroppedResponse struct {
 	// (FailedRooms); posts there are refused until a pass brings them in
 	// line.
 	RecordFailures []RecordFailure `json:"record_failures,omitempty"`
+	// RecordPuts is how many record puts this run tried in the last hour,
+	// of the chat server's bound (chatserver.MaxRecordWrites); the records
+	// loop stops at two thirds of it so posts keep the rest.
+	RecordPuts int `json:"record_puts,omitempty"`
 	// Joined is each pinned owner's rooms as the last join pass saw them
 	// (roomsjoin.go); Feed the rows of other instances the feed of rooms
 	// on records did not deliver, by room id and why (a class unverified
@@ -810,7 +814,7 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 		out.Delivered = maps.Clone(f.delivered)
 		f.mu.Unlock()
 	}
-	out.RoomsOff, out.RecordFailures = b.roomsOff, b.FailedRooms()
+	out.RoomsOff, out.RecordFailures, out.RecordPuts = b.roomsOff, b.FailedRooms(), b.PutsThisHour()
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
 		keys = b.roomq().AllRooms()

@@ -335,6 +335,73 @@ func TestRecordRoomsHostileList(t *testing.T) {
 	}
 }
 
+// Gate B, S7: the record writes of the hour. A post in a room whose
+// change the server has not taken goes on when the server's record holds
+// its sender; the records loop keeps a third of the server's bound for
+// posts; and a refusal for the bound says so.
+func TestRecordRoomsPutBudget(t *testing.T) {
+	team := rooms.Named{Name: "team", Members: []string{"assistant", "worker"}, People: []string{opLogin}}
+	f := newRecFixture(t, withNamed(team))
+	f.halt()
+	key := rooms.NamedRoom("team")
+	if rec := f.post(t, opLogin, key, "first", "k1"); rec.Code != http.StatusCreated {
+		t.Fatalf("post = %d %s", rec.Code, rec.Body)
+	}
+	// The server takes no more record writes this hour; a restart adds
+	// scratch to the room, a change the server lacks.
+	f.recs.mu.Lock()
+	f.recs.putFail = &chatclient.Error{Status: http.StatusTooManyRequests, Word: "quota"}
+	f.recs.mu.Unlock()
+	team.Members = append(team.Members, "scratch")
+	g := recBroker(t, f.dir, f.recs, f.chat, withNamed(team))
+	g.halt()
+	local := g.localRecord(t, key)
+	if srv := g.recs.get(t, g.id(key)); srv.Rev >= local.Rev {
+		t.Fatalf("server rev %d, local %d", srv.Rev, local.Rev)
+	}
+	if rec := g.post(t, opLogin, key, "second", "k2"); rec.Code != http.StatusCreated {
+		t.Fatalf("a post whose sender the server's record holds = %d %s", rec.Code, rec.Body)
+	}
+	ctx := context.Background()
+	r := g.b.recRooms
+	if err := r.ensure(ctx, key, rooms.Agent("scratch")); !errors.Is(err, errRecordBudget) {
+		t.Fatalf("a sender the server's record lacks: %v", err)
+	}
+	f.recs.mu.Lock()
+	f.recs.putFail = nil
+	puts := f.recs.puts
+	f.recs.mu.Unlock()
+
+	// The loop's share: two thirds of the bound, then only posts put.
+	fill := func(n int) {
+		r.mu.Lock()
+		r.puts = nil
+		for range n {
+			r.puts = append(r.puts, g.b.now())
+		}
+		r.mu.Unlock()
+	}
+	fill(recordPutsBackground)
+	if err := r.put(backgroundPuts(ctx), local.Marshal()); !errors.Is(err, errRecordBudget) {
+		t.Fatalf("a put of the loop past its share: %v", err)
+	}
+	if err := r.put(ctx, local.Marshal()); err != nil {
+		t.Fatalf("a post's put inside the bound: %v", err)
+	}
+	if g.b.PutsThisHour() != recordPutsBackground+1 {
+		t.Fatalf("puts this hour %d", g.b.PutsThisHour())
+	}
+	fill(recordPutsHour)
+	if err := r.put(ctx, local.Marshal()); !errors.Is(err, errRecordBudget) {
+		t.Fatalf("a put past the server's bound: %v", err)
+	}
+	f.recs.mu.Lock()
+	defer f.recs.mu.Unlock()
+	if f.recs.puts != puts+1 {
+		t.Fatalf("puts reached the server: %d, want %d", f.recs.puts-puts, 1)
+	}
+}
+
 // S2, S3: a login made a contact after it joined a room with another
 // instance, and an instance no longer pinned, leave the room at the next
 // prune (the start's reconcile): the contact reads it no more, and later

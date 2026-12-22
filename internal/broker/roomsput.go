@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 )
 
@@ -46,7 +47,45 @@ const (
 	// room the server holds with no local file (an orphan) from a
 	// tombstone.
 	maxOrphanChecks = 32
+	// recordPutsHour is the chat server's bound on this instance's record
+	// writes an hour; recordPutsBackground is the share of it the records
+	// loop uses, so posts and the page keep a third of it whatever the
+	// loop has to put (spawn churn: gate B, S7).
+	recordPutsHour       = chatserver.MaxRecordWrites
+	recordPutsBackground = recordPutsHour * 2 / 3
 )
+
+// backgroundPutsKey marks the context of the records loop: its puts count
+// against recordPutsBackground (put).
+type backgroundPutsKey struct{}
+
+// backgroundPuts is ctx for the puts of the records loop.
+func backgroundPuts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundPutsKey{}, true)
+}
+
+// putsInHour drops the puts older than an hour and counts the rest. The
+// caller holds r.mu.
+func (r *recordRooms) putsInHour(now time.Time) int {
+	i := 0
+	for i < len(r.puts) && now.Sub(r.puts[i]) >= time.Hour {
+		i++
+	}
+	r.puts = r.puts[i:]
+	return len(r.puts)
+}
+
+// PutsThisHour is how many record puts this run tried in the last hour,
+// of the chat server's recordPutsHour (doctor).
+func (b *Broker) PutsThisHour() int {
+	r := b.recRooms
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.putsInHour(b.now())
+}
 
 var (
 	// errPutRefused is a record the chat server refused for good: a later
@@ -57,6 +96,10 @@ var (
 	// no local file (design 4.1: refused and reported). Match it with
 	// errors.Is; the error is an *orphanError.
 	errOrphan = errors.New("chat records: the chat server holds a room this instance has no record of")
+	// errRecordBudget is a put not tried, or refused by the server (429),
+	// because the record writes of the hour are used. It passes with time
+	// (errNotPut wraps it).
+	errRecordBudget = errors.New("chat records: the record writes of this hour are used")
 )
 
 // putRefusedError is errPutRefused for one id, with the server's answer.
@@ -144,7 +187,10 @@ func (r *recordRooms) lockPut(id string) func() {
 // putFailure classifies the error of a put of rec.
 func (r *recordRooms) putFailure(ctx context.Context, rec *identity.Record, err error) error {
 	var ce *chatclient.Error
-	if !errors.As(err, &ce) || ce.Status == http.StatusTooManyRequests || ce.Status >= 500 && ce.Status != http.StatusInsufficientStorage {
+	if errors.As(err, &ce) && ce.Status == http.StatusTooManyRequests {
+		return fmt.Errorf("%w: %w: %w", errNotPut, errRecordBudget, err)
+	}
+	if !errors.As(err, &ce) || ce.Status >= 500 && ce.Status != http.StatusInsufficientStorage {
 		return fmt.Errorf("%w: %w", errNotPut, err)
 	}
 	if ce.Status == http.StatusConflict {

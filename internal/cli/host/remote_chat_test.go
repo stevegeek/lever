@@ -79,15 +79,16 @@ func fakeRooms(w http.ResponseWriter, r *http.Request) {
 	case "op@x":
 		members[1].Login = "c@x"
 		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{
-			{ID: chatRoomC, Name: "direct", Kind: "dm", Members: members},
-			{ID: chatRoomCore, Name: "core", Kind: "room", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: members,
+			{ID: chatRoomC, Name: "direct", Shape: "direct", Members: members},
+			{ID: chatRoomCore, Name: "core", Shape: "group", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: members,
 				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0}},
-			{ID: "dm:w1:op@x", Kind: "dm"},
-			{ID: chatInst + ".rnothex", Kind: "dm"},
-			{ID: ids.Room(chatInst, "other"), Kind: "secret"},
+			{ID: "dm:w1:op@x", Shape: "direct"},
+			{ID: chatInst + ".rnothex", Shape: "direct"},
+			{ID: ids.Room(chatInst, "other"), Shape: "secret"},
+			{ID: ids.Room(chatInst, "kindonly"), Kind: "dm"}, // no shape: the page is not shown it
 		}})
 	case "c@x":
-		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{{ID: chatRoomC, Name: "direct", Kind: "dm", CanPost: true, Members: members[:2]}}})
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{{ID: chatRoomC, Name: "direct", Shape: "direct", CanPost: true, Members: members[:2]}}})
 	default:
 		w.Header().Set(broker.ReasonHeader, broker.ReasonChatNotAllowed)
 		http.Error(w, "not allowed", http.StatusForbidden)
@@ -105,8 +106,8 @@ func TestRemoteChatRooms(t *testing.T) {
 	}
 	wantMembers := []remoteproxy.ChatMember{{Kind: "agent", Name: "w1"}, {Kind: "user", Handle: "client", Tier: "contact", Login: "c@x"}, {Kind: "user"}}
 	want := []remoteproxy.ChatRoom{
-		{ID: chatRoomC, Name: "direct", Kind: "dm", Members: wantMembers},
-		{ID: chatRoomCore, Name: "core", Kind: "room", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: wantMembers,
+		{ID: chatRoomC, Name: "direct", Shape: "direct", Members: wantMembers},
+		{ID: chatRoomCore, Name: "core", Shape: "group", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: wantMembers,
 			Last: &remoteproxy.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -358,14 +359,14 @@ func TestRemoteChatRoomsBounds(t *testing.T) {
 	long := strings.Repeat("é", lastPreview+50)
 	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rs := []broker.ChatRoom{
-			{ID: chatRoomC, Name: "<script>", Kind: "dm", Members: []broker.ChatMember{
+			{ID: chatRoomC, Name: "<script>", Shape: "direct", Members: []broker.ChatMember{
 				{Kind: "user", Handle: "a", Login: strings.Repeat("a", ids.MaxLogin+1)},
 				{Kind: "user", Handle: "b", Login: "B@x"}}},
-			{ID: chatRoomCore, Name: "page room 0123abcd", Kind: "page",
+			{ID: chatRoomCore, Name: "page room 0123abcd", Shape: "group",
 				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0, Text: long}},
 		}
 		for i := range maxPageRooms {
-			rs = append(rs, broker.ChatRoom{ID: ids.Room(chatInst, "room:r"+strconv.Itoa(i)), Name: "r", Kind: "room"})
+			rs = append(rs, broker.ChatRoom{ID: ids.Room(chatInst, "room:r"+strconv.Itoa(i)), Name: "r", Shape: "group"})
 		}
 		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: rs})
 	}))
@@ -421,7 +422,7 @@ func TestPageMessageRemote(t *testing.T) {
 // is dropped, and a bad instance name is left out.
 func TestPageRoomShared(t *testing.T) {
 	const inst = "11111111-2222-4333-8444-555555555555"
-	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789abcdef0123456789abcdef", Kind: "room",
+	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789abcdef0123456789abcdef", Kind: "room", Shape: "group",
 		Source: "hub", Shared: true, Label: "Plans", Members: []broker.ChatMember{
 			{Kind: "user", Handle: "op", Tier: "operator", Login: "op@x"},
 			{Kind: "agent", Name: "w1", Instance: inst, InstanceName: "Other one"},

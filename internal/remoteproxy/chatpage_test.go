@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -579,6 +580,22 @@ func TestServiceWorkerIsPushOnly(t *testing.T) {
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {
 			t.Errorf("sw.js has %d of %s, want %d", got, re, want)
+		}
+	}
+}
+
+// The page draws a room by its shape (direct, agents, group), a display
+// hint: no script reads a room's kind.
+func TestChatPageReadsNoRoomKind(t *testing.T) {
+	names, err := fs.Glob(chatUI, "chatui/*.js")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no scripts: %v", err)
+	}
+	re := regexp.MustCompile(`\b(r|room|detail)\.kind\b|\bKINDS\b`)
+	for _, name := range names {
+		b, _ := chatUI.ReadFile(name)
+		if m := re.Find(b); m != nil {
+			t.Errorf("%s reads %q: branch on the room's shape", name, m)
 		}
 	}
 }

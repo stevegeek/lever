@@ -47,7 +47,7 @@ async function roomTitle(room) {
   const body = await getList('/lever/api/rooms');
   const r = Array.isArray(body && body.rooms) ? body.rooms.find((x) => x && x.id === room) : null;
   if (!r) return 'New message';
-  if (r.kind === 'dm' && Array.isArray(r.members)) {
+  if (r.shape === 'direct' && Array.isArray(r.members)) {
     const a = r.members.find((m) => m && m.kind === 'agent' && typeof m.name === 'string' && NAME.test(m.name));
     if (a) return `New message from ${a.name}`;
   }

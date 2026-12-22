@@ -69,7 +69,10 @@ export function shown(node, text) {
 // (ids.Room: "<instance uuid>.r<32 hex>"); a row with any other id is left
 // out, so no path is ever built from a malformed one.
 export const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.r[0-9a-f]{32}$/;
-const KINDS = new Set(['dm', 'agent', 'room', 'page']);
+// SHAPES: how the page draws a room, a display hint the broker gives (no
+// access rule reads it): direct (one agent and one person), agents (agents
+// only), group (anything else).
+const SHAPES = new Set(['direct', 'agents', 'group']);
 const SOURCES = new Set(['config', 'page', 'hub']);
 const TIERS = new Set(['operator', 'contact']);
 const ROOMS_MAX = 512;
@@ -120,7 +123,7 @@ export function roomList(body) {
     out.push({
       id: r.id,
       name: oneLine(r.name, 80),
-      kind: KINDS.has(str(r.kind)) ? r.kind : 'room',
+      shape: SHAPES.has(str(r.shape)) ? r.shape : 'group',
       source: SOURCES.has(str(r.source)) ? r.source : '',
       // On the central server; label is the name the server or the hub
       // gives it, the other side's word, shown as text.
@@ -172,13 +175,13 @@ export function memberName(m, roster) {
 
 export const agentsOf = (room) => room.members.filter((m) => m.kind === 'agent');
 
-// roomTitle: "# name" for a configured or page room; the agent for a room
-// of two the reader is in, "agent · person" for one it reads as an
-// operator; the two agents of a manager room.
+// roomTitle: "# name" for a group room (configured, page or hub); the agent
+// for a direct room the reader is in, "agent · person" for one it reads as
+// an operator; the agents of an agents room (a manager room).
 export function roomTitle(room, roster) {
-  if (room.kind === 'room' || room.kind === 'page') return `# ${room.name || 'room'}`;
+  if (room.shape === 'group') return `# ${room.name || 'room'}`;
   const agents = agentsOf(room).map((m) => m.name);
-  if (room.kind === 'agent') return agents.join(' · ') || 'manager room';
+  if (room.shape === 'agents') return agents.join(' · ') || 'manager room';
   const person = room.members.find((m) => m.kind === 'user');
   const agent = agents[0] || 'direct';
   if (!person || room.canPost || isMe(person, roster)) return agent;
@@ -189,7 +192,7 @@ export function roomTitle(room, roster) {
 // it, so the one person there is the reader), or '': the rooms where files,
 // voice, wake and the thinking dots apply.
 export function twoAgent(room) {
-  if (!room || room.kind !== 'dm' || !room.canPost) return '';
+  if (!room || room.shape !== 'direct' || !room.canPost) return '';
   const agent = room.members.find((m) => m.kind === 'agent');
   return agent ? agent.name : '';
 }
@@ -221,7 +224,7 @@ export function roomHandles(room, roster) {
 export const RULE = 'Everyone sees every message · no @ = every agent gets it · @name = only that agent';
 
 export function placeholder(room, roster) {
-  if (room.kind === 'room' || room.kind === 'page') return `Message ${roomTitle(room, roster)} · no @ = every agent, @name = only that agent`;
+  if (room.shape === 'group') return `Message ${roomTitle(room, roster)} · no @ = every agent, @name = only that agent`;
   return 'Message';
 }
 

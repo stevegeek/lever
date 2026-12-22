@@ -25,9 +25,9 @@ const W9 = rid(40); // the room of two with a started agent
 const ME = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 const ALICE = { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' };
 const AG = (name) => ({ kind: 'agent', name, state: 'running' });
-const two = (agent, id) => ({ id, name: 'direct', kind: 'dm', canPost: true, members: [AG(agent), ME] });
-const core = { id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true, members: [AG('boss'), ME] };
-const pageRoom = (over = {}) => ({ id: PAGE, name: 'lab', kind: 'page', source: 'page', canPost: true, canChange: true, members: [AG('boss'), ME, ALICE], contacts: true, ...over });
+const two = (agent, id) => ({ id, name: 'direct', shape: 'direct', canPost: true, members: [AG(agent), ME] });
+const core = { id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true, members: [AG('boss'), ME] };
+const pageRoom = (over = {}) => ({ id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, members: [AG('boss'), ME, ALICE], contacts: true, ...over });
 
 const NOTE = 'alice (contact) will be able to message every agent in this room: boss, <b>w1</b>, and will not see earlier messages.';
 const confirm = (token, note = NOTE) => ({ status: 409, body: { error: 'confirm', confirm: note, token } });
@@ -152,7 +152,7 @@ test('the header controls are built once per room, so a list read keeps the focu
 test('+ New room: the candidates, a name checked first, then the room is made and opened', async () => {
   const h = hub();
   h.s.create = (body) => {
-    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] }];
+    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, shape: 'group', source: 'page', canPost: true, canChange: true, members: [ME] }];
     return { status: 201, body: { id: NEW, name: body.name, canPost: true, canChange: true, members: [ME] } };
   };
   const env = await start(h);
@@ -675,7 +675,7 @@ test('+ New room on an instance that makes no shared rooms shows no picker', asy
 test('+ New room on a hub: an instance picked with typed agents makes a shared room of people only', async () => {
   const h = hub({ instances: () => ({ status: 200, body: instances }) });
   h.s.create = (body) => {
-    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, kind: 'page', source: 'page', shared: true, canPost: true, canChange: true, members: [ME] }];
+    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, shape: 'group', source: 'page', shared: true, canPost: true, canChange: true, members: [ME] }];
     return { status: 201, body: { id: NEW, name: body.name, canPost: true, canChange: true, members: [ME] } };
   };
   const env = await start(h);

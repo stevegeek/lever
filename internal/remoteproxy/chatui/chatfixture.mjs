@@ -21,7 +21,7 @@ export const ME = (over = {}) => ({ kind: 'user', handle: 'op', tier: 'operator'
 export const AG = (name, state = 'running') => ({ kind: 'agent', name, state });
 
 // A configured room (ChatRoom) with the manager, w1, the reader and a contact.
-export const core = (over = {}) => ({ id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true,
+export const core = (over = {}) => ({ id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true,
   members: [AG('boss'), AG('w1', 'suspended'), ME(), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }], contacts: true, ...over });
 
 // A stored post's answer (ChatSent) for text.

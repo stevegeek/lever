@@ -6,7 +6,8 @@ permalink: /hub/
 # A hub
 
 A **hub** is an instance with no jail: a `lever.yaml` with a top-level `hub: {}` runs as one
-foreground process, `lever hub serve`, on a host with no VM, no podman, no image, no manager, no
+foreground service, `lever hub serve` (with `chat.serve`, it starts its chat server as a child
+process), on a host with no VM, no podman, no image, no manager, no
 agents and no Claude credential. It does two things:
 
 - **It runs the central chat server** (`chat.serve`) that several instances share, so their rooms
@@ -23,7 +24,8 @@ inside the hub's page is planned and not built yet.
 
 ## What runs
 
-One process, `lever hub serve [CONFIG]`, in the foreground, for a service manager:
+One service, `lever hub serve [CONFIG]`, in the foreground, for a service manager, with the chat
+server as its child process:
 
 - **The hub's broker**: the hub's identity and signing key, the records of the rooms made on its
   page, and the feed of the rooms it shares with other instances. It listens only on
@@ -33,7 +35,8 @@ One process, `lever hub serve [CONFIG]`, in the foreground, for a service manage
   (`lever broker chat`, a hidden command), with the same [sandbox](/chat-server/#the-sandbox-of-the-chat-server-child).
   `lever hub serve` binds its two listeners and hands them over: `.lever-state/chat.sock`, through
   which the hub's own broker reaches it, and the TCP address of `chat.serve.listen`, for the instances
-  it serves. It restarts the child with a backoff of 1 s to 30 s; the listeners outlive a restart.
+  it serves. It restarts the child with a backoff of 1 s to 30 s. Where the child's seccomp filter is
+  in force the listeners outlive a restart; without it, each start gets new listeners.
 - **The chat page**: one TCP listener on `127.0.0.1:<remote.port>` (default 8445), for the
   authenticating front. The address is loopback in code, whatever the config says. The page has no
   agents of its own: every agent, terminal, file, voice, push, spawn and lifecycle route answers 404.
@@ -44,8 +47,9 @@ tool supervisor, no usage meter, and no CA or broker key.
 The process exits non-zero on any failure, for the service manager to restart it:
 
 - chat is off: `hub: chat is off: <reason>; a hub serves nothing without it` (the identity is held
-  by another command, the state directory was moved or copied, the server's card did not load, the
-  chat state is of an earlier pre-release);
+  by another command, the state directory was moved or copied, the server's card did not load);
+- the chat state is of an earlier pre-release: refused before chat starts, with a line that names
+  what to move out of the state directory;
 - the broker or the page's listener stops;
 - another `lever hub serve` holds the directory (one hub runs per directory);
 - the state directory is a symbolic link, is open to other users, or holds anything a hub does not
@@ -89,7 +93,7 @@ remote:
   no host name, and not the page's own address. Use the address the served instances reach the hub
   by (a tailnet or LAN address). On a loopback address `lever doctor` warns: the agent containers of
   an instance on the same host may reach it (they still fail the handshake without a pinned key).
-- **`chat.serve.instances`**: 1 to 64, each with its card and fingerprint, an optional `name` (the
+- **`chat.serve.instances`**: at most 64 (with none, the server serves no instance), each with its card and fingerprint, an optional `name` (the
   hub's label for it on its page), an optional `url` (its own page, below) and an optional `quota`
   ([quotas](/chat-server/#on-the-hub)). This list is the only way in: there are no connection requests.
 - **`remote`** must be enabled. Only `enabled`, `port`, `base_url`, `allowed_users`,
@@ -111,24 +115,26 @@ On each instance the hub serves:
 chat:
   server:
     url: https://relay.example.com:7443
-    card: pins/relay-server.card.json     # lever identity show --server, on the hub
+    card: pins/relay-server.card.json     # lever identity card --server, on the hub
     fingerprint: "<the server card's fingerprint>"
   instances:
     - instance: "<the hub's id>"
       fingerprint: "<the hub's own fingerprint: lever identity show, on the hub>"
       name: relay
       join:
-        agents: [manager]                 # the agents the hub's operators may talk to
+        agents: [lab]                     # the agents the hub's operators may talk to (lab: this instance's name, for its manager)
         operators: [you@example.com]      # the hub's logins that count here as an operator
         max_rooms: 16
         wake: false
 ```
 
-The hub has two cards: its **server card** (`lever identity show --server`), which every instance pins
-as `chat.server`, and its **own card** (`lever identity show`), which an instance pins in
+The hub has two cards: its **server card** (`lever identity card --server` writes it, `lever identity
+show --server` prints it with its fingerprint), which every instance pins as `chat.server`, and its
+**own card** (`lever identity show` prints it with its fingerprint), which an instance pins in
 `chat.instances` to take part in the rooms the hub's operators make. `lever identity show --hub` on the
 hub prints the `chat.instances` entry above, with `agents` empty for the instance's operator to fill
-in. For each agent in `join.agents` the instance owns a `remote` room with that agent and the
+in: the instance's own `name` for its manager, or the names of its workers. For each agent in
+`join.agents` the instance owns a `remote` room with that agent and the
 `join.operators` logins, which the hub's page lists
 ([operators of another instance](/chat-server/#operators-of-another-instance)).
 
@@ -149,7 +155,7 @@ its page offers the terminal, files, activity and lifecycle buttons as usual.
   unverified member shows no link.
 - The hub never calls the instance: it does not know whether the instance is up or whether you can
   sign in there. An agent's state on the hub's page is only what its messages' delivery states say.
-- An agent instance's own page does the same for the agents of other instances in its shared rooms,
+- An agent instance's own page does the same for the agents of other instances in its rooms with other instances,
   with `chat.instances[].url`.
 
 `lever doctor` adds a `peer addresses` row that lists the addresses and the pins with none.
@@ -178,8 +184,8 @@ the messages of every instance the hub serves.
 
 ### The user and the layout
 
-**Run the hub as its own system user**, `lever-hub` below, never root (`lever hub serve` and `lever
-doctor` refuse root):
+**Run the hub as its own system user**, `lever-hub` below, never root (`lever hub serve` refuses
+root, and `lever doctor` fails its `hub state` row as root):
 
 ```sh
 sudo useradd --system --home-dir /var/lib/lever-hub --shell /usr/sbin/nologin lever-hub
@@ -251,7 +257,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now lever-hub
 cd /var/lib/lever-hub
 sudo -u lever-hub lever identity show --server   # the server card's fingerprint: every instance pins it
-sudo -u lever-hub lever identity card --server > relay-server.card.json
+sudo -u lever-hub lever identity card --server > ~/relay-server.card.json   # into your own home directory
 sudo -u lever-hub lever identity show --hub      # the chat.instances entry for the instances
 ```
 
@@ -297,9 +303,9 @@ table inet lever_hub {
 
 Put the hub user's id (`id -u lever-hub`) in place of `990`, the port of `remote.port` in place of
 8445, and the front's user id in place of 0 if your front is not root. Load it (`sudo nft -f
-/etc/nftables.d/lever-hub.nft`) and check it: `curl -s -o /dev/null -w '%{http_code}\n'
-http://127.0.0.1:8445/lever/chat` as another user must time out, and the page must still load through
-the front. Like the unit, **this rule is not run by lever's tests**: check it once on your host.
+/etc/nftables.d/lever-hub.nft`) and check it: `sudo -u nobody curl -s -m 5 -o /dev/null -w
+'%{http_code}\n' http://127.0.0.1:8445/lever/chat` must print `000` (no connection within 5 s), and
+the page must still load through the front. Like the unit, **this rule is not run by lever's tests**: check it once on your host.
 Without it, run nothing untrusted on the hub's host. A page listener on a Unix socket, which only
 the front's user can reach, is the lasting fix and is not built yet.
 
@@ -351,9 +357,9 @@ everything else in its state directory away.
 | `lever hub serve [CONFIG]` | Runs it. |
 | `lever doctor` | The hub's rows (above), with no backend. |
 | `lever identity show [--hub \| --server]`, `card [--server]`, `check` | As on any instance; `--server` is the chat server card. |
-| `lever identity rotate [--forget \| --server]`, `new`, `keep`, `records`, `pins` | With the service stopped: the running hub holds the identity's lock, and they refuse with "the hub is running: stop its service first". |
+| `lever identity rotate [--forget \| --server]`, `new`, `keep`, `records`, `pins --forget` | With the service stopped: the running hub holds the identity's lock, and they refuse with "the hub is running: stop its service first". `lever identity pins` without `--forget` only prints, and works while the hub runs. |
 | `lever remote status` | The process, the listener, the front command. |
-| `lever up`, `apply`, `reload`, `stop`, `destroy`, `health`, and every other command | Refused in one line: a hub has no jail, manager or agents. Nothing reaches a backend. Stop or restart the service instead. |
+| `lever up`, `apply`, `reload`, `stop`, `destroy`, `health`, and every other command that reads `lever.yaml` as an instance | Refused in one line: a hub has no jail, manager or agents. Nothing reaches a backend. Stop or restart the service instead. |
 
 ## Security
 
@@ -373,8 +379,9 @@ everything else in its state directory away.
   instances list in their pin's `join.operators`, to the agents in `join.agents`, and with `wake: true`
   can start them. List few operators and few agents, and keep `wake` off unless needed.
 - **The chat server child is sandboxed** apart from the hub: it holds the server key and the store,
-  not the hub's identity key. On a host without Landlock it is not confined, and a fault in it reaches
-  what the hub's user can reach ([the sandbox](/chat-server/#the-sandbox-of-the-chat-server-child)).
+  not the hub's identity key. On a host without Landlock its file access is not confined (the seccomp
+  filter, on Linux amd64 and arm64, still refuses new sockets and processes), so a fault in it reaches
+  every file the hub's user can reach, the hub's identity key included ([the sandbox](/chat-server/#the-sandbox-of-the-chat-server-child)).
 - **What a hub refuses** is in its config (every key that could start, mount, feed or give a credential
   to an agent) and in its code (no jail, admin or `/llm` listener, no runtime, no tool supervisor), so
   "nothing agent-controlled runs on this host" holds of the process itself.

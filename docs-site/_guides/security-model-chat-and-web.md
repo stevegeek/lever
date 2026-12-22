@@ -281,8 +281,10 @@ rooms](/contacts-in-rooms/).
 - **A central server can answer as an instance `chat.instances` does not pin**, and its messages
   then reach a configured shared room's agents as information, marked. Pin every instance you share
   a room with.
-- **A forged login header on a hub** is that operator on every agent instance that lists the
-  login, and **a compromised hub** speaks for every operator the agent instances list for it.
+- **A forged login header on a hub.** Any process that can send the login header to the hub's
+  loopback proxy speaks as operator to every agent in every instance's `join.agents`; its messages
+  are queued, appear in `chat_history`, and wake the agent where `wake` is on. **A compromised hub**
+  speaks for every login the agent instances list in that pin's `join.operators`.
 - **A hub's loopback listener is reachable by every local user and process** of its host, and
   whoever reaches it is any login. The [guide's nftables rule](/hub/#only-the-front-reaches-the-port)
   limits it to the front's user; a listener on a Unix socket is not built. Neither the guide's

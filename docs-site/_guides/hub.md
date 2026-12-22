@@ -252,8 +252,10 @@ a value the client sent ([non-Tailscale fronts](/remote-access/#non-tailscale-fr
 
 **A loopback port is reachable by every local user and process** of the hub's host. Whoever
 connects to it and sets the identity header is that login: it reads and posts in every hub room,
-makes and deletes rooms on the chat server, and on every agent instance whose `chat.hub.operators`
-lists the login, its words count as that instance's operator's. On Linux, limit the port to the
+and makes and deletes rooms on the chat server. Any process that can send the login header to the
+hub's loopback proxy speaks as operator to every agent in every instance's `join.agents`; its
+messages are queued, appear in `chat_history`, and wake the agent where `wake` is on. On Linux,
+limit the port to the
 front's user with nftables. With `tailscaled` running as root, and the hub's own user allowed so
 that `lever doctor` can load the page:
 
@@ -329,8 +331,9 @@ server's approval):
 ## Security
 
 - **The identity header is the login.** See [the front](#only-the-front-reaches-the-port): whoever
-  reaches the listener without the front is any login, on the hub and on every agent instance that
-  lists that login among its `chat.hub.operators`. The listener is loopback in config and again in
+  reaches the listener without the front is any login, on the hub and, as operator, to every agent
+  in every instance's `join.agents` (queued, in `chat_history`, and woken where `wake` is on). The
+  listener is loopback in config and again in
   code; the firewall rule is what keeps other local users off it.
 - **Every login of a hub is an operator**, and every operator may make and delete rooms on the chat
   server and read every room the hub made. There is no narrower tier on a hub. List only the people

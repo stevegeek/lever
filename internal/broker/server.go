@@ -259,12 +259,6 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	if b.queueLoopEnabled() {
 		go b.runQueueLoop(ctx)
 	}
-	if b.runsSharedFeed() {
-		go b.runSharedFeed(ctx)
-	}
-	if b.roomsAdmin != nil && b.book != nil {
-		go b.runSharedReconcile(ctx)
-	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)
 	adminSrv := &http.Server{
 		Handler:           b.AdminHandler(),

@@ -45,22 +45,15 @@ type ChatConfig struct {
 	// now (its session is not fresh), or nil. nil: a contact's post reaches
 	// no agent.
 	ContactSession func(agent string) error
-	// RoomBookDir is the room book's directory (roombook.go). "": no book,
-	// as with the state directory inside the tree.
-	RoomBookDir string
-	// Central says chat is kept on a central server: the shared rooms' feed
-	// then runs even with no configured shared room, for the rooms of the
-	// book and the hub.
+	// Central says chat is kept on a central server; a hub's broker needs
+	// it (NewHub).
 	Central bool
-	// RoomsAdmin makes rooms on the central server (chat.server.admin_socket,
-	// the hub); nil: this instance makes none.
-	RoomsAdmin RoomsAdmin
 	// OperatorSeenPath persists the ids of messages counted as an operator's
 	// across restarts, against a replay. "": memory only.
 	OperatorSeenPath string
-	// Records puts the standing rooms and the rooms made on the page on
-	// room records (roomsnew.go, roomspage.go), and the room book is not
-	// opened; nil: the rooms table of alpha.6 answers every room question.
+	// Records keeps the standing rooms and the rooms made on the page on
+	// room records (roomsnew.go, roomspage.go); nil: the broker has no
+	// rooms, and every room question is refused (noRooms).
 	Records *ChatRecords
 }
 

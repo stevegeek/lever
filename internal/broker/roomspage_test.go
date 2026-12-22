@@ -25,10 +25,10 @@ func jailCall(b *Broker, path, body string) *httptest.ResponseRecorder {
 	return rec
 }
 
-// pageRoomOpts is bookOpts with no book: the configured room core, a
+// pageRoomOpts is pageOpts and extra: the configured room core, a
 // listed room contact and a second operator.
 func pageRoomOpts(extra ...configOpt) []configOpt {
-	return append(append([]configOpt{}, bookOpts("")[:2]...), extra...)
+	return append(append([]configOpt{}, pageOpts()...), extra...)
 }
 
 func newPageFixture(t *testing.T, extra ...configOpt) *recFixture {

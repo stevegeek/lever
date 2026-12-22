@@ -20,42 +20,44 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatserver"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // hubWorld is a hub's broker (NewHub) over a fake central chat server and
-// a fake admin socket, with two operators and a pinned peer instance.
+// its records, with two operators and a pinned peer instance.
 type hubWorld struct {
 	b               *Broker
 	chat            *fakeChat
-	admin           *fakeRoomsAdmin
 	srv, self, peer string
 }
 
+// The hub world's server and peer, and the peer's pinned fingerprint.
+const (
+	hubWorldServer  = "5a0c2f7e-1b3d-4e6f-8a9b-0c1d2e3f4a5b"
+	hubWorldPeer    = "6b1d3a8f-2c4e-4f70-9bac-1d2e3f4a5b6c"
+	hubWorldPeerKey = "00112233445566778899aabbccddeeff"
+)
+
 func hubChat(t *testing.T, w *hubWorld) ChatConfig {
-	return ChatConfig{Server: w.chat, Identity: testID, Central: true, RoomsAdmin: w.admin,
-		RoomBookDir: filepath.Join(t.TempDir(), "rooms")}
+	return ChatConfig{Server: w.chat, Identity: testID, Central: true,
+		Records: &ChatRecords{Dir: filepath.Join(t.TempDir(), "recs"), Server: newFakeRecs()}}
 }
 
 func hubRoomsConfig(w *hubWorld) rooms.Config {
 	return rooms.Config{NoManager: true, Operators: []string{opLogin, op2Login}, Handles: map[string]string{opLogin: "op"},
-		SharedServer: w.srv, Pins: map[string]string{w.peer: peerFingerprint}}
+		SharedServer: w.srv, Pins: map[string]string{w.peer: hubWorldPeerKey}}
 }
 
 func newHubWorld(t *testing.T) *hubWorld {
 	t.Helper()
 	testIdentity(t)
-	w := &hubWorld{srv: newPeerIdentity(t).ID(), self: testID.ID(), peer: newPeerIdentity(t).ID(), chat: newFakeChat(t)}
-	w.admin = newFakeRoomsAdmin(w.srv, w.chat)
-	w.admin.names[w.self], w.admin.names[w.peer] = "hub", "acme"
+	w := &hubWorld{srv: hubWorldServer, self: testID.ID(), peer: hubWorldPeer, chat: newFakeChat(t)}
 	b, err := NewHub(HubConfig{Chat: hubChat(t, w), Rooms: hubRoomsConfig(w)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.b = b
+	stopRecords(t, b)
 	t.Cleanup(func() {
 		settle(b)
 		close(b.sweepStop)
@@ -247,8 +249,8 @@ func TestHubKnowsNoAgent(t *testing.T) {
 		if _, ok := w.b.party(name); ok {
 			t.Errorf("party(%q) is known", name)
 		}
-		if _, word := w.b.bookMember(rooms.Agent(name)); word != ReasonRoomBadMember {
-			t.Errorf("bookMember(%q) = %q", name, word)
+		if _, word := w.b.mayBeMember(rooms.Agent(name)); word != ReasonRoomBadMember {
+			t.Errorf("mayBeMember(%q) = %q", name, word)
 		}
 	}
 	if k := w.b.ledgerKind(rooms.Agent(""), ""); k == "manager" {
@@ -270,64 +272,11 @@ func TestHubKnowsNoAgent(t *testing.T) {
 	}
 }
 
-// A hub makes a shared page room on the server (itself with no agents, the
-// peer with its agents), a person's post in it is signed with the hub's
-// key, and a delete removes the server's room.
-func TestHubSharedRoom(t *testing.T) {
-	w := newHubWorld(t)
-	rec := w.post(t, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "launch", People: []string{op2Login},
-		Shared: []RoomInstance{{Instance: w.peer, Agents: []string{"planner"}}}})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create: %d %s", rec.Code, rec.Body)
-	}
-	var cr ChatRoom
-	if err := json.Unmarshal(rec.Body.Bytes(), &cr); err != nil {
-		t.Fatal(err)
-	}
-	w.admin.mu.Lock()
-	ms := w.admin.rooms[cr.ID].members
-	w.admin.mu.Unlock()
-	if len(ms) != 2 || ms[0].Instance != w.self || len(ms[0].Agents) != 0 || ms[1].Instance != w.peer {
-		t.Fatalf("server members %+v", ms)
-	}
-	key, ok := w.b.roomKey(cr.ID, w.b.rooms.AllRooms())
-	if !ok {
-		t.Fatalf("no room %s", cr.ID)
-	}
-	if _, err := w.b.sharedDirectory(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	res, ref := w.b.postRoom(context.Background(), rooms.User(opLogin), key, "ship it", "k1", postOpts{wholeRoom: true})
-	settle(w.b)
-	if ref != nil {
-		t.Fatalf("post refused: %+v", ref)
-	}
-	var m msgstore.Message
-	for _, got := range w.chat.all(t, cr.ID) {
-		if got.ID == res.Msg.ID {
-			m = got
-		}
-	}
-	pl := "agent:" + ids.Agent(w.peer, "planner")
-	if m.ID == "" || m.From != "user:"+ids.Person(w.self, opLogin) || !slices.Equal(m.To, []string{pl}) {
-		t.Fatalf("stored %+v", m)
-	}
-	if !identity.VerifyMessage(testID.PublicKey(), identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig) {
-		t.Fatal("the hub did not sign it")
-	}
-	if rec := w.post(t, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}); rec.Code != http.StatusNoContent {
-		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
-	}
-	if w.admin.has(cr.ID) {
-		t.Fatal("the server's room was not deleted")
-	}
-}
-
 // NewHub and ServeHub refuse a hub with chat off, so lever hub serve exits
 // non-zero; NewHub refuses a rooms table with a manager.
 func TestHubChatOffIsAnError(t *testing.T) {
 	testIdentity(t)
-	w := &hubWorld{srv: newPeerIdentity(t).ID(), self: testID.ID(), peer: newPeerIdentity(t).ID(), chat: newFakeChat(t)}
+	w := &hubWorld{srv: hubWorldServer, self: testID.ID(), peer: hubWorldPeer, chat: newFakeChat(t)}
 	for name, tc := range map[string]struct {
 		edit func(*HubConfig)
 		want string
@@ -451,17 +400,13 @@ func TestServeHubRefusesAnotherUser(t *testing.T) {
 // A hub puts in a room only the instances chat.instances pins.
 func TestHubRefusesAnUnpinnedInstance(t *testing.T) {
 	w := newHubWorld(t)
-	other := newPeerIdentity(t).ID()
-	w.admin.names[other] = "other"
+	other := "7c2e4b90-3d5f-4081-acbd-2e3f4a5b6c7d"
 	rec := w.post(t, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "launch",
 		Shared: []RoomInstance{{Instance: other, Agents: []string{"planner"}}}})
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "pins") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "pin") {
 		t.Fatalf("create with an unpinned instance: %d %s", rec.Code, rec.Body)
 	}
-	w.admin.mu.Lock()
-	n := len(w.admin.rooms)
-	w.admin.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("%d rooms made on the server", n)
+	if live, _ := w.b.recRooms.pageIDs(); len(live) != 0 {
+		t.Fatalf("%d rooms made", len(live))
 	}
 }

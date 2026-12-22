@@ -7,7 +7,7 @@ import (
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
-// spawnedRegistry is the rooms table's view of spawned agents, read from
+// spawnedRegistry is the standing rooms' view of spawned agents, read from
 // the broker's own registry at every check: the record the broker wrote at
 // spawn (template, creator, seal) and the templates as configured now.
 // Nothing an agent says reaches it.
@@ -44,36 +44,6 @@ func (r spawnedRegistry) Names() []string {
 	return out
 }
 
-// newRooms builds the rooms table over the broker's registry. A config
-// the table refuses, or one built for another manager, leaves the broker
-// with no table, which refuses every message between agents: brokerctl
-// checks the same config at start (checkRooms), so this is a last guard.
-// A refused table is a nil brokerRooms, never one holding a nil table.
-func (b *Broker) newRooms(c rooms.Config) brokerRooms {
-	if c.Manager != b.managerSlug {
-		b.log.Error("rooms: the table's manager is not this broker's; every message between agents is refused", "rooms_manager", c.Manager, "manager", b.managerSlug)
-		return nil
-	}
-	// A nil *roomBook must be a nil Book, not a Book holding nil.
-	var book rooms.Book
-	if b.book != nil {
-		book = b.book
-	}
-	t, err := rooms.New(c, spawnedRegistry{b}, book, hubSource{b})
-	if err != nil {
-		b.log.Error("rooms: every message between agents is refused", "err", err)
-		return nil
-	}
-	return t
-}
-
-// oldRoomsForTests is set only by tests: it gives a broker with no rooms
-// on records the rooms table and room book of before W9, for the tests of
-// the code W11 deletes with them (rooms.Table, the book, the hub rooms, the
-// directory feed). Production never sets it, so nothing there builds a
-// rooms table (gate B, S2).
-var oldRoomsForTests func(b *Broker, c Config, d DispatchConfig)
-
 // newPolicy is config's policy (rooms.Policy); nil, audited, when config
 // is refused: brokerctl refuses such a config before the broker starts
 // (checkRooms), so this is a last guard.
@@ -87,9 +57,9 @@ func (b *Broker) newPolicy(c rooms.Config) *rooms.Policy {
 	return p
 }
 
-// newRoomsOnRecords is newRooms with the standing rooms on records
-// (roomsnew.go). Any refusal leaves the broker with no rooms, as newRooms'
-// does.
+// newRoomsOnRecords builds the broker's rooms on records (roomsnew.go).
+// Any refusal leaves the broker with no rooms, which refuses every message
+// between agents.
 //
 // brokerctl refuses such a config before the broker starts (checkRooms and
 // CheckStandingRooms), so this is a last guard; its reason is kept in
@@ -138,7 +108,7 @@ func (b *Broker) sealedAgent(name string) bool {
 }
 
 // roomBetween is the room that permits a message from agent from to agent
-// to, both slugs, by the rooms table alone.
+// to, both slugs, by the rooms alone.
 //
 // A send to oneself is a note, between no two parties, and is recorded in
 // no room (room ""). The manager may always write one, as it always could.

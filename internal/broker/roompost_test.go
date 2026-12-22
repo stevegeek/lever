@@ -260,16 +260,17 @@ func TestRoomPostRechecksAtThePaste(t *testing.T) {
 }
 
 // holdPane marks a typed write under way into slug's pane, so a paste waits
-// at the pane lock; the returned func swaps in the rooms table built from
-// named (when not nil) and ends the write, both under the terminals' lock.
+// at the pane lock; the returned func swaps in the rooms of named (when not
+// nil) and ends the write, both under the terminals' lock.
 func holdPane(t *testing.T, b *Broker, slug string) func(named []rooms.Named) {
 	t.Helper()
+	stopRecords(t, b)()
 	ts := b.term
 	ts.mu.Lock()
 	ts.typed[slug]++
 	ts.mu.Unlock()
 	return func(named []rooms.Named) {
-		var tbl *rooms.Table
+		ts.mu.Lock()
 		if named != nil {
 			c := rooms.Config{Manager: b.managerSlug, Named: named}
 			for _, n := range b.workers.names() {
@@ -277,14 +278,7 @@ func holdPane(t *testing.T, b *Broker, slug string) func(named []rooms.Named) {
 					c.Workers = append(c.Workers, n)
 				}
 			}
-			var err error
-			if tbl, err = rooms.New(c, spawnedRegistry{b}, nil, nil); err != nil {
-				t.Fatal(err)
-			}
-		}
-		ts.mu.Lock()
-		if tbl != nil {
-			b.rooms = tbl
+			swapRoomsConfig(t, b, c)
 		}
 		delete(ts.typed, slug)
 		ts.cond.Broadcast()
@@ -772,14 +766,7 @@ func TestRoomPostRechecksTheTierAndTheSession(t *testing.T) {
 		// in the room.
 		c := rooms.Config{Manager: f.b.managerSlug, Workers: []string{"scratch", "worker"}, Contacts: map[string][]string{"op@x": {"scratch"}},
 			RoomContacts: []string{"op@x"}, Named: []rooms.Named{{Name: "core", Members: []string{"assistant", "scratch", "worker"}, People: []string{"op@x"}}}}
-		tbl, err := rooms.New(c, spawnedRegistry{f.b}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The start's sweep reads these fields: let it end before the swap.
-		f.b.sweepJob.Wait()
-		settle(f.b)
-		f.b.rooms = tbl
+		setRoomsConfig(t, f.b, c)
 		f.setPhase("scratch", "running")
 		f.b.deliverQueued(context.Background(), "scratch")
 		settle(f.b)

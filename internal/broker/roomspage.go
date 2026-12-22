@@ -13,7 +13,7 @@ package broker
 // enforces it, and reconcile tells it from a standing room by it), the
 // operator who made it is its first member, its members are this
 // instance's agents and logins (who may be one is the page's table,
-// bookMember), and on a hub other instances it pins, with their agents: the
+// mayBeMember), and on a hub other instances it pins, with their agents: the
 // record is the membership, the server checks it at every PUT, and each
 // member instance applies its own rules (W9). The room's key is
 // "page:<hex>", the hex of its id, so the key and the id map both ways.
@@ -196,11 +196,11 @@ func (r *recordRooms) pageRecord(key string) (*identity.Record, bool) {
 }
 
 // memberOK reports whether p may be a member of a room made on the page
-// now (bookMember: the page's table), and was so when its span opened at
+// now (mayBeMember: the page's table), and was so when its span opened at
 // since: a spawned agent created after since is another agent of that
 // name, not the one added.
 func (r *recordRooms) memberOK(p rooms.Party, since time.Time) bool {
-	created, word := r.b.bookMember(p)
+	created, word := r.b.mayBeMember(p)
 	return word == "" && !created.After(since)
 }
 

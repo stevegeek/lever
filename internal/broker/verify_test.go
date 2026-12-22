@@ -57,7 +57,6 @@ func verifyBroker(t *testing.T, opts ...verifyOpt) *verifyFixture {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	oldOnly(&cfg)
 	f.b = New(cfg)
 	return f
 }

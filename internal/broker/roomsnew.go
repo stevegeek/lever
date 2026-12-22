@@ -8,25 +8,22 @@ package broker
 // change of the registry; its rows are signed by this broker and read back
 // through verifyMessage against that record.
 //
-// recordRooms answers every room question (roomsiface.go) with the answers
-// of the rooms table for the same config. The standing questions (dm:,
-// agent: and configured room: keys) come from the standing set, rebuilt
-// whenever the registry changed (agentRegistry.gen), so a seal, a destroy or
-// a lost reach takes effect at the next question, as it did in the table.
-// The room keys stay the table's, so no caller changes; only roomID maps a
-// standing key to its new id, ids.Room(self, slot). Rooms made on the page
+// recordRooms answers every room question (roomsiface.go). The standing
+// questions (dm:, agent: and configured room: keys) come from the standing
+// set, rebuilt whenever the registry changed (agentRegistry.gen), so a
+// seal, a destroy or a lost reach takes effect at the next question.
+// roomID maps a standing key to its id, ids.Room(self, slot). Rooms made on the page
 // are records too (roomspage.go, W8): keys "page:<hex>" of the ids
 // ids.Room(self, ids.PageSlot(random)), and a retired standing room, which
 // operators still read, is listed as "rec:<hex>". The remote/ rooms of the
 // joins (design 4.5) are standing rooms with keys
 // "remote:<agent>/<instance>", and the rooms of other owners this
 // instance joined or is shown (roomsjoin.go, W9) have keys "hub:<id>". The
-// config policy (Tier, Handle, Pin) is rooms.Policy's; no rooms table is
-// built (gate B, S2), and a key of no kind above is no room. Since W9 every room is
-// on records, on the local chat server or a central one, and the chat
-// server requires them: config refuses a room shared by config and
-// chat.hub, and a hub (its own chat server or another's) has no standing
-// rooms, only rooms made on its page, with member instances it pins.
+// config policy (Tier, Handle, Pin) is rooms.Policy's, and a key of no
+// kind above is no room. Every room is on records, on the local chat
+// server or a central one, and the chat server requires them. A hub (its
+// own chat server or another's) has no standing rooms, only rooms made on
+// its page, with member instances it pins.
 //
 // What W9 settled of the list W7a left (t2098-w7a-review.md):
 //
@@ -149,12 +146,10 @@ var _ brokerRooms = (*recordRooms)(nil)
 func (r *recordRooms) trustNow() identity.Trust { return r.pins.trust() }
 
 // standingConfig is the standing part of a rooms config, with the
-// remote/ rooms of the joins (design 4.5). It refuses what config refuses
-// since W9 (config/removedkeys.go): a room shared by config (rooms[].shared)
-// and chat.hub; a hub has no standing rooms.
+// remote/ rooms of the joins (design 4.5); a hub has no standing rooms.
 func standingConfig(self string, c rooms.Config, joins map[string]JoinPolicy) (rooms.StandingConfig, error) {
-	if c.NoManager || c.Hub != nil {
-		return rooms.StandingConfig{}, errors.New("rooms on records: chat.hub is removed (chat.instances[].join), and a hub has no standing rooms")
+	if c.NoManager {
+		return rooms.StandingConfig{}, errors.New("rooms on records: a hub has no standing rooms")
 	}
 	sc := rooms.StandingConfig{Self: self, Manager: c.Manager, Workers: slices.Clone(c.Workers),
 		Operators: slices.Clone(c.Operators), RoomContacts: slices.Clone(c.RoomContacts)}
@@ -165,9 +160,6 @@ func standingConfig(self string, c rooms.Config, joins map[string]JoinPolicy) (r
 		}
 	}
 	for _, n := range c.Named {
-		if n.Shared != nil {
-			return rooms.StandingConfig{}, fmt.Errorf("rooms on records: room %q sets shared, which is removed: make the room on the owner's page", n.Name)
-		}
 		sc.Named = append(sc.Named, rooms.StandingNamed{Name: n.Name, Members: slices.Clone(n.Members), People: slices.Clone(n.People)})
 	}
 	for _, inst := range slices.Sorted(maps.Keys(joins)) {
@@ -649,14 +641,6 @@ func (r *recordRooms) Pin(instance string) (string, bool) { return r.policy.Pin(
 func (r *recordRooms) Tier(login string) string           { return r.policy.Tier(login) }
 func (r *recordRooms) Handle(p rooms.Party) string        { return r.policy.Handle(p) }
 
-// The shared rooms of config and of a hub are removed (config refuses
-// them with records): none is a room here.
-func (r *recordRooms) SharedRooms() []string                           { return nil }
-func (r *recordRooms) SharedID(string) (string, bool)                  { return "", false }
-func (r *recordRooms) SharedKey(string) string                         { return "" }
-func (r *recordRooms) SharedSource(string) string                      { return "" }
-func (r *recordRooms) SharedOperatorPin(_, _, _ string) (string, bool) { return "", false }
-
 // The records.
 
 // write is the identity, trust and time of a record write.
@@ -1123,11 +1107,8 @@ func (r *recordRooms) onRecords(id string) bool {
 
 // recordJoins is the join bound with the rooms on records: the record's
 // spans for an own key, the first-seen bound for a room of another owner,
-// and other's bound for any other key; with no other (production), now.
-type recordJoins struct {
-	r     *recordRooms
-	other roomJoins
-}
+// and now for any other key (fail closed).
+type recordJoins struct{ r *recordRooms }
 
 func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 	if isOwnKey(room) {
@@ -1136,9 +1117,5 @@ func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 	if isJoinedKey(room) {
 		return j.r.joinedBound(room, p), true
 	}
-	if j.other == nil {
-		// A key of no room on records: nothing before now (fail closed).
-		return j.r.b.now(), true
-	}
-	return j.other.joined(room, p)
+	return j.r.b.now(), true
 }

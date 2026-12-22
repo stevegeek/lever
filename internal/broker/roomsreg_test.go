@@ -234,9 +234,9 @@ func TestMsgListFollowsRooms(t *testing.T) {
 	}
 }
 
-// No rooms table (a config the table refused) refuses every message
-// between agents; the manager's note to itself still goes.
-func TestNoRoomsTableRefusesAll(t *testing.T) {
+// No rooms (a config the rooms refused) refuses every message between
+// agents; the manager's note to itself still goes.
+func TestNoRoomsRefusesAll(t *testing.T) {
 	e := roomsFixture(t)
 	// The start's sweep reads these fields: let it end before the swap.
 	e.b.sweepJob.Wait()
@@ -249,11 +249,8 @@ func TestNoRoomsTableRefusesAll(t *testing.T) {
 	if _, err := e.b.resolveMsgTarget("test-manager", "appname"); err != nil {
 		t.Fatalf("the manager's note to itself: %v", err)
 	}
-	if got := e.b.newRooms(rooms.Config{Manager: "someone-else"}); got != nil {
-		t.Fatal("a table built for another manager")
-	}
-	if got := e.b.newRooms(rooms.Config{Manager: "appname", Workers: []string{"worker", "worker"}}); got != nil {
-		t.Fatal("a table from a config rooms.New refuses")
+	if got := e.b.newRoomsOnRecords(rooms.Config{Manager: "someone-else"}, &ChatRecords{Dir: t.TempDir(), Server: newFakeRecs()}); got != nil {
+		t.Fatal("rooms built for another manager")
 	}
 }
 

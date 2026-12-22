@@ -306,12 +306,12 @@ func TestFilesShareToAnOperatorRecordsTheConfigSpelling(t *testing.T) {
 // One fold, lowercase: U+017F (long s) folds to "s" under Unicode case
 // folding but is not the login "s@x".
 func TestFileTargetUsesTheLowercaseFold(t *testing.T) {
-	tbl, err := rooms.New(rooms.Config{Manager: "m", Workers: []string{"w1"}, Operators: []string{"s@x"},
-		Contacts: map[string][]string{"ks@x": {"w1"}}}, nil, nil, nil)
+	pol, err := rooms.NewPolicy(rooms.Config{Manager: "m", Workers: []string{"w1"}, Operators: []string{"s@x"},
+		Contacts: map[string][]string{"ks@x": {"w1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &Broker{rooms: tbl, files: FilesConfig{Operators: []string{"s@x"},
+	b := &Broker{policy: pol, files: FilesConfig{Operators: []string{"s@x"},
 		Contacts: []FileContactEntry{{Login: "ks@x", Agents: []string{"w1"}}}}}
 	if _, _, ok := b.fileTarget("ſ@x", "w1"); ok {
 		t.Fatal("operator matched through a Unicode fold")
@@ -322,14 +322,14 @@ func TestFileTargetUsesTheLowercaseFold(t *testing.T) {
 	if canon, _, ok := b.fileTarget("KS@X", "w1"); !ok || canon != "ks@x" {
 		t.Fatalf("%q %v", canon, ok)
 	}
-	// The tier is the rooms table's, and the files config must agree.
+	// The tier is config's policy's, and the files config must agree.
 	b.files.Operators = append(b.files.Operators, "op@x")
 	if _, _, ok := b.fileTarget("op@x", "w1"); ok {
-		t.Fatal("a login the rooms table does not know is a file target")
+		t.Fatal("a login the policy does not know is a file target")
 	}
-	b.rooms = nil
+	b.policy = nil
 	if _, _, ok := b.fileTarget("s@x", "w1"); ok {
-		t.Fatal("no rooms table, yet a file target")
+		t.Fatal("no policy, yet a file target")
 	}
 }
 

@@ -15,7 +15,6 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/sentledger"
 )
 
 // The chat routes of the 0600 operator socket. The remote proxy calls them
@@ -50,12 +49,12 @@ type ChatDroppedResponse struct {
 	Rooms       map[string]uint64 `json:"rooms"`
 	Breaches    uint64            `json:"breaches,omitempty"`
 	LastContact *time.Time        `json:"last_contact,omitempty"`
-	// Shared is each shared room's feed (sharedfeed.go).
-	Shared []ChatSharedStatus `json:"shared,omitempty"`
-	// HubRooms is the hub rooms joined and ignored; nil with no chat.hub.
-	HubRooms *ChatHubStatus `json:"hub_rooms,omitempty"`
+	// Shared and HubRooms are no longer set: they go once doctor stops
+	// reading them.
+	Shared   []ChatSharedStatus `json:"shared,omitempty"`
+	HubRooms *ChatHubStatus     `json:"hub_rooms,omitempty"`
 	// OperatorRecord is the record of other instances' messages counted as
-	// an operator's (sharedseen.go); nil when the shared feed does not run.
+	// an operator's (sharedseen.go); nil when no instance is pinned.
 	OperatorRecord *ChatOperatorRecord `json:"operator_record,omitempty"`
 	// RoomsOff is why the broker has no rooms (every room is refused): a
 	// config the standing rooms refused at start. "" when it has them.
@@ -86,10 +85,7 @@ type ChatOperatorRecord struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// ChatHubStatus is chat.hub on this instance: how many of the hub's rooms it
-// joined, the rooms of the directory it did not join by why (rooms.HubJoin's
-// words, and "cap" for one over max_rooms), and whether the directory gives
-// the hub its pinned key (match, mismatch, or absent: in no room).
+// ChatHubStatus is no longer set (ChatDroppedResponse.HubRooms).
 type ChatHubStatus struct {
 	Joined  int            `json:"joined"`
 	Ignored map[string]int `json:"ignored,omitempty"`
@@ -103,11 +99,7 @@ const (
 	HubKeyAbsent   = "absent"
 )
 
-// ChatSharedStatus is one shared room's feed: the messages of other
-// instances delivered, those dropped (by reason: a failed signature, a
-// sender the room does not allow, over a sender's rate...), when the room was
-// last read, and why the server's directory could not be read, if it could
-// not.
+// ChatSharedStatus is no longer set (ChatDroppedResponse.Shared).
 type ChatSharedStatus struct {
 	Room      string            `json:"room"`
 	Delivered uint64            `json:"delivered"`
@@ -342,38 +334,7 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
-	if b.recRooms != nil {
-		if v, ok := b.viewForeign(m, v); ok {
-			return v
-		}
-	}
-	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
-		// A person of another instance: its login there, as text; the page
-		// marks it only when this instance's config lists it as an operator.
-		v.FromKind, v.Person, v.Instance = "remote", login, b.sharedMemberName(m.Room, inst)
-		if operator {
-			v.Tier = rooms.TierOperator
-		}
-		_, match := b.pinnedKey(m.Room, inst)
-		v.Unverified = !match && !operator
-		for _, t := range m.To {
-			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
-				v.To = append(v.To, p.Name)
-			}
-		}
-		return v
-	}
-	if inst, agent, remote := sentledger.ParseRemoteKind(m.From); remote {
-		// Another instance's agent: its own words for the instance (the
-		// directory's), never a local party.
-		v.FromKind, v.From, v.Instance = "remote", agent, b.sharedMemberName(m.Room, inst)
-		_, match := b.pinnedKey(m.Room, inst)
-		v.Unverified = !match
-		for _, t := range m.To {
-			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
-				v.To = append(v.To, p.Name)
-			}
-		}
+	if v, ok := b.viewForeign(m, v); ok {
 		return v
 	}
 	switch p, ok := parseLocal(m.From); {
@@ -613,11 +574,9 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			// A room of another owner: a room to the page, named by its id;
 			// its label is the local name this instance's config gives the
 			// owner (never the owner's words).
-			cr.Kind, cr.Source, cr.Label = "room", rooms.SourceHub, b.hubRoomLabel(cr.ID)
-			if b.recRooms != nil {
-				if owner, ok := ids.RoomOwner(cr.ID); ok {
-					cr.Label = b.recRooms.pins.name(owner)
-				}
+			cr.Kind, cr.Source = "room", rooms.SourceHub
+			if owner, ok := ids.RoomOwner(cr.ID); ok {
+				cr.Label = b.recRooms.pins.name(owner)
 			}
 		case "remote":
 			// A remote/ room (design 4.5): an agent and the operators of a
@@ -637,17 +596,12 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			}
 			cr.Members = append(cr.Members, cm)
 		}
-		if b.recRooms == nil {
-			if id, shared := b.roomq().SharedID(key); shared {
-				cr.Shared = true
-				cr.Members = append(cr.Members, b.foreignMembers(id)...)
-			}
-		} else if others := b.recRooms.otherMembers(key); len(others) > 0 {
+		if others := b.recRooms.otherMembers(key); len(others) > 0 {
 			// The other instances of the room, from its record.
 			cr.Shared = true
 			cr.Members = append(cr.Members, others...)
 		}
-		if b.recRooms != nil && b.recRooms.onRecords(cr.ID) {
+		if b.recRooms.onRecords(cr.ID) {
 			if cr.Pending, cr.Failed = b.recRooms.roomMark(cr.ID); cr.Failed != "" {
 				cr.CanPost = false // every post there is refused until it is in line
 			}
@@ -796,9 +750,7 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 			out.LastContact = &st.LastContact
 		}
 	}
-	out.Shared = b.sharedStatus()
-	out.HubRooms = b.hubStatus()
-	if b.runsSharedFeed() || b.recRooms != nil && len(b.recRooms.pins.all()) > 0 {
+	if b.recRooms != nil && len(b.recRooms.pins.all()) > 0 {
 		out.OperatorRecord = b.operatorRecordStatus()
 	}
 	if b.recRooms != nil {

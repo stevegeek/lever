@@ -123,7 +123,6 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	oldOnly(&cfg)
 	// brokerctl always sets the rooms config; a fixture that does not gets
 	// the manager and its declared workers, and no configured room.
 	if cfg.Dispatch.Rooms.Manager == "" {
@@ -359,33 +358,33 @@ func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
 	setRoomsConfig(t, b, c)
 }
 
-// setRoomsConfig gives b the rooms of c: on records, the standing set and
-// the policy of c (the records loop stopped first); else a rooms table.
+// setRoomsConfig gives b the rooms of c: the standing set and the policy
+// of c, the records loop stopped first.
 func setRoomsConfig(t *testing.T, b *Broker, c rooms.Config) {
 	t.Helper()
 	// The rooms are fixed while a broker runs: let the start's sweep (and
 	// the records loop) finish before the test swaps them.
 	b.sweepJob.Wait()
 	settle(b)
-	if r := b.recRooms; r != nil {
-		stopRecords(t, b)()
-		sc, err := standingConfig(r.cfg.Self, c, r.joins)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pol, err := rooms.NewPolicy(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.cfg, r.policy, b.policy = sc, pol, pol
-		r.cur.Store(nil)
-		return
-	}
-	tbl, err := rooms.New(c, spawnedRegistry{b}, nil, nil)
+	stopRecords(t, b)()
+	swapRoomsConfig(t, b, c)
+}
+
+// swapRoomsConfig puts the standing set and the policy of c in place at
+// once; the caller has stopped the records loop.
+func swapRoomsConfig(t *testing.T, b *Broker, c rooms.Config) {
+	t.Helper()
+	r := b.recRooms
+	sc, err := standingConfig(r.cfg.Self, c, r.joins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.rooms = tbl
+	pol, err := rooms.NewPolicy(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cfg, r.policy, b.policy = sc, pol, pol
+	r.cur.Store(nil)
 }
 
 // msgBroker deliberately makes the manager cert CN ("manager") and the

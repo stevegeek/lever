@@ -73,35 +73,31 @@ func (f sfx) reconcile(t *testing.T, rs *roomSet, now time.Time, noRows ...strin
 	return log
 }
 
+// ensureRecord is the lazy write a post makes (syncRecord), for tests
+// that need a standing room's record.
+func ensureRecord(rs *roomSet, w ownWrite, id string) (*identity.Record, error) {
+	r, _, _, _, err := rs.syncRecord(w, id, nil)
+	return r, err
+}
+
 func TestRoomSetLazy(t *testing.T) {
 	f := newSfx(t)
 	rs := f.roomSet(t, f.setConfig())
 	direct := f.id(ids.DirectSlot("dev", "op@x"))
-	if _, ok := rs.systemLineRecord(f.trust(), direct, rcT0); ok {
-		t.Error("a system line allowed with no record")
-	}
 	if list, _ := f.recs.ownIDs(f.me.ID()); len(list) != 0 {
-		t.Errorf("a system line or a read made records: %v", list)
+		t.Errorf("records made before a post: %v", list)
 	}
-	r, err := rs.ensureRecord(f.write(rcT0), direct)
+	r, err := ensureRecord(rs, f.write(rcT0), direct)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r.Rev != 1 || !r.Cut.Equal(rcT0) || !r.PartyOpen(agentP(f.me.ID(), "dev")) || !r.PartyOpen(userP(f.me.ID(), "op@x")) {
 		t.Errorf("first record: %+v", r)
 	}
-	if again, _ := rs.ensureRecord(f.write(rcAt(time.Hour)), direct); again.Rev != 1 {
+	if again, _ := ensureRecord(rs, f.write(rcAt(time.Hour)), direct); again.Rev != 1 {
 		t.Errorf("ensureRecord wrote again: rev %d", again.Rev)
 	}
-	if _, ok := rs.systemLineRecord(f.trust(), direct, rcAt(time.Minute)); !ok {
-		t.Error("a system line refused where a record exists")
-	}
-	// The remote room is shared: no system line there.
-	f.reconcile(t, rs, rcAt(time.Minute))
-	if _, ok := rs.systemLineRecord(f.trust(), f.id(ids.RemoteSlot("dev", f.peer.ID())), rcAt(2*time.Minute)); ok {
-		t.Error("a system line allowed in a shared room")
-	}
-	if _, err := rs.ensureRecord(f.write(rcT0), f.id(ids.DirectSlot("w", "nobody@x"))); err == nil {
+	if _, err := ensureRecord(rs, f.write(rcT0), f.id(ids.DirectSlot("w", "nobody@x"))); err == nil {
 		t.Error("a record made for a room config does not want")
 	}
 }
@@ -122,7 +118,7 @@ func TestRoomSetReconcile(t *testing.T) {
 	}
 	t1 := rcAt(time.Hour)
 	for _, slot := range []string{ids.NamedSlot("team"), ids.NamedSlot("ops"), ids.DirectSlot("w", "con@x"), ids.AgentsSlot("w"), ids.DirectSlot("dev", "op@x")} {
-		if _, err := rs.ensureRecord(f.write(t1), f.id(slot)); err != nil {
+		if _, err := ensureRecord(rs, f.write(t1), f.id(slot)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,7 +182,7 @@ func TestRoomSetReconcile(t *testing.T) {
 		t.Errorf("contact spans after a return: %+v", s)
 	}
 	tomb := f.rec(t, ids.AgentsSlot("w"))
-	ag, err := rs.ensureRecord(f.write(rcAt(6*time.Hour)), f.id(ids.AgentsSlot("w")))
+	ag, err := ensureRecord(rs, f.write(rcAt(6*time.Hour)), f.id(ids.AgentsSlot("w")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +357,7 @@ func TestRoomSetReconcileFailsPerRoom(t *testing.T) {
 	rs := f.roomSet(t, f.setConfig())
 	f.reconcile(t, rs, rcT0)
 	for _, slot := range []string{ids.NamedSlot("team"), ids.NamedSlot("ops")} {
-		if _, err := rs.ensureRecord(f.write(rcT0), f.id(slot)); err != nil {
+		if _, err := ensureRecord(rs, f.write(rcT0), f.id(slot)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -507,7 +503,7 @@ func TestRoomSetClockBack(t *testing.T) {
 	f := newSfx(t)
 	me := f.me.ID()
 	rs := f.roomSet(t, f.setConfig())
-	r0, err := rs.ensureRecord(f.write(rcT0), f.id(ids.NamedSlot("team")))
+	r0, err := ensureRecord(rs, f.write(rcT0), f.id(ids.NamedSlot("team")))
 	if err != nil {
 		t.Fatal(err)
 	}

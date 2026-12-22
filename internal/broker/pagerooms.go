@@ -69,7 +69,7 @@ func (b *Broker) pageNameFree(name, self string) *refusal {
 func (b *Broker) pageMembersOK(w pageWant) *refusal {
 	n := len(w.agents) + len(w.people)
 	for _, p := range w.parties() {
-		if _, word := b.bookMember(p); word != "" {
+		if _, word := b.mayBeMember(p); word != "" {
 			return memberRefusal(p, word)
 		}
 	}
@@ -500,10 +500,32 @@ func (b *Broker) orphanDelete(ctx context.Context, w http.ResponseWriter, req Ro
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// pageInstances is handleOperatorRoomsInstances on records: the instances
+// RoomInstanceView is one instance an operator may put in a room made on
+// the page: its id, the local name config gives it (made safe), its
+// fingerprint, whether it is pinned (always: only pinned instances are
+// listed), and the agents of it this instance's rooms name.
+type RoomInstanceView struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name,omitempty"`
+	Fingerprint string   `json:"fingerprint"`
+	Pinned      bool     `json:"pinned"`
+	Agents      []string `json:"agents"`
+}
+
+// RoomInstancesResponse answers GET PathOperatorRoomsInstances.
+type RoomInstancesResponse struct {
+	Instances []RoomInstanceView `json:"instances"`
+}
+
+// handleOperatorRoomsInstances lists, for operators only, the instances
 // this one pins (a hub's chat.serve.instances), each with the local name
 // config gives it and the agents of it this instance's rooms name.
-func (b *Broker) pageInstances(w http.ResponseWriter) {
+func (b *Broker) handleOperatorRoomsInstances(w http.ResponseWriter, r *http.Request) {
+	login := r.URL.Query().Get("login")
+	if rf := b.roomOperator(login); rf != nil {
+		b.writeRoomRefusal(w, login, "instances", rf)
+		return
+	}
 	agents := map[string][]string{}
 	idList, _ := b.recRooms.pageIDs()
 	for _, id := range idList {

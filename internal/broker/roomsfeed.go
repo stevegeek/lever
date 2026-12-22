@@ -1,12 +1,11 @@
 package broker
 
-// The feed of rooms with other instances, on records (design 4.5). It
-// replaces the directory feed of sharedfeed.go: every 5 s it reads the new
-// rows of each room whose record has another member instance (an own room
-// made on the page with another instance, an own remote/ room, a room of
-// another owner this instance joined or is shown), and checks each row of
-// another instance against the room's record (verifyMessage). The page
-// hears of every row a person may see; a row reaches an agent only when
+// The feed of rooms with other instances, on records (design 4.5): every
+// 5 s it reads the new rows of each room whose record has another member
+// instance (an own room made on the page with another instance, an own
+// remote/ room, a room of another owner this instance joined or is
+// shown), and checks each row of another instance against the room's
+// record (verifyMessage). The page hears of every row a person may see; a row reaches an agent only when
 // all of these hold:
 //
 //   - its class is current (the sender's key is its instance's current
@@ -525,11 +524,10 @@ func (b *Broker) remoteQueuedAllowed(m queuedMsg, from string) string {
 }
 
 // multiRoom is the room's id and whether other instances take part in it:
-// on records, its record has another member instance with an open span;
-// otherwise the rooms table's shared rooms.
+// its record has another member instance with an open span.
 func (b *Broker) multiRoom(room string) (string, bool) {
 	if b.recRooms == nil {
-		return b.roomq().SharedID(room)
+		return "", false
 	}
 	id := b.roomID(room)
 	rec, err := b.recRooms.record(id)

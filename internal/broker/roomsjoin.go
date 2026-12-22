@@ -54,7 +54,7 @@ import (
 const (
 	// keyJoined starts the local key of a room of another owner: the
 	// key is keyJoined and the room's id.
-	keyJoined = rooms.HubPrefix
+	keyJoined = "hub:"
 	// roomRecordsJoined is the directory of the floors of other owners'
 	// records under the records directory.
 	roomRecordsJoined = "joined"

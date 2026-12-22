@@ -294,7 +294,7 @@ func TestRecordRoomsIDs(t *testing.T) {
 }
 
 // recordQuestions asks every room question of q for every party and room
-// key, in a fixed order, so two implementations can be compared.
+// key, in a fixed order, so two looks can be compared.
 func recordQuestions(q roomQuestions, parties []rooms.Party, keys []string) []string {
 	var out []string
 	add := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
@@ -321,10 +321,9 @@ func recordQuestions(q roomQuestions, parties []rooms.Party, keys []string) []st
 	return out
 }
 
-// The standing rooms on records answer every room question as the rooms
-// table does for the same config and registry, also after the registry
-// changes (a seal, a destroy): the set is rebuilt before the next answer.
-func TestRecordRoomsMatchTable(t *testing.T) {
+// The standing rooms on records follow the registry: after a seal and a
+// destroy the set is rebuilt before the next answer.
+func TestRecordRoomsFollowTheRegistry(t *testing.T) {
 	e := roomsFixture(t)
 	b := e.b
 	c := rooms.Config{Manager: b.managerSlug, Workers: []string{"worker"}, Operators: []string{opLogin, "Second@Example.com"},
@@ -343,39 +342,28 @@ func TestRecordRoomsMatchTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tbl, err := rooms.New(c, spawnedRegistry{b}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	parties := []rooms.Party{rooms.Agent(b.managerSlug), rooms.Agent("worker"), rooms.Agent("s-mine"), rooms.Agent("s-mine2"),
 		rooms.Agent("s-theirs"), rooms.Agent("s-sealed"), rooms.Agent("s-dead"), rooms.Agent("nobody"),
 		rooms.User(opLogin), rooms.User("second@example.com"), rooms.User(contactLogin), rooms.User(otherContact), rooms.User("stranger@x")}
-	keys := func() []string {
-		ks := tbl.AllRooms()
-		return append(ks, rooms.DM("s-sealed", opLogin), rooms.AgentRoom("s-theirs"), rooms.NamedRoom("nope"), "dm:bad", "page:00")
+	keys := append(rr.AllRooms(), rooms.DM("s-sealed", opLogin), rooms.AgentRoom("s-theirs"), rooms.NamedRoom("nope"), "dm:bad", "page:00")
+	before := recordQuestions(rr, parties, keys)
+	if !rr.May(rooms.Agent("s-mine"), rooms.Read, rooms.NamedRoom("pool")) || len(rr.Rooms(rooms.Agent("s-mine2"))) == 0 {
+		t.Fatal("the fixture's spawned agents are in no room")
 	}
-	compare := func(when string) {
-		t.Helper()
-		want, got := recordQuestions(tbl, parties, keys()), recordQuestions(rr, parties, keys())
-		if len(want) != len(got) {
-			t.Fatalf("%s: %d answers, want %d", when, len(got), len(want))
-		}
-		for i := range want {
-			if want[i] != got[i] {
-				t.Errorf("%s: got  %s\nwant %s", when, got[i], want[i])
-			}
-		}
-	}
-	compare("start")
 	if _, err := b.workers.update("s-mine", func(r *AgentRecord) { r.Sealed = true }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.workers.update("s-mine2", func(r *AgentRecord) { r.State = AgentDestroyed }); err != nil {
 		t.Fatal(err)
 	}
-	compare("after a seal and a destroy")
+	if slices.Equal(recordQuestions(rr, parties, keys), before) {
+		t.Fatal("a seal and a destroy changed no answer")
+	}
 	if rr.May(rooms.Agent("s-mine"), rooms.Read, rooms.NamedRoom("pool")) {
 		t.Fatal("a sealed agent still reads its room")
+	}
+	if r := rr.Rooms(rooms.Agent("s-mine2")); len(r) != 0 {
+		t.Fatalf("a destroyed agent is in %v", r)
 	}
 }
 

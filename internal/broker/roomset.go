@@ -6,8 +6,8 @@ package broker
 // while the chat server is down; who may read which row is the record's.
 //
 //   - Lazy: a standing room's record is written just before its first row
-//     that is not a system row (ensureRecord). A system line goes only
-//     where a record already exists (systemLineRecord) and never makes one.
+//     that is not a system row (syncRecord). A system line goes only where
+//     a record already exists and never makes one.
 //     remote/ rooms are written at reconcile.
 //   - Reconcile (at start, spawn, destroy, seal and config change) never
 //     deletes and keeps the since of every unchanged member. A room config
@@ -41,7 +41,7 @@ import (
 // bound, 3.2).
 const maxRetiredRooms = 256
 
-// roomSet is the standing rooms and their records. mu orders ensureRecord
+// roomSet is the standing rooms and their records. mu orders syncRecord
 // and reconcile, so each builds on the record the other wrote.
 type roomSet struct {
 	mu       sync.Mutex
@@ -63,38 +63,6 @@ func (rs *roomSet) refresh() {
 
 func newRoomSet(standing *rooms.StandingSet, records *roomRecords) *roomSet {
 	return &roomSet{standing: standing, records: records}
-}
-
-// ensureRecord returns the live record of the standing room id, writing it
-// first when there is none or the id was deleted (a reopen keeps cut). The
-// caller calls it just before a post that is not a system row, with
-// w.Server set: with no local file an unknown server state refuses the
-// write (errServerUnknown).
-func (rs *roomSet) ensureRecord(w ownWrite, id string) (*identity.Record, error) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	rs.refresh()
-	prev, err := rs.records.ownRecord(w.Trust, id)
-	if err != nil {
-		return nil, err
-	}
-	if prev != nil && !prev.Deleted {
-		return prev, nil
-	}
-	want, ok := rs.standing.Room(id)
-	if !ok {
-		return nil, fmt.Errorf("chat records: %s is not a standing room", id)
-	}
-	next, _, unpinned, err := standingRecord(prev, want, w.Trust, w.Now)
-	if err != nil {
-		return nil, err
-	}
-	if len(unpinned) > 0 {
-		return nil, fmt.Errorf("chat records: %s: member instance %s is not pinned", id, strings.Join(unpinned, ", "))
-	}
-	w.KeepLocal, w.Page, w.ImportCut = false, false, time.Time{}
-	r, _, err := rs.records.signOwn(w, next)
-	return r, err
 }
 
 // syncRecord makes the record of the standing room id hold what the
@@ -153,17 +121,6 @@ func (rs *roomSet) syncRecord(w ownWrite, id string, keep func(*identity.Record)
 		return nil, nil, "", nil, err
 	}
 	return r, b, what, dropped, nil
-}
-
-// systemLineRecord returns the record a system line in id is checked
-// against, and whether the line may be written now: a live record exists
-// and allows a system row of the owner at now. It never writes a record.
-func (rs *roomSet) systemLineRecord(t identity.Trust, id string, now time.Time) (*identity.Record, bool) {
-	r, err := rs.records.ownRecord(t, id)
-	if err != nil || r == nil || r.Deleted {
-		return nil, false
-	}
-	return r, r.SystemRowAllowed(t.Self, signedNow(now))
 }
 
 // reconcileArgs is what reconcile needs besides the room set.
@@ -266,7 +223,7 @@ type recordChange struct {
 // room, and tombstones for the retired rooms past maxRetiredRooms, the one
 // retired longest ago first. A room that becomes a tombstone at once does
 // not count toward the cap. A record that would not change is left alone.
-// A deleted standing id is reopened lazily, by ensureRecord, unless it is a
+// A deleted standing id is reopened lazily, by syncRecord, unless it is a
 // remote/ room. Ids in unreadable are left alone (never written anew). A
 // room whose next record cannot be made is a failure; one with a member
 // instance that is not pinned is a failure as well, and is written (with

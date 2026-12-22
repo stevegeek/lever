@@ -1142,12 +1142,6 @@ func (b *Broker) pruneAgentState(name string) {
 	// Its queue goes with it, not into its archive: its senders are told,
 	// in the background, so this holds the worker lock for file changes only.
 	b.dropQueue(name, "the recipient was destroyed")
-	// And its page rooms: the table already refuses a destroyed record.
-	if b.book != nil {
-		if err := b.book.dropAgent(name); err != nil {
-			b.log.Error("room book: a destroyed agent was not removed; the table refuses it anyway", "agent", name, "err", err)
-		}
-	}
 }
 
 // ReconcileAgents settles what a broker that stopped mid-spawn or

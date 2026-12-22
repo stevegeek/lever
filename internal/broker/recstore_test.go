@@ -197,7 +197,7 @@ func TestRecordStoreTombstoneAndReopen(t *testing.T) {
 		t.Fatalf("tombstone: %+v", tomb)
 	}
 	rs := newRoomSet(mustStandingOf(t, f.me.ID(), want), f.recs)
-	r, err := rs.ensureRecord(f.write(rcAt(2*time.Hour)), want.ID)
+	r, err := ensureRecord(rs, f.write(rcAt(2*time.Hour)), want.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestRecordStoreServerAhead(t *testing.T) {
 	if _, _, err := g.recs.signOwn(gw, n); !errors.Is(err, errServerUnknown) {
 		t.Errorf("no local file, unknown server: %v", err)
 	}
-	if _, err := newRoomSet(mustStandingOf(t, g.me.ID(), g.direct()), g.recs).ensureRecord(gw, g.direct().ID); !errors.Is(err, errServerUnknown) {
+	if _, err := ensureRecord(newRoomSet(mustStandingOf(t, g.me.ID(), g.direct()), g.recs), gw, g.direct().ID); !errors.Is(err, errServerUnknown) {
 		t.Errorf("a lazy record with an unknown server: %v", err)
 	}
 

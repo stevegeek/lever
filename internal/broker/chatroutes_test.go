@@ -96,7 +96,6 @@ func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	oldOnly(&cfg)
 	f.records = cfg.Chat.Records
 	f.b = New(cfg)
 	t.Cleanup(func() {

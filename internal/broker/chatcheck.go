@@ -35,9 +35,6 @@ type ChatCheckInput struct {
 	// StoreDir is the local chat server's store (state.ChatStore); "" when
 	// the instance has none.
 	StoreDir string
-	// BookDir is the room book (state.RoomBook): the rooms made on the
-	// page, which have no record yet.
-	BookDir string
 	// Trust is the reader's: its id and key, retired keys, pin history.
 	Trust identity.Trust
 	Now   time.Time
@@ -67,10 +64,10 @@ type ChatRecordsReport struct {
 	Rows     map[identity.Class]int
 	Imported int
 	// Orphans counts the rooms of the store that have rows and no record
-	// here, and are not rooms made on the page.
+	// here.
 	Orphans int
 	// Known is the room ids of this instance the report knows: own
-	// records, live or not, and rooms made on the page.
+	// records, live or not.
 	Known map[string]bool
 	// StoreError is why the store's rows could not be read; "" when they
 	// were.
@@ -114,9 +111,6 @@ func CheckChatRecords(in ChatCheckInput) (ChatRecordsReport, error) {
 			out.Retired++
 		}
 	}
-	for _, id := range pageRoomIDs(in.BookDir, t.Self) {
-		out.Known[id] = true
-	}
 	if in.StoreDir == "" {
 		return out, nil
 	}
@@ -132,29 +126,6 @@ func CheckChatRecords(in ChatCheckInput) (ChatRecordsReport, error) {
 func openAgent(r *identity.Record, self string) bool {
 	m, ok := r.Entry(self)
 	return ok && slices.ContainsFunc(m.Agents, func(p identity.PartySpan) bool { return p.Open() })
-}
-
-// pageRoomIDs is the ids of the rooms made on the page that the room book
-// in dir holds; none when it does not read.
-func pageRoomIDs(dir, self string) []string {
-	if dir == "" || checkPrivate(dir, true) != nil {
-		return nil
-	}
-	p := filepath.Join(dir, bookFileName)
-	if checkPrivate(p, false) != nil {
-		return nil
-	}
-	rs, _, _, err := readBook(p)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, r := range rs {
-		if id := ids.Room(self, r.Key); id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 // compareServer compares each own record with the chat server's copy.

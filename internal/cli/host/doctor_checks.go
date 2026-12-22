@@ -2000,7 +2000,7 @@ func chatRecordsReport(app *config.App, st state.State) (*broker.ChatRecordsRepo
 	if p, err := identity.ReadPins(dir); err == nil {
 		t.PinHistory = p
 	}
-	rep, err := broker.CheckChatRecords(broker.ChatCheckInput{RecordsDir: st.ChatRecords(), StoreDir: st.ChatStore(), BookDir: st.RoomBook(),
+	rep, err := broker.CheckChatRecords(broker.ChatCheckInput{RecordsDir: st.ChatRecords(), StoreDir: st.ChatStore(),
 		Trust: t, Now: time.Now(), Rows: doctorChatRows})
 	if err != nil {
 		return nil, "the room records cannot be listed: " + err.Error()

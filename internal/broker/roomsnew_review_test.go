@@ -22,8 +22,8 @@ import (
 )
 
 // S1: a room that leaves the standing set keeps being checked against its
-// record: a row before its cut is refused, though acceptOld (the check by
-// the current key alone) takes it. An own id with no record that is not a
+// record: a row before its cut is refused, though the current key signed
+// it. An own id with no record that is not a
 // page room's has no row at all.
 func TestRecordRoomsRowsOfARoomThatLeftTheSet(t *testing.T) {
 	dir, recs, chat := filepath.Join(t.TempDir(), "recs"), newFakeRecs(), newFakeChat(t)
@@ -47,8 +47,8 @@ func TestRecordRoomsRowsOfARoomThatLeftTheSet(t *testing.T) {
 	}
 	worker := ids.Party{Kind: ids.KindAgent, Instance: testID.ID(), Name: "worker"}
 	early := signedRow(t, testID, id, worker, msgstore.KindMsg, "", rec.Cut.Add(-time.Minute).UTC())
-	if _, ok := g.b.acceptOld(id, early); !ok {
-		t.Fatal("the test row does not pass the old check: it proves nothing")
+	if !signedByTestID(early) {
+		t.Fatal("the test row is not signed: it proves nothing")
 	}
 	if _, _, ok := g.b.acceptRow(id, early); ok {
 		t.Fatal("a row before the record's cut passed in a room that left the set")
@@ -65,12 +65,18 @@ func TestRecordRoomsRowsOfARoomThatLeftTheSet(t *testing.T) {
 	// without the server.
 	old := ids.Room(testID.ID(), rooms.DM("scratch", opLogin))
 	row := signedRow(t, testID, old, worker, msgstore.KindMsg, "", time.Now().UTC())
-	if _, ok := g.b.acceptOld(old, row); !ok {
-		t.Fatal("the test row does not pass the old check")
+	if !signedByTestID(row) {
+		t.Fatal("the test row is not signed")
 	}
 	if _, _, ok := g.b.acceptRow(old, row); ok || !g.b.recRooms.noRecord(old) {
 		t.Fatal("a row of an own id with no record passed")
 	}
+}
+
+// signedByTestID reports whether testID's current key signed m.
+func signedByTestID(m msgstore.Message) bool {
+	return identity.VerifyMessage(testID.PublicKey(), identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
+		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig)
 }
 
 // Rooms made on the page are records (W8): their rows are checked against
@@ -247,8 +253,7 @@ func TestRecordRoomsRestartPutsAnUnsentRecord(t *testing.T) {
 	}
 }
 
-// S4: a config the table takes and the standing rooms refuse stops the
-// start (CheckStandingRooms), and a broker given one anyway says why it has
+// S4: a config the standing rooms refuse stops the start (CheckStandingRooms), and a broker given one anyway says why it has
 // no rooms in doctor's view.
 func TestRecordRoomsConfigStandingRefuses(t *testing.T) {
 	var workers, members []string
@@ -258,15 +263,11 @@ func TestRecordRoomsConfigStandingRefuses(t *testing.T) {
 	}
 	big := rooms.Config{Manager: "assistant", Workers: workers, Operators: []string{opLogin},
 		Named: []rooms.Named{{Name: "all", Members: append(members, "assistant")}}}
-	if _, err := rooms.New(big, nil, nil, nil); err != nil {
-		t.Fatalf("the table refuses the config too: %v", err)
+	if _, err := rooms.NewPolicy(big); err != nil {
+		t.Fatalf("the policy refuses the config too: %v", err)
 	}
 	if err := CheckStandingRooms(big, nil); err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Fatalf("CheckStandingRooms = %v", err)
-	}
-	shared := rooms.Config{Manager: "assistant", Operators: []string{opLogin}, Named: []rooms.Named{{Name: "s", Shared: &rooms.Shared{}}}}
-	if err := CheckStandingRooms(shared, nil); err == nil {
-		t.Fatal("a shared room passed")
 	}
 	if err := CheckStandingRooms(rooms.Config{Manager: "assistant", Workers: []string{"worker"}, Operators: []string{opLogin}}, nil); err != nil {
 		t.Fatal(err)

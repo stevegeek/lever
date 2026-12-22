@@ -215,7 +215,7 @@ type DispatchConfig struct {
 	// InstanceProject is the instance's project (the tree's jail mount),
 	// shared by the manager and all workers.
 	InstanceProject string
-	// Rooms is the host config the rooms table is built from
+	// Rooms is the host config the rooms are built from
 	// (brokerctl.RoomsConfig). Two agents may message each other only if
 	// they share a room. Its Manager must be the manager's slug: a broker
 	// whose table cannot be built refuses every message between agents.
@@ -483,21 +483,13 @@ type Broker struct {
 	chatReady      func() bool
 	chatWhy        func() string
 	contactSession func(agent string) error
-	// central, roomsAdmin and operatorSeenPath are ChatConfig's.
+	// central and operatorSeenPath are ChatConfig's.
 	central          bool
-	roomsAdmin       RoomsAdmin
 	operatorSeenPath string
-	// hubRooms is the hub rooms joined, as the shared feed last decided
-	// (hubrooms.go); the rooms table reads it through hubSource.
-	hubRooms hubSnapshot
 	// joins is each reader's bound in a room: the record's spans and the
 	// first sight of a room of another owner (recordJoins); nil with no
 	// rooms on records, when no room is read.
 	joins roomJoins
-	// book is the room book (roombook.go); nil: no page rooms, and every
-	// join is bounded at bookSince, this broker's start.
-	book      *roomBook
-	bookSince time.Time
 	// roomsCfg is the config the rooms were built from.
 	roomsCfg rooms.Config
 	// policy is config's policy beside the rooms (Tier, Handle, Pin):
@@ -739,7 +731,7 @@ func New(c Config) *Broker {
 		chatUses: newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:     &sentRecord{dir: c.Chat.SentLedgerDir},
 		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, chatWhy: c.Chat.Why, contactSession: c.Chat.ContactSession,
-		central: c.Chat.Central, roomsAdmin: c.Chat.RoomsAdmin, operatorSeenPath: c.Chat.OperatorSeenPath,
+		central: c.Chat.Central, operatorSeenPath: c.Chat.OperatorSeenPath,
 		sweepStop:   make(chan struct{}),
 		recStop:     make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
@@ -752,7 +744,6 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.roomsCfg = d.Rooms
-	b.bookSince = time.Now()
 	b.policy = b.newPolicy(d.Rooms)
 	if c.Chat.Records != nil && b.chat != nil && b.chatID != nil {
 		// The standing rooms on records (roomsnew.go): brokerctl asks for
@@ -760,12 +751,9 @@ func New(c Config) *Broker {
 		b.rooms = b.newRoomsOnRecords(d.Rooms, c.Chat.Records)
 	}
 	// Otherwise chat is off and the broker has no rooms: every room
-	// question gets noRooms' answer (roomsiface.go). No rooms table and no
-	// room book is built (gate B, S2).
+	// question gets noRooms' answer (roomsiface.go).
 	if b.recRooms != nil {
 		b.joins = recordJoins{r: b.recRooms}
-	} else if oldRoomsForTests != nil {
-		oldRoomsForTests(b, c, d)
 	}
 	b.term = newTerminals(d.Terminal)
 	b.activity = d.Activity

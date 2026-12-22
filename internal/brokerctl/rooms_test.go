@@ -95,8 +95,7 @@ func TestConfigHashFollowsRoomPeople(t *testing.T) {
 }
 
 // A configured room the standing set refuses (past rooms.MaxRoomParties
-// members) stops the start, rather than leaving the broker with no rooms
-// (t2098-w7a-review.md, S4).
+// members) stops the start, rather than leaving the broker with no rooms.
 func TestCheckRoomsStandingBounds(t *testing.T) {
 	c := rooms.Config{Manager: "manager"}
 	var members []string

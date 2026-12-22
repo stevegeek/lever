@@ -132,7 +132,7 @@ func TestHubPageServes(t *testing.T) {
 	}
 }
 
-// A hub gives its operators the pinned instances' page addresses (W14a);
+// A hub gives its operators the pinned instances' page addresses;
 // a login with no tier gets none.
 func TestHubAgentsPeers(t *testing.T) {
 	cfg := hubConfig(t)

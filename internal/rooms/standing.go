@@ -1,6 +1,6 @@
 package rooms
 
-// Standing rooms: the rooms config wants (design 4.2). Standing is a pure
+// Standing rooms: the rooms config wants. Standing is a pure
 // function of this instance's config and its registry of spawned agents;
 // it lists every room with its slot, its id and its members now. The
 // broker computes it at start, spawn, destroy, seal and config change, and

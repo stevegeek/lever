@@ -12,7 +12,7 @@ import (
 
 // renumbering is the real chat client with its numbers moved down by off
 // and its epoch moved by bump: the room as a reader sees it after its
-// numbering started again (gate A S2).
+// numbering started again.
 type renumbering struct {
 	*chatclient.Client
 	off, bump atomic.Uint64
@@ -46,7 +46,7 @@ func (r *renumbering) History(ctx context.Context, room string, before, after ui
 	return p.Messages, p.More, err
 }
 
-// Gate C S10: the feed's cursor follows a new numbering of the room. Once
+// The feed's cursor follows a new numbering of the room. Once
 // the epoch changes, rows numbered at or below the old cursor are read and
 // delivered (a first look again); rows handled before are left.
 func TestJoinedFeedFollowsANewNumbering(t *testing.T) {

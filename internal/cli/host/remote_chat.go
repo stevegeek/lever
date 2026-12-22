@@ -307,8 +307,7 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 // Rooms is login's room list. Callers of one login share calls: a caller
 // joins the call that starts next (never one already running, which may
 // predate what the caller wants to see), so one login's pages, however
-// many, keep at most one list running in the broker and one waiting (gate
-// C S8).
+// many, keep at most one list running in the broker and one waiting.
 func (c *chatClient) Rooms(ctx context.Context, login string) ([]remoteproxy.ChatRoom, error) {
 	c.listMu.Lock()
 	if c.lists == nil {

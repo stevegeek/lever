@@ -107,7 +107,7 @@ func TestVerifyMessageCurrentAndTier(t *testing.T) {
 	wantClass(t, "pinned agent", v, identity.ClassCurrent)
 }
 
-// B1: rows of a key the reader never pinned are unverified: shown with a
+// Rows of a key the reader never pinned are unverified: shown with a
 // mark, never to an agent, never with a tier.
 func TestVerifyMessageUnverified(t *testing.T) {
 	f := newVfx(t)
@@ -184,7 +184,7 @@ func mustMessageID(t *testing.T, inst string) string {
 	return id
 }
 
-// B6 and B2.2: a retired own key's rows are past, whatever tier they
+// A retired own key's rows are past, whatever tier they
 // signed; a forgotten one's are dropped, and the record still verifies.
 func TestVerifyMessagePastAndForgotten(t *testing.T) {
 	old, dir, inst := rcIdentity(t)
@@ -321,7 +321,7 @@ func TestVerifyMessageDropped(t *testing.T) {
 	}
 }
 
-// B2.3: a system row passes in an unshared room only, and only from the
+// A system row passes in an unshared room only, and only from the
 // owner.
 func TestVerifyMessageSystemRows(t *testing.T) {
 	f := newVfx(t)
@@ -348,7 +348,7 @@ func TestVerifyMessageSystemRows(t *testing.T) {
 	wantClass(t, "system row with a tier", verifyMsg(f.alone(t), f.trust(), signedRow(t, f.o, f.id, systemP(o), msgstore.KindSystem, rooms.TierOperator, at)), identity.ClassDropped)
 }
 
-// B2.4: imported rows verify as past against the importer's record.
+// Imported rows verify as past against the importer's record.
 func TestVerifyMessageImported(t *testing.T) {
 	old, dir, inst := rcIdentity(t)
 	cur := rotated(t, dir, inst)
@@ -388,7 +388,7 @@ func TestVerifyMessageImported(t *testing.T) {
 	wantClass(t, "import in another owner's room", verifyMsg(srec, pTrust, importedRow(t, f.p, f.id, agentP(f.p.ID(), "rev"), rcAt(time.Minute))), identity.ClassDropped)
 }
 
-// B3: after a tombstone and a reopen no old row verifies; a span dropped
+// After a tombstone and a reopen no old row verifies; a span dropped
 // to keep the record in bounds hides its rows.
 func TestVerifyMessageReopenAndDroppedSpan(t *testing.T) {
 	f := newVfx(t)
@@ -461,7 +461,7 @@ func TestContactFence(t *testing.T) {
 	}
 }
 
-// S6: a row dated more than RecordSkew after the reader's clock is
+// A row dated more than RecordSkew after the reader's clock is
 // dropped, whatever its class; one inside the skew passes.
 func TestVerifyMessageFuture(t *testing.T) {
 	f := newVfx(t)

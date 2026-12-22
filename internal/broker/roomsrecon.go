@@ -1,7 +1,6 @@
 package broker
 
-// The reconcile and repair of the standing rooms' records (design 4.1,
-// 4.3). Reconcile brings every own standing record in line with config:
+// The reconcile and repair of the standing rooms' records. Reconcile brings every own standing record in line with config:
 // at start, after every change of the registry (spawn, destroy, seal), and
 // at a spawn before it is answered. Repair puts on the chat server every
 // local record it lacks or holds at a lower rev; a server record that is
@@ -357,7 +356,7 @@ const (
 // each recordWaitEvery, so the first repair follows chat's start closely.
 // While the last reconcile had failures, the timer runs a full reconcile
 // in place of the repair once recordRetryFirst has passed, doubling the
-// wait up to recordRetryMost while one still fails (S7: a retiring room
+// wait up to recordRetryMost while one still fails (a retiring room
 // whose write failed heals without another registry change). It ends at
 // recStop or the end of the broker's background work.
 func (b *Broker) runRecords() {
@@ -401,7 +400,7 @@ func (b *Broker) runRecords() {
 			t.Stop()
 			// The local records only: the repair of the next tick puts
 			// what changed, so spawn churn costs at most one put a room
-			// each recordRepairEvery (gate B, S7). A post there puts its
+			// each recordRepairEvery. A post there puts its
 			// room first (ensure).
 			if len(r.reconcilePass(ctx, false)) > 0 && !pending {
 				pending, retryAt = true, b.now().Add(backoff)
@@ -452,7 +451,7 @@ type RecordFailure struct {
 // by id; nil when the standing rooms are not on records. Doctor shows
 // them (row "chat rooms"): a post in such a room is refused until a pass
 // brings it in line, and a room whose server is ahead stays failed until
-// the operator's choice (lever identity records, W9).
+// the operator's choice (lever identity records).
 func (b *Broker) FailedRooms() []RecordFailure {
 	r := b.recRooms
 	if r == nil {
@@ -481,7 +480,7 @@ func (b *Broker) FailedRooms() []RecordFailure {
 
 // maxResignPerPass bounds the re-signs of one repair. A repair runs each
 // minute, so this is up to 960 an hour, above the server's record write
-// rate (600 an hour, design 3.2); what keeps a rotation under that rate is
+// rate (600 an hour); what keeps a rotation under that rate is
 // the bound of 512 live and retired records (maxResignPerPass spreads
 // them over 32 minutes), and the daily re-sign is spread by each record's
 // own time.
@@ -489,7 +488,7 @@ const maxResignPerPass = 16
 
 // resign signs again, with the same content, each own live record with
 // another member instance that is nearly identity.RecordResign old
-// (design 2.3 rule 9: a reader refuses another owner's record older than
+// (record rule 9: a reader refuses another owner's record older than
 // identity.RecordMaxAge), and puts it (syncOwn, so the puts of the id stay
 // ordered). Its server record must be known and in line: nothing is
 // signed above a server that is ahead. A room made on the page is

@@ -198,8 +198,8 @@ version bump moves the block under the new version heading.
   history; `lever doctor`'s `chat rooms` row warns at 80 percent.
 - **Deleting a room deletes its messages** on the chat server, a page room and a retired room the cap
   removes alike, and they never come back when a room with its id is made again.
-- **`chat.serve.instances[].quota.rooms` is applied** (default 256): it bounds an instance's own rooms that
-  are not deleted on a central server. A record that would add one more is refused (507 `full`, "the
+- **`chat.serve.instances[].quota.rooms` is applied** (default 512): it bounds an instance's own rooms that
+  are not deleted, live and retired together, on a central server. A record that would add one more is refused (507 `full`, "the
   instance's quota of N rooms is used"); a new revision of a room the instance has is accepted, and
   deleting a room frees a place. The cap of 512 live records still applies. A local server has no quota.
 - **A note to oneself is checked as a post.** `lever-manager msg send` to the caller's own name runs the

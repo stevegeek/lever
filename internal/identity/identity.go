@@ -456,7 +456,7 @@ func HasServerKey(dir string) bool {
 // same UUID and instance id (lever identity rotate). The old private key is
 // overwritten and kept nowhere; its public key, its first use and the
 // rotation time are added to retired.json first, so rows and records it
-// signed stay readable as past (design 5.2). It holds Lock, and loads under
+// signed stay readable as past. It holds Lock, and loads under
 // it, so the instance-id check and the writes see one file.
 func Rotate(dir, instanceID string) (*Identity, error) { return rotate(dir, instanceID, false) }
 

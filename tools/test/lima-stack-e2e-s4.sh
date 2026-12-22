@@ -75,7 +75,7 @@ ensure_running() {
 bpid() { tr -cd 0-9 < "$ST/broker.pid" 2>/dev/null; }
 # chatpid: the broker's chat server child, `lever broker chat --instance`.
 chatpid() { local b; b=$(bpid); [ -n "$b" ] && pgrep -P "$b" -f "broker chat --instance" | head -1; }
-# recfile <room id>: the room's own record (chat-records/own, design 4.1).
+# recfile <room id>: the room's own record (chat-records/own).
 recfile() { printf '%s/chat-records/own/%s.json' "$ST" "$1"; }
 # modesize <file>: "<octal mode> <bytes>", for a check by mode and size only.
 modesize() { stat -c '%a %s' "$1" 2>/dev/null; }
@@ -438,7 +438,7 @@ checkx "it has a room with the operator ($S5DM)" '[ -n "$S5DM" ]'
 cby=$(python3 -c 'import json, sys
 print([a for a in json.load(open(sys.argv[1])).get("agents") or [] if a.get("name") == sys.argv[2]][0].get("created_by", ""))' "$ST/agents.json" "$S5" 2>/dev/null)
 checkx "its record's creator is the operator ($cby)" '[ "$cby" = "remote:$OPERATOR" ]'
-# A lifecycle line never creates a room record (design 4.3), so a room only says
+# A lifecycle line never creates a room record, so a room only says
 # who started the agent once it has one; the record's creator is checked above.
 code=$(areq "$OPERATOR" POST /lever/api/agents '{"template":"session","task":"x","obtain":["db.read"]}')
 checkx "a body with obtain is refused ($code $(aout 'd.get("error")'))" '[ "$code" = 400 ]'
@@ -734,7 +734,7 @@ checkx "a worker's calls to the room routes over its own certificate are refused
 (cd "$INST" && timeout 900 "$LEVER" reload 2>&1) | mask_secrets | tail -1 | sed 's/^/      | /'
 mem=$(rooms_of "$OPERATOR" | s4 field '" ".join(sorted(m.get("name") or m.get("login") or "" for r in d.get("rooms") or [] if r.get("id") == "'"$PR"'" for m in r.get("members") or []))')
 checkx "after a broker restart the room is as it was ($mem)" '[ "$mem" = "$CONTACT $OPERATOR worker" ]'
-# A room made on the page is a record, one rev a change (design 4.4).
+# A room made on the page is a record, one rev a change.
 checkx "its record is 0600 ($(modesize "$(recfile "$PR")")), named e2epage, with no other instance" \
 	'[[ "$(modesize "$(recfile "$PR")")" =~ ^600\ [1-9][0-9]*$ ]] && [ "$(s4 rec "$(recfile "$PR")" "\"%s %d\" % (d.get(\"name\"), len(d.get(\"members\") or []))")" = "e2epage 1" ]'
 PREV0=$(s4 rec "$(recfile "$PR")" 'd.get("rev", 0)')
@@ -840,7 +840,7 @@ checkx "lever up after the rotation ($rc)" '[ "$rc" = 0 ]'
 check "the manager runs with its identity" await_agent "$NAME"
 h=$(ahist "$NAME" "$AMDM")
 checkx "an old message is not returned by chat_history" '[[ "$h" == *"\"messages\""* ]] && ! s4 hist_ids <<<"$h" | grep -qx "$MH"'
-# Signed by the retired key: a past row (design 1.5), shown to people in the
+# Signed by the retired key: a past row, shown to people in the
 # history and never to an agent.
 checkx "the operator's page still shows it (signed by the retired key: a past row)" 'rhist "$OPERATOR" "$OPDM" | s4 hist_ids | grep -qx "$MH"'
 checkx "retired.json holds the old public key, 0600 ($(modesize "$ST/identity/retired.json"))" '[[ "$(modesize "$ST/identity/retired.json")" =~ ^600\ [1-9][0-9]*$ ]]'

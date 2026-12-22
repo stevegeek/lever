@@ -319,7 +319,7 @@ func mustStandingOf(t *testing.T, self string, want ...rooms.StandingRoom) *room
 	return s
 }
 
-// B2: a server record newer than the local file, or another one at its
+// A server record newer than the local file, or another one at its
 // rev, is refused unless the operator chose to keep the local one.
 func TestRecordStoreServerAhead(t *testing.T) {
 	f := newSfx(t)
@@ -379,7 +379,7 @@ func TestRecordStoreServerAhead(t *testing.T) {
 	}
 }
 
-// S3: an id's first record has cut now (or the import cut), whatever the
+// An id's first record has cut now (or the import cut), whatever the
 // caller set and whatever the server says.
 func TestRecordStoreFirstCut(t *testing.T) {
 	f := newSfx(t)
@@ -414,7 +414,7 @@ func TestRecordStoreFirstCut(t *testing.T) {
 	}
 }
 
-// S7: a standing write has no name and a page write has one; a tombstone
+// A standing write has no name and a page write has one; a tombstone
 // has none either way.
 func TestRecordStoreNameRule(t *testing.T) {
 	f := newSfx(t)

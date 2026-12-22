@@ -89,7 +89,7 @@ func (p *Push) opened(login, room string) {
 }
 
 // unopened reports a room of another owner that login has not opened on
-// this page: design 1.3, no push for such a room until the login opened
+// this page: no push for such a room until the login opened
 // it, so a pinned owner cannot push to a person's devices by listing the
 // login. The opened mark is the proxy's own (PushStore.Opened), never the
 // chat server's read mark, which that server or the owner could set.
@@ -107,8 +107,8 @@ func (p *Push) unopened(login, room string) bool {
 // message with an agent's name; one a person of that instance wrote does
 // not push, as a local person's does not).
 func pushesFor(m ChatMessage, handle string) bool {
-	// A row whose sender this instance does not pin pushes nothing (design
-	// 1.5: no unread count, no push, no mention).
+	// A row whose sender this instance does not pin pushes nothing (no
+	// unread count, no push, no mention).
 	// A past row (a key that was the sender's once) neither.
 	if m.Mine || m.Imported || m.Unverified || m.Past || m.Kind != "msg" {
 		return false

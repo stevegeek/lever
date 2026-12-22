@@ -353,7 +353,7 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 			// This instance's signed times rise with sequence numbers: a
 			// broker signs a post just before the server numbers it, and
 			// imported rows, the only old times, are numbered before any
-			// post. Another instance may date a row back (gate B, S3);
+			// post. Another instance may date a row back;
 			// it then ends the read early, which only shortens it: the
 			// read fails closed and shows nothing it should not. So the
 			// first message at or before the bound ends the read.

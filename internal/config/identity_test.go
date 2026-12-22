@@ -343,7 +343,7 @@ func TestChatServeListenRefused(t *testing.T) {
 	}
 }
 
-// N8 of gate C: chat.serve.listen may not be the hub page's own address.
+// chat.serve.listen may not be the hub page's own address.
 func TestChatServeListenIsNotThePage(t *testing.T) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(DefaultRemotePort))
 	p, _ := serveHub(t, serveBlock(addr), hubRemote)

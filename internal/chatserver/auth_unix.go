@@ -24,7 +24,7 @@ import (
 // is read.
 //
 // The peer check is followed by mutual TLS 1.3 with pinned keys
-// (newUnixTLS, design 1.2): the server presents the key its parent handed
+// (newUnixTLS): the server presents the key its parent handed
 // it, and only the supervising instance's key is accepted. The peer check
 // alone proves "the same host user", not "the broker"; the handshake proves
 // the key.
@@ -58,11 +58,10 @@ func PeerUID(c *net.UnixConn) (int, error) {
 // ownUID is the server's own user id; a variable for tests.
 var ownUID = os.Getuid
 
-// Socket is a Unix socket bound by the process that holds its lock: in
-// the design's model the parent of the chat server (the broker, or the
-// hub), which hands the listener to its child as a descriptor and keeps it
-// across the child's restarts (design 3.3). The server itself never binds
-// one.
+// Socket is a Unix socket bound by the process that holds its lock: the
+// parent of the chat server (the broker, or the hub), which hands the
+// listener to its child as a descriptor and keeps it across the child's
+// restarts. The server itself never binds one.
 type Socket struct {
 	ln     *net.UnixListener
 	path   string
@@ -177,7 +176,7 @@ func (s *Socket) Close() error {
 	return s.err
 }
 
-// newUnixTLS is the local transport (design 1.2): over the inherited
+// newUnixTLS is the local transport: over the inherited
 // Unix listener ln, each connection's peer user is checked first, before a
 // byte is read, and then it must complete mutual TLS 1.3 with the
 // supervising instance's key and no other. A pinned instance's key (the

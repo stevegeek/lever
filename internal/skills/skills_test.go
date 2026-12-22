@@ -445,7 +445,7 @@ func TestSkillsTeachTheRoomTools(t *testing.T) {
 	}
 }
 
-// Every render describes rooms one way (design 4.6): no room kind, the
+// Every render describes rooms one way: no room kind, the
 // names of other instances' rooms, @agent@instance, and the remote result's
 // instance and pinned-operator tier.
 func TestSkillsDescribeRoomsUniformly(t *testing.T) {

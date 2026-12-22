@@ -28,7 +28,9 @@ func refuseUnknownAgentKeys(b []byte) error {
 		key string
 		typ reflect.Type
 	}{{"workers", reflect.TypeFor[Worker]()}, {"templates", reflect.TypeFor[Template]()}, {"rooms", reflect.TypeFor[Room]()}} {
-		list := deref(mapValue(doc.Content[0], l.key))
+		// keyIn follows merge keys, so a list brought in by a top-level
+		// merge is checked too.
+		_, list := keyIn(doc.Content[0], l.key)
 		if list == nil || list.Kind != yaml.SequenceNode {
 			continue
 		}

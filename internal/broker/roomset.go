@@ -1,6 +1,6 @@
 package broker
 
-// The room set (design 4.1 to 4.3): the standing rooms config wants
+// The room set: the standing rooms config wants
 // (rooms.Standing) and the owner's records of them (roomRecords). The
 // standing questions are answered from the standing set, so they hold
 // while the chat server is down; who may read which row is the record's.
@@ -50,7 +50,7 @@ type roomSet struct {
 	// fresh, when set, is the standing set as the registry is now (built
 	// again when it changed). Every write takes it under mu, so no write
 	// builds on a set older than a change that was acknowledged before the
-	// write began (W3 review S2).
+	// write began.
 	fresh func() *rooms.StandingSet
 }
 
@@ -81,7 +81,7 @@ func (rs *roomSet) syncRecord(w ownWrite, id string, keep func(*identity.Record)
 	defer func() {
 		// Under the set's lock: a reconcile that signs the next rev and
 		// forgets the cached one cannot run between the write and keep,
-		// so the cache never goes back a rev (gate B, N2).
+		// so the cache never goes back a rev.
 		if err == nil && keep != nil {
 			keep(rec)
 		}
@@ -156,7 +156,7 @@ type reconcileArgs struct {
 // whose member instance is not pinned is a failure, and the other rooms
 // are still done. It returns the failures, sorted by id; the error is for
 // a records directory that does not list. The signed bytes are not
-// returned: the repair pass (W7) puts each local record the server lacks
+// returned: the repair pass puts each local record the server lacks
 // or holds at a lower rev.
 func (rs *roomSet) reconcile(a reconcileArgs) ([]roomFailure, error) {
 	rs.mu.Lock()
@@ -316,7 +316,7 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 
 // standingRecordOf reports whether r is a standing room's record: one with
 // no name. A room made on the page always has a name (signOwn refuses one
-// without when ownWrite.Page is set, and W8 sets it for every page write),
+// without when ownWrite.Page is set, and every page write sets it),
 // so reconcile never retires a page room. A tombstone has no name either
 // way; a deleted id config does not want is left alone, so a page room's
 // tombstone is never touched.

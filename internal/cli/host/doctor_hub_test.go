@@ -81,7 +81,7 @@ func TestDoctorOperatorSeen(t *testing.T) {
 }
 
 // The chat row names each pinned owner's rooms and the feed's rows of
-// other instances not delivered (W9).
+// other instances not delivered.
 func TestDoctorChatJoinedDetail(t *testing.T) {
 	d := joinedDetail(broker.ChatDroppedResponse{On: true,
 		Joined: []broker.JoinedOwner{{Instance: "x", Listed: 3, Joined: 1, Shown: 2, Refused: map[string]int{"unpinned member": 1}},

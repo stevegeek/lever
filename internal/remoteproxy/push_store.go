@@ -42,8 +42,8 @@ type pushLogin struct {
 	Subs []PushSub           `json:"subs"`
 	Seen map[string]PushMark `json:"seen,omitempty"`
 	// Opened is the rooms of another owner the login opened on this page
-	// (its read route succeeded there), oldest first: design 1.3, no push
-	// for such a room before. Kept here, not taken from the chat server's
+	// (its read route succeeded there), oldest first: no push for such a
+	// room before. Kept here, not taken from the chat server's
 	// read mark, which that server or the room's owner could set.
 	Opened []string `json:"opened,omitempty"`
 }

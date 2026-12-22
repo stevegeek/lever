@@ -943,7 +943,7 @@ test('a room\'s state: pending and failed read as data; retired is a source; eac
   assert.doesNotMatch(roomStateNote(room({ failed: 'server-ahead' }), ''), /lever/);
 });
 
-// Links to another instance's own page (W14a).
+// Links to another instance's own page.
 const LAB = '22222222-3333-4444-8555-666666666666';
 const FAR = '33333333-3333-4444-8555-666666666666';
 const opRoster = (peers) => agentList({ login: 'op@x', tier: 'operator', agents: [], peers });

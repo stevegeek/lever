@@ -209,7 +209,7 @@ func TestImportedRows(t *testing.T) {
 	}
 }
 
-// TestTombstoneAndReopen (B3): a tombstone drops the room's rows, refuses
+// TestTombstoneAndReopen: a tombstone drops the room's rows, refuses
 // posts, and is what a member removed by it is served; a reopen at a
 // higher rev, its cut not below the tombstone's, shows no old row.
 func TestTombstoneAndReopen(t *testing.T) {
@@ -320,7 +320,7 @@ func TestRoomListPages(t *testing.T) {
 
 func ids2rev(i int) uint64 { return uint64(i%5 + 1) }
 
-// TestProtocolHeader (S10): every call carries protocol 2; another value or
+// TestProtocolHeader: every call carries protocol 2; another value or
 // none is refused with 426 and the shared words, hello included.
 func TestProtocolHeader(t *testing.T) {
 	s := handlerServer(t)
@@ -362,7 +362,7 @@ func TestProtocolHeader(t *testing.T) {
 	}
 }
 
-// TestUnpinnedKeyCounted (N4): a handshake with a key no pin lists fails
+// TestUnpinnedKeyCounted: a handshake with a key no pin lists fails
 // and is counted; the last 16 keys are kept, newest first; a pinned key is
 // not counted. The handshake check is called directly, so no dial can
 // race it; one real handshake shows the server wires it.

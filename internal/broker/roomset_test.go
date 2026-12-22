@@ -299,7 +299,7 @@ func TestPruneRecord(t *testing.T) {
 	}
 }
 
-// B1: a named room with spawned-agent churn and long names stays under the
+// A named room with spawned-agent churn and long names stays under the
 // size cap: the oldest closed spans go first, with an audit line, before
 // the count bound is reached.
 func TestRoomSetChurnSizeCap(t *testing.T) {
@@ -342,14 +342,14 @@ func TestRoomSetChurnSizeCap(t *testing.T) {
 	}
 }
 
-// B1: a standing room's members are bounded by the record's open spans.
+// A standing room's members are bounded by the record's open spans.
 func TestRoomPartiesBound(t *testing.T) {
 	if rooms.MaxRoomParties != identity.MaxOpenPartySpans {
 		t.Fatalf("rooms.MaxRoomParties %d, identity.MaxOpenPartySpans %d", rooms.MaxRoomParties, identity.MaxOpenPartySpans)
 	}
 }
 
-// S1: one unreadable file, one unsigned room and one unpinned member are
+// One unreadable file, one unsigned room and one unpinned member are
 // failures for their rooms; the others are still reconciled.
 func TestRoomSetReconcileFailsPerRoom(t *testing.T) {
 	f := newSfx(t)
@@ -408,7 +408,7 @@ func TestRoomSetReconcileFailsPerRoom(t *testing.T) {
 	}
 }
 
-// B3: a room that becomes a tombstone at once does not count toward the
+// A room that becomes a tombstone at once does not count toward the
 // retired cap, and "unknown" never means "no rows" or "no record".
 func TestRoomSetRetiredCapAndUnknown(t *testing.T) {
 	f := newSfx(t)
@@ -448,7 +448,7 @@ func TestRoomSetRetiredCapAndUnknown(t *testing.T) {
 	}
 }
 
-// S4: a member instance added again starts a fresh entry: the server must
+// A member instance added again starts a fresh entry: the server must
 // not serve it the rows of the time it was out.
 func TestRoomSetMemberAddedAgain(t *testing.T) {
 	f := newSfx(t)
@@ -476,7 +476,7 @@ func TestRoomSetMemberAddedAgain(t *testing.T) {
 	}
 }
 
-// S7: a page room's tombstone (no name) that config does not want is left
+// A page room's tombstone (no name) that config does not want is left
 // alone by reconcile.
 func TestRoomSetLeavesPageTombstones(t *testing.T) {
 	f := newSfx(t)

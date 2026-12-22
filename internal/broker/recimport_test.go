@@ -29,7 +29,7 @@ func importRow(t *testing.T, me *identity.Identity, room, source string, from id
 	return m
 }
 
-// The importer's record (design 5.3, B2.4): cut and every span at the
+// The importer's record: cut and every span at the
 // oldest imported row, so each imported row verifies as past and
 // imported, never for an agent; a second import keeps the record; a
 // store that holds a record the local files do not refuses.

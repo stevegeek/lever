@@ -144,7 +144,7 @@ func TestRecordsDiffServerOnlyAndAccept(t *testing.T) {
 	if len(d) != 1 || d[0].ID != id || d[0].Why != DiffServerOnly || d[0].HasLocal || d[0].Server != 1 || len(d[0].Adds) != 3 {
 		t.Fatalf("diff %+v", d)
 	}
-	// A live room with no local file: accept wants --force (S7).
+	// A live room with no local file: accept wants --force.
 	res, err := AcceptServer(in, d)
 	if err != nil || len(res) != 1 || !errors.Is(res[0].Err, errServerOnlyLive) {
 		t.Fatalf("accept without force: %+v %v", res, err)
@@ -295,7 +295,7 @@ func TestRecordsAcceptRefusesForeignSignature(t *testing.T) {
 
 // keep-local of an id the server holds with no local file deletes it, with
 // --force only: a tombstone above the server's verified rev, cut now, so
-// the server's old rows never come back (S7, gate C S1).
+// the server's old rows never come back.
 func TestRecordsKeepLocalServerOnlyDeletes(t *testing.T) {
 	f := newRvFx(t)
 	id := f.direct().ID
@@ -342,7 +342,7 @@ func (l listedRecordSource) List(ctx context.Context, self string) (map[string]S
 	return out, nil
 }
 
-// B1, first attack: a hostile server serves an own id at the rev bound with
+// First attack: a hostile server serves an own id at the rev bound with
 // a signature this instance never made. keep-local must not sign above
 // that number (it would close the id for good): it signs at the local rev
 // plus one and says why.
@@ -380,7 +380,7 @@ func TestRecordsKeepLocalIgnoresUnsignedRev(t *testing.T) {
 	signIn(t, f.recs, f.me, f.me.ID(), f.wider(), rcAt(3*time.Hour))
 }
 
-// B1, second attack: the list says rev 10 and the server serves a genuine
+// Second attack: the list says rev 10 and the server serves a genuine
 // older record of this instance (rev 1, the same cut) while the local file
 // is at rev 3. Accept must not roll the local truth back, and keep-local
 // signs above the local rev, not the older one.
@@ -412,7 +412,7 @@ func TestRecordsAcceptRefusesOlderGenuine(t *testing.T) {
 	}
 }
 
-// B1 at the broker: a first record of an id the server holds is signed
+// A first record of an id the server holds is signed
 // above the server's rev only when this instance signed that rev; a forged
 // record at the rev bound, or a bare list number, refuses the write.
 func TestFirstRecordNeedsSignedServerRev(t *testing.T) {
@@ -444,7 +444,7 @@ func TestFirstRecordNeedsSignedServerRev(t *testing.T) {
 	}
 }
 
-// Gate C S1, hostile server: it lists own ids with records this instance
+// A hostile server: it lists own ids with records this instance
 // never signed. keep-local writes nothing for them, so own/ does not fill.
 func TestRecordsKeepLocalServerOnlyUnsignedWritesNothing(t *testing.T) {
 	f := newRvFx(t)
@@ -481,7 +481,7 @@ func TestRecordsKeepLocalServerOnlyUnsignedWritesNothing(t *testing.T) {
 	}
 }
 
-// Gate C S1: keep-local deletes at most keepLocalDeletesPerRun rooms in
+// keep-local deletes at most keepLocalDeletesPerRun rooms in
 // one run, and none once keepLocalDeletesPerDay tombstones are recent.
 func TestRecordsKeepLocalDeleteBounds(t *testing.T) {
 	f := newRvFx(t)

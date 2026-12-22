@@ -136,7 +136,7 @@ check('with no opener', (await popup.evaluate(() => window.opener)) === null);
 check('the dialog closed, and its link has no address left', (await page.evaluate(() => !document.getElementById('extlink').open)) && (await page.getAttribute('#extopen', 'href')) === null);
 await popup.close();
 
-// Another instance's agent in a shared room's member list (W14a).
+// Another instance's agent in a shared room's member list.
 await page.goto(`${base}/lever/chat#room=${JOINT}`);
 const peerLinks = () => page.$$eval('#members a.peerlink', (as) => as.map((a) => ({ text: a.textContent, href: a.getAttribute('href'), ext: a.getAttribute('data-ext') })));
 const pl = await until(async () => ((await peerLinks()).length >= 2 ? await peerLinks() : null));

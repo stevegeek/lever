@@ -112,10 +112,9 @@ func Serve(ctx context.Context, app *config.App, st state.State, version string,
 	chat := startChat(ctx, app, st, env)
 	defer chat.stop()
 	chat.cfg.UsedPath, chat.cfg.SentLedgerDir = cfg.Chat.UsedPath, cfg.Chat.SentLedgerDir
-	// No room book: rooms made on the page are room records (design 4.4),
-	// and an instance on a central server makes none until W9 puts its
-	// rooms on records; a rooms/ directory is an earlier pre-release's
-	// (CheckChatState).
+	// No room book: rooms made on the page are room records, on the
+	// instance's own server or on a central one alike; a rooms/ directory
+	// is an earlier pre-release's (CheckChatState).
 	cfg.Chat = chat.cfg
 
 	b := broker.New(cfg)

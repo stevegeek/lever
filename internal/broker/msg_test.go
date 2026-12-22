@@ -190,6 +190,19 @@ func TestMsgSend_workerInterruptDropped(t *testing.T) {
 	}
 }
 
+// The dropped interrupt flag is audited once, not once a request: a worker
+// that repeats it cannot fill the audit log.
+func TestMsgSend_interruptDenialThrottled(t *testing.T) {
+	b, _, audit := newMsgTestBroker(t, true)
+	for i := 0; i < 5; i++ {
+		callWorker(t, b, "/msg/send", `{"to":"user:manager","body":"stop","interrupt":true}`, "scratch")
+	}
+	settle(b)
+	if n := strings.Count(audit.String(), "only the manager may interrupt"); n != 1 {
+		t.Fatalf("interrupt denial audited %d times, want 1: %s", n, audit.String())
+	}
+}
+
 func TestMsgSend_peerWithoutARoom(t *testing.T) {
 	b, rt, audit := newMsgTestBroker(t, false)
 	rec := callWorker(t, b, "/msg/send", `{"to":"worker"}`, "scratch")

@@ -125,7 +125,7 @@ func trimPage(msgs []msgstore.Message, forward bool) ([]msgstore.Message, bool) 
 	return msgs, false
 }
 
-// The routes of messages and marks (design 3.1).
+// The routes of messages and marks.
 // Every room is reached through its record, in its owner's store; a room
 // with no record is not found. The owner's write lock is held from the
 // record check to the store's write, so a record change cannot race a

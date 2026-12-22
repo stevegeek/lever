@@ -1,6 +1,6 @@
 package chatserver
 
-// Guest bytes (design 3.2, B4): what the posts and marks of other
+// Guest bytes: what the posts and marks of other
 // instances hold in one owner's store, counted per room and poster in
 // guests.json in that store. One poster holds at most a share of the
 // owner's store there, all posters together at most another

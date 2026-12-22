@@ -8,7 +8,7 @@ package chatserver
 // which doctor's row `chat sandbox` shows, and a child told to require a
 // sandbox refuses to serve, so a parent here chooses SandboxBest and says
 // so. Without one, a fault in the child reaches what its user can reach
-// (design 8, threat 2). Nor is the child made not dumpable, or its
+// on the host. Nor is the child made not dumpable, or its
 // descriptors listed.
 
 const noSandbox = "no sandbox on this system"

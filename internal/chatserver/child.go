@@ -24,7 +24,7 @@ import (
 	"github.com/stevegeek/lever/internal/identity"
 )
 
-// The chat server as a child process (design 3.3, decision 7). Its parent
+// The chat server as a child process. Its parent
 // (the broker, or the hub) binds every listener, holds the socket's lock
 // for its own life, and starts the child with:
 //

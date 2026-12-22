@@ -360,7 +360,7 @@ func TestEntryNavigation(t *testing.T) {
 		{"same-origin keeps no reason", "GET", "/", []string{"Sec-Fetch-Site", "same-origin"}, http.StatusFound, ""},
 		{"cross-site GET terminal document", "GET", "/lever/terminal/w1", nil, http.StatusOK, ReasonCrossSiteNavigation},
 
-		// The hub page's links to an instance (W14a): the stable links are
+		// The hub page's links to an instance: the stable links are
 		// entry pages; the API paths under them are not.
 		{"cross-site GET stable chat link", "GET", "/lever/go/w1/chat", nil, http.StatusSeeOther, ReasonCrossSiteNavigation},
 		// Admitted: this config has no web terminal, so the page says so.

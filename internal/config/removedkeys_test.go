@@ -108,7 +108,7 @@ func TestLever1xLandingLoadsForTheUpgrade(t *testing.T) {
 	}
 }
 
-// Gate C S4: forms of the document a scan by key name misses (an alias as
+// Forms of the document a scan by key name misses (an alias as
 // a key, two merge keys) still fail the load, and the decoders refuse the
 // removed blocks on their own, so no form sets a removed field.
 func TestRemovedKeysRefusedInEveryForm(t *testing.T) {
@@ -118,7 +118,7 @@ func TestRemovedKeysRefusedInEveryForm(t *testing.T) {
 		{"description: &s shared\nrooms:\n  - name: ops\n    members: [x]\n    *s : {id: x}\n", "rooms[].shared was removed"},
 		{"description: &a admin_socket\nchat:\n  server: {url: \"https://x\", *a : /x}\n", "chat.server.admin_socket was removed"},
 		{"chat:\n  <<: {server: local}\n  <<: {hub: {}}\n", "hub"},
-		// A merge of its own mapping: the scan ends (N6); the result does not matter.
+		// A merge of its own mapping: the scan ends; the result does not matter.
 		{"x: &m {<<: *m}\nchat:\n  server: local\n", ""},
 	} {
 		_, err := loadNoHostChecks(writeConfig(t, base+tc.body), false)

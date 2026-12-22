@@ -92,7 +92,7 @@ func TestIdentityShowPrintsHubBlock(t *testing.T) {
 		len(got.Chat.Instances[0].Join.Agents) != 0 || got.Chat.Instances[0].Join.Wake {
 		t.Fatalf("block %+v\n%s", got, out)
 	}
-	// With its agents filled in, the loader takes it (gate C S2).
+	// With its agents filled in, the loader takes it.
 	srv := newTestIdentity(t)
 	card := srv.Card(identity.KindServer, "relay", "")
 	server := "chat:\n  server:\n    url: https://relay.example.com:7443\n    card: relay.card.json\n    fingerprint: \"" + card.Fingerprint() + "\"\n"

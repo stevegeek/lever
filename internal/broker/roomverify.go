@@ -1,6 +1,6 @@
 package broker
 
-// Messages against a room record (design 2.4): one check for every row a
+// Messages against a room record: one check for every row a
 // reader takes from the chat server, own rows and rows of other instances
 // alike, answering the class of 1.5. acceptRow uses it for every room on
 // records (own, and of other owners), and the feed (roomsfeed.go) for
@@ -24,8 +24,8 @@ type msgVerdict struct {
 	From ids.Party
 	// Tier is the signed tier of a row of this instance in class current;
 	// it is "" for a row of any other instance, whatever that row signed
-	// (who counts as an operator there comes from this instance's config,
-	// 1.3, 1.4), and for a row of class past or unverified (B6).
+	// (who counts as an operator there comes from this instance's
+	// config), and for a row of class past or unverified.
 	Tier string
 	// SpanOpen reports whether the sender's party span is open in rec now.
 	// Class current says only that a span of the sender held the row's

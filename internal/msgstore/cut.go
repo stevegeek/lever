@@ -14,7 +14,7 @@ import (
 	"github.com/stevegeek/lever/internal/hostledger"
 )
 
-// The calls a chat server with room records needs (design 3.1, 3.2): the
+// The calls a chat server with room records needs: the
 // room's top number, one message by id, the rows before a raised cut
 // deleted, and the bytes each party's lines hold.
 

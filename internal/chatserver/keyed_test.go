@@ -241,8 +241,8 @@ func TestKeyedPeerUserChecked(t *testing.T) {
 // connections to the socket and never complete a handshake hold at most
 // maxOtherPerPeer of them each, and all of them together
 // maxOtherHandshakes, each for localHandshakeWait: the supervisor's slots
-// are kept, and its own connections are still served meanwhile (gate A
-// S4: two such processes held every slot).
+// are kept, and its own connections are still served meanwhile (two such
+// processes must not hold every slot).
 func TestKeyedKeylessHolder(t *testing.T) {
 	f := startKeyed(t, false)
 	for range 3 {
@@ -285,8 +285,8 @@ func TestKeyedKeylessHolder(t *testing.T) {
 }
 
 // TestKeyedCentralKeySeparation: on a hub's server the supervising key is
-// served on the Unix listener only and a pinned instance's key on TCP only
-// (design 3.1, "Supervising key"); both refusals are counted. The status
+// served on the Unix listener only and a pinned instance's key on TCP only;
+// both refusals are counted. The status
 // route is the supervisor's on the socket and answers 404 to a pinned
 // instance on TCP.
 func TestKeyedCentralKeySeparation(t *testing.T) {

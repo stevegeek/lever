@@ -51,7 +51,7 @@ func hubStateEntries(st state.State, servesChat bool) []string {
 		return append(entries, st.ChatDir(), st.ChatSock(), st.ChatSock()+".lock", st.ChatRecords())
 	}
 	// A hub on another's server keeps the records of the rooms made on its
-	// page (W9); it has no chat server of its own.
+	// page; it has no chat server of its own.
 	return append(entries, st.ChatRecords())
 }
 

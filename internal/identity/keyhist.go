@@ -1,7 +1,7 @@
 package identity
 
 // Key history: the two files beside the identity file that tell a reader
-// which keys it trusted in the past (section 1.5).
+// which keys it trusted in the past.
 //
 //	retired.json  this instance's own retired public keys: the span each
 //	              signed in (first use to rotation) and whether it was
@@ -71,8 +71,8 @@ type RetiredKey struct {
 // The current key may be listed: a rotation that stopped after writing
 // retired.json and before the new key leaves it there, until a rotation is
 // run again (doctor's row chat keys says so). A reader tests the current
-// key first, and W7's reconcile, which closes the old key spans in every
-// own record (design 5.2), must skip an entry equal to the current key.
+// key first, and the broker's reconcile, which closes the old key spans
+// in every own record, must skip an entry equal to the current key.
 type RetiredKeys struct {
 	Keys []RetiredKey
 }

@@ -415,7 +415,7 @@ func TestPageMessageRemote(t *testing.T) {
 		t.Fatalf("a local message is marked unverified: %+v", got)
 	}
 	// A past remote row reaches the push check as past, with no tier for
-	// the page (gate C S7).
+	// the page.
 	m.Unverified, m.Tier = false, broker.TierPast
 	if got, ok := pageMessage(m); !ok || !got.Past || got.Tier != "" {
 		t.Fatalf("a past row: %+v", got)
@@ -454,8 +454,7 @@ func TestRoomListShared(t *testing.T) {
 	if !ar.Shared || len(ar.Members) != 3 || ar.Members[1].Instance != inst || ar.Members[1].InstanceName != "Other one" {
 		t.Fatalf("admin room %+v", ar)
 	}
-	// The room-admin answer passes the room list's field checks (N9 of
-	// gate C).
+	// The room-admin answer passes the room list's field checks.
 	r.Name, r.Source = "<b>x</b>", "elsewhere"
 	r.Members = append(r.Members, broker.ChatMember{Kind: "user", Handle: "<i>", Tier: "boss", Login: "Not A Login"}, broker.ChatMember{Kind: "other"})
 	ar = adminRoom(r)
@@ -467,7 +466,7 @@ func TestRoomListShared(t *testing.T) {
 	}
 }
 
-// Gate C S8: the room lists of one login share calls. While one runs, any
+// The room lists of one login share calls. While one runs, any
 // number of callers share the one call after it.
 func TestRoomListsOfOneLoginShareCalls(t *testing.T) {
 	var calls atomic.Int32

@@ -51,7 +51,7 @@ func (f *rfix) postAt(by *identity.Identity, from string, at time.Time) (PostAns
 	return pa, a
 }
 
-// TestEpochs (gate A S2): every answer that carries numbers carries the
+// TestEpochs: every answer that carries numbers carries the
 // caller's epoch. A member closed and opened again has its numbers restart
 // under a new epoch; the owner's epoch holds until the room is deleted and
 // made again. Epochs hold across a restart.
@@ -126,7 +126,7 @@ func TestEpochs(t *testing.T) {
 	}
 }
 
-// TestTombstoneCrashKeepsBounds (gate A S5): a tombstone PUT that stops
+// TestTombstoneCrashKeepsBounds: a tombstone PUT that stops
 // between the views and the record leaves the old record with views that
 // hold no bound for its open members. At the next start such a member is
 // bounded from the room's top, under a new epoch, and never reads a row
@@ -176,7 +176,7 @@ func TestTombstoneCrashKeepsBounds(t *testing.T) {
 	}
 }
 
-// TestGuestReadsBounded (gate A S3): a member's reads in rooms other
+// TestGuestReadsBounded: a member's reads in rooms other
 // instances own are bounded each minute, summary rooms counted one by
 // one; the owner's reads of its own rooms are not counted, and the bound
 // comes back the next minute.
@@ -220,7 +220,7 @@ func TestGuestReadsBounded(t *testing.T) {
 	}
 }
 
-// TestRestartDropsRowsBeforeCut (gate A N1): rows before a live record's
+// TestRestartDropsRowsBeforeCut: rows before a live record's
 // cut left in the store (a stop between the record and the rows) are gone
 // after a restart.
 func TestRestartDropsRowsBeforeCut(t *testing.T) {
@@ -241,7 +241,7 @@ func TestRestartDropsRowsBeforeCut(t *testing.T) {
 	}
 }
 
-// TestReplayBeforeBound (gate A N5): a replay of a post stored before the
+// TestReplayBeforeBound: a replay of a post stored before the
 // caller's current bound (dated ahead into a span opened since) has no
 // number the caller may see: refused as a conflict, never answered with
 // seq 0.

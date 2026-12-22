@@ -133,8 +133,8 @@ There is no chat at all, and `msg send` between agents is refused ("chat is unav
   ([below](#upgrading-from-an-earlier-pre-release)).
 
 The broker log says why in a line that starts `no chat:`, and `lever doctor`'s `chat` row fails. A
-child that requires its sandbox and cannot apply it ([below](#the-sandbox-of-the-chat-server-child))
-exits at each start instead: chat answers 503 as while the child is down, and `lever doctor`'s `chat
+child in mode `require` whose sandbox fails to apply or fails its self-test
+([below](#the-sandbox-of-the-chat-server-child)) exits at each start instead: chat answers 503 as while the child is down, and `lever doctor`'s `chat
 server child` row says why.
 
 ### The sandbox of the chat server child
@@ -225,9 +225,9 @@ past messages, and **no agent ever reads them**.
   hub's operator moves that store away, and its error names the two paths to move. The instance's
   store on that server then starts empty.
 - **In rooms other instances own**, the server admits an open member only under the key that
-  member's entry in the record lists. While the record still lists the old key, the room is not
-  found (404) for the instance on every route (the room list, the record, history, posts, marks and
-  the summary), until the owner signs a record that lists the new key. A known limit: in a room
+  member's entry in the record lists. While the record still lists the old key, the record, history, posts and
+  marks answer not found (404) for the instance, and the room list and the summary leave the room
+  out, until the owner signs a record that lists the new key. A known limit: in a room
   where the instance's span is closed, the server still serves it the read-only past view, whatever
   its key.
 - **A hub's chat server key** is rotated with `lever identity rotate --server`; every instance it
@@ -341,15 +341,17 @@ remote:
   own identity key. `lever identity show --server` prints the server card and its fingerprint, which
   every served instance pins; `lever identity card --server` writes the card alone.
 - **Quotas**, per instance: `posts` (2,000 an hour), `bytes_mib` (16 MiB an hour), `store_mib`
-  (a 256 MiB store) and `rooms` (256). A value of 0, or one left out, is the default. Posts and
+  (a 256 MiB store) and `rooms` (512). A value of 0, or one left out, is the default. Posts and
   bytes are charged to the poster. Past the posts or bytes the server answers 429; a store at its
   bytes refuses new posts (507) until rooms are deleted. `rooms` bounds the instance's own rooms
   that are not deleted (live and retired; deleted ones do not count): a record that would add one
   more is refused (507 `full`, "the instance's quota of N rooms is used"), while a new revision of
-  a room it has is accepted, and deleting a room frees a place. The cap of 512 below still applies.
+  a room it has is accepted, and deleting a room frees a place. Retired rooms count, so the default
+  equals the cap of 512 below: a broker keeps up to 256 retired rooms on top of its live ones.
   The hub's own rooms on its own server have no quota, and a local server has none.
   A room is kept in its owner's store; another instance's messages there are bounded to 32 MiB per
-  poster instance and 128 MiB for all of them together, so an owner always keeps half of its store
+  poster instance and 128 MiB for all of them together (with a smaller `store_mib`, an eighth and a
+  half of that store), so an owner always keeps half of its store
   for its own posts ("quota: your share of this owner's store is full"). An owner keeps at most 512
   live and retired rooms and 1,024 deleted ones (each removed 30 days after its deletion), and writes
   at most 600 records an hour. Reads in other owners' rooms are bounded to 3,000 a minute per
@@ -620,7 +622,7 @@ start on it. **The operator moves the old state away and starts again**, and the
 | Row | What it checks |
 |---|---|
 | `chat server` | local, with the store's path; or central, with the host, the fingerprint and what its operator can see and do; on a hub with `chat.serve`, the listener and the number of instances (a warning on a loopback address); a recent change of server; a pinned card with this instance's own UUID or key (a failure) |
-| `chat sandbox` | what confines the chat server child here, the mode, and what the running child reported; fails when the child needs a sandbox it cannot have |
+| `chat sandbox` | what confines the chat server child here, the mode, and what the running child reported; warns when there is no sandbox, when the seccomp filter is missing, or when the running child reports something other than what this lever and kernel give; the row never fails |
 | `chat server child` | up with its process and starts, or why it is down |
 | `chat keys` | the identity key, `retired.json`, `pins.json` and, on a hub with `chat.serve`, the server key: proved by size and mode only, each 0600 or tighter and yours; a rotation that did not finish |
 | `message store` | the store directory is yours and not writable by group or others |

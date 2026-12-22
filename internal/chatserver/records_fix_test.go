@@ -39,7 +39,7 @@ type rfix struct {
 	// The server is built as a child builds it (New, central, on
 	// listeners the test bound; h is the hub). prod: it serves them, and
 	// do sends every request over a real TLS connection as the caller's
-	// key: the hub on the Unix socket, the others on TCP (gate A S8).
+	// key: the hub on the Unix socket, the others on TCP.
 	prod      bool
 	h         *identity.Identity
 	stopProd  func()       // stops the running production server

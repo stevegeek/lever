@@ -1,6 +1,6 @@
 package broker
 
-// Putting own records on the chat server (design 4.1, 4.4). The local file
+// Putting own records on the chat server. The local file
 // is the truth and the server a replica: syncOwn puts the latest local
 // record of an id when the server lacks it or holds a lower rev. The puts
 // of one id are ordered by a lock of their own (never pageMu, which no
@@ -50,7 +50,7 @@ const (
 	// recordPutsHour is the chat server's bound on this instance's record
 	// writes an hour; recordPutsBackground is the share of it the records
 	// loop uses, so posts and the page keep a third of it whatever the
-	// loop has to put (spawn churn: gate B, S7).
+	// loop has to put (spawn churn).
 	recordPutsHour       = chatserver.MaxRecordWrites
 	recordPutsBackground = recordPutsHour * 2 / 3
 )
@@ -93,7 +93,7 @@ var (
 	// errors.Is; the error is a *putRefusedError.
 	errPutRefused = errors.New("chat records: the chat server refused the record")
 	// errOrphan is a live room the chat server holds for this instance with
-	// no local file (design 4.1: refused and reported). Match it with
+	// no local file (refused and reported). Match it with
 	// errors.Is; the error is an *orphanError.
 	errOrphan = errors.New("chat records: the chat server holds a room this instance has no record of")
 	// errRecordBudget is a put not tried, or refused by the server (429),
@@ -210,7 +210,7 @@ func (r *recordRooms) putFailure(ctx context.Context, rec *identity.Record, err 
 		return ahead
 	}
 	// The word is the server's: bounded here, before an audit line or
-	// doctor shows it (gate B, N8).
+	// doctor shows it.
 	return &putRefusedError{ID: rec.ID, Rev: rec.Rev, Status: ce.Status, Word: boundedLogin(ce.Word)}
 }
 
@@ -489,8 +489,7 @@ func (r *recordRooms) discardPage(id string) bool {
 }
 
 // orphans fails each id the server lists for this instance that has no
-// local file and is not a tombstone there (design 4.1: refused and
-// reported; S1 of t2098-w8-review.md). At most maxOrphanChecks records
+// local file and is not a tombstone there (refused and reported). At most maxOrphanChecks records
 // are fetched a pass; an id found a tombstone at a rev is not fetched
 // again at that rev.
 func (r *recordRooms) orphans(ctx context.Context, list map[string]serverRec, local []string) []roomFailure {
@@ -510,7 +509,7 @@ func (r *recordRooms) orphans(ctx context.Context, list map[string]serverRec, lo
 		}
 		if audited && at == s.Rev {
 			// Found and audited at this rev: kept as a failure, not
-			// fetched or audited again (gate B, S5).
+			// fetched or audited again.
 			err := &orphanError{ID: id, Rev: s.Rev}
 			r.mu.Lock()
 			r.failed[id] = err

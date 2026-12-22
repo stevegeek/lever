@@ -1500,7 +1500,7 @@ done
 check "doctor: the manager row reads the record" row_ok "manager agent"
 check "doctor: message store" row_ok "message store"
 check "doctor: chat server (local)" row_ok "chat server"
-# The chat rows of the unified model (design 5.2): the key files by mode
+# The chat rows of the unified model: the key files by mode
 # and size, the child's sandbox, the own records, the rows of each room by
 # class, the format of the chat state and the queue.
 # Right after a restart the chat rows can warn for up to a minute while the broker
@@ -1531,7 +1531,7 @@ checkx "a spawned agent runs before the upgrade ($SU)" '[[ "$SU" =~ ^s-[a-z2-7]{
 suhome() { G sh -c 'stat -c %i "$HOME"/.lever/agents/*/"$1"/home 2>/dev/null' _ "$SU"; }
 SUINO=$(suhome)
 # A stop and up of the whole stack keeps every span of the own room records
-# (design 9: history readable, no bound reset): the open spans, with their
+# (history stays readable, no bound is reset): the open spans, with their
 # since, before the stop.
 SPANS0=$(s4 spans "$INST/.lever-state/chat-records/own")
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -3)

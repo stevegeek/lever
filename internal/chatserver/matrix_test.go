@@ -12,7 +12,8 @@ import (
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// matrix builds the room of the authorisation matrix (design 3.1):
+// matrix builds the room of the authorisation matrix, which instance
+// may do what on each route:
 //
 //	rev 1 at +0:  o (alpha, op@example.com), m (beta), p (gamma), cut +0
 //	rows +1m o "own", +2m m "member", +3m p "past"
@@ -65,7 +66,7 @@ func (f *rfix) text(by *identity.Identity, text, from string, states map[string]
 	return m
 }
 
-// TestMatrix: every cell of the authorisation matrix of design 3.1. The
+// TestMatrix: every cell of the authorisation matrix. The
 // subtests are named route/caller.
 func TestMatrix(t *testing.T) {
 	f := newRFix(t, nil)
@@ -188,7 +189,7 @@ func TestMatrix(t *testing.T) {
 	}
 
 	// A late member's numbers start after its bound, and its summary counts
-	// only the rows it reads (S4).
+	// only the rows it reads.
 	t.Run("history/member-late-numbers", func(t *testing.T) {
 		a := do(t, f.s, who(l), "GET", postPath(f.room), nil)
 		var pg Page
@@ -354,7 +355,7 @@ func putRefused(t *testing.T, f *rfix, by *identity.Identity) {
 	}
 }
 
-// TestNoRecord (B5): an id that has
+// TestNoRecord: an id that has
 // no record is not reached by any route, the owner's included: no post,
 // read or mark; a summary leaves it out; the list does not name it.
 func TestNoRecord(t *testing.T) {
@@ -401,7 +402,7 @@ func TestNoDeleteRoute(t *testing.T) {
 	}
 }
 
-// TestPastMemberGetsClosingRecord (S2): a past member is served the record
+// TestPastMemberGetsClosingRecord: a past member is served the record
 // in which its span closed, never a later one, and its rows stay inside
 // its span; a later change of the room does not reach it.
 func TestPastMemberGetsClosingRecord(t *testing.T) {

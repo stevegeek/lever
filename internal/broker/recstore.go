@@ -1,6 +1,6 @@
 package broker
 
-// The owner's local room records (design 4.1): .lever-state/chat-records/
+// The owner's local room records: .lever-state/chat-records/
 // own/<id>.json, one verified record per room this instance owns, 0600,
 // written by rename. The local file is the truth; the chat server holds a
 // replica. Every own record is signed here, so the rev only ever rises and
@@ -52,7 +52,7 @@ var (
 	errRecordFile = errors.New("chat records: a local record is not valid")
 	// errServerAhead is a server record newer than the local file, or
 	// another record at the local file's rev: a restored or rolled-back
-	// state directory (design 4.1, threat 8). Only the operator's choice
+	// state directory. Only the operator's choice
 	// (lever identity records --keep-local, ownWrite.KeepLocal) signs above
 	// it. Match it with errors.Is; the error is a *serverAheadError.
 	errServerAhead = errors.New("chat records: the server holds a newer or different record than the local file")
@@ -86,8 +86,7 @@ type serverRec struct {
 	// instance's key, or a retired key not forgotten, verified (ownSigned).
 	// A first record is signed above the server's rev only then: a number
 	// from the list alone, or from a record this instance never signed,
-	// could sit at the rev bound and close the id for good (B1 of the W9
-	// review).
+	// could sit at the rev bound and close the id for good.
 	Signed bool
 }
 
@@ -98,7 +97,7 @@ var errServerUnsigned = errors.New("chat records: the server holds this id with 
 // ownSigned is the serverRec of raw, the server's record of id, with
 // Signed set when it is a record of id whose signature this instance's
 // key or a retired key that is not forgotten verifies. The pins and the
-// rest of rule 2.3 are not checked: the question is only whether this
+// other record rules are not checked: the question is only whether this
 // instance signed that rev.
 func ownSigned(t identity.Trust, id string, raw []byte) serverRec {
 	rec, err := identity.ParseRecord(raw)
@@ -127,7 +126,7 @@ func ownSigned(t identity.Trust, id string, raw []byte) serverRec {
 
 // roomFailure is one room a pass could not handle. The pass goes on with
 // the other rooms; the caller audits each failure and fails closed for the
-// rooms named (W7: a spawn whose rooms failed is refused).
+// rooms named (a spawn whose rooms failed is refused).
 type roomFailure struct {
 	ID  string
 	Err error

@@ -85,7 +85,7 @@ func TestPageSpawnStarts(t *testing.T) {
 		t.Fatal("the manager may reach an agent an operator started")
 	}
 	// The agent's room of two with the caller has no record yet, and a
-	// system line makes none (design 4.3, lazy): the line is not written.
+	// system line makes none (lazy): the line is not written.
 	msgs, _, err := e.b.readRoom(t.Context(), rooms.User("op@x"), rooms.DirectKey(got.Name, "op@x"), 0, 0)
 	if err != nil || len(msgs) != 0 {
 		t.Fatalf("system line %+v %v", msgs, err)

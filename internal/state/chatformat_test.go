@@ -117,7 +117,7 @@ func TestChatStateOtherFormat(t *testing.T) {
 	}
 }
 
-// The order of design 5.3: chat/, then the format file by rename, then the
+// The order of a start: chat/, then the format file by rename, then the
 // store. A crash at each point leaves a directory a start accepts and
 // that never holds a store without its format.
 func TestChatFormatCrashPoints(t *testing.T) {

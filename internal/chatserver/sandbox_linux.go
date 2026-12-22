@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The chat server child's sandbox on Linux (design 3.3) has two layers,
+// The chat server child's sandbox on Linux has two layers,
 // applied and reported independently.
 //
 // Landlock: a domain in which the store (the working directory) is the one

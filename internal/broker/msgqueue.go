@@ -152,7 +152,7 @@ type queuedMsg struct {
 // the sender's local party string and tier, the envelope's first line, and
 // what the sent ledger records. A queue file whose room is not a room id was
 // written by an earlier 2.0 pre-release, which kept the room's local key
-// there: it is dropped at the first sweep (earlierQueued, design 5.3).
+// there: it is dropped at the first sweep (earlierQueued).
 type queuedRoom struct {
 	Room   string          `json:"room"`
 	MsgID  string          `json:"msg_id"`
@@ -1106,7 +1106,7 @@ func earlierQueued(m queuedMsg) bool {
 }
 
 // dropEarlierQueued removes m, a message an earlier 2.0 pre-release queued
-// for one of its rooms, which this version does not have (design 5.3). The
+// for one of its rooms, which this version does not have. The
 // audit line names the agent, the sender and the time it was queued, never
 // its text. No notice goes to the sender and no state to the chat server:
 // neither knows the room. The caller holds m's recipient's lock.

@@ -72,7 +72,7 @@ func (f *fakeRecs) setPutFail(err error) {
 // unavailable is a put failure that passes with time.
 var unavailable = &chatclient.Error{Status: http.StatusServiceUnavailable, Word: "unavailable"}
 
-// B1: a delete whose put fails and lands more than the server's skew later
+// A delete whose put fails and lands more than the server's skew later
 // is signed again (a new tombstone at now) and taken; the same bytes are
 // refused for ever. An expired tombstone stays here while the server
 // lists the id, and goes once it lists none.
@@ -116,7 +116,7 @@ func TestRoomOnPageLateDeleteSignedAgain(t *testing.T) {
 	}
 }
 
-// B1: an instance added while the put fails is put late with its spans
+// An instance added while the put fails is put late with its spans
 // restarted at now; one added and removed before any put is dropped, since
 // the server never held it. The records put verify the clock rules.
 func TestRoomOnPageLateInstanceSignedAgain(t *testing.T) {
@@ -166,7 +166,7 @@ func TestRoomOnPageLateInstanceSignedAgain(t *testing.T) {
 	}
 }
 
-// B2: a refusal that does not pass with time is told from a failure that
+// A refusal that does not pass with time is told from a failure that
 // does. A create the server refuses is undone (no file, the name free,
 // nothing counted); another change it refuses stands here and the room is
 // marked failed; a failure that passes is 202 and pending; a server ahead
@@ -227,7 +227,7 @@ func TestRoomOnPageRefusedOrFailed(t *testing.T) {
 	}
 }
 
-// S1: a live room the server holds with no local file is reported (an
+// A live room the server holds with no local file is reported (an
 // orphan), and the operator deletes it with force; a tombstone the server
 // holds with no local file is no orphan.
 func TestRoomOnPageOrphan(t *testing.T) {
@@ -270,7 +270,7 @@ func TestRoomOnPageOrphan(t *testing.T) {
 	}
 }
 
-// Gate B, S5: a server that lists ids of this instance by the dozen, with
+// A server that lists ids of this instance by the dozen, with
 // records this instance did not sign, grows no map of the run and makes no
 // orphan; a real orphan is audited once at its rev, however many passes
 // find it.
@@ -335,7 +335,7 @@ func TestRecordRoomsHostileList(t *testing.T) {
 	}
 }
 
-// Gate B, S7: the record writes of the hour. A post in a room whose
+// The record writes of the hour. A post in a room whose
 // change the server has not taken goes on when the server's record holds
 // its sender; the records loop keeps a third of the server's bound for
 // posts; and a refusal for the bound says so.
@@ -402,7 +402,7 @@ func TestRecordRoomsPutBudget(t *testing.T) {
 	}
 }
 
-// S2, S3: a login made a contact after it joined a room with another
+// A login made a contact after it joined a room with another
 // instance, and an instance no longer pinned, leave the room at the next
 // prune (the start's reconcile): the contact reads it no more, and later
 // changes are written. A contact is never a reader of such a room.
@@ -457,7 +457,7 @@ func TestRoomOnPageContactAndUnpinnedLeave(t *testing.T) {
 	}
 }
 
-// S8: no room is made on the page while maxTombstonesForNew own
+// No room is made on the page while maxTombstonesForNew own
 // tombstones are kept, with a word that says so; the count is of the
 // tombstones here.
 func TestRoomOnPageTombstoneCap(t *testing.T) {
@@ -488,7 +488,7 @@ func TestRoomOnPageTombstoneCap(t *testing.T) {
 	}
 }
 
-// S4, S7: changes by two operators, posts (ensurePage) and reconciles at
+// Changes by two operators, posts (ensurePage) and reconciles at
 // once: every rev is put in order, the server ends at the local rev, and
 // no room is failed (never "server ahead"). Run with -race.
 func TestRoomOnPageConcurrentChanges(t *testing.T) {

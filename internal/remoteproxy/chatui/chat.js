@@ -143,7 +143,7 @@ const RETRY_MS = 5000; // between attempts to start while the broker is away
 // typed never shows to the next.
 const OPEN_KEY = 'lever-chat-open'; // the id of the open room
 const LOGIN_KEY = 'lever-chat-login'; // the login the keys belong to
-// The format of the keys (design 5.3): a tab that holds another (a page of
+// The format of the keys: a tab that holds another (a page of
 // an earlier version, whose room ids, drafts and unsent text name rooms
 // that are gone) has every key cleared first (claimFormat).
 const FORMAT_KEY = 'lever-chat-format';

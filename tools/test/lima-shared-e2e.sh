@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live Lima e2e of rooms with other instances (design 1.3, 9): a hub with no
+# Live Lima e2e of rooms with other instances: a hub with no
 # jail on the host (lever hub serve) that runs the central chat server
 # (chat.serve), and two Lever instances, A and B, each on its own Lima VM
 # with a manager and one worker. A and B use the hub's chat server
@@ -8,8 +8,8 @@
 # C, is served by the hub but pinned by neither.
 #
 # Covers: an instance the hub does not serve cannot connect; from an agent
-# container the hub's chat address is unreachable or its handshake refused
-# (S9); the hub's page lists each instance's remote/ room and a room it
+# container the hub's chat address is unreachable or its handshake
+# refused; the hub's page lists each instance's remote/ room and a room it
 # makes with an agent of each; A and B join that room under a name derived
 # from its id; a post each way reaches the running agent as information,
 # read back with message_verify (result remote, with the instance and
@@ -421,7 +421,7 @@ echo "      | ${r:0:200}"
 # the check is that the call fails at the handshake, before any answer.
 checkx "its call fails before any answer ($rc)" '[ "$rc" != 0 ] && [[ "$r" == *"bad certificate"* || "$r" == *"handshake"* || "$r" == *"refused"* ]] && [[ "$r" != *"\"rooms\""* ]]'
 
-say "S9: from an agent container the hub's chat address is unreachable or refuses the handshake"
+say "from an agent container the hub's chat address is unreachable or refuses the handshake"
 use A
 ensure_running ann
 s9=$(PA exec --user lever "lever--ann" python3 -c 'import socket, ssl, sys
@@ -630,7 +630,7 @@ use B
 checkx "a new post of the operator reaches bob" 'waitfor 30 inpane bob "$H6"'
 # B left because a third member, which it does not pin, was in the room; the
 # owner never removed B, so B's read bound is still the time it first saw the
-# room (design 4.1). A row of a pinned member posted meanwhile is delivered once
+# room. A row of a pinned member posted meanwhile is delivered once
 # B is back (it is within the clock skew); the unpinned third member's own rows
 # are unverified and never reach an agent (checked in the next section).
 checkx "a row the operator posted while B was out is delivered once B is back, as information from a pinned member" 'inpane bob "$H5"'

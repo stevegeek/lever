@@ -347,7 +347,9 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	if req.Interrupt && !b.mayInterrupt(caller, slug) {
 		// An agent-chosen flag: honoured only where the wake rule lets the
 		// caller act on the recipient's turn, dropped otherwise.
-		b.audit("msg", caller, "deny", "interrupt agent:"+slug+": only the manager may interrupt, and only a worker it reaches (sent without it)")
+		// Audited once per caller each 10 minutes, as the other refusals
+		// of a send: the flag is the caller's to repeat.
+		b.msgDenyAudit(caller, "interrupt", "interrupt agent:"+slug+": only the manager may interrupt, and only a worker it reaches (sent without it)")
 		req.Interrupt = false
 	}
 	if tgt.room != "" {

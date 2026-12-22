@@ -115,7 +115,7 @@ func pageCandidates(in []broker.RoomCandidate) []remoteproxy.RoomCandidate {
 //
 // The fields pass the same checks as the room list's (pageRoom): a name,
 // source, handle or tier the page could not show is left out, and a
-// member that is neither is dropped (N9 of gate C).
+// member that is neither is dropped.
 func adminRoom(r broker.ChatRoom) remoteproxy.AdminRoom {
 	out := remoteproxy.AdminRoom{ID: r.ID, Shared: r.Shared, CanPost: r.CanPost, CanChange: r.CanChange,
 		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members)), Pending: r.Pending}

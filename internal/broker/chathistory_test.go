@@ -54,7 +54,7 @@ func chatRoomsAs(t *testing.T, b *Broker, cn string) (wire.ChatRoomsResponse, st
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
 		t.Fatalf("chat_rooms %s = %d %s", cn, rec.Code, rec.Body)
 	}
-	// Rooms carry no kind (design 4.6): every room has the same fields.
+	// Rooms carry no kind: every room has the same fields.
 	var raw struct{ Rooms []map[string]json.RawMessage }
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)

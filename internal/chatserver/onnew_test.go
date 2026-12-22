@@ -9,7 +9,7 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 )
 
-// TestOnNew (gate A S8): the matrix, records, bounds and quota tests again
+// TestOnNew: the matrix, records, bounds and quota tests again
 // served as a child serves them, every request over a real TLS connection
 // with the caller's own key (the hub on the Unix socket, a served instance
 // on TCP), not an injected caller on the handler.
@@ -60,7 +60,7 @@ func TestOnNew(t *testing.T) {
 	}
 }
 
-// TestMatrixHub (gate A S8): the hub, the supervising instance of a
+// TestMatrixHub: the hub, the supervising instance of a
 // central server, on its Unix socket, as an owner and as a member: it
 // writes its own room's record and posts and reads in it, a member reads
 // and posts there and cannot write it; in another owner's room it posts,

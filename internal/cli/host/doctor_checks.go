@@ -290,8 +290,8 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 			stateRel(st, identity.ServerDir(identity.Dir(st.Dir))), stateRel(st, st.ChatStore()))
 		if host, _, err := net.SplitHostPort(app.Chat.Serve.Listen); err == nil {
 			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-				// Design 8, threat 9: agent containers on this host may
-				// reach a loopback address.
+				// Agent containers on this host may reach a loopback
+				// address.
 				return warnResult(name, detail+": a loopback address, which agent containers on this host may reach",
 					"listen on the address the served instances reach this hub by (a tailnet or LAN address)")
 			}
@@ -415,7 +415,7 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 
 // joinedDetail is the rooms of other owners the last join pass saw, per
 // pinned owner, and the feed's rows of other instances not delivered, by
-// why (classes unverified and past are page-only; design 1.5).
+// why (classes unverified and past are page-only).
 func joinedDetail(resp broker.ChatDroppedResponse) string {
 	var parts []string
 	for _, o := range resp.Joined {
@@ -1768,7 +1768,7 @@ func checkVMSize(app *config.App, vm *backend.VMSize, vmErr error) checkResult {
 func chatChildRuns(app *config.App) bool { return app.ServesChat() || !app.Chat.Central() }
 
 // checkChatSandbox reports what confines the chat server child on this
-// host (design 3.3, 8 threat 2): Landlock (the store only) and its network
+// host: Landlock (the store only) and its network
 // rule, the seccomp filter, or nothing, and what the child does without
 // them (mode). support is what this lever and kernel give; last is what the
 // running child reported (brokerctl.ChatChildState.Sandbox), "" when none
@@ -1840,8 +1840,8 @@ func processAlive(pid int) bool {
 	return pid > 0 && syscall.Kill(pid, 0) == nil
 }
 
-// checkChatKeys proves the chat key files by size and mode only (design
-// 5.2): the identity key, retired.json, pins.json and, on a hub with
+// checkChatKeys proves the chat key files by size and mode only: the
+// identity key, retired.json, pins.json and, on a hub with
 // chat.serve, the chat server key. Each is a regular file of this user's,
 // not empty, 0600 or tighter (as the loader takes it), or absent; their
 // directories are this user's and closed to others. It also warns when the
@@ -1918,7 +1918,7 @@ func lastChatSandbox(st state.State) string {
 	return ""
 }
 
-// checkChatState is the doctor row of design 5.3: chat state of an
+// checkChatState is the doctor row of the chat state format: chat state of an
 // earlier 2.0 pre-release, or a format file of another format, which lever
 // up refuses with the same line.
 func checkChatState(app *config.App, st state.State) checkResult {
@@ -2017,11 +2017,10 @@ func cutField(s string) string {
 const doctorChatRows = 2000
 
 // retiredWarn is when chat rooms warns of the retired rooms: 80 percent of
-// the most an owner keeps (design 4.3).
+// the most retired rooms an owner keeps (256).
 const retiredWarn = 256 * 8 / 10
 
-// checkChatRooms is the doctor row of the own room records (design 4.1,
-// 4.3, 5.2): live, retired, made on the page and deleted; an own record
+// checkChatRooms is the doctor row of the own room records: live, retired, made on the page and deleted; an own record
 // that does not read and a chat server ahead of the local file each fail.
 // From the running broker (live, nil when none runs): a broker with no
 // rooms fails, rooms whose records are failed now warn, and the record
@@ -2074,7 +2073,7 @@ func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string, l
 }
 
 // checkChatMessages is the doctor row of the rows of the rooms with a
-// record (design 1.5): how many of the newest rows are current, past
+// record: how many of the newest rows are current, past
 // (imported among them), unverified or dropped; rows of a room with no
 // record fail.
 func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResult {
@@ -2100,7 +2099,7 @@ func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResul
 }
 
 // checkQueuedMessages is the doctor row of the persisted message queue
-// (design 5.3): what waits, the room posts an earlier 2.0 pre-release
+// what waits, the room posts an earlier 2.0 pre-release
 // queued (dropped at the next start), and posts for a room this instance
 // does not have (dropped at delivery), which fail.
 func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecordsReport) checkResult {

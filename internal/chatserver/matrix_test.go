@@ -17,7 +17,7 @@ import (
 //	rev 1 at +0:  o (alpha, op@example.com), m (beta), p (gamma), cut +0
 //	rows +1m o "own", +2m m "member", +3m p "past"
 //	rev 2 at +4m: p's span closes at +4m; l (delta) joins at +4m
-//	rows +5m m "late"
+//	rows +5m m "late", to l's delta
 //	rev 3 at +6m: o adds the agent omega; p is still served rev 2
 //
 // It answers the three records as signed.
@@ -44,7 +44,7 @@ func matrix(t *testing.T, f *rfix) (rev1, rev2, rev3 []byte) {
 		ent(f.l, t4, time.Time{}, "delta"))
 	f.mustPut(f.o, rev2)
 	f.clock = rt0.Add(5 * time.Minute)
-	f.mustPost(f.m, f.text(f.m, "late", agentP(f.m, "beta"), nil))
+	f.mustPost(f.m, f.text(f.m, "late", agentP(f.m, "beta"), map[string]string{agentP(f.l, "delta"): msgstore.StatePending}))
 
 	t6 := rt0.Add(6 * time.Minute)
 	f.clock = t6
@@ -101,6 +101,7 @@ func TestMatrix(t *testing.T) {
 	}{
 		{"get/owner", o, rev3},
 		{"get/member", m, rev3},
+		{"get/member-late", l, rev3},
 		{"get/past", p, rev2},
 		{"get/none", x, nil},
 	} {
@@ -121,6 +122,7 @@ func TestMatrix(t *testing.T) {
 	// PUT /v1/rooms/{id}: the owner only. The others send the owner's own
 	// signed next record.
 	t.Run("put/member", func(t *testing.T) { putRefused(t, f, m) })
+	t.Run("put/member-late", func(t *testing.T) { putRefused(t, f, l) })
 	t.Run("put/past", func(t *testing.T) { putRefused(t, f, p) })
 	t.Run("put/none", func(t *testing.T) { putRefused(t, f, x) })
 
@@ -132,6 +134,11 @@ func TestMatrix(t *testing.T) {
 	})
 	t.Run("post/member", func(t *testing.T) {
 		if a := f.post(m, f.text(m, "member posts", agentP(m, "beta"), nil)); a.code != 200 {
+			t.Fatalf("post = %d %s", a.code, a.body)
+		}
+	})
+	t.Run("post/member-late", func(t *testing.T) {
+		if a := f.post(l, f.text(l, "late posts", agentP(l, "delta"), nil)); a.code != 200 {
 			t.Fatalf("post = %d %s", a.code, a.body)
 		}
 	})
@@ -148,7 +155,7 @@ func TestMatrix(t *testing.T) {
 
 	// GET messages: the owner from cut, a member from its since, a past
 	// member inside its span.
-	all := []string{"own", "member", "past", "late", "owner posts", "member posts"}
+	all := []string{"own", "member", "past", "late", "owner posts", "member posts", "late posts"}
 	for _, c := range []struct {
 		name string
 		by   *identity.Identity
@@ -156,7 +163,7 @@ func TestMatrix(t *testing.T) {
 	}{
 		{"history/owner", o, all},
 		{"history/member", m, all},
-		{"history/member-late", l, []string{"late", "owner posts", "member posts"}},
+		{"history/member-late", l, []string{"late", "owner posts", "member posts", "late posts"}},
 		{"history/past", p, []string{"own", "member", "past"}},
 		{"history/none", x, nil},
 	} {
@@ -173,6 +180,39 @@ func TestMatrix(t *testing.T) {
 			}
 		})
 	}
+
+	// A late member's numbers start after its bound, and its summary counts
+	// only the rows it reads (S4).
+	t.Run("history/member-late-numbers", func(t *testing.T) {
+		a := do(t, f.s, who(l), "GET", postPath(f.room), nil)
+		var pg Page
+		if json.Unmarshal(a.body, &pg) != nil || len(pg.Messages) != 4 {
+			t.Fatalf("history = %d %s", a.code, a.body)
+		}
+		for i, msg := range pg.Messages {
+			if msg.Seq != uint64(i+1) {
+				t.Fatalf("row %d is numbered %d", i, msg.Seq)
+			}
+		}
+		// Its cursor reads on from its own numbers.
+		a = do(t, f.s, who(l), "GET", postPath(f.room)+"?after=2", nil)
+		if json.Unmarshal(a.body, &pg) != nil || len(pg.Messages) != 2 || pg.Messages[0].Text != "member posts" {
+			t.Fatalf("history after 2 = %d %s", a.code, a.body)
+		}
+		a = do(t, f.s, who(l), "GET", postPath(f.room)+"?before=2", nil)
+		if json.Unmarshal(a.body, &pg) != nil || len(pg.Messages) != 1 || pg.Messages[0].Text != "late" || pg.More {
+			t.Fatalf("history before 2 = %d %s", a.code, a.body)
+		}
+	})
+	t.Run("summary/member-late-unread", func(t *testing.T) {
+		a := do(t, f.s, who(l), "POST", "/v1/summary", SummaryRequest{Reader: agentP(l, "delta"), Rooms: []string{f.room}})
+		var sa SummaryAnswer
+		_ = json.Unmarshal(a.body, &sa)
+		sum := sa.Rooms[f.room]
+		if sum.Unread != 3 || len(sum.OtherSinceOwn) != 0 || sum.LastOwn == nil {
+			t.Fatalf("summary = %s", a.body)
+		}
+	})
 
 	// POST marks: read marks of an open party of the caller.
 	page := func() []msgstore.Message {
@@ -196,6 +236,8 @@ func TestMatrix(t *testing.T) {
 		{"mark-read/member", m, Mark{Kind: MarkRead, Reader: agentP(m, "beta"), Upto: last}, 200},
 		{"mark-read/member-not-open-party", m, Mark{Kind: MarkRead, Reader: agentP(m, "zeta"), Upto: last}, 403},
 		{"mark-read/member-other-instance-party", m, Mark{Kind: MarkRead, Reader: agentP(o, "alpha"), Upto: last}, 403},
+		{"mark-read/member-late", l, Mark{Kind: MarkRead, Reader: agentP(l, "delta"), Upto: last}, 200},
+		{"mark-read/member-late-before-bound", l, Mark{Kind: MarkRead, Reader: agentP(l, "delta"), Upto: msgs[1].ID}, 400},
 		{"mark-read/past", p, Mark{Kind: MarkRead, Reader: agentP(p, "gamma"), Upto: last}, 403},
 		{"mark-read/none", x, Mark{Kind: MarkRead, Reader: agentP(x, "eps"), Upto: last}, 404},
 		// "member" (m's row) addresses o's alpha; "own" (o's row) m's beta.
@@ -203,6 +245,8 @@ func TestMatrix(t *testing.T) {
 		{"mark-delivery/owner-row-not-addressed", o, Mark{Kind: MarkDelivery, ID: msgs[0].ID, Party: agentP(o, "alpha"), State: msgstore.StateDelivered}, 400},
 		{"mark-delivery/member", m, Mark{Kind: MarkDelivery, ID: msgs[0].ID, Party: agentP(m, "beta"), State: msgstore.StateDelivered}, 200},
 		{"mark-delivery/member-other-instance-agent", m, Mark{Kind: MarkDelivery, ID: msgs[1].ID, Party: agentP(o, "alpha"), State: msgstore.StateFailed}, 403},
+		{"mark-delivery/member-late", l, Mark{Kind: MarkDelivery, ID: msgs[3].ID, Party: agentP(l, "delta"), State: msgstore.StateDelivered}, 200},
+		{"mark-delivery/member-late-before-bound", l, Mark{Kind: MarkDelivery, ID: msgs[0].ID, Party: agentP(l, "delta"), State: msgstore.StateDelivered}, 400},
 		{"mark-delivery/past", p, Mark{Kind: MarkDelivery, ID: msgs[2].ID, Party: agentP(p, "gamma"), State: msgstore.StateDelivered}, 403},
 		{"mark-delivery/none", x, Mark{Kind: MarkDelivery, ID: msgs[0].ID, Party: agentP(x, "eps"), State: msgstore.StateDelivered}, 404},
 	} {

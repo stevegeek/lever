@@ -730,7 +730,7 @@ print(json.dumps(d))' "$1" "$2"
 SLB=stack-e2e-sl
 for sl_c in "lever--$NAME" lever--worker; do
 	case $sl_c in lever--worker) sl_who=worker; sl_dir=/workspace/stack-e2e-sl ;; *) sl_who=manager; sl_dir=/workspace/free/stack-e2e-sl ;; esac
-	sl_ver=$(AE "$sl_c" claude --version 2>/dev/null | head -1)
+	sl_ver=$(AE "$sl_c" sh -c 'claude --version 2>&1' | head -1)
 	checkx "$sl_who: claude --version prints $CC_VERSION (Claude Code) ($sl_ver)" '[ "$sl_ver" = "$CC_VERSION (Claude Code)" ]'
 	checkx "$sl_who: the managed settings run lever's status line (statusLine, padding 0, with disableAgentView)" 'AE "$sl_c" python3 -c "import json, sys
 d = json.load(open(\"/etc/claude-code/managed-settings.json\"))

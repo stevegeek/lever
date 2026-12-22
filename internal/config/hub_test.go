@@ -215,7 +215,7 @@ func TestHubRemoteRules(t *testing.T) {
 	if err := os.WriteFile(p, []byte(withHub), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.hub is for an agent instance") {
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.hub was removed") {
 		t.Fatalf("chat.hub: %v", err)
 	}
 }
@@ -245,15 +245,6 @@ func TestHubHostPaths(t *testing.T) {
 	write(strings.Replace(string(b), "card: relay.card.json", "card: d/../relay.card.json", 1))
 	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), `no ".."`) {
 		t.Fatalf("dotdot card: %v", err)
-	}
-	// An admin socket that is a symbolic link.
-	link := filepath.Join(root, "admin.sock")
-	if err := os.Symlink(filepath.Join(root, "elsewhere"), link); err != nil {
-		t.Fatal(err)
-	}
-	write(strings.Replace(string(b), "    fingerprint:", "    admin_socket: "+link+"\n    fingerprint:", 1))
-	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "symbolic link") {
-		t.Fatalf("linked admin socket: %v", err)
 	}
 	// An ordinary config still loads through LoadHubAware, with its host checks.
 	c := serverCard(t, identity.KindServer)

@@ -183,6 +183,9 @@ func LoadHubAware(path string) (*App, error) {
 // material, template, image or credential steps of loadInstance apply, nor
 // CheckHost.
 func loadHub(path string, b []byte) (*App, error) {
+	if err := refuseRemovedKeys(b, false); err != nil {
+		return nil, err
+	}
 	if err := checkHubTopKeys(b); err != nil {
 		return nil, err
 	}

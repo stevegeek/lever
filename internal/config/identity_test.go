@@ -274,53 +274,6 @@ func TestRemoteLoginUsesIDsRule(t *testing.T) {
 	}
 }
 
-// A shared room names a room of the pinned server, has agents only, and
-// needs a central chat.server.
-func TestSharedRoomConfig(t *testing.T) {
-	c := serverCard(t, identity.KindServer)
-	room := ids.Room(c.ID, "shared:0123456789abcdef0123456789abcdef")
-	load := func(rooms string) error {
-		p := centralConfig(t, "pins/relay.card.json", c.Marshal(), c.Fingerprint())
-		b, _ := os.ReadFile(p)
-		if err := os.WriteFile(p, append(b, []byte(rooms)...), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		_, err := LoadNoHostChecks(p)
-		return err
-	}
-	ok := "rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + "}\n"
-	if err := load(ok); err != nil {
-		t.Fatalf("a shared room: %v", err)
-	}
-	withOps := "rooms:\n  - name: ops\n    members: [demo]\n    shared:\n      id: " + room + "\n      operators:\n        - {instance: 11111111-1111-4111-8111-111111111111, login: boss@x, fingerprint: \"0123 4567 89ab cdef 0123 4567 89ab cdef\"}\n"
-	if err := load(withOps); err != nil {
-		t.Fatalf("a shared room with an operator of another instance: %v", err)
-	}
-	for name, tc := range map[string]struct{ body, want string }{
-		"another owner":               {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + ids.Room("11111111-1111-4111-8111-111111111111", "x") + "}\n", "not a room of the pinned chat server"},
-		"not an id":                   {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: nope}\n", "not a room id"},
-		"no members":                  {"rooms:\n  - name: ops\n    shared: {id: " + room + "}\n", "lists no member agent"},
-		"unknown key":                 {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", other: 1}\n", "other"},
-		"operator, bad instance":      {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: nope, login: boss@x, fingerprint: 0123456789abcdef0123456789abcdef}]}\n", "not an instance id"},
-		"operator, bad login":         {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: Boss X, fingerprint: 0123456789abcdef0123456789abcdef}]}\n", "not a login"},
-		"operator, twice":             {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: boss@x, fingerprint: 0123456789abcdef0123456789abcdef}, {instance: 11111111-1111-4111-8111-111111111111, login: boss@x, fingerprint: 0123456789abcdef0123456789abcdef}]}\n", "twice"},
-		"operator, no fingerprint":    {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: boss@x}]}\n", "no fingerprint"},
-		"operator, short fingerprint": {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: boss@x, fingerprint: \"0123 4567\"}]}\n", "no fingerprint"},
-		"operator, unknown key":       {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: boss@x, tier: operator, fingerprint: 0123456789abcdef0123456789abcdef}]}\n", "tier"},
-		"twice":                       {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + "}\n  - name: ops2\n    members: [demo]\n    shared: {id: " + room + "}\n", "used by another room"},
-	} {
-		if err := load(tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: %v (want %q)", name, err, tc.want)
-		}
-	}
-	// A local chat server cannot share.
-	p := writeConfig(t, identityBase+ok)
-	_ = os.MkdirAll(filepath.Join(filepath.Dir(p), "ws"), 0o755)
-	if _, err := LoadNoHostChecks(p); err == nil || !strings.Contains(err.Error(), "needs a central chat.server") {
-		t.Errorf("a local server: %v", err)
-	}
-}
-
 // serveHub writes a hub whose chat.serve block is serve (indented under
 // chat:), with a fresh instance card at lab.card.json, and returns the path
 // and that card.
@@ -410,7 +363,7 @@ func TestChatServeRules(t *testing.T) {
 		"pins":    {func(c identity.Card) string { return serveBlock("100.64.0.5:7443")(c) + pin(c) }, "chat.instances is refused with chat.serve"},
 		"chat.hub": {func(c identity.Card) string {
 			return serveBlock("100.64.0.5:7443")(c) + "  hub: {instance: " + c.ID + "}\n"
-		}, "chat.hub is for an agent instance"},
+		}, "chat.hub was removed"},
 		"join on a hub": {func(c identity.Card) string {
 			return server + "  instances:\n    - {instance: " + c.ID + ", fingerprint: \"" + c.Fingerprint() + "\", join: {agents: [x]}}\n"
 		}, "join is for an agent instance"},

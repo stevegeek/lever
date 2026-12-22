@@ -149,7 +149,7 @@ func TestChatFixtureUsesTheProxysNames(t *testing.T) {
 		return out
 	}
 	room := names(ChatRoom{ID: "r", Name: "n", Shape: "group", Source: "config", Shared: true, Label: "l", CanPost: true, CanChange: true, Contacts: true,
-		Members: []ChatMember{{}}, Unread: 1, Last: &msg})
+		Members: []ChatMember{{}}, Unread: 1, Last: &msg, Pending: true, Failed: "server-refused"})
 	member := names(ChatMember{Kind: "user", Name: "a", Handle: "h", Tier: "t", Login: "l", State: "running", Instance: "i", InstanceName: "n"})
 	message := names(msg)
 	page := names(ChatPage{Messages: []ChatMessage{msg}, More: true, Read: "m", Unread: 1})

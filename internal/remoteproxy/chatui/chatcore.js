@@ -73,7 +73,13 @@ export const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-
 // access rule reads it): direct (one agent and one person), agents (agents
 // only), group (anything else).
 const SHAPES = new Set(['direct', 'agents', 'group']);
-const SOURCES = new Set(['config', 'page', 'hub']);
+// SOURCES: where a room comes from. config (lever.yaml), page (made on this
+// page), hub (another instance's room), retired (lever.yaml no longer sets
+// it up: its operators still read it, nobody posts or changes it).
+const SOURCES = new Set(['config', 'page', 'hub', 'retired']);
+// FAILED: why the chat server does not hold a room's latest change. Any
+// other word reads as none.
+const FAILED = new Set(['server-refused', 'server-ahead']);
 const TIERS = new Set(['operator', 'contact']);
 const ROOMS_MAX = 512;
 const MEMBERS_MAX = 128;
@@ -132,6 +138,10 @@ export function roomList(body) {
       canPost: r.canPost === true,
       canChange: r.canChange === true,
       contacts: r.contacts === true,
+      // pending: the room's latest change is saved on this instance and the
+      // chat server has not taken it yet (it heals); failed: see FAILED.
+      pending: r.pending === true,
+      failed: FAILED.has(str(r.failed)) ? r.failed : '',
       members,
       unread: Number.isInteger(r.unread) && r.unread > 0 ? Math.min(r.unread, UNREAD_KEEP) : 0,
       last,
@@ -201,6 +211,31 @@ export function twoAgent(room) {
 // "reads this room" mark.
 function contactNames(room) {
   return room.members.filter((m) => m.kind === 'user' && m.tier === 'contact').map(personName);
+}
+
+// roomStateMark is a room's state in a few words, for its row in the list:
+// a change the chat server has not taken, or refused, or a retired room;
+// '' for none.
+export function roomStateMark(room) {
+  if (room.failed === 'server-refused') return 'refused by the chat server';
+  if (room.failed === 'server-ahead') return 'out of step with the chat server';
+  if (room.pending) return 'waiting for the chat server';
+  return room.source === 'retired' ? 'retired' : '';
+}
+
+// roomStateNote says the same in sentences, in the open room. What to do
+// about it is for an operator, who runs this instance.
+export function roomStateNote(room, tier) {
+  const op = tier === 'operator';
+  if (room.failed === 'server-refused') {
+    return `The chat server refused the latest change to this room. The change is kept on this instance, and nobody can post here until the chat server takes it.${op ? ' lever doctor on this instance says why.' : ''}`;
+  }
+  if (room.failed === 'server-ahead') {
+    return `The chat server holds a newer version of this room than this instance. Nobody can post here until that is settled.${op ? ' Settle it with lever identity records on this instance, or delete the room.' : ''}`;
+  }
+  if (room.pending) return 'Waiting for the chat server: the latest change to this room is saved on this instance and reaches the chat server when it answers.';
+  if (room.source === 'retired') return 'This room is retired: its agent or its entry in lever.yaml is gone. You can read its history; nobody can post in it.';
+  return '';
 }
 
 export function contactMark(room) {
@@ -373,10 +408,11 @@ export function fromName(m, roster) {
   }
 }
 
-// UNVERIFIED marks a message of another instance whose key, as the server
-// gives it, is not the one this instance pins for that instance: the server
-// could have written it.
-export const UNVERIFIED = 'unverified: the sender\'s instance key does not match the key pinned here';
+// UNVERIFIED marks a message of another instance signed with a key this
+// instance does not pin for it (now or before): an instance that is not
+// pinned here at all, or a key that is not the pinned one. The chat server
+// or another instance could have written it.
+export const UNVERIFIED = 'unverified: the sender is not pinned here, so this message may not be from who it names';
 
 // unverifiedMark is the mark a message carries, or ''.
 export function unverifiedMark(m) {
@@ -399,7 +435,7 @@ const STATE_WORDS = {
   queued: 'waits until it runs',
   skipped: 'not delivered: not running with a fresh session',
   failed: NOT_DELIVERED,
-  expired: 'not delivered: it did not run in time',
+  expired: 'not delivered: it waited too long',
 };
 
 export function deliveryMarks(m, now, single) {

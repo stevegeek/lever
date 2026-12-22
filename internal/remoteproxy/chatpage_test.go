@@ -380,12 +380,13 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        21,
+		`createElement\(`:        22,
 		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
 		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
 		`createElement\('a'\)`:   2, // the file download, and a message's web address (extlink: its href is only "#"; the address is data-ext, opened through the "leaves Lever" dialog)
-		// A room row's button, a speaker.
-		`createElement\('button'\)`: 2,
+		// A room row's button, a speaker, a message's Send again (its
+		// text back in the message box; nothing is sent).
+		`createElement\('button'\)`: 3,
 		`createElement\('option'\)`: 1,
 		`createElement\('ul'\)`:     0,
 		`createElement\('span'\)`:   3, // the dots and their fixed spoken words; span() for list text

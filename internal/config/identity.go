@@ -39,11 +39,28 @@ type Chat struct {
 // identity show) and its fingerprint, got from its operator by another
 // channel. Name is this instance's own label for it, shown in place of the
 // id's digits; Join lets this instance take part in the rooms it owns.
+// Card, optional, is that instance's card file (lever identity card on
+// it): read at load and checked against the id and the fingerprint, it
+// gives the pinned key itself (Pin). Without it the pin is the fingerprint
+// alone.
 type ChatInstancePin struct {
 	Instance    string    `yaml:"instance"`
 	Fingerprint string    `yaml:"fingerprint"`
+	Card        string    `yaml:"card"`
 	Name        string    `yaml:"name"`
 	Join        *ChatJoin `yaml:"join"`
+
+	// card is the verified card, set at load.
+	card *identity.Card
+}
+
+// Pin is the pinned instance's id and key from its verified card; false
+// when the entry names no card or was not loaded from a file.
+func (p ChatInstancePin) Pin() (identity.Pin, bool) {
+	if p.card == nil {
+		return identity.Pin{}, false
+	}
+	return p.card.Pin(), true
 }
 
 // ChatJoin is `chat.instances[].join`: the rooms the pinned instance owns
@@ -155,7 +172,7 @@ const ChatServerLocal = "local"
 var (
 	chatKeys         = []string{"server", "instances", "hub", "serve"}
 	chatServerKeys   = []string{"url", "card", "fingerprint", "admin_socket"}
-	chatInstanceKeys = []string{"instance", "fingerprint", "name", "join"}
+	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join"}
 	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
 	chatServeKeys    = []string{"listen", "instances"}
 	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota"}
@@ -482,6 +499,44 @@ func (a *App) loadServeCards() error {
 	}
 	if err := identity.CheckPins(pins); err != nil {
 		return fmt.Errorf("config: chat.serve.instances: %w", err)
+	}
+	return nil
+}
+
+// loadPinCards reads the card of each chat.instances entry that names one
+// (paths were resolved at load and checked by checkHostPathsOutsideTree or
+// checkHubHostPaths), as loadServeCards does for chat.serve: an instance's
+// card, verified, with the id of its entry and the pinned fingerprint. No
+// two share a key.
+func (a *App) loadPinCards() error {
+	var pins []identity.Pin
+	for i := range a.Chat.Instances {
+		p := &a.Chat.Instances[i]
+		if p.Card == "" {
+			continue
+		}
+		what := fmt.Sprintf("config: chat.instances: instance %s: card %q", p.Instance, p.Card)
+		b, err := readCardFile(p.Card)
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		c, err := identity.ParseCard(b)
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		switch {
+		case c.Kind != identity.KindInstance:
+			return fmt.Errorf("%s is a card of kind %q, not of an instance", what, c.Kind)
+		case c.ID != p.Instance:
+			return fmt.Errorf("%s is the card of another instance (%s)", what, c.ID)
+		case SharedOperatorFingerprint(c.Fingerprint()) != SharedOperatorFingerprint(p.Fingerprint):
+			return fmt.Errorf("%s does not match its fingerprint; get the instance's fingerprint from its operator by another channel", what)
+		}
+		p.card = &c
+		pins = append(pins, c.Pin())
+	}
+	if err := identity.CheckPins(pins); err != nil {
+		return fmt.Errorf("config: chat.instances: %w", err)
 	}
 	return nil
 }

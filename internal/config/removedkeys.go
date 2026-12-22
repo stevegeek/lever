@@ -8,11 +8,16 @@ import (
 )
 
 // refuseRemovedKeys fails the load on a key lever 2.0 removed, so a config
-// that still sets one never quietly means something else.
+// that still sets one never quietly means something else. Each refusal is
+// one line: the key, its line and what replaces it.
 //   - ssh: `lever ssh` is gone.
 //   - scion: Lever 1.x's engine block. Lever 2.0 runs no scion; a config
 //     that still names it belongs to a 1.x install, which lever-upgrade-1x
 //     carries over.
+//   - rooms[].shared, chat.hub and chat.server.admin_socket: an earlier 2.0
+//     pre-release's shared rooms. A room with other instances is made on
+//     its owner's page and joined through chat.instances[].join; the chat
+//     server those instances share runs on a hub (chat.serve).
 //
 // lever1x lets the scion: block through: lever-upgrade-1x reads a 1.x
 // install's config as it is (LoadLever1x).
@@ -23,7 +28,8 @@ func refuseRemovedKeys(b []byte, lever1x bool) error {
 	}
 	// A document this cannot read fails the full parse right after, with
 	// the real error. A key that is absent leaves its node's Kind zero.
-	if yaml.Unmarshal(b, &removed) != nil {
+	var doc yaml.Node
+	if yaml.Unmarshal(b, &removed) != nil || yaml.Unmarshal(b, &doc) != nil || len(doc.Content) == 0 {
 		return nil
 	}
 	if n := removed.SSH; n.Kind != 0 {
@@ -32,7 +38,53 @@ func refuseRemovedKeys(b []byte, lever1x bool) error {
 	if n := removed.Scion; n.Kind != 0 && !lever1x {
 		return fmt.Errorf("config: the scion: block was removed in lever 2.0 (line %d): Lever 2.0 runs no scion; delete the block (a Lever 1.x install is upgraded with lever-upgrade-1x, see the upgrade guide)", n.Line)
 	}
+	top := doc.Content[0]
+	if _, rooms := keyIn(top, "rooms"); rooms != nil && rooms.Kind == yaml.SequenceNode {
+		for _, r := range rooms.Content {
+			if k, _ := keyIn(r, "shared"); k != nil {
+				return fmt.Errorf("config: rooms[].shared was removed (line %d): make the room on the owner's page, and give this instance chat.instances[].join on the others", k.Line)
+			}
+		}
+	}
+	_, chat := keyIn(top, "chat")
+	if k, _ := keyIn(chat, "hub"); k != nil {
+		return fmt.Errorf("config: chat.hub was removed (line %d): use chat.instances[].join", k.Line)
+	}
+	_, server := keyIn(chat, "server")
+	if k, _ := keyIn(server, "admin_socket"); k != nil {
+		return fmt.Errorf("config: chat.server.admin_socket was removed (line %d): use chat.serve on a hub", k.Line)
+	}
 	return nil
+}
+
+// keyIn finds key in the mapping m, through aliases and merge keys, and
+// returns its key node and its value (dereferenced); nil when m is not a
+// mapping or has no such key.
+func keyIn(m *yaml.Node, key string) (k, v *yaml.Node) {
+	m = deref(m)
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key && m.Content[i].Tag != "!!merge" {
+			return m.Content[i], deref(m.Content[i+1])
+		}
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Tag != "!!merge" {
+			continue
+		}
+		src := []*yaml.Node{m.Content[i+1]}
+		if d := deref(m.Content[i+1]); d != nil && d.Kind == yaml.SequenceNode {
+			src = d.Content
+		}
+		for _, s := range src {
+			if k, v := keyIn(s, key); k != nil {
+				return k, v
+			}
+		}
+	}
+	return nil, nil
 }
 
 // dropLever1xKeys blanks a running 1.x install's remote.landing. 1.x refuses

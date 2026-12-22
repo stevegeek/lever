@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,58 @@ func TestRemovedKeysFailTheLoad(t *testing.T) {
 	}
 	if _, err := loadNoHostChecks(writeConfig(t, base+"ssh: {}\n"), true); err == nil {
 		t.Fatal("ssh: let through for the upgrade")
+	}
+}
+
+// The shared-room keys of an earlier 2.0 pre-release fail the load of an
+// instance and of a hub, each in one line that names the key, its line and
+// what replaces it. lever-upgrade-1x refuses them too.
+func TestRemovedChatKeysFailTheLoad(t *testing.T) {
+	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n" // 4 lines
+	const (
+		shared = "rooms[].shared was removed (line 7): make the room on the owner's page, and give this instance chat.instances[].join on the others"
+		hub    = "chat.hub was removed (line 6): use chat.instances[].join"
+		socket = "chat.server.admin_socket was removed (line 7): use chat.serve on a hub"
+	)
+	for _, tc := range []struct{ body, want string }{
+		{"rooms:\n  - name: ops\n    shared: {id: x}\n", shared},
+		{"rooms:\n  - name: ops\n    members: [x]\n  - name: two\n    shared:\n      id: x\n", "rooms[].shared was removed (line 9)"},
+		{"chat:\n  hub:\n    instance: x\n", hub},
+		{"chat:\n  hub: {}\n", "chat.hub was removed (line 6)"},
+		{"chat:\n  <<: {hub: {}}\n", "chat.hub was removed (line 6)"},
+		{"chat:\n  server:\n    admin_socket: /run/x.sock\n", socket},
+		{"chat:\n  server: {url: \"https://x\", admin_socket: /x}\n", "chat.server.admin_socket was removed (line 6)"},
+	} {
+		for _, lever1x := range []bool{false, true} {
+			_, err := loadNoHostChecks(writeConfig(t, base+tc.body), lever1x)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "\n") {
+				t.Errorf("%q (1.x %v): err %v, want %q", tc.body, lever1x, err, tc.want)
+			}
+		}
+	}
+	// chat.server: local has no keys to remove.
+	if _, err := LoadNoHostChecks(writeConfig(t, base+"chat:\n  server: local\n")); err != nil {
+		t.Fatalf("chat.server: local: %v", err)
+	}
+	// On a hub (chat: is line 4).
+	for name, tc := range map[string]struct{ hub, chat, want string }{
+		"chat.hub":     {"hub: {}\n", "", "chat.hub was removed (line 5): use chat.instances[].join"},
+		"admin_socket": {"hub: {}\n", "", "chat.server.admin_socket was removed (line 6): use chat.serve on a hub"},
+	} {
+		p := writeHub(t, tc.hub, tc.chat, hubRemote)
+		b, _ := os.ReadFile(p)
+		s := string(b)
+		if name == "chat.hub" {
+			s = strings.Replace(s, "chat:\n", "chat:\n  hub: {instance: x}\n", 1)
+		} else {
+			s = strings.Replace(s, "  server:\n", "  server:\n    admin_socket: /run/x.sock\n", 1)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("hub %s: %v, want %q", name, err, tc.want)
+		}
 	}
 }
 

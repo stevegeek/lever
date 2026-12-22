@@ -157,3 +157,52 @@ func TestJoinPassBounds(t *testing.T) {
 		t.Fatalf("an old floor nobody lists was kept: %v", err)
 	}
 }
+
+// A stale record (design 2.3 rule 9) is not joined, and the room returns
+// with the next fresh record the owner signs, not by itself (S9.8 of the
+// W9 review): a record withheld past the age bound leaves the room until
+// a fresh one is read.
+func TestJoinedStaleReturnsWithAFreshRecord(t *testing.T) {
+	hub, me := newInstanceKey(t), newInstanceKey(t)
+	recs := newFakeRecs()
+	ctx := context.Background()
+	f := recBroker(t, filepath.Join(t.TempDir(), "chat-records"), recs, nil, func(c *Config) {
+		c.Chat.Identity = me
+		c.Chat.Records.Pins = []identity.Pin{hub.Pin()}
+		c.Chat.Records.Joins = map[string]JoinPolicy{hub.ID(): {Agents: []string{"worker"}, MaxRooms: 4}}
+	})
+	f.halt()
+	room := ids.Room(hub.ID(), ids.PageSlot("0123456789abcdef0123456789abcdef"))
+	cut := signedNow(time.Now().Add(-identity.RecordMaxAge - time.Hour))
+	keys := func(id *identity.Identity) []identity.KeySpan {
+		return []identity.KeySpan{{Key: id.PublicKey(), Span: identity.Span{Since: cut}}}
+	}
+	sign := func(rev uint64, at time.Time) {
+		putRaw(t, recs, hubRoom(t, hub, room, rev, at, cut, keys(hub), me.ID(), keys(me)))
+	}
+	joined := func() bool { return f.b.roomq().May(rooms.Agent("worker"), rooms.Post, joinedKey(room)) }
+	sign(1, cut)
+	f.b.recRooms.joinPass(ctx)
+	if joined() || f.b.JoinedRooms()[0].Refused["rule 9"] != 1 {
+		t.Fatalf("a stale record was joined: %+v", f.b.JoinedRooms())
+	}
+	sign(2, signedNow(time.Now()))
+	f.b.recRooms.joinPass(ctx)
+	if !joined() {
+		t.Fatal("the fresh record did not bring the room back")
+	}
+	// The server withholds every later record: past the age bound the
+	// room is left, and a pass that reads the same record changes nothing.
+	later := time.Now().Add(identity.RecordMaxAge + time.Hour)
+	f.b.clock = func() time.Time { return later }
+	f.b.recRooms.joinPass(ctx)
+	if joined() {
+		t.Fatal("a withheld record past the age bound is still joined")
+	}
+	sign(3, signedNow(later))
+	f.b.recRooms.joinPass(ctx)
+	if !joined() {
+		t.Fatal("the next fresh record did not bring the room back")
+	}
+	f.b.clock = nil
+}

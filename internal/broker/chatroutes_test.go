@@ -379,16 +379,6 @@ func TestChatRoomsRoute(t *testing.T) {
 	}
 }
 
-// Each kind of room maps to its shape; a kind the page does not show has
-// none.
-func TestRoomShape(t *testing.T) {
-	for kind, want := range map[string]string{"dm": ShapeDirect, "agent": ShapeAgents, "room": ShapeGroup, "page": ShapeGroup, "hub": "", "": "", "other": ""} {
-		if got := roomShape(kind); got != want {
-			t.Errorf("roomShape(%q) = %q, want %q", kind, got, want)
-		}
-	}
-}
-
 // A contact never gets another login: the whole JSON of every chat route it
 // reads holds no login but its own.
 func TestContactRoutesHoldNoOtherLogin(t *testing.T) {

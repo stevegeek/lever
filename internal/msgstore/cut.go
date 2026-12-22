@@ -97,7 +97,7 @@ func (s *Store) DeleteBefore(room string, cut time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer s.cache.reserve(4 * (st[1].size + st[2].size))()
+	defer s.cache.reserve(s, 4*(st[1].size+st[2].size))()
 	// Read both files: the top, and the ids of the messages to remove.
 	names := []string{rotatedFile, logFile}
 	raws := make([][][]byte, len(names))

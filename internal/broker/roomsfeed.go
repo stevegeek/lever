@@ -435,8 +435,24 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		b.feedAudit(fr.id, "seen set full", "room "+name+": too many messages of the last 20 minutes to tell a repeat; dropped", "instance", inst)
 		return
 	}
-	if to = slices.DeleteFunc(to, func(q rooms.Party) bool { return b.deliveredBefore(q, m.ID) }); len(to) == 0 {
-		f.drop(fr.id, "repeat")
+	// An agent whose sent ledger cannot be read gets nothing: whether it had
+	// the message is not known. The sender's page shows it failed.
+	unread := false
+	to = slices.DeleteFunc(to, func(q rooms.Party) bool {
+		before, err := b.deliveredBefore(q, m.ID)
+		if err != nil {
+			unread = true
+			b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateFailed)
+			b.feedAudit(fr.id, "sent ledger unreadable", "room "+name+": the sent ledger of "+q.Name+" cannot be read; not delivered", "instance", inst)
+		}
+		return before || err != nil
+	})
+	if len(to) == 0 {
+		if unread {
+			f.drop(fr.id, "sent ledger unreadable")
+		} else {
+			f.drop(fr.id, "repeat")
+		}
 		return
 	}
 	// A row dropped for a rate leaves the seen set:

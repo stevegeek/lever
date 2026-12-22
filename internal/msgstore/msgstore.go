@@ -800,7 +800,7 @@ func (s *Store) reload(room, d string) (*roomState, error) {
 		return nil, err
 	}
 	// A parsed room takes up to about twice its files (TestCacheCountsMemory).
-	release := s.cache.reserve(2 * (st[1].size + st[2].size))
+	release := s.cache.reserve(s, 2*(st[1].size+st[2].size))
 	for _, name := range []string{rotatedFile, logFile} {
 		err := hostledger.ReadFile(filepath.Join(d, name), label, func(raw []byte) {
 			var l line
@@ -1187,8 +1187,8 @@ func (s *Store) MarkRead(room, reader, id string) error {
 		if i < rs.markAt(reader) {
 			return nil, fmt.Errorf("%w: the read mark cannot move back", ErrInvalid)
 		}
-		if rs.marks[reader].id == id {
-			return nil, nil
+		if rs.marks[reader].id == id || rs.msgs[i].Seq <= rs.marks[reader].seq {
+			return nil, nil // the marked message may be gone: its number stays
 		}
 		t := s.now().UTC()
 		return &line{K: "read", Room: room, By: reader, Upto: id, Seq: rs.msgs[i].Seq, Top: rs.top, Time: &t}, nil
@@ -1214,10 +1214,14 @@ func (s *Store) SummaryWhere(room, reader string, keep func(Message) bool) (Summ
 	if err != nil {
 		return Summary{}, err
 	}
-	sum := Summary{Read: rs.marks[reader].id}
+	var sum Summary
 	// A mark that was never set, or is before every message left, is -1: all
-	// of the others' messages count.
+	// of the others' messages count. Read is the newest message left that the
+	// mark covers: the marked one may have been rotated out.
 	mark := rs.markAt(reader)
+	if mark >= 0 {
+		sum.Read = rs.msgs[mark].ID
+	}
 	for i, m := range rs.msgs {
 		if m.Imported || keep != nil && !keep(m) {
 			continue

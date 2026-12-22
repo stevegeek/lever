@@ -583,7 +583,7 @@ A message to several agents of this instance counts once for each, in messages a
 is over the rate on its own (a long text, or a room with many agents here) is delivered when nothing
 else of its sender was in that minute.
 
-**Missed messages.** A room keeps its newest 4 to 8 MiB. When messages leave it before the broker reads
+**Missed messages.** A room keeps 4 to 8 MiB, shared between its posters. When messages leave it before the broker reads
 them, or the server holds them back, their numbers are missing: the broker counts them for each room
 since it started, and `lever doctor`'s `chat` row shows the counts.
 

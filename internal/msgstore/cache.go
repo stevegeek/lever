@@ -15,8 +15,9 @@ type Cache struct {
 	mu      sync.Mutex
 	loaded  sync.Cond // a read ended
 	max     int64
-	bytes   int64 // what the rooms held take, by roomState.mem
-	loading int64 // what the rooms being read now may take (reserve)
+	bytes   int64            // what the rooms held take, by roomState.mem
+	loading int64            // what the rooms being read now may take (reserve)
+	reading map[*Store]int64 // loading, by the store that reads
 	stores  map[*Store]*cached
 }
 
@@ -36,7 +37,7 @@ type entry struct {
 // NewCache is a cache of at most max bytes of parsed rooms, those being
 // read included. One room is always kept, whatever its size.
 func NewCache(max int64) *Cache {
-	c := &Cache{max: max, stores: map[*Store]*cached{}}
+	c := &Cache{max: max, stores: map[*Store]*cached{}, reading: map[*Store]int64{}}
 	c.loaded.L = &c.mu
 	return c
 }
@@ -91,21 +92,25 @@ func (c *Cache) dropStore(s *Store) {
 	}
 }
 
-// reserve sets n bytes aside for a room being read, and answers the call
-// that frees them. It drops rooms to make space and, while other reads hold
+// reserve sets n bytes aside for a room s reads, and answers the call that
+// frees them. They count as s's when a room must go. It drops rooms to make space and, while other reads hold
 // the space, waits: so many stores reading at once stay in the bound too. A
 // caller reserves once at a time, or two would wait for each other.
-func (c *Cache) reserve(n int64) (release func()) {
+func (c *Cache) reserve(s *Store, n int64) (release func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for c.loading > 0 && c.loading+n > c.max {
 		c.loaded.Wait()
 	}
 	c.loading += n
+	c.reading[s] += n
 	c.evictLocked(nil)
 	return func() {
 		c.mu.Lock()
 		c.loading -= n
+		if c.reading[s] -= n; c.reading[s] == 0 {
+			delete(c.reading, s)
+		}
 		c.mu.Unlock()
 		c.loaded.Broadcast()
 	}
@@ -136,8 +141,8 @@ func (c *Cache) evictLocked(keep *entry) {
 			if old.Value.(*entry) == keep {
 				old = old.Next()
 			}
-			if old != nil && (from == nil || h.bytes > most) {
-				from, room, most = s, old.Value.(*entry).room, h.bytes
+			if holds := h.bytes + c.reading[s]; old != nil && (from == nil || holds > most) {
+				from, room, most = s, old.Value.(*entry).room, holds
 			}
 		}
 		if from == nil {

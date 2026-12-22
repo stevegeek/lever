@@ -59,7 +59,7 @@ func (s *Store) rotate(room, d string, rs *roomState) error {
 		left[p] -= sizes[i]
 		keep[i] = true
 	}
-	defer s.cache.reserve(rotateCap)()
+	defer s.cache.reserve(s, rotateCap)()
 	var out bytes.Buffer
 	out.Grow(int(rotateCap))
 	enc := json.NewEncoder(&out)

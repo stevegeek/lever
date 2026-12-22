@@ -98,8 +98,22 @@ func TestRotateKeepsOthersRows(t *testing.T) {
 		if err != nil || sum.Unread != 1 {
 			t.Fatalf("unread of the owner's rows after the marked row went: %+v, %v", sum, err)
 		}
-		if err := st.MarkRead(pRoom, reader, msgID(10)); err == nil {
-			t.Fatal("the mark moved back past the row that went")
+		if sum.Read == msgID(11) || sum.Read == "" {
+			t.Fatalf("the summary names %q as read, want a row that is left", sum.Read)
+		}
+		markNow := func() mark {
+			rs, err := st.view(pRoom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rs.marks[reader]
+		}
+		before := markNow()
+		if err := st.MarkRead(pRoom, reader, sum.Read); err != nil {
+			t.Fatal(err)
+		}
+		if after := markNow(); after != before {
+			t.Fatalf("the mark moved back past the row that went: %+v, was %+v", after, before)
 		}
 		if top, _ := st.Top(pRoom); top != uint64(n) {
 			t.Fatalf("top = %d, want %d", top, n)

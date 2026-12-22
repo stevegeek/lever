@@ -358,17 +358,17 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 // the broker and the row's states are the server's word: this record is this
 // broker's own, so a server that serves a row again with its states taken off,
 // after a restart or in a new numbering, does not have it delivered twice.
-func (b *Broker) deliveredBefore(to rooms.Party, msgID string) bool {
+func (b *Broker) deliveredBefore(to rooms.Party, msgID string) (bool, error) {
 	cn, _, _, ok := b.identity(to.Name)
 	if !ok {
-		return false
+		return false, nil
 	}
 	l, err := b.sent.get(b.now())
 	if err != nil {
-		return false // the delivery cannot be recorded either, so it fails
+		return false, nil // the delivery cannot be recorded either, so it fails
 	}
 	_, found, err := l.ByMessage(cn, msgID)
-	return err != nil || found
+	return found, err
 }
 
 // instanceDigits is how an envelope names another instance: the first 16

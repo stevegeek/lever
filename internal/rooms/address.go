@@ -5,10 +5,12 @@ import (
 	"strings"
 )
 
-// AddressIn is Address's choice of recipients among members, the room's
-// members now, with handle naming each (Handle): the one rule both the
-// rooms table and the broker's standing rooms apply. The caller has
-// already decided that sender may post in the room.
+// AddressIn is the only place a message's recipients are chosen, among
+// members, the room's members now, with handle naming each (Handle). names
+// and first are mention.Names of the text. A name is a mention only if it
+// is, compared in lower case, the handle of a current member of the room
+// other than the sender; a handle two members share resolves to neither.
+// The caller has already decided that sender may post in the room.
 func AddressIn(sender Party, members []Party, handle func(Party) string, names []string, first string) Addressing {
 	sender = norm(sender)
 	byHandle := map[string]Party{}

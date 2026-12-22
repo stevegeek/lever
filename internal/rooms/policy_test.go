@@ -5,35 +5,29 @@ import (
 	"testing"
 )
 
-// The policy answers as the table did for the same config, and refuses
-// what the table refused of the policy part.
-func TestPolicyMatchesTable(t *testing.T) {
+// The policy's answers on the fixture.
+func TestPolicy(t *testing.T) {
 	c := fixtureConfig()
-	c.Pins = map[string]string{"00000000-0000-4000-8000-000000000001": strings.Repeat("ab", 16)}
-	tb, err := New(c, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pinned := "00000000-0000-4000-8000-000000000001"
+	c.Pins = map[string]string{pinned: strings.Repeat("ab", 16)}
 	p, err := NewPolicy(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range []string{"op@x", "OP@X", "con@x", "con3@x", "nobody@x", ""} {
-		if p.Tier(l) != tb.Tier(l) {
-			t.Errorf("Tier(%q) = %q, table %q", l, p.Tier(l), tb.Tier(l))
+	for l, want := range map[string]string{"op@x": TierOperator, "OP@X": TierOperator, "con@x": TierContact,
+		"con3@x": TierContact, "nobody@x": "", "": ""} {
+		if got := p.Tier(l); got != want {
+			t.Errorf("Tier(%q) = %q, want %q", l, got, want)
 		}
 	}
-	for _, q := range append(fixtureParties(), User("CON3@x"), Party{Kind: "other", Name: "x"}) {
-		if p.Handle(q) != tb.Handle(q) {
-			t.Errorf("Handle(%v) = %q, table %q", q, p.Handle(q), tb.Handle(q))
+	for q, want := range map[Party]string{Agent("a"): "a", Agent("s1"): "s1", User("op@x"): "op", User("CON3@x"): "carol",
+		User("con@x"): "", User("nobody@x"): "", {Kind: "other", Name: "x"}: ""} {
+		if got := p.Handle(q); got != want {
+			t.Errorf("Handle(%v) = %q, want %q", q, got, want)
 		}
 	}
-	for inst := range c.Pins {
-		fp, ok := p.Pin(inst)
-		tfp, tok := tb.Pin(inst)
-		if fp != tfp || ok != tok {
-			t.Errorf("Pin(%s) = %q %v, table %q %v", inst, fp, ok, tfp, tok)
-		}
+	if fp, ok := p.Pin(pinned); !ok || fp != c.Pins[pinned] {
+		t.Errorf("Pin(%s) = %q %v", pinned, fp, ok)
 	}
 	if _, ok := p.Pin("00000000-0000-4000-8000-000000000002"); ok {
 		t.Error("an instance config does not pin is pinned")

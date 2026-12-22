@@ -45,7 +45,7 @@ func hubTestApp(t *testing.T) (*config.App, state.State) {
 func TestRoomsConfigHub(t *testing.T) {
 	app, _ := hubTestApp(t)
 	c := RoomsConfig(app)
-	if c.Manager != "" || !c.NoManager || len(c.Workers) != 0 || len(c.Named) != 0 || c.Hub != nil {
+	if c.Manager != "" || !c.NoManager || len(c.Workers) != 0 || len(c.Named) != 0 {
 		t.Fatalf("hub rooms config %+v", c)
 	}
 	if strings.Join(c.Operators, ",") != "boss@example.com,other@example.com" || c.Handles["other@example.com"] != "other" {

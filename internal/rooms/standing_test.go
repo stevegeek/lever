@@ -15,7 +15,7 @@ const (
 	hubUUID  = "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"
 )
 
-// standingFixture is fixtureConfig (rooms_test.go) as a StandingConfig.
+// standingFixture is fixtureConfig (fixture_test.go) as a StandingConfig.
 func standingFixture() StandingConfig {
 	c := fixtureConfig()
 	sc := StandingConfig{
@@ -35,104 +35,6 @@ func mustStanding(t *testing.T, c StandingConfig, r Registry) *StandingSet {
 		t.Fatal(err)
 	}
 	return s
-}
-
-// full is a local party in the full form, on selfUUID.
-func full(p Party) ids.Party {
-	return ids.Party{Kind: string(p.Kind), Instance: selfUUID, Name: strings.ToLower(p.Name)}
-}
-
-// slotOf maps an alpha.6 key to its standing slot; "" for a page room.
-func slotOf(key string) string {
-	if agent, login, ok := ParseDM(key); ok {
-		return ids.DirectSlot(agent, login)
-	}
-	if n, ok := strings.CutPrefix(key, agentPrefix); ok {
-		return ids.AgentsSlot(n)
-	}
-	if n, ok := strings.CutPrefix(key, namedPrefix); ok {
-		return ids.NamedSlot(n)
-	}
-	return ""
-}
-
-func idOf(key string) string {
-	if s := slotOf(key); s != "" {
-		return ids.Room(selfUUID, s)
-	}
-	return ""
-}
-
-// TestStandingMatchesTable: on the room table's own fixture (no page rooms),
-// every room, member list, May answer, Between answer, peer list and
-// contact flag of the standing set is the table's, with the new ids.
-func TestStandingMatchesTable(t *testing.T) {
-	tb, err := New(fixtureConfig(), fixtureRegistry(), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := mustStanding(t, standingFixture(), fixtureRegistry())
-
-	old := tb.AllRooms()
-	if len(old) < 20 {
-		t.Fatalf("the fixture has only %d rooms", len(old))
-	}
-	if len(old) != len(s.Rooms()) {
-		t.Fatalf("table has %d rooms, standing %d", len(old), len(s.Rooms()))
-	}
-	for i, key := range old {
-		got := s.Rooms()[i]
-		if got.ID != idOf(key) || got.Slot != slotOf(key) {
-			t.Errorf("room %d: table %s, standing %s", i, key, got.Slot)
-		}
-		want, _ := tb.Members(key)
-		var wantFull []ids.Party
-		for _, p := range want {
-			wantFull = append(wantFull, full(p))
-		}
-		if !slices.Equal(got.Members, wantFull) {
-			t.Errorf("%s: members %v, want %v", key, got.Members, wantFull)
-		}
-		if got.Contact != tb.HoldsContact(key) {
-			t.Errorf("%s: contact %v, want %v", key, got.Contact, tb.HoldsContact(key))
-		}
-	}
-	for _, key := range fixtureRooms() {
-		id := idOf(key)
-		if id == "" {
-			continue
-		}
-		for _, p := range fixtureParties() {
-			for _, act := range []Action{Post, Read} {
-				if got, want := s.May(full(p), act, id), tb.May(p, act, key); got != want {
-					t.Errorf("May(%s, %d, %s) = %v, want %v", p, act, key, got, want)
-				}
-			}
-		}
-	}
-	for _, a := range fixtureParties() {
-		pa := full(a)
-		var peers []ids.Party
-		for _, q := range tb.Peers(a) {
-			peers = append(peers, full(q))
-		}
-		slices.SortFunc(peers, func(x, y ids.Party) int { return strings.Compare(x.String(), y.String()) })
-		if got := s.Peers(pa); !slices.Equal(got, peers) {
-			t.Errorf("Peers(%s) = %v, want %v", a, got, peers)
-		}
-		for _, b := range fixtureParties() {
-			wantKey, wantErr := tb.Between(a, b)
-			got, err := s.Between(pa, full(b))
-			if got != idOf(wantKey) || !errors.Is(err, wantErr) && !(err == nil && wantErr == nil) {
-				t.Errorf("Between(%s, %s) = %q, %v; want %q (%s), %v", a, b, got, err, idOf(wantKey), wantKey, wantErr)
-			}
-		}
-	}
-	for _, l := range loginNames {
-		if s.Tier(l) != tb.Tier(l) {
-			t.Errorf("Tier(%s) = %q, want %q", l, s.Tier(l), tb.Tier(l))
-		}
-	}
 }
 
 // TestStandingCases names each kind of room the room table made, on a small

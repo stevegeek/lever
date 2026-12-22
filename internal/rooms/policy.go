@@ -22,8 +22,8 @@ type Policy struct {
 	pins      map[string]string // Config.Pins
 }
 
-// NewPolicy checks the policy part of c and builds it. It refuses what New
-// refuses of it: a malformed manager or worker, an agent listed twice, a
+// NewPolicy checks the policy part of c and builds it. It refuses a
+// malformed manager or worker, an agent listed twice, a
 // malformed or repeated login, a login that is both operator and contact,
 // a contact that lists an agent that is not the manager or a config worker
 // (or one twice), a RoomContacts entry that is not a contact, a malformed

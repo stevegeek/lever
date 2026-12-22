@@ -8,7 +8,6 @@ import (
 
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/rooms"
 )
 
 const (
@@ -56,31 +55,18 @@ func testServerCard(t *testing.T) identity.Card {
 	return id.Card(identity.KindServer, "relay", "a chat server")
 }
 
-// The server's id, the pins and chat.hub reach the rooms table, and its
-// config hash: a pin that changes restarts the broker, one never set does
-// not move the hash.
-func TestRoomsConfigHubAndPins(t *testing.T) {
+// The server's id and the pins reach the rooms config, and its config
+// hash: a pin that changes restarts the broker, one never set does not
+// move the hash.
+func TestRoomsConfigPins(t *testing.T) {
 	card := testServerCard(t)
 	pins := "  instances:\n    - {instance: " + hubTestID + ", fingerprint: \"" + hubTestFP + "\"}\n"
-	// chat.hub is refused in a file, so it is set on the loaded App.
-	withHub := func() *config.App {
-		a := centralApp(t, card, pins)
-		a.Chat.Hub = &config.ChatHub{Instance: hubTestID, Agents: []string{"demo"}, Operators: []string{"boss@x"}}
-		return a
-	}
-	app := withHub()
-	c := RoomsConfig(app)
+	c := RoomsConfig(centralApp(t, card, pins))
 	if c.SharedServer != card.ID || c.Pins[hubTestID] != config.SharedOperatorFingerprint(hubTestFP) || len(c.Pins) != 1 {
 		t.Fatalf("server %q pins %v", c.SharedServer, c.Pins)
 	}
-	if c.Hub == nil || c.Hub.Instance != hubTestID || c.Hub.MaxRooms != config.DefaultHubRooms || c.Hub.Agents[0] != "demo" || c.Hub.Operators[0] != "boss@x" {
-		t.Fatalf("hub %+v", c.Hub)
-	}
 	if err := checkRooms(c); err != nil {
 		t.Fatal(err)
-	}
-	if config.MaxHubRooms != rooms.MaxHubRooms {
-		t.Fatalf("config.MaxHubRooms %d, rooms.MaxHubRooms %d", config.MaxHubRooms, rooms.MaxHubRooms)
 	}
 
 	base := ConfigHash(centralApp(t, card, ""))
@@ -95,15 +81,12 @@ func TestRoomsConfigHubAndPins(t *testing.T) {
 	if ConfigHash(centralApp(t, card, other)) == withPins {
 		t.Fatal("a changed pin does not change the hash")
 	}
-	if ConfigHash(withHub()) == withPins {
-		t.Fatal("chat.hub does not change the hash")
-	}
-	// Unset fields add nothing to the table's config.
-	if c := RoomsConfig(centralApp(t, card, "")); c.Pins != nil || c.Hub != nil {
-		t.Fatalf("unset pins or hub: %+v", c)
+	// Unset fields add nothing to the rooms config.
+	if c := RoomsConfig(centralApp(t, card, "")); c.Pins != nil {
+		t.Fatalf("unset pins: %+v", c)
 	}
 	// Local chat: no server, no pins.
-	if c := RoomsConfig(roomsApp(true)); c.SharedServer != "" || c.Pins != nil || c.Hub != nil {
+	if c := RoomsConfig(roomsApp(true)); c.SharedServer != "" || c.Pins != nil {
 		t.Fatalf("local chat: %+v", c)
 	}
 }

@@ -394,9 +394,6 @@ func TestRecordsRequiredRemovedRoutes(t *testing.T) {
 	if a := do(t, f.s, who(f.o), "GET", "/v1/shared", nil); a.code != 404 {
 		t.Fatalf("shared = %d %s", a.code, a.body)
 	}
-	if a := do(t, f.s, who(f.o), "POST", "/v1/connect", ConnectRequest{Card: json.RawMessage(`{}`)}); a.code != 404 {
-		t.Fatalf("connect = %d %s", a.code, a.body)
-	}
 }
 
 // TestNoDeleteRoute: a room is deleted by the PUT of a tombstone only; a

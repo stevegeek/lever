@@ -368,12 +368,9 @@ func TestKeyedOldRoutes(t *testing.T) {
 	if code, body := do("GET", postPath(rm), ""); code != 200 || !strings.Contains(body, "message 1") {
 		t.Fatalf("history: %d %s", code, body)
 	}
-	// The book and the requests have no caller on a keyed server.
+	// The book has no route on a keyed server.
 	if code, body := do("GET", "/v1/shared", ""); code != 404 {
 		t.Fatalf("shared: %d %s", code, body)
-	}
-	if code, body := do("POST", "/v1/connect", "{}"); code != 404 {
-		t.Fatalf("connect: %d %s", code, body)
 	}
 	// The store is the directory the caller gave, and nothing else.
 	if ents, err := os.ReadDir(f.storeRoot); err != nil || len(ents) == 0 {
@@ -381,8 +378,7 @@ func TestKeyedOldRoutes(t *testing.T) {
 	}
 }
 
-// TestNewRefuses: New takes no state directory, socket, address, admin page
-// or requests, requires its key, the supervisor's id and key, and keeps
+// TestNewRefuses: New takes no state directory, socket or address, requires its key, the supervisor's id and key, and keeps
 // the keys apart.
 func TestNewRefuses(t *testing.T) {
 	srv, sup, a := memID(t), memID(t), memID(t)
@@ -397,8 +393,6 @@ func TestNewRefuses(t *testing.T) {
 		"state dir":             {func() Config { c := base(); c.StateDir = store; return c }, false},
 		"socket":                {func() Config { c := base(); c.Socket = sock.Path(); return c }, false},
 		"listen":                {func() Config { c := base(); c.Listen = "127.0.0.1:0"; return c }, true},
-		"admin":                 {func() Config { c := base(); c.AdminListen = "127.0.0.1:0"; return c }, true},
-		"requests":              {func() Config { c := base(); c.Requests = true; return c }, true},
 		"no server key":         {func() Config { c := base(); c.Server = nil; return c }, false},
 		"no supervisor":         {func() Config { c := base(); c.Local = ""; return c }, false},
 		"no supervisor key":     {func() Config { c := base(); c.SupervisorKey = nil; return c }, false},

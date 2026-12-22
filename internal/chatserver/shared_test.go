@@ -1,7 +1,6 @@
 package chatserver
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -174,46 +173,6 @@ func TestSharedDirectory(t *testing.T) {
 	var dc SharedDirectory
 	if err := jsonUnmarshal(string(r.body), &dc); err != nil || len(dc.Rooms) != 0 {
 		t.Fatalf("C sees %+v %v", dc, err)
-	}
-}
-
-func TestSharedAdminRoutesAndPersistence(t *testing.T) {
-	self := newIdentity(t)
-	a := newIdentity(t)
-	f := startCentral(t, self, nil, a.Pin())
-	adm := NewAdminClient(AdminSocket(f.dir))
-	ctx := context.Background()
-	room, err := adm.Room(ctx, AdminPathRoomCreate, AdminRoomAction{Name: "ops"})
-	if err != nil || room.ID == "" || room.Name != "ops" {
-		t.Fatalf("create: %+v %v", room, err)
-	}
-	if _, err := adm.Room(ctx, AdminPathRoomCreate, AdminRoomAction{Name: "bad\x00name"}); err == nil {
-		t.Fatal("a name with a control character")
-	}
-	other := newIdentity(t)
-	if _, err := adm.Room(ctx, AdminPathRoomMember, AdminRoomAction{Room: room.ID, Instance: other.ID()}); err == nil || !strings.Contains(err.Error(), "not one this server serves") {
-		t.Fatalf("an instance that is not served: %v", err)
-	}
-	if _, err := adm.Room(ctx, AdminPathRoomMember, AdminRoomAction{Room: room.ID, Instance: a.ID(), Agents: []string{"planner", "planner"}}); err == nil {
-		t.Fatal("a duplicate agent")
-	}
-	if _, err := adm.Room(ctx, AdminPathRoomMember, AdminRoomAction{Room: room.ID, Instance: a.ID(), Agents: []string{"planner"}}); err != nil {
-		t.Fatal(err)
-	}
-	st, err := adm.State(ctx)
-	if err != nil || len(st.Rooms) != 1 || len(st.Rooms[0].Members) != 1 || st.Rooms[0].Members[0].Agents[0] != "planner" {
-		t.Fatalf("state %+v %v", st.Rooms, err)
-	}
-	// What the server wrote is what a restarted server reads.
-	b2, err := openSharedBook(f.dir, f.srv.serverID, f.srv.now)
-	if err != nil || len(b2.list()) != 1 || b2.list()[0].ID != room.ID {
-		t.Fatalf("reopen: %v", err)
-	}
-	if _, err := adm.Room(ctx, AdminPathRoomDelete, AdminRoomAction{Room: room.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := adm.Room(ctx, AdminPathRoomDelete, AdminRoomAction{Room: room.ID}); err == nil {
-		t.Fatal("deleting twice")
 	}
 }
 

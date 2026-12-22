@@ -11,7 +11,7 @@ import (
 )
 
 // Quota is what one instance may use of a central server (plan 3.6), set
-// for each instance in chat-server.yaml. Posts and Bytes are per hour;
+// for each served instance (chat.serve.instances). Posts and Bytes are per hour;
 // Bytes counts the request bodies of posts and marks. Rooms and Store bound
 // the instance's store: its rooms, and the bytes of their files. Conns
 // bounds its connections at once.
@@ -27,11 +27,11 @@ type Quota struct {
 	Conns int
 }
 
-// DefaultQuota is an instance's quota when chat-server.yaml sets none.
+// DefaultQuota is an instance's quota when its entry sets none.
 var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 256, Store: 256 << 20, Conns: 4}
 
 // DefaultSharedStore is the size of the shared rooms' store when
-// chat-server.yaml sets none (shared.store_mib).
+// Config.SharedStore is 0.
 const DefaultSharedStore int64 = 1 << 30
 
 // sharedQuotaFor bounds the one store of the shared rooms: its rooms and

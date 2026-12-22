@@ -190,7 +190,7 @@ func (s *Socket) Close() error {
 }
 
 // listenUnix binds socket for the one instance, with the peer check and no
-// TLS (the compat Listen and the admin socket).
+// TLS (the compat Listen).
 func listenUnix(socket, instance string) (*unixTransport, error) {
 	sock, err := BindSocket(socket)
 	if err != nil {
@@ -222,11 +222,11 @@ func (t *unixTransport) Close() error { return t.sock.Close() }
 // parent is the supervising process's id (0: none known): its handshakes
 // have maxPerPeer slots kept for them (maxOtherHandshakes).
 func newUnixTLS(ln net.Listener, self *identity.Identity, supervisor identity.Pin, parent int, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
-	conf, err := serverTLSConfig(self, staticPins{supervisor}, false, refused)
+	conf, err := serverTLSConfig(self, staticPins{supervisor}, refused)
 	if err != nil {
 		return nil, err
 	}
-	t := newTLSTransport(newPeerListener(ln), conf, staticPins{supervisor}, false,
+	t := newTLSTransport(newPeerListener(ln), conf, staticPins{supervisor},
 		func(string) int { return maxLocalConns }, true)
 	if parent > 0 {
 		t.mu.Lock()

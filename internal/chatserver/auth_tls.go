@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,7 +40,11 @@ import (
 //
 // A keyed server (New) runs the same transport over its Unix listener
 // (newUnixTLS), behind the peer-user check, with the supervising
-// instance's key as its one pin.
+// instance's key as its one pin. There the group is the peer's process id
+// as the kernel reports it, never an address the peer chose: one process
+// holds at most maxPerPeer unproved handshakes, all of them together at
+// most maxLocalHandshakes (fewer than maxLocalConns, so proved connections
+// always have slots left), each for localHandshakeWait.
 //
 // After the handshake each instance holds at most its quota of connections
 // (Quota.Conns), and from one address group (an IPv4 address or an IPv6
@@ -49,8 +54,12 @@ import (
 // instance). An instance whose address changes is refused until its old
 // connections close (the server's idle timeout, 2 minutes).
 
-// handshakeWait bounds one TLS handshake; a variable for tests.
-var handshakeWait = 10 * time.Second
+// handshakeWait bounds one TLS handshake, and localHandshakeWait one over
+// the Unix socket; variables for tests.
+var (
+	handshakeWait      = 10 * time.Second
+	localHandshakeWait = 2 * time.Second
+)
 
 const (
 	// maxPerAddr bounds the unproved handshakes of one address group.
@@ -61,6 +70,10 @@ const (
 	maxHandshakes = 256
 	// acceptBacklog is how many proved connections wait for Accept.
 	acceptBacklog = 16
+	// maxPerPeer bounds the unproved handshakes of one process over the
+	// Unix socket, and maxLocalHandshakes all of them.
+	maxPerPeer         = 4
+	maxLocalHandshakes = maxLocalConns / 2
 )
 
 // ALPN is the one application protocol both sides offer.
@@ -214,10 +227,14 @@ func listenTLS(addr string, self *identity.Identity, src pinSource, requests boo
 // listener, or the peer-checked Unix listener (unix). Connections of the
 // one are never callers of the other.
 func newTLSTransport(raw net.Listener, conf *tls.Config, src pinSource, requests bool, conns func(string) int, unix bool) *tlsTransport {
+	shakes := maxHandshakes
+	if unix {
+		shakes = maxLocalHandshakes
+	}
 	t := &tlsTransport{
 		raw: raw, conf: conf, src: src, requests: requests, conns: conns, unix: unix,
 		ready: make(chan net.Conn, acceptBacklog), done: make(chan struct{}),
-		shake:   make(chan struct{}, maxHandshakes),
+		shake:   make(chan struct{}, shakes),
 		perAddr: map[string]int{}, byInst: map[string]int{}, instAddr: map[string]string{},
 		open: map[*tlsConn]struct{}{}, pending: map[net.Conn]struct{}{}, shown: map[string]*logMark{},
 	}
@@ -335,11 +352,25 @@ func (t *tlsTransport) acceptLoop() {
 				return
 			}
 			// A transient failure (too many open files): wait a little.
+			t.mu.Lock()
+			n, show := t.rateLogLocked("accept")
+			t.mu.Unlock()
+			if show {
+				slog.Warn("chat server: accept failed", "err", err, "count", n)
+			}
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
 		ip := hostOf(c.RemoteAddr())
 		group := addrGroup(ip)
+		if t.unix {
+			// The peer binds its own address: the kernel's word only.
+			ip = "unix"
+			if pc, ok := c.(*provedConn); ok {
+				ip = "pid " + strconv.Itoa(pc.pid)
+			}
+			group = ip
+		}
 		if !t.admit(group) {
 			_ = c.Close()
 			continue
@@ -351,7 +382,7 @@ func (t *tlsTransport) acceptLoop() {
 			n, show := t.rateLogLocked("handshakes")
 			t.mu.Unlock()
 			if show {
-				slog.Warn("chat server: refused connections: too many handshakes at once", "limit", maxHandshakes, "count", n)
+				slog.Warn("chat server: refused connections: too many handshakes at once", "limit", cap(t.shake), "count", n)
 			}
 			t.release(group)
 			_ = c.Close()
@@ -376,11 +407,15 @@ func (t *tlsTransport) acceptLoop() {
 }
 
 // admit counts a new connection from an address group, or refuses it over
-// maxPerAddr.
+// maxPerAddr (maxPerPeer on the Unix socket).
 func (t *tlsTransport) admit(ip string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.perAddr[ip] >= maxPerAddr {
+	limit := maxPerAddr
+	if t.unix {
+		limit = maxPerPeer
+	}
+	if t.perAddr[ip] >= limit {
 		return false
 	}
 	t.perAddr[ip]++
@@ -403,8 +438,12 @@ func (t *tlsTransport) releaseLocked(ip string) {
 func (t *tlsTransport) handshake(c net.Conn, ip, group string) {
 	defer t.wg.Done()
 	tc := tls.Server(c, t.conf)
-	ctx, cancel := context.WithTimeout(context.Background(), handshakeWait)
-	_ = c.SetDeadline(time.Now().Add(handshakeWait))
+	wait := handshakeWait
+	if t.unix {
+		wait = localHandshakeWait
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	_ = c.SetDeadline(time.Now().Add(wait))
 	err := tc.HandshakeContext(ctx)
 	cancel()
 	t.mu.Lock()

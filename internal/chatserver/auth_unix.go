@@ -45,9 +45,10 @@ const maxLocalConns = 16
 // dialProbe bounds the check that nothing serves on a socket left behind.
 const dialProbe = time.Second
 
-// peerUID is the user id of a Unix connection's peer (SO_PEERCRED or
-// LOCAL_PEERCRED); a variable so a test can play another user.
-var peerUID = peerCredUID
+// peerCred is the user and process ids of a Unix connection's peer
+// (SO_PEERCRED, or LOCAL_PEERCRED and LOCAL_PEERPID); a variable so a test
+// can play another user.
+var peerCred = peerCreds
 
 // ownUID is the server's own user id; a variable for tests.
 var ownUID = os.Getuid
@@ -164,7 +165,8 @@ func (s *Socket) File() (*os.File, error) { return s.ln.File() }
 
 // Close stops the listener, unlinks the socket while still holding its
 // lock, then releases the lock. A child that holds a duplicate of the
-// listener keeps it, on a socket no path reaches any more.
+// listener keeps it, on a socket no path reaches any more: a parent ends
+// its child first.
 func (s *Socket) Close() error {
 	s.once.Do(func() {
 		// The HTTP server's Shutdown may have closed the listener already.
@@ -239,7 +241,7 @@ func (l *peerListener) Accept() (net.Conn, error) {
 			_ = c.Close()
 			continue
 		}
-		uid, err := peerUID(uc)
+		uid, pid, err := peerCred(uc)
 		if err != nil || uid != ownUID() {
 			slog.Warn("chat server: refused a connection from another user", "uid", uid, "err", err)
 			_ = c.Close()
@@ -252,7 +254,7 @@ func (l *peerListener) Accept() (net.Conn, error) {
 			_ = c.Close()
 			continue
 		}
-		return &provedConn{Conn: c, release: func() { <-l.slots }}, nil
+		return &provedConn{Conn: c, pid: pid, release: func() { <-l.slots }}, nil
 	}
 }
 
@@ -260,6 +262,7 @@ func (l *peerListener) Accept() (net.Conn, error) {
 // makes one, so its type is the proof.
 type provedConn struct {
 	net.Conn
+	pid     int // the peer's process id, as the kernel reports it
 	once    sync.Once
 	release func()
 }

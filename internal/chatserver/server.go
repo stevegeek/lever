@@ -163,6 +163,7 @@ type Server struct {
 	// local is a keyed central server's Unix transport, beside t (TCP).
 	// A keyed local server has its Unix transport in t and none here.
 	local     transport
+	keyed     bool   // made by New
 	root      string // the directory the instances' stores are in
 	tenantsMu sync.RWMutex
 	tenants   map[string]*tenant // by instance UUID
@@ -375,7 +376,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 	if name == "" {
 		name = "chat server"
 	}
-	s := &Server{cfg: cfg, unlock: func() {}, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now,
+	s := &Server{cfg: cfg, keyed: true, unlock: func() {}, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now,
 		refused: &refusedKeys{}, root: root,
 		card: json.RawMessage(cfg.Server.Card(identity.KindServer, name, cfg.Description).Marshal())}
 	sup := identity.Pin{ID: cfg.Local, Key: cfg.SupervisorKey}
@@ -813,7 +814,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/rooms/{room}", s.getRecord)
 	mux.HandleFunc("PUT /v1/rooms/{room}", s.putRecord)
 	mux.HandleFunc("GET /v1/status", s.status)
-	if s.cfg.RecordsRequired {
+	// A keyed server serves its served list only: no card is approved and
+	// there is no book, so these have no caller there.
+	if s.cfg.RecordsRequired || s.keyed {
 		mux.HandleFunc("POST /v1/connect", notFound)
 		mux.HandleFunc("GET /v1/shared", notFound)
 	} else {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -222,12 +223,50 @@ func TestKeyedLocal(t *testing.T) {
 // TestKeyedPeerUserChecked: a connection from another user is closed before
 // the handshake.
 func TestKeyedPeerUserChecked(t *testing.T) {
+	// Set before the server starts and restored after it stops: its
+	// accept loop reads it.
+	oldPeer := peerCred
+	peerCred = func(*net.UnixConn) (int, int, error) { return ownUID() + 1, 1, nil }
+	t.Cleanup(func() { peerCred = oldPeer })
 	f := startKeyed(t, false)
-	oldPeer := peerUID
-	peerUID = func(*net.UnixConn) (int, error) { return ownUID() + 1, nil }
-	t.Cleanup(func() { peerUID = oldPeer })
 	if !refusedOn(t, f, "unix", f.sup) {
 		t.Fatal("another user was served")
+	}
+}
+
+// TestKeyedKeylessHolder: another process of the user that opens many
+// connections to the socket and never completes a handshake holds at most
+// maxPerPeer of them, each for localHandshakeWait; the supervisor's own
+// connections are still served meanwhile.
+func TestKeyedKeylessHolder(t *testing.T) {
+	f := startKeyed(t, false)
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = []string{childEnv + "=hold", childEnv + "_SOCK=" + f.sock.Path()}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close(); _ = cmd.Wait() })
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "held ") {
+		t.Fatalf("holder: %q %v", line, err)
+	}
+	for i := range maxLocalConns {
+		c, err := f.dialUnix(t, f.sup)
+		if err != nil {
+			t.Fatalf("connection %d of the supervisor: %v", i, err)
+		}
+		if code, _, err := askOn(c, "/v1/hello"); err != nil || code != 200 {
+			t.Fatalf("hello %d: %d %v", i, code, err)
+		}
+		c.Close()
 	}
 }
 
@@ -315,6 +354,13 @@ func TestKeyedOldRoutes(t *testing.T) {
 	}
 	if code, body := do("GET", postPath(rm), ""); code != 200 || !strings.Contains(body, "message 1") {
 		t.Fatalf("history: %d %s", code, body)
+	}
+	// The book and the requests have no caller on a keyed server.
+	if code, body := do("GET", "/v1/shared", ""); code != 404 {
+		t.Fatalf("shared: %d %s", code, body)
+	}
+	if code, body := do("POST", "/v1/connect", "{}"); code != 404 {
+		t.Fatalf("connect: %d %s", code, body)
 	}
 	// The store is the directory the caller gave, and nothing else.
 	if ents, err := os.ReadDir(f.storeRoot); err != nil || len(ents) == 0 {

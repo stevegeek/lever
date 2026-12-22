@@ -621,10 +621,12 @@ func TestLocalSocket(t *testing.T) {
 // TestPeerUserChecked: a connection from another user is closed before a
 // byte is answered.
 func TestPeerUserChecked(t *testing.T) {
-	oldOwn, oldPeer := ownUID, peerUID
+	oldOwn, oldPeer := ownUID, peerCred
 	for name, seam := range map[string]func(){
-		"another user":               func() { ownUID = func() int { return os.Getuid() + 1 } },
-		"a user that cannot be read": func() { peerUID = func(*net.UnixConn) (int, error) { return -1, fmt.Errorf("no credentials") } },
+		"another user": func() { ownUID = func() int { return os.Getuid() + 1 } },
+		"a user that cannot be read": func() {
+			peerCred = func(*net.UnixConn) (int, int, error) { return -1, 0, fmt.Errorf("no credentials") }
+		},
 	} {
 		// The seams are set before the server starts and put back after it
 		// stops, so its accept loop never reads them as they change.
@@ -632,7 +634,7 @@ func TestPeerUserChecked(t *testing.T) {
 		cfg, stop := startLocal(t)
 		resp, err := socketClient(cfg.Socket).Get("http://chat/v1/hello")
 		stop()
-		ownUID, peerUID = oldOwn, oldPeer
+		ownUID, peerCred = oldOwn, oldPeer
 		if err == nil {
 			resp.Body.Close()
 			t.Fatalf("%s got an answer: %d", name, resp.StatusCode)

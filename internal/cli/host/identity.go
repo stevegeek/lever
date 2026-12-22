@@ -26,10 +26,10 @@ const identityRestartMsg = "A running broker still uses the identity it loaded a
 func newIdentityCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "identity",
-		Short: "The instance's identity card: show, card, check, rotate, new, keep",
+		Short: "The instance's identity card: show, card, check, rotate, new, keep, records, pins",
 	}
 	c.AddCommand(newIdentityShowCmd(), newIdentityCardCmd(), newIdentityCheckCmd(),
-		newIdentityRotateCmd(), newIdentityNewCmd(), newIdentityKeepCmd())
+		newIdentityRotateCmd(), newIdentityNewCmd(), newIdentityKeepCmd(), newIdentityRecordsCmd(), newIdentityPinsCmd())
 	return c
 }
 

@@ -205,6 +205,35 @@ func NewMessage(instance string) (string, error) {
 	return instance + "." + hex.EncodeToString(b[:]), nil
 }
 
+// keyDomain separates a message key's hash from every other use of sha256
+// here.
+const keyDomain = "lever-msg-key-v1\n"
+
+// keyTag is the 16 hex digits that tie a message id to the key it was
+// posted under: the sender's party string, the room id and the key.
+func keyTag(sender, room, key string) string {
+	sum := sha256.Sum256([]byte(keyDomain + sender + "\n" + room + "\n" + key))
+	return hex.EncodeToString(sum[:8])
+}
+
+// NewKeyedMessage is NewMessage for a message sender posts in room under
+// key: the last 16 hex digits of the id are keyTag, the rest random. The id
+// is signed and the key is not, so PostedUnder tells whether a stored
+// message was posted under the key a server names for it.
+func NewKeyedMessage(instance, sender, room, key string) (string, error) {
+	id, err := NewMessage(instance)
+	if err != nil {
+		return "", err
+	}
+	return id[:len(id)-16] + keyTag(sender, room, key), nil
+}
+
+// PostedUnder reports whether the message id was made by NewKeyedMessage
+// for this sender, room and key.
+func PostedUnder(id, sender, room, key string) bool {
+	return ValidMessage(id) && strings.HasSuffix(id, keyTag(sender, room, key))
+}
+
 // importDomain separates an imported row's id hash from every other use of
 // sha256 here.
 const importDomain = "lever-import-id-v1\n"

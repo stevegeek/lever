@@ -514,7 +514,7 @@ What is not covered:
 - A verified message is not a directive. An action that needs a directive still needs one, and a
   compromised front account or phone can send verified chat.
 - The sent ledger keeps the text of recent messages on the host. Each file rotates at 1 MiB (one
-  old copy kept), and a file untouched for 48 hours is removed when the broker starts.
+  old copy kept), and a file untouched for 48 hours is removed, at the broker's start and then about once an hour.
 - An injected first line that copies a real ref gets back the real message lever sent, and uses it
   up early (the genuine one then answers as a repeat). It cannot get text lever did not send to
   that agent.

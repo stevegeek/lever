@@ -149,8 +149,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   is left at once, with an audit line.
 - **Operators of another instance.** A login of another instance is this instance's operator only when
   its pin's `join.operators` lists it, the message is class current, and the room is one that instance
-  owns and this one joined, or this instance's `remote` room with it. Its rate is 30 messages and 64
-  KiB a minute, per login. In a `remote` room its message to a stopped agent is queued, and wakes the
+  owns and this one joined, or this instance's `remote` room with it. Its rate is 30 deliveries and
+  64 KiB a minute, per login: a message to several agents here counts once for each. In a `remote` room its message to a stopped agent is queued, and wakes the
   agent only with `join.wake: true`. Everything else from another instance is information: a running
   agent only, never queued, never a wake, and `message_verify` answers it as `remote`, never `lever`.
 - **The operator record.** A message counted as an operator's is written to a 0600 file in the state
@@ -160,7 +160,15 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   fails to information, and doctor says why.
 - **Replays and old messages.** A message more than 10 minutes from the broker's clock by its signed
   time is never delivered as new: it gets the `expired` state and the sender may retry, which is a new
-  message. Message ids are remembered, so a message is delivered once.
+  message. Within those 10 minutes a message is delivered to an agent once, whatever the server says
+  of it: the broker keeps the ids it has seen for 20 minutes, and after a restart it asks its own
+  record, the operator record or, for information, the sent ledger. When too many ids are held to
+  tell a repeat, further messages are dropped. A server can always hold a message back. A send the
+  runtime reported failed is in neither record as delivered, so after a restart a server could have
+  an information message tried again.
+- **Resending under a key.** A message id carries a hash of its sender, room and key, and the id is
+  signed. A server that answers "stored already" with an older message of the same text is found out,
+  and the page asks to send again.
 - **A hostile owner** signs any record under its id. A reader refuses a wrong key for itself or for a
   pinned instance, an unpinned third instance for its agents, its own contacts, an own closed key it
   never held, and more than `join.max_rooms`. Messages it attributes to a key the reader never pinned
@@ -349,7 +357,8 @@ keeps the instance local.
   agent reads back to that first listing (never before its span's start).
 - **The pinned operators' stake.** A pinned owner's operators are queued like local operators in
   `remote` rooms (opt-in per agent and login, wake off by default), and a forged login header on a hub
-  speaks as each of them (12.6). Their rate is 30 messages a minute per login.
+  speaks as each of them (12.6). Their rate is 30 deliveries a minute per login, so a message to
+  several agents of an instance uses more of it.
 - **Retired public keys and pin history are kept**, so their messages stay readable as past; `--forget`
   removes them.
 - **The chat server child without Landlock** (old kernels, macOS) is not confined, and a fault in it

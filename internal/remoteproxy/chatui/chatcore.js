@@ -287,6 +287,14 @@ export const INSTANCE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/;
 // PERSON is a login at another instance (an email address in practice), as
 // plain text: no white space, control or format character.
 const PERSON = /^[^\s\p{Cc}\p{Cf}]{1,320}$/u;
+// personShown is a login as a message's line shows it: cut to PERSON_MAX
+// characters, so it cannot fill the line that names its instance, and with
+// "_" for a character that draws as a blank.
+const PERSON_MAX = 64;
+const personShown = (s) => {
+  const c = Array.from(s.replace(/[\u115f\u1160\u2800\u3164\uffa0]/g, '_'));
+  return c.length > PERSON_MAX ? `${c.slice(0, PERSON_MAX - 1).join('')}\u2026` : c.join('');
+};
 const DELIVERY = new Set(['pending', 'queued', 'delivered', 'failed', 'expired', 'skipped']);
 const TO_MAX = 128;
 
@@ -403,7 +411,7 @@ export function fromName(m, roster) {
     case 'agent':
       return m.from || 'agent';
     case 'remote':
-      return `${m.from || m.person} (${m.instance})`;
+      return `${m.from || personShown(m.person)} (${m.instance})`;
     default: {
       const who = m.from || (m.tier === 'contact' ? 'contact' : 'operator');
       return m.tier === 'contact' && roster && roster.tier === 'operator' ? `${who} (contact)` : who;

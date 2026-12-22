@@ -493,3 +493,65 @@ func TestRemotePersonKinds(t *testing.T) {
 		t.Error("an agent's kind parsed as a person's")
 	}
 }
+
+// A ledger that stays open removes the files past retention at a later
+// send, with their index entries; a file with a recent .1 stays.
+func TestOldFilesAreRemovedWhileOpen(t *testing.T) {
+	l := open(t)
+	const inst = "11111111-1111-4111-8111-111111111111"
+	old := send(t, l, "worker", RemotePersonKind(inst, "a@x.org", false), "old", t0, time.Second)
+	kept := send(t, l, "worker", RemotePersonKind(inst, "b@x.org", false), "kept", t0, time.Second)
+	for _, e := range []Sent{old, kept} {
+		p := filepath.Join(l.Dir(), FileFor(e.Recipient, e.Kind))
+		if err := os.Chtimes(p, t0, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := t0.Add(retention + time.Minute)
+	keptPath := filepath.Join(l.Dir(), FileFor(kept.Recipient, kept.Kind))
+	if err := os.WriteFile(keptPath+".1", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(keptPath+".1", later, later); err != nil {
+		t.Fatal(err)
+	}
+	send(t, l, "manager", KindManager, "new", later, time.Second)
+	if _, err := os.Stat(filepath.Join(l.Dir(), FileFor(old.Recipient, old.Kind))); !os.IsNotExist(err) {
+		t.Fatalf("the file past retention is still there: %v", err)
+	}
+	if _, ok := l.Held("worker", old.ID); ok {
+		t.Fatal("the removed file's send is still in the index")
+	}
+	if _, ok := l.Held("worker", kept.ID); !ok {
+		t.Fatal("a file with a recent .1 was removed")
+	}
+	// A login that returns gets a new file.
+	again := send(t, l, "worker", RemotePersonKind(inst, "a@x.org", false), "again", later, time.Second)
+	if _, ok, err := l.ByRef("worker", again.ID); !ok || err != nil {
+		t.Fatalf("a send after the removal: %v %v", ok, err)
+	}
+}
+
+// Held reads no file: a send another process recorded is a miss for it, and
+// one for another recipient always is.
+func TestHeldReadsNoFile(t *testing.T) {
+	l := open(t)
+	mine := send(t, l, "manager", KindOperatorNote, "mine", t0, time.Second)
+	other, err := Open(l.Dir(), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := send(t, other, "manager", KindOperatorNote, "theirs", t0, time.Second)
+	if s, ok := l.Held("manager", mine.ID); !ok || s.Body != "mine" {
+		t.Fatalf("own send: %+v %v", s, ok)
+	}
+	if _, ok := l.Held("worker", mine.ID); ok {
+		t.Fatal("another recipient's send")
+	}
+	if _, ok := l.Held("manager", theirs.ID); ok {
+		t.Fatal("Held read the file")
+	}
+	if _, ok, _ := l.ByRef("manager", theirs.ID); !ok {
+		t.Fatal("ByRef does not read the file")
+	}
+}

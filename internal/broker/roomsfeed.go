@@ -17,8 +17,9 @@ package broker
 //     is a member of the room here (May: in a room of another owner, an
 //     agent join.agents allows);
 //   - its signed time is within sharedMaxSkew of this broker's clock, its
-//     id was not seen before (firstSight), and its sender is under its
-//     rate (a pinned operator has its own window, others share their
+//     id was not seen before (firstSight, and the sent ledger across a
+//     restart), and its sender is under its rate, a message to n agents
+//     counting n times (a pinned operator has its own window, others share their
 //     instance's, at most sharedPeerLogins people of one instance an hour);
 //   - a row counted as this instance's operator's (countsAsOperator: the
 //     pin's join.operators, in a joined room of that owner or this
@@ -200,6 +201,9 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 			if m.Seq <= cur {
 				continue // a server that repeats itself
 			}
+			if missed := m.Seq - cur - 1; missed > 0 {
+				b.countMissed(fr, missed)
+			}
 			cur = m.Seq
 			b.handleRecordRow(ctx, fr, m, false)
 		}
@@ -214,6 +218,18 @@ func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
 			return
 		}
 	}
+}
+
+// FeedMissed is the word the feed counts skipped numbers of a room under, in
+// ChatDroppedResponse.Feed: rows this broker never saw between two it read.
+// The room rotated them out before the feed came to them, the server left
+// them out, or they are dated outside what this instance may read.
+const FeedMissed = "missed"
+
+// countMissed counts n numbers of fr's room the feed did not see.
+func (b *Broker) countMissed(fr feedRoom, n uint64) {
+	b.shared.dropN(fr.id, FeedMissed, n)
+	b.feedAudit(fr.id, FeedMissed, "room "+b.roomName(fr.key)+": messages between two that were read are not on the chat server", "missed", n)
 }
 
 // firstLookAt is the first look at fr (pollRecordRoom): its catch-up
@@ -376,7 +392,9 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		case catchup && handled(m.States[r.idParty(q).String()]):
 			// Handled before this look: the feed writes a state for every
 			// row to an agent it handles (a queued one is in the persisted
-			// queue).
+			// queue). A state is the server's word and only ever keeps a row
+			// back, which a server can do anyway; that a row was not
+			// delivered is never read from it (deliveredBefore).
 		case !m.Time.After(b.feedBound(fr, rec, q)):
 			f.drop(fr.id, "before the reader's bound")
 			if !handled(m.States[r.idParty(q).String()]) {
@@ -407,11 +425,20 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		}
 		return
 	}
-	if !f.firstSight(m.ID, now) {
+	name := b.roomName(fr.key)
+	switch f.firstSight(m.ID, now) {
+	case sightRepeat:
+		f.drop(fr.id, "repeat")
+		return
+	case sightFull:
+		f.drop(fr.id, "too many recent messages")
+		b.feedAudit(fr.id, "seen set full", "room "+name+": too many messages of the last 20 minutes to tell a repeat; dropped", "instance", inst)
+		return
+	}
+	if to = slices.DeleteFunc(to, func(q rooms.Party) bool { return b.deliveredBefore(q, m.ID) }); len(to) == 0 {
 		f.drop(fr.id, "repeat")
 		return
 	}
-	name := b.roomName(fr.key)
 	// A row dropped for a rate leaves the seen set:
 	// it was not delivered, and a flood of such rows must not push out the
 	// ids that were.
@@ -421,7 +448,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		b.feedAudit(fr.id, why, "room "+name+": "+why+"; dropped", "instance", inst)
 	}
 	switch {
-	case operator && !f.operatorOK(inst, from.Name, len(m.Text), now):
+	case operator && !f.operatorOK(inst, from.Name, len(m.Text), len(to), now):
 		overRate("over the operator's rate")
 		return
 	case operator:
@@ -436,7 +463,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 			operator, queues = false, false
 			b.feedAudit(fr.id, "operator record full", "room "+name+": the operator record cannot take a row; delivered as information", "instance", inst)
 		}
-	case !f.peerOK(inst, len(m.Text), now):
+	case !f.peerOK(inst, len(m.Text), len(to), now):
 		overRate("over the sender instance's rate")
 		return
 	case from.Kind == ids.KindUser && !f.loginOK(inst, from.Name, now):

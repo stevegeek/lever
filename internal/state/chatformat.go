@@ -102,6 +102,9 @@ func (s State) ReadChatState(withBook bool) ChatState {
 // is never made without its format. It refuses a chat/ that is not a
 // private directory of this user's.
 func (s State) WriteChatFormat() error {
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return fmt.Errorf("state: state directory: %w", err)
+	}
 	if err := os.Mkdir(s.ChatDir(), 0o700); err == nil {
 		syncDir(s.Dir)
 	} else if !errors.Is(err, fs.ErrExist) {

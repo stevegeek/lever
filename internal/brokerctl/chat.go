@@ -70,6 +70,60 @@ func realPath(p string) string {
 	return abs
 }
 
+// CheckChatState refuses a state directory whose chat state this version
+// does not read (design 5.3), with one line that says what to do: chat
+// state an earlier 2.0 pre-release left (chat/store or rooms/ with no
+// chat/format), with the count of queued room posts the first start will
+// drop, or a format file of another format. lever up, apply, reload and
+// hub serve call it before anything starts; the broker calls it again
+// before it writes the format file. A state directory inside the tree has
+// no chat state; a hub on another's server keeps no chat/, and its rooms/
+// is still the room book this version reads (until page rooms move to
+// records).
+func CheckChatState(app *config.App, st state.State) error {
+	if !app.IsHub() && StateInsideTree(app, st) {
+		return nil
+	}
+	hubNoChat := app.IsHub() && !app.ServesChat()
+	cs := st.ReadChatState(!hubNoChat)
+	moveTo := "for example to chat.old and rooms.old"
+	if app.IsHub() {
+		moveTo = "out of the state directory, which holds nothing else on a hub"
+	}
+	switch cs.Kind {
+	case state.ChatStateEarlier:
+		q, err := broker.ReadQueue(st.MessageQueue())
+		if err != nil {
+			return fmt.Errorf("%s holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read, "+
+				"and its message queue cannot be read (%v): move chat and rooms away (%s) and run again", state.DirName, err, moveTo)
+		}
+		return fmt.Errorf("%s holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read; "+
+			"%d queued chat messages will be dropped: move both away (%s) and run again", state.DirName, q.Earlier(), moveTo)
+	case state.ChatStateOther:
+		if cs.Err != nil {
+			return fmt.Errorf("%s/chat/format cannot be read (%v): check that it is a file of yours with mode 0600 and run again", state.DirName, cs.Err)
+		}
+		return fmt.Errorf("%s/chat/format says format %q and this version reads format %s only: run the lever version that wrote it, "+
+			"or move chat and rooms away (%s) and run again", state.DirName, cs.Format, state.ChatFormatVersion, moveTo)
+	}
+	return nil
+}
+
+// markChatFormat checks the chat state and writes the format file, before
+// the room book or the chat store is made: from here on chat/store and
+// rooms/ are this version's. Nothing is written for a state directory
+// inside the tree (it has no chat) or for a hub on another's server (it
+// keeps no chat/).
+func markChatFormat(app *config.App, st state.State) error {
+	if err := CheckChatState(app, st); err != nil {
+		return err
+	}
+	if (!app.IsHub() && StateInsideTree(app, st)) || (app.IsHub() && !app.ServesChat()) {
+		return nil
+	}
+	return st.WriteChatFormat()
+}
+
 // chatBinary is the binary the chat server runs from: this one (a test
 // sets another, never the test binary itself).
 var chatBinary = os.Executable
@@ -228,7 +282,9 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 		}
 		child.stable, child.served, child.listen = key, served, app.Chat.Serve.Listen
 	}
-	if err := os.MkdirAll(st.ChatDir(), 0o700); err != nil {
+	// chat/ and its format file before the store (design 5.3): the child
+	// makes chat/store only after this.
+	if err := markChatFormat(app, st); err != nil {
 		return fail(err.Error())
 	}
 	var records *broker.ChatRecords

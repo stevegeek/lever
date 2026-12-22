@@ -102,6 +102,9 @@ func runHub(ctx context.Context, cmd *cobra.Command, app *config.App, st state.S
 	if err := brokerctl.CheckHubState(st, app.ServesChat(), hubEUID()); err != nil {
 		return err
 	}
+	if err := brokerctl.CheckChatState(app, st); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
 		return err
 	}

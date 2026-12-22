@@ -63,6 +63,12 @@ const workerLiveSettle = 10 * time.Second
 // broker. env is what apply passed through the environment. jobs are host
 // work the broker runs while it serves; each ends when its context does.
 func Serve(ctx context.Context, app *config.App, st state.State, version string, env ServeEnv, jobs ...func(context.Context)) error {
+	// Chat state this version does not read stops the broker before it
+	// writes anything; the format file goes before the room book or the
+	// chat store is made.
+	if err := markChatFormat(app, st); err != nil {
+		return err
+	}
 	kp, caInst, err := EnsureKeys(st)
 	if err != nil {
 		return err

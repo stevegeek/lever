@@ -125,6 +125,9 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	if err := CheckHubState(st, app.ServesChat(), os.Geteuid()); err != nil {
 		return err
 	}
+	if err := CheckChatState(app, st); err != nil {
+		return err
+	}
 	instanceID, err := st.EnsureInstanceID()
 	if err != nil {
 		return err

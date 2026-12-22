@@ -18,3 +18,17 @@ func hubRoomsConfig(app *config.App) rooms.Config {
 	c.Operators = app.Remote.LoginsWithTier(config.TierOperator)
 	return c
 }
+
+// hubPins are the instances chat.instances pins, on a hub: the only ones
+// its rooms-admin adapter puts in a room. nil for an instance that is not
+// a hub (no such limit).
+func hubPins(app *config.App) map[string]bool {
+	if !app.IsHub() {
+		return nil
+	}
+	pins := map[string]bool{}
+	for _, p := range app.Chat.Instances {
+		pins[p.Instance] = true
+	}
+	return pins
+}

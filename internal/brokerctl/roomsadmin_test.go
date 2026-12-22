@@ -19,10 +19,12 @@ type fakeRoomsClient struct {
 	calls  []string
 	hub    string
 	open   []chatserver.SharedMember
+	rooms  []chatserver.SharedRoom
 }
 
 func (f *fakeRoomsClient) State(context.Context) (chatserver.AdminState, error) {
-	return chatserver.AdminState{Server: f.server, Members: []chatserver.AdminMember{{ID: "i1", Name: "one", Fingerprint: "fp"}}}, nil
+	return chatserver.AdminState{Server: f.server, Members: []chatserver.AdminMember{{ID: "i1", Name: "one", Fingerprint: "fp"}},
+		Rooms: f.rooms}, nil
 }
 
 func (f *fakeRoomsClient) Open(_ context.Context, name, hub string, ms []chatserver.SharedMember) (chatserver.SharedRoom, error) {
@@ -77,7 +79,7 @@ func TestRoomsAdminRefusesOtherServer(t *testing.T) {
 // as the hub, a 404 is the broker's not-found, and Instances is the state's
 // members.
 func TestRoomsAdminCallsPinnedServer(t *testing.T) {
-	f := &fakeRoomsClient{server: "pinned"}
+	f := &fakeRoomsClient{server: "pinned", rooms: []chatserver.SharedRoom{{ID: "r", Hub: "hub"}}}
 	a := &roomsAdmin{c: f, server: "pinned", self: "hub"}
 	for i, err := range allRoomsAdminCalls(a) {
 		if err != nil {
@@ -98,6 +100,50 @@ func TestRoomsAdminCallsPinnedServer(t *testing.T) {
 	f.err = errors.New("boom")
 	if err := a.Leave(context.Background(), "r", "i1"); err == nil || errors.Is(err, broker.ErrRoomsAdminNotFound) {
 		t.Fatalf("other error: %v", err)
+	}
+}
+
+// Member, Leave and Delete act only on a room the server lists as this
+// hub's: one of another hub, one made with lever chat admin, and one the
+// server does not list are not found, and no call reaches the socket.
+func TestRoomsAdminActsOnlyOnItsOwnRooms(t *testing.T) {
+	f := &fakeRoomsClient{server: "pinned", rooms: []chatserver.SharedRoom{{ID: "other", Hub: "another-hub"}, {ID: "admin"}}}
+	a := &roomsAdmin{c: f, server: "pinned", self: "hub"}
+	ctx := context.Background()
+	for _, room := range []string{"other", "admin", "unlisted"} {
+		for i, err := range []error{
+			a.Member(ctx, room, broker.RoomsAdminMember{Instance: "i1"}), a.Leave(ctx, room, "i1"), a.Delete(ctx, room),
+		} {
+			if !errors.Is(err, broker.ErrRoomsAdminNotFound) {
+				t.Errorf("room %s, call %d: %v", room, i, err)
+			}
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("calls reached the socket: %v", f.calls)
+	}
+}
+
+// On a hub (pins set), Open and Member put in a room only this instance and
+// the pinned ones.
+func TestRoomsAdminOnlyPinnedMembers(t *testing.T) {
+	f := &fakeRoomsClient{server: "pinned", rooms: []chatserver.SharedRoom{{ID: "r", Hub: "hub"}}}
+	a := &roomsAdmin{c: f, server: "pinned", self: "hub", pins: map[string]bool{"i1": true}}
+	ctx := context.Background()
+	if _, err := a.Open(ctx, "n", []broker.RoomsAdminMember{{Instance: "hub"}, {Instance: "i2"}}); !errors.Is(err, errNotPinned) {
+		t.Fatalf("open with i2: %v", err)
+	}
+	if err := a.Member(ctx, "r", broker.RoomsAdminMember{Instance: "i2"}); !errors.Is(err, errNotPinned) {
+		t.Fatalf("member i2: %v", err)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("calls reached the socket: %v", f.calls)
+	}
+	if _, err := a.Open(ctx, "n", []broker.RoomsAdminMember{{Instance: "hub"}, {Instance: "i1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Member(ctx, "r", broker.RoomsAdminMember{Instance: "i1"}); err != nil {
+		t.Fatal(err)
 	}
 }
 

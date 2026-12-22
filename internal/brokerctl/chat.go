@@ -308,7 +308,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		if sock := app.Chat.Server.AdminSocket; sock != "" {
 			// The hub: rooms are made on the pinned server through its
 			// admin socket, checked to be that server's before each call.
-			cfg.RoomsAdmin = newRoomsAdmin(sock, card.ID, id.ID())
+			cfg.RoomsAdmin = newRoomsAdmin(sock, card.ID, id.ID(), hubPins(app))
 		}
 		cctx, cancel := context.WithCancel(ctx)
 		go remote.run(cctx)

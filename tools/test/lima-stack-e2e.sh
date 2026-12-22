@@ -1201,7 +1201,10 @@ checkx "with the same text as worker to a name that does not exist" '[ "${o13//$
 checkx "worker3 to worker is refused (no shared room)" '! sent "$o31" && [[ "$o31" == *"none you share a room with"* ]]'
 checkx "with the same text as worker3 to a name that does not exist" '[ "${o31//${q}worker${q}/${q}X${q}}" = "${o3x//${q}nosuchagent${q}/${q}X${q}}" ]'
 alog=$(tail -n +$((n0 + 1)) "$BLOG" | grep 'op=msg')
-checkx "the audit log has a deny for worker to worker3" 'grep "decision=deny" <<<"$alog" | grep -q "send->worker3:"'
+# A denied send is audited at most once per caller and cause every 10 minutes
+# (with a count): the refusals above share a cause, so the log holds a deny of
+# each caller, not one line per target.
+checkx "the audit log has a deny of worker and of worker3" 'grep "decision=deny" <<<"$alog" | grep -q "caller=worker .*send->" && grep "decision=deny" <<<"$alog" | grep -q "caller=worker3 .*send->"'
 checkx "the audit log has a deny for worker3 to worker" 'grep "decision=deny" <<<"$alog" | grep -q "send->worker:"'
 checkx "and no allowed send among them" '! grep "decision=allow" <<<"$alog" | grep -q "send->"'
 out=$(mgr agent spawn session --task probe --label e2e-room)
@@ -1215,7 +1218,7 @@ checkx "the manager destroys the session agent" '[[ "$(mgr agent destroy "$SA4" 
 # manager and worker), and crew, where room_contacts and crew's people put it.
 # The page's list has no room kind: a named room reads by its name, a room
 # of two by its shape (direct: an agent and one person) and its agent.
-cl=$(rooms_of "$CONTACT" | s4 field '" ".join(sorted(("room:" + r["name"]) if r.get("name") else (r.get("shape", "") + ":" + [m["name"] for m in r["members"] if m["kind"] == "agent"][0]) for r in d.get("rooms") or []))')
+cl=$(rooms_of "$CONTACT" | s4 field '" ".join(sorted(("room:" + r["name"]) if r.get("shape") == "group" and r.get("name") else (r.get("shape", "") + ":" + [m["name"] for m in r["members"] if m["kind"] == "agent"][0]) for r in d.get("rooms") or []))')
 checkx "the contact's rooms: crew and its rooms of two with the manager and worker ($cl)" '[ "$cl" = "direct:$NAME direct:worker room:crew" ]'
 checkx "and no room in its list has a kind" '[ "$(rooms_of "$CONTACT" | s4 field "any(\"kind\" in r for r in d.get(\"rooms\") or [])")" = False ]'
 cl3=$(rooms_of "$CONTACT3" | s4 field '" ".join(sorted(r.get("shape", "") for r in d.get("rooms") or []))')
@@ -1498,7 +1501,9 @@ check "doctor: chat server (local)" row_ok "chat server"
 # The chat rows of the unified model (design 5.2): the key files by mode
 # and size, the child's sandbox, the own records, the rows of each room by
 # class, the format of the chat state and the queue.
-for r in "chat keys" "chat rooms" "chat state" "message queue"; do check "doctor: $r" row_ok "$r"; done
+# Right after a restart the chat rows can warn for up to a minute while the broker
+# puts the records of rooms again: wait for each row to settle.
+for r in "chat keys" "chat rooms" "chat state" "message queue"; do check "doctor: $r" waitrun 75 row_ok "$r"; done
 sb=$(doctor_row "chat sandbox"); echo "      | ${sb:-(no row)}" | cut -c1-300
 checkx "doctor: chat sandbox is reported (passes, or warns of a kernel without Landlock)" '[[ "$sb" == "✓ chat sandbox"* || "$sb" == "! chat sandbox"* ]]'
 # After the rotation the rows signed by the old key are past: shown to

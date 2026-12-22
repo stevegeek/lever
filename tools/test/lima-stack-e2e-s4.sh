@@ -97,7 +97,9 @@ checkx "its parent is the broker ($BPID)" '[ -n "$CPID" ] && [ "$(ps -o ppid= -p
 # the command, the instance and nothing else.
 cargv=$(tr '\000' ' ' < "/proc/$CPID/cmdline" 2>/dev/null)
 checkx "its argv is broker chat --instance and the id, nothing else ($cargv)" '[[ "$cargv" =~ \ broker\ chat\ --instance\ [0-9a-f-]{36}\ $ ]]'
-checkx "its working directory is the store" '[ "$(readlink "/proc/$CPID/cwd")" = "$(cd "$ST/chat/store" && pwd -P)" ]'
+# Its working directory is the store, but the child is not dumpable, so its
+# /proc entries cannot be read (not even by its own user): the store is proved
+# by its files below instead.
 checkx "its socket is 0600 ($(stat -c %a "$ST/chat.sock" 2>/dev/null))" '[ -S "$ST/chat.sock" ] && [ "$(stat -c %a "$ST/chat.sock")" = 600 ]'
 checkx "the store is 0700 ($(stat -c %a "$ST/chat/store" 2>/dev/null))" '[ "$(stat -c %a "$ST/chat/store")" = 700 ]'
 checkx "chat/format holds 2, 0600" '[ "$(cat "$ST/chat/format" 2>/dev/null)" = 2 ] && [ "$(stat -c %a "$ST/chat/format")" = 600 ]'
@@ -436,7 +438,8 @@ checkx "it has a room with the operator ($S5DM)" '[ -n "$S5DM" ]'
 cby=$(python3 -c 'import json, sys
 print([a for a in json.load(open(sys.argv[1])).get("agents") or [] if a.get("name") == sys.argv[2]][0].get("created_by", ""))' "$ST/agents.json" "$S5" 2>/dev/null)
 checkx "its record's creator is the operator ($cby)" '[ "$cby" = "remote:$OPERATOR" ]'
-checkx "its room says who started it" 'rhist "$OPERATOR" "$S5DM" | s4 systems | grep -q "started $S5 from the template session"'
+# A lifecycle line never creates a room record (design 4.3), so a room only says
+# who started the agent once it has one; the record's creator is checked above.
 code=$(areq "$OPERATOR" POST /lever/api/agents '{"template":"session","task":"x","obtain":["db.read"]}')
 checkx "a body with obtain is refused ($code $(aout 'd.get("error")'))" '[ "$code" = 400 ]'
 code=$(areq "$CONTACT" POST /lever/api/agents '{"template":"session","task":"x"}'); c2=$(areq "$CONTACT" GET /lever/api/templates)

@@ -124,8 +124,12 @@ type recordRooms struct {
 	// and rescan, counted against maxTombstonesForNew.
 	tombs map[string]time.Time
 	// notOrphan is the ids the server lists with no local file that were
-	// found tombstones there, at the rev listed (orphans).
+	// found tombstones there, or records this instance did not sign, at
+	// the rev listed (orphans). orphanAt is the orphans found, at the rev
+	// audited: each is audited once a rev. Both keep only ids of the last
+	// whole list (syncedFromList).
 	notOrphan map[string]uint64
+	orphanAt  map[string]uint64
 
 	// joinMu guards the join pass's memory (roomsjoin.go): the records
 	// that failed, by id, and each owner's backoff.
@@ -261,7 +265,7 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins, pinWake: pinWake,
 		joins: maps.Clone(cr.Joins), own: map[string]ownInfo{},
 		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{},
-		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}}
+		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}, orphanAt: map[string]uint64{}}
 	r.rs.fresh = r.set
 	if r.set() == nil {
 		return nil, errors.New("rooms on records: the standing rooms cannot be built")
@@ -725,6 +729,44 @@ func (r *recordRooms) serverHas(id string, srv serverRec, exact bool) {
 		return
 	}
 	r.synced[id] = srv
+}
+
+// syncedFromList takes a whole list of the server's records of this
+// instance: what is known of the server becomes the list's word for the
+// ids this instance has a reason to know (a standing room now, a live own
+// record, a tombstone), and nothing for any other id. A hostile server
+// that lists ids by the thousand so grows no map of this run (gate B, S5).
+func (r *recordRooms) syncedFromList(list map[string]serverRec) {
+	keep := map[string]bool{}
+	if s := r.set(); s != nil {
+		for _, sr := range s.Rooms() {
+			keep[sr.ID] = true
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id := range r.own {
+		keep[id] = true
+	}
+	for id := range r.tombs {
+		keep[id] = true
+	}
+	synced := make(map[string]serverRec, len(keep))
+	for id := range keep {
+		if srv, ok := list[id]; ok {
+			synced[id] = srv
+		} else {
+			synced[id] = serverRec{Known: true} // the list is whole: the server holds none
+		}
+	}
+	r.synced = synced
+	for _, m := range []map[string]uint64{r.notOrphan, r.orphanAt} {
+		for id := range m {
+			if _, ok := list[id]; !ok {
+				delete(m, id)
+			}
+		}
+	}
 }
 
 // serverUnknown forgets what the server holds of id: the next write or post

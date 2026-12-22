@@ -84,9 +84,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 	}
 	if listed {
 		r.signedFirsts(ctx, list)
-		for id, s := range list {
-			r.serverHas(id, s, true)
-		}
+		r.syncedFromList(list)
 	}
 	rows := r.retiringRows(ctx)
 	failed, err := r.rs.reconcile(reconcileArgs{
@@ -411,9 +409,7 @@ func (b *Broker) runRecords() {
 				reconcile(ctx)
 			default:
 				if list, ok := r.serverList(ctx); ok {
-					for id, s := range list {
-						r.serverHas(id, s, true)
-					}
+					r.syncedFromList(list)
 					r.repair(ctx, list)
 				}
 			}

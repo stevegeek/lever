@@ -455,8 +455,19 @@ func (r *recordRooms) orphans(ctx context.Context, list map[string]serverRec, lo
 		s := list[id]
 		r.mu.Lock()
 		tomb, seen := r.notOrphan[id]
+		at, audited := r.orphanAt[id]
 		r.mu.Unlock()
 		if seen && tomb == s.Rev {
+			continue
+		}
+		if audited && at == s.Rev {
+			// Found and audited at this rev: kept as a failure, not
+			// fetched or audited again (gate B, S5).
+			err := &orphanError{ID: id, Rev: s.Rev}
+			r.mu.Lock()
+			r.failed[id] = err
+			r.mu.Unlock()
+			failed = append(failed, roomFailure{ID: id, Err: err})
 			continue
 		}
 		if checks >= maxOrphanChecks {
@@ -469,13 +480,20 @@ func (r *recordRooms) orphans(ctx context.Context, list map[string]serverRec, lo
 		if err != nil {
 			continue // asked again at the next pass
 		}
-		if rec, err := identity.ParseRecord(raw); err == nil && rec.Deleted {
+		// Only a live record this instance signed is an orphan: a
+		// tombstone, or bytes it did not sign (a hostile or broken
+		// server), is not this instance's to report.
+		rec, perr := identity.ParseRecord(raw)
+		if perr != nil || rec.Deleted || !ownSigned(r.trustNow(), id, raw).Signed {
 			r.mu.Lock()
 			r.notOrphan[id] = s.Rev
 			r.mu.Unlock()
 			continue
 		}
 		err = &orphanError{ID: id, Rev: s.Rev}
+		r.mu.Lock()
+		r.orphanAt[id] = s.Rev
+		r.mu.Unlock()
 		r.fail(id, err)
 		failed = append(failed, roomFailure{ID: id, Err: err})
 	}

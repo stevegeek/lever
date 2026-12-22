@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -266,6 +267,71 @@ func TestPageRoomOrphan(t *testing.T) {
 	}
 	if failed := r.reconcile(ctx); len(failed) != 0 {
 		t.Fatalf("after the delete: %v", failed)
+	}
+}
+
+// Gate B, S5: a server that lists ids of this instance by the dozen, with
+// records this instance did not sign, grows no map of the run and makes no
+// orphan; a real orphan is audited once at its rev, however many passes
+// find it.
+func TestRecordRoomsHostileList(t *testing.T) {
+	var buf bytes.Buffer
+	f := newPageFixture(t, withAudit(&buf))
+	f.halt()
+	ctx := context.Background()
+	r := f.b.recRooms
+	cr := f.create(t, opLogin, "pair", []string{"scratch"}, nil, false)
+	if err := os.Remove(r.rs.records.path(cr.ID)); err != nil {
+		t.Fatal(err)
+	}
+	r.forget(cr.ID)
+	r.rescan()
+	f.recs.mu.Lock()
+	raw := slices.Clone(f.recs.recs[cr.ID])
+	f.recs.mu.Unlock()
+	// The same signed bytes under other ids of this instance: each is a
+	// record of another id, so this instance did not sign it as that id.
+	var junk []string
+	for range maxOrphanChecks + 8 {
+		id, err := r.newPageID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		junk = append(junk, id)
+		f.recs.mu.Lock()
+		f.recs.recs[id] = raw
+		f.recs.mu.Unlock()
+	}
+	for pass := range 3 {
+		failed := r.reconcile(ctx)
+		if pass == 2 && (len(failed) != 1 || failed[0].ID != cr.ID || !errors.Is(failed[0].Err, errOrphan)) {
+			t.Fatalf("failed %v", failed)
+		}
+	}
+	if n := strings.Count(buf.String(), "chat records: "+cr.ID+": "); n != 1 {
+		t.Fatalf("the orphan was audited %d times:\n%s", n, buf.String())
+	}
+	r.mu.Lock()
+	for _, id := range junk {
+		if _, ok := r.synced[id]; ok {
+			t.Errorf("a listed id with no reason here is kept: %s", id)
+		}
+		if r.failed[id] != nil {
+			t.Errorf("a record this instance did not sign is an orphan: %s", id)
+		}
+	}
+	r.mu.Unlock()
+	// The server stops listing them: the run forgets them.
+	f.recs.mu.Lock()
+	for _, id := range junk {
+		delete(f.recs.recs, id)
+	}
+	f.recs.mu.Unlock()
+	r.reconcile(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.notOrphan) != 0 || len(r.orphanAt) != 1 {
+		t.Fatalf("not orphans %d, orphans %d", len(r.notOrphan), len(r.orphanAt))
 	}
 }
 

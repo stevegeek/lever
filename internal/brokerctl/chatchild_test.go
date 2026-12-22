@@ -462,3 +462,48 @@ func TestChatChildDeadFailsFast(t *testing.T) {
 		t.Fatalf("a call with the child gone: %v after %s", err, time.Since(start))
 	}
 }
+
+// A process that holds the socket without the start's key cannot pass the
+// proof: whatever it answers, the TLS handshake against the pin fails and
+// the start is not made ready.
+func TestChatChildProveRefusesAHolderWithoutTheKey(t *testing.T) {
+	root, err := os.MkdirTemp("/tmp", "lcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	sock := filepath.Join(root, "chat.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"))
+				buf := make([]byte, 4096)
+				_, _ = conn.Read(buf)
+			}()
+		}
+	}()
+	self := newID(t)
+	key, err := identity.NewServerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := chatclient.NewLocalKeyed(sock, key.Pin(), self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	c := &chatChild{self: self, helloWait: 500 * time.Millisecond}
+	if err := c.prove(context.Background(), client, make(chan error, 1)); err == nil {
+		t.Fatal("a holder of the socket without the key passed the proof")
+	}
+}

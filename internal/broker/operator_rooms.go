@@ -157,7 +157,7 @@ func (b *Broker) openRoomBook(dir string) {
 	k.configured = func(name string) bool {
 		return slices.ContainsFunc(b.roomsCfg.Named, func(n rooms.Named) bool { return n.Name == name })
 	}
-	k.tier = func(login string) string { return b.rooms.Tier(login) }
+	k.tier = func(login string) string { return b.roomq().Tier(login) }
 	b.book = k
 }
 
@@ -185,9 +185,9 @@ func (b *Broker) startRoomBook() {
 	members := map[string][]rooms.Party{}
 	for _, n := range b.roomsCfg.Named {
 		key := rooms.NamedRoom(n.Name)
-		ms, _ := b.rooms.Members(key)
+		ms, _ := b.roomq().Members(key)
 		for _, m := range ms {
-			if m.Kind == rooms.KindAgent || b.rooms.Tier(m.Name) == rooms.TierContact {
+			if m.Kind == rooms.KindAgent || b.roomq().Tier(m.Name) == rooms.TierContact {
 				members[key] = append(members[key], m)
 			}
 		}
@@ -207,7 +207,7 @@ type bookJoins struct{ b *Broker }
 
 func (j bookJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 	b := j.b
-	if p.Kind == rooms.KindUser && b.rooms.Tier(p.Name) != rooms.TierContact {
+	if p.Kind == rooms.KindUser && b.roomq().Tier(p.Name) != rooms.TierContact {
 		return time.Time{}, false
 	}
 	if !strings.HasPrefix(room, "room:") && !strings.HasPrefix(room, "page:") {
@@ -239,7 +239,7 @@ func (b *Broker) bookMember(p rooms.Party) (time.Time, string) {
 		}
 		return rec.CreatedAt, ""
 	case rooms.KindUser:
-		switch b.rooms.Tier(p.Name) {
+		switch b.roomq().Tier(p.Name) {
 		case rooms.TierOperator:
 			return time.Time{}, ""
 		case rooms.TierContact:
@@ -265,7 +265,7 @@ func (b *Broker) personHandle(name string) bool {
 
 // roomOperator is step 1: the login's tier, from lever.yaml, is operator.
 func (b *Broker) roomOperator(login string) *refusal {
-	if login == "" || b.rooms == nil || b.rooms.Tier(login) != rooms.TierOperator {
+	if login == "" || b.rooms == nil || b.roomq().Tier(login) != rooms.TierOperator {
 		return roomRefusal(http.StatusForbidden, ReasonRoomNotAllowed, "only an operator changes rooms")
 	}
 	return nil
@@ -281,7 +281,7 @@ func (b *Broker) pageRoomFor(id string, hidden bool) (string, *refusal) {
 			return key, nil
 		}
 	}
-	key, ok := b.roomKey(id, b.rooms.AllRooms())
+	key, ok := b.roomKey(id, b.roomq().AllRooms())
 	switch {
 	case ok && strings.HasPrefix(key, "page:"):
 		return key, nil
@@ -320,7 +320,7 @@ func (b *Broker) partyWords(p rooms.Party, logins bool) string {
 	if logins {
 		return p.Name
 	}
-	if t := b.rooms.Tier(p.Name); t == rooms.TierContact {
+	if t := b.roomq().Tier(p.Name); t == rooms.TierContact {
 		return "a contact"
 	}
 	return "an operator"
@@ -334,7 +334,7 @@ func (b *Broker) confirmNote(r bookRoom, added []rooms.Party) string {
 	for _, m := range r.Members {
 		if m.Party.Kind == rooms.KindAgent {
 			agents = append(agents, m.Party.Name)
-		} else if b.rooms.Tier(m.Party.Name) == rooms.TierContact {
+		} else if b.roomq().Tier(m.Party.Name) == rooms.TierContact {
 			contacts = append(contacts, b.partyWords(m.Party, true))
 		}
 	}
@@ -345,7 +345,7 @@ func (b *Broker) confirmNote(r bookRoom, added []rooms.Party) string {
 	for _, p := range added {
 		if p.Kind == rooms.KindAgent {
 			addsAgent = true
-		} else if b.rooms.Tier(p.Name) == rooms.TierContact {
+		} else if b.roomq().Tier(p.Name) == rooms.TierContact {
 			addsContact = true
 		}
 	}
@@ -466,16 +466,16 @@ func (b *Broker) bookOn(w http.ResponseWriter, login, what string) bool {
 // server's directory last said.
 func (b *Broker) pageRoomView(key string) ChatRoom {
 	cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: "page", Source: "page", CanPost: true, CanChange: true,
-		Contacts: b.rooms.HoldsContact(key), Members: []ChatMember{}}
-	id, shared := b.rooms.SharedID(key)
+		Contacts: b.roomq().HoldsContact(key), Members: []ChatMember{}}
+	id, shared := b.roomq().SharedID(key)
 	cr.Shared = shared
-	members, _ := b.rooms.Members(key)
+	members, _ := b.roomq().Members(key)
 	for _, m := range members {
 		cm := ChatMember{Kind: string(m.Kind)}
 		if m.Kind == rooms.KindAgent {
 			cm.Name = m.Name
 		} else {
-			cm.Handle, cm.Tier, cm.Login = b.rooms.Handle(m), b.rooms.Tier(m.Name), m.Name
+			cm.Handle, cm.Tier, cm.Login = b.roomq().Handle(m), b.roomq().Tier(m.Name), m.Name
 		}
 		cr.Members = append(cr.Members, cm)
 	}
@@ -654,7 +654,7 @@ func (b *Broker) handleOperatorRoomsCandidates(w http.ResponseWriter, r *http.Re
 		if _, word := b.bookMember(p); word != "" {
 			continue
 		}
-		out.People = append(out.People, RoomCandidate{Kind: string(rooms.KindUser), Handle: b.rooms.Handle(p), Tier: b.rooms.Tier(p.Name), Login: p.Name})
+		out.People = append(out.People, RoomCandidate{Kind: string(rooms.KindUser), Handle: b.roomq().Handle(p), Tier: b.roomq().Tier(p.Name), Login: p.Name})
 	}
 	writeJSON(w, out)
 }

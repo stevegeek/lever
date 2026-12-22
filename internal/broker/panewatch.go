@@ -169,7 +169,7 @@ func (p *paneWatch) period(now, lastChange time.Time) time.Duration {
 // leaves. It refuses a login that is not an operator and a name that is not
 // an agent of this instance (errLiveNotAllowed), and the caps (errLiveRate).
 func (b *Broker) watchPane(ctx context.Context, login, agent string) (<-chan PaneFrame, func(), error) {
-	if login == "" || b.rooms.Tier(login) != rooms.TierOperator || !IsAgentName(agent) || !b.paneAgent(agent) {
+	if login == "" || b.roomq().Tier(login) != rooms.TierOperator || !IsAgentName(agent) || !b.paneAgent(agent) {
 		return nil, nil, errLiveNotAllowed
 	}
 	if b.capturePane == nil {
@@ -447,7 +447,7 @@ func (b *Broker) handleOperatorLive(w http.ResponseWriter, r *http.Request) {
 			f = got
 		}
 		// A login no longer an operator watches no more.
-		if b.rooms.Tier(login) != rooms.TierOperator {
+		if b.roomq().Tier(login) != rooms.TierOperator {
 			return
 		}
 		if enc.Encode(f) != nil || rc.Flush() != nil {

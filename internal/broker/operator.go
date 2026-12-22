@@ -149,7 +149,7 @@ func (b *Broker) handleOperatorWorkerResume(w http.ResponseWriter, r *http.Reque
 // login. Its answers are short words: the proxy shows none of them.
 func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) {
 	actor := "remote:" + boundedLogin(who.Login)
-	tier := b.rooms.Tier(who.Login)
+	tier := b.roomq().Tier(who.Login)
 	if tier != rooms.TierOperator && tier != rooms.TierContact {
 		b.audit("worker", actor, "deny", "wake: the login has no tier in lever.yaml")
 		refuse(w, ReasonNotAWorker, "not a worker", http.StatusForbidden)
@@ -162,7 +162,7 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 	if ok && tier == rooms.TierContact {
 		// A contact's agents: list decides wake, as it decides its rooms of
 		// two: the room of two exists only for a listed agent.
-		ok = !b.workers.spawned(who.Worker) && b.rooms.May(rooms.User(who.Login), rooms.Post, rooms.DM(who.Worker, who.Login))
+		ok = !b.workers.spawned(who.Worker) && b.roomq().May(rooms.User(who.Login), rooms.Post, rooms.DM(who.Worker, who.Login))
 	}
 	if !ok {
 		b.audit("worker", actor, "deny", "wake: not a declared worker")

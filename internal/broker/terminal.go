@@ -292,7 +292,7 @@ func (b *Broker) handleOperatorAgentsTerminal(w http.ResponseWriter, r *http.Req
 		return
 	}
 	actor := chatActor(req.Login)
-	if req.Login == "" || b.rooms.Tier(req.Login) != rooms.TierOperator {
+	if req.Login == "" || b.roomq().Tier(req.Login) != rooms.TierOperator {
 		b.audit("terminal", actor, "deny", "open: not an operator")
 		refuse(w, ReasonTermNotAllowed, "not allowed", http.StatusForbidden)
 		return
@@ -532,7 +532,7 @@ func newTermID() string {
 
 // termHandle is how other sessions see login: its handle, or the login.
 func (b *Broker) termHandle(login string) string {
-	h := b.rooms.Handle(rooms.User(login))
+	h := b.roomq().Handle(rooms.User(login))
 	if h == "" {
 		h = boundedLogin(login)
 	}

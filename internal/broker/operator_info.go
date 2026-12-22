@@ -79,7 +79,7 @@ const doingMax = 200
 func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request) {
 	login, name := r.URL.Query().Get("login"), r.URL.Query().Get("agent")
 	actor := "remote:" + boundedLogin(login)
-	if login == "" || b.rooms.Tier(login) != rooms.TierOperator {
+	if login == "" || b.roomq().Tier(login) != rooms.TierOperator {
 		b.audit("agents", actor, "deny", "info: the login is not an operator in lever.yaml")
 		refuse(w, ReasonNotAWorker, "not an agent", http.StatusForbidden)
 		return
@@ -137,7 +137,7 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 		n := b.queue.count(name)
 		info.Queued = &n
 	}
-	for _, room := range b.rooms.Rooms(rooms.Agent(name)) {
+	for _, room := range b.roomq().Rooms(rooms.Agent(name)) {
 		info.Rooms = append(info.Rooms, b.roomName(room))
 	}
 	writeJSON(w, info)

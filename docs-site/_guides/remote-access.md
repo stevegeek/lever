@@ -648,6 +648,7 @@ returns or the page shows again. A machine that slept gets the full 3 minutes fr
   with the same message store it once.
 - **An old message does not go by itself.** When a machine wakes, or the page is reloaded, more than
   10 minutes after you pressed Send, the page says so and waits for Retry.
+- **A message kept beside newer text** is quoted above the box, with Retry and Discard.
 - **You can type on, or use another room.** Send rests in that room until the message has gone;
   what you typed after it stays in the box.
 - **After 3 minutes** the page says "Couldn't reach the session" with a **Retry** button. Your

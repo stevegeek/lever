@@ -163,7 +163,7 @@ export async function load(hub, opts = {}) {
   doc.title = '';
   doc.body = Object.assign(new FakeNode('body'), { root: true });
   // The state chat.html starts in.
-  for (const id of ['older', 'error', 'retry', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
+  for (const id of ['older', 'error', 'retry', 'discard', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
     'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'chathost', 'memberline', 'roomnote', 'roombar',
     'filter', 'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom', 'live', 'livebody', 'liveterm', 'livenote', 'livemsg', 'infonote', 'infomsg', 'infoterm',
     ...['live', 'info'].flatMap((w) => ['start', 'suspend', 'restart', 'stop', 'new-conversation'].map((v) => `${w}-${v}`))]) doc.getElementById(id).hidden = true;

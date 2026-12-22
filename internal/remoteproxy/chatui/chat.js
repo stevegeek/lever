@@ -202,6 +202,7 @@ const el = {
   error: $('error'),
   conn: $('conn'),
   retry: $('retry'),
+  discard: $('discard'),
   note: $('note'),
   ask: $('ask'),
   text: $('text'),
@@ -802,7 +803,7 @@ function loadUnsent(c) {
       store(unsentKey(c.id), null);
       return;
     }
-    c.unsent = { text: v.text, key: v.key, at: v.at, ...(v.held === 'retry' || v.held === 'failed' ? { held: v.held } : {}) };
+    c.unsent = { text: v.text, key: v.key, at: v.at, asked: Number.isFinite(v.asked) ? v.asked : v.at, ...(v.held === 'retry' || v.held === 'failed' ? { held: v.held } : {}) };
     liveUnsent(c);
   } catch {
     store(unsentKey(c.id), null); // not a record
@@ -824,11 +825,17 @@ function seenUnsent(c, items) {
   if (!u) return;
   const seen = items.some((m) => classify(m) === 'mine' && m.text === u.text && Date.parse(m.time) > u.at);
   if (!seen) return;
-  // A send not settled is settled by the answer to its key only: one given
-  // up on asks for it now, as the room holds the message.
+  // A send under way is settled by its own answer. One given up on ends
+  // here and is not posted: the text may have come from another tab or device,
+  // under another key.
   const job = outbox.get(c.id);
-  if (!job) dropUnsent(c);
-  else if (job.phase === 'failed') void run(job, false);
+  if (job && job.phase !== 'failed') return;
+  dropUnsent(c);
+  if (!job) return;
+  outbox.delete(c.id);
+  if (!job.apart) setBox(c, leftover(boxText(c), job.text));
+  syncSend();
+  syncConn();
 }
 
 const refreshSoon = makeCoalescer(() => void refresh(), REFRESH_GAP_MS);
@@ -2145,6 +2152,8 @@ function syncConn() {
   const v = connectionText(held, link ? link.state : '');
   if (el.conn.textContent !== v.text) setText(el.conn, v.text);
   el.retry.hidden = !v.retry;
+  // One in the box is discarded by editing it.
+  el.discard.hidden = !(job && job.phase === 'failed' && job.apart);
 }
 
 // linkFailed: a list read that began at began has no list. Only a server
@@ -2255,14 +2264,15 @@ function errorWord(res) {
 
 // newJob is a send of text in room c. The same text as the room's unsent
 // record goes under its key; reused: an earlier attempt may be stored under it.
-function newJob(c, text) {
+// asked is when a person last pressed Send or Retry for it.
+function newJob(c, text, asked = Date.now()) {
   const old = liveUnsent(c);
   const same = !!old && old.text === text;
-  return { c, text, key: same ? old.key : newKey(), at: same ? old.at : Date.now(), asked: Date.now(), login: roster.login, reused: same,
+  return { c, text, key: same ? old.key : newKey(), at: same ? old.at : Date.now(), asked, login: roster.login, reused: same,
     whole: false, phase: 'sending', plan: null, trying: false, timer: 0, apart: false, next: '', lead: '' };
 }
 
-const keepJob = (job, held) => setUnsent(job.c, { text: job.text, key: job.key, at: job.at, ...(held ? { held } : {}) });
+const keepJob = (job, held) => setUnsent(job.c, { text: job.text, key: job.key, at: job.at, asked: job.asked, ...(held ? { held } : {}) });
 
 // stale: a person asked for this send too long ago (the machine slept, say)
 // for it to still go by itself.
@@ -2286,7 +2296,7 @@ function setBox(c, text) {
 
 // send sends the open room's box. After a message the page gave up on, the
 // same text is that message again; one typed besides it goes after it.
-function send() {
+function send(asked = Date.now()) {
   const c = chat;
   const text = el.text.value.trim();
   // Not during an upload: its chat note goes through deliver too, and two
@@ -2302,10 +2312,11 @@ function send() {
   const held = outbox.get(c.id);
   if (held && (held.apart || held.text === text)) {
     held.next = held.text === text ? '' : text;
+    held.asked = asked;
     void run(held, true);
     return;
   }
-  const job = newJob(c, text);
+  const job = newJob(c, text, asked);
   outbox.set(c.id, job);
   void run(job, true);
 }
@@ -2334,9 +2345,9 @@ function giveUp(job, lead) {
 function resumeHeld(c) {
   const u = liveUnsent(c);
   if (!u || !u.held || outbox.has(c.id) || !c.room.canPost) return;
-  const job = { ...newJob(c, u.text), trying: true };
+  const job = { ...newJob(c, u.text, Number.isFinite(u.asked) ? u.asked : u.at), trying: true };
   outbox.set(c.id, job);
-  if (u.held === 'failed' || Date.now() - u.at > UNSENT_MS) {
+  if (u.held === 'failed' || stale(job)) {
     giveUp(job, u.held === 'failed' ? '' : STALE_NOTE);
     return;
   }
@@ -2355,7 +2366,6 @@ async function run(job, byHand) {
   const { c, text } = job;
   clearTimeout(job.timer);
   job.phase = 'sending';
-  if (byHand) job.asked = Date.now();
   syncSend();
   if (byHand && isOpen(c)) showError('');
   c.sent = '';
@@ -2447,7 +2457,7 @@ async function run(job, byHand) {
   if (!isOpen(c)) return;
   if (byHand) el.text.focus();
   // The message typed after a held one, and sent with it.
-  if (done && job.next && el.text.value.trim() === job.next) send();
+  if (done && job.next && el.text.value.trim() === job.next) send(job.asked);
 }
 
 // deliver returns {res}, {declined} when the person said no to the whole
@@ -2480,7 +2490,9 @@ async function deliver(job) {
       if (woken) return woken;
     }
   }
-  // Reading the list and waking the agent wait: the machine may have slept.
+  // Reading the list and waking the agent wait: the machine may have slept,
+  // and another login may have taken the page over.
+  if (outbox.get(c.id) !== job || roster.login !== job.login) return { blocked: 'the page is signed in as another login; reload it.' };
   if (stale(job)) return TOO_OLD;
   // The record is written BEFORE the post: a reload while the post is under
   // way restores the draft, and must restore its key with it. A retry keeps
@@ -2757,7 +2769,7 @@ async function start() {
     }
     // The broker may be starting: keep trying rather than leave a dead page.
     showListNote(`The room list cannot be read yet: ${l.error}. Trying again.`);
-    setTimeout(() => void start(), Math.max(RETRY_MS * (0.75 + Math.random() / 2), retryAfterMs(l.retryAfter, Date.now())));
+    setTimeout(() => void start(), Math.max(RETRY_MS * (0.75 + Math.random() / 2), Math.min(retryAfterMs(l.retryAfter, Date.now()), 60000)));
     return;
   }
   showListNote('');
@@ -2842,9 +2854,22 @@ el.retry.addEventListener('click', () => {
     void reloadList();
   }
   const held = chat && outbox.get(chat.id);
-  if (held && held.phase === 'failed') void run(held, true);
+  if (held && held.phase === 'failed') {
+    held.asked = Date.now();
+    void run(held, true);
+  }
   syncConn();
   // The button goes: the focus goes to the box, where there is one.
+  el.text.focus();
+});
+el.discard.addEventListener('click', () => {
+  const held = chat && outbox.get(chat.id);
+  if (held && held.phase === 'failed' && held.apart) {
+    outbox.delete(chat.id);
+    dropUnsent(held.c);
+  }
+  syncSend();
+  syncConn();
   el.text.focus();
 });
 el.text.addEventListener('blur', () => closeComplete());

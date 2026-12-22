@@ -46,6 +46,10 @@ type ChatInstancePin struct {
 	Card        string    `yaml:"card"`
 	Name        string    `yaml:"name"`
 	Join        *ChatJoin `yaml:"join"`
+	// URL, optional, is where that instance's own page is
+	// (https://<host>[:<port>]): the chat page links an agent of it to its
+	// chat and terminal there (checkPeerURLs).
+	URL string `yaml:"url"`
 
 	// card is the verified card, set at load.
 	card *identity.Card
@@ -97,6 +101,8 @@ type ChatServeInstance struct {
 	Card        string           `yaml:"card"`
 	Name        string           `yaml:"name"`
 	Quota       *ChatServerQuota `yaml:"quota"`
+	// URL is as on ChatInstancePin.
+	URL string `yaml:"url"`
 
 	// card is the verified card, set at load.
 	card *identity.Card
@@ -152,10 +158,10 @@ const ChatServerLocal = "local"
 var (
 	chatKeys         = []string{"server", "instances", "serve"}
 	chatServerKeys   = []string{"url", "card", "fingerprint"}
-	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join"}
+	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join", "url"}
 	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
 	chatServeKeys    = []string{"listen", "instances"}
-	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota"}
+	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota", "url"}
 	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib"}
 	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
@@ -297,7 +303,7 @@ func (a *App) validateChatInstances() error {
 			return err
 		}
 	}
-	return nil
+	return a.checkPeerURLs("chat.instances", a.PinnedInstances())
 }
 
 // checkPinDigits refuses two pins whose ids start with the same 16 hex
@@ -419,7 +425,92 @@ func (a *App) validateChatServe() error {
 	if err := checkPinDigits("chat.serve.instances", s.Instances, func(in ChatServeInstance) string { return in.Instance }); err != nil {
 		return err
 	}
-	return checkPinNames("chat.serve.instances", s.Instances, func(in ChatServeInstance) string { return in.Name })
+	if err := checkPinNames("chat.serve.instances", s.Instances, func(in ChatServeInstance) string { return in.Name }); err != nil {
+		return err
+	}
+	return a.checkPeerURLs("chat.serve.instances", a.PinnedInstances())
+}
+
+// PinnedInstance is one instance this one pins (chat.instances, or
+// chat.serve.instances on a hub that serves): its id, this instance's label
+// for it, and the address of its own page ("" when none is configured).
+type PinnedInstance struct {
+	Instance, Name, URL string
+}
+
+// PinnedInstances lists the pinned instances in config order.
+func (a *App) PinnedInstances() []PinnedInstance {
+	var out []PinnedInstance
+	if a.Chat.Serve != nil {
+		for _, in := range a.Chat.Serve.Instances {
+			out = append(out, PinnedInstance{Instance: in.Instance, Name: in.Name, URL: in.URL})
+		}
+		return out
+	}
+	for _, p := range a.Chat.Instances {
+		out = append(out, PinnedInstance{Instance: p.Instance, Name: p.Name, URL: p.URL})
+	}
+	return out
+}
+
+// checkPeerURLs checks the url of each pinned instance: an https origin
+// (a host name of letters, digits, '-' and '.', an optional port; no IP v6
+// literal, path, query, fragment or user), written exactly so, used by one
+// entry only, not this instance's own remote.base_url, and only with
+// remote.enabled (the chat page is where it shows).
+func (a *App) checkPeerURLs(key string, pins []PinnedInstance) error {
+	seen := map[string]string{}
+	own := ""
+	if u, err := url.Parse(a.Remote.BaseURL); err == nil && u.Host != "" {
+		own = strings.ToLower(u.Scheme + "://" + u.Host)
+	}
+	for _, p := range pins {
+		if p.URL == "" {
+			continue
+		}
+		what := fmt.Sprintf("config: %s: instance %s: url %q", key, p.Instance, p.URL)
+		if !a.Remote.Enabled {
+			return fmt.Errorf("%s needs remote.enabled: the address is shown on the chat page only", what)
+		}
+		if !PeerOrigin(p.URL) {
+			return fmt.Errorf("%s must be https://<host>[:<port>] exactly: a host name (no IP v6 literal), no path (not even a final /), query, fragment or user", what)
+		}
+		low := strings.ToLower(p.URL)
+		if low == own {
+			return fmt.Errorf("%s is this instance's own remote.base_url; give the address of that instance's page", what)
+		}
+		if other, dup := seen[low]; dup {
+			return fmt.Errorf("%s is also the url of instance %s; each instance has its own page", what, other)
+		}
+		seen[low] = p.Instance
+	}
+	return nil
+}
+
+// PeerOrigin reports whether s is an https origin as a pinned instance's
+// url must be: "https://" and a host of letters, digits, '-' and '.', with
+// an optional port of 1 to 65535, and nothing else.
+func PeerOrigin(s string) bool {
+	rest, ok := strings.CutPrefix(s, "https://")
+	if !ok || rest == "" || len(rest) > 255 {
+		return false
+	}
+	host, port, hasPort := strings.Cut(rest, ":")
+	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return false
+	}
+	for _, c := range []byte(host) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '.':
+		default:
+			return false
+		}
+	}
+	if !hasPort {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
 }
 
 // checkServeListen requires one literal IP address of this host and a

@@ -157,6 +157,14 @@ var denied = append([]uintptr{
 	// operations do all of it without these calls.
 	unix.SYS_SOCKET, unix.SYS_SOCKETPAIR, unix.SYS_BIND, unix.SYS_CONNECT, unix.SYS_LISTEN,
 	unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
+	// The send calls and shutdown: shutdown(SHUT_RD) closes a TCP
+	// listener, and sendto or sendmsg with MSG_FASTOPEN then connects it
+	// without connect(2), past Landlock's connect rule. Go writes to a
+	// connected stream with write and writev, and closes one with close.
+	unix.SYS_SENDTO, unix.SYS_SENDMSG, unix.SYS_SENDMMSG, unix.SYS_SHUTDOWN,
+	// Keyrings, which Landlock does not cover: the user's session
+	// keyring is outside the store.
+	unix.SYS_KEYCTL, unix.SYS_ADD_KEY, unix.SYS_REQUEST_KEY,
 	// Another process's descriptors and memory.
 	unix.SYS_PIDFD_GETFD, unix.SYS_PTRACE, unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV,
 	// New programs and namespaces.
@@ -338,16 +346,31 @@ var filterProbes = []struct {
 	// fd -1: EBADF without the filter.
 	{"connect", unix.SYS_CONNECT, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
 	{"bind", unix.SYS_BIND, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
+	{"sendto", unix.SYS_SENDTO, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
+	{"sendmsg", unix.SYS_SENDMSG, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
+	{"sendmmsg", unix.SYS_SENDMMSG, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
+	{"shutdown", unix.SYS_SHUTDOWN, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
+	// An unknown operation: EOPNOTSUPP without the filter.
+	{"keyctl", unix.SYS_KEYCTL, func() [3]uintptr { return [3]uintptr{^uintptr(0) >> 33, 0, 0} }, unix.EACCES},
+	// type NULL: EFAULT without the filter.
+	{"add_key", unix.SYS_ADD_KEY, func() [3]uintptr { return [3]uintptr{0, 0, 0} }, unix.EACCES},
+	{"request_key", unix.SYS_REQUEST_KEY, func() [3]uintptr { return [3]uintptr{0, 0, 0} }, unix.EACCES},
 	// params NULL: EFAULT without the filter.
 	{"io_uring_setup", unix.SYS_IO_URING_SETUP, func() [3]uintptr { return [3]uintptr{1, 0, 0} }, unix.EACCES},
 	{"io_uring_enter", unix.SYS_IO_URING_ENTER, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
+	{"io_uring_register", unix.SYS_IO_URING_REGISTER, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
 	{"pidfd_getfd", unix.SYS_PIDFD_GETFD, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
+	// An unknown flag: EINVAL without the filter.
+	{"unshare", unix.SYS_UNSHARE, func() [3]uintptr { return [3]uintptr{1, 0, 0} }, unix.EACCES},
+	{"setns", unix.SYS_SETNS, func() [3]uintptr { return [3]uintptr{^uintptr(0), 0, 0} }, unix.EACCES},
 	// CLONE_SIGHAND without CLONE_VM: EINVAL without the filter.
 	{"clone", unix.SYS_CLONE, func() [3]uintptr { return [3]uintptr{unix.CLONE_SIGHAND, 0, 0} }, unix.EACCES},
 	// args NULL: EFAULT (or EINVAL) without the filter.
 	{"clone3", unix.SYS_CLONE3, func() [3]uintptr { return [3]uintptr{0, 0, 0} }, unix.ENOSYS},
 	// An empty path: ENOENT without the filter.
 	{"execve", unix.SYS_EXECVE, func() [3]uintptr { return [3]uintptr{uintptr(unsafe.Pointer(&emptyPath[0])), 0, 0} }, unix.EACCES},
+	// dirfd -1, an empty path, no AT_EMPTY_PATH: ENOENT without the filter.
+	{"execveat", unix.SYS_EXECVEAT, func() [3]uintptr { return [3]uintptr{^uintptr(0), uintptr(unsafe.Pointer(&emptyPath[0])), 0} }, unix.EACCES},
 }
 
 var emptyPath = [1]byte{0}

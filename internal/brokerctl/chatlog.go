@@ -3,6 +3,7 @@ package brokerctl
 import (
 	"os"
 	"sync"
+	"syscall"
 )
 
 // chatLogMax bounds the chat server child's log (state.ChatLog): at this
@@ -47,7 +48,8 @@ func (l *boundedLog) open() {
 	if fi, err := os.Lstat(l.path); err == nil && fi.Size() >= l.max {
 		_ = os.Rename(l.path, l.path+".1")
 	}
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// Never through a link: the log is a plain file of the state directory.
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return
 	}

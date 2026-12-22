@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -217,13 +218,22 @@ func (t *unixTransport) Close() error { return t.sock.Close() }
 // served list) is refused here as any unknown key is, and counted. The
 // handshake is the proof that the caller holds the key: a process of the
 // same user that reaches the socket without it gets nowhere.
-func newUnixTLS(ln net.Listener, self *identity.Identity, supervisor identity.Pin, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
+//
+// parent is the supervising process's id (0: none known): its handshakes
+// have maxPerPeer slots kept for them (maxOtherHandshakes).
+func newUnixTLS(ln net.Listener, self *identity.Identity, supervisor identity.Pin, parent int, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
 	conf, err := serverTLSConfig(self, staticPins{supervisor}, false, refused)
 	if err != nil {
 		return nil, err
 	}
-	return newTLSTransport(newPeerListener(ln), conf, staticPins{supervisor}, false,
-		func(string) int { return maxLocalConns }, true), nil
+	t := newTLSTransport(newPeerListener(ln), conf, staticPins{supervisor}, false,
+		func(string) int { return maxLocalConns }, true)
+	if parent > 0 {
+		t.mu.Lock()
+		t.parent = "pid " + strconv.Itoa(parent)
+		t.mu.Unlock()
+	}
+	return t, nil
 }
 
 // peerListener answers only connections from the server's own user, at
@@ -231,10 +241,23 @@ func newUnixTLS(ln net.Listener, self *identity.Identity, supervisor identity.Pi
 type peerListener struct {
 	net.Listener
 	slots chan struct{}
+
+	mu    sync.Mutex
+	shown map[string]*logMark // refusal logs, once a minute each (rateLog)
 }
 
 func newPeerListener(ln net.Listener) *peerListener {
-	return &peerListener{Listener: ln, slots: make(chan struct{}, maxLocalConns)}
+	return &peerListener{Listener: ln, slots: make(chan struct{}, maxLocalConns), shown: map[string]*logMark{}}
+}
+
+// warn logs one refusal of cause, once a minute with the count since.
+func (l *peerListener) warn(cause, msg string, args ...any) {
+	l.mu.Lock()
+	n, show := rateLog(l.shown, cause)
+	l.mu.Unlock()
+	if show {
+		slog.Warn(msg, append(args, "count", n)...)
+	}
 }
 
 func (l *peerListener) Accept() (net.Conn, error) {
@@ -250,14 +273,14 @@ func (l *peerListener) Accept() (net.Conn, error) {
 		}
 		uid, pid, err := peerCred(uc)
 		if err != nil || uid != ownUID() {
-			slog.Warn("chat server: refused a connection from another user", "uid", uid, "err", err)
+			l.warn("user", "chat server: refused a connection from another user", "uid", uid, "err", err)
 			_ = c.Close()
 			continue
 		}
 		select {
 		case l.slots <- struct{}{}:
 		default:
-			slog.Warn("chat server: refused a connection over the limit", "limit", cap(l.slots))
+			l.warn("limit", "chat server: refused a connection over the limit", "limit", cap(l.slots))
 			_ = c.Close()
 			continue
 		}

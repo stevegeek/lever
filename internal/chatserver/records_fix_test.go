@@ -1,10 +1,19 @@
 package chatserver
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +35,14 @@ type rfix struct {
 	room          string
 	seq           int
 	pins          []identity.Pin // the served list at start; nil: all five
+
+	// prod: the server is built as a child builds it (New, central, on
+	// listeners the test bound), and do sends every request over a real
+	// TLS connection as the caller's key: the hub h on the Unix socket,
+	// the others on TCP (gate A S8).
+	prod     bool
+	h        *identity.Identity
+	stopProd func() // stops the running production server
 }
 
 // rt0 is the fixture's start: records and rows are dated from it.
@@ -33,7 +50,24 @@ var rt0 = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
 func newRFix(t *testing.T, quotas map[string]Quota) *rfix {
 	t.Helper()
-	f := &rfix{t: t, srv: newIdentity(t), clock: rt0, dir: t.TempDir()}
+	return newRFixOn(t, quotas, rfixOnNew)
+}
+
+// rfixOnNew makes newRFix build the production server (TestOnNew).
+var rfixOnNew bool
+
+// newRFixProd is newRFix on the production constructor (rfix.prod).
+func newRFixProd(t *testing.T, quotas map[string]Quota) *rfix {
+	t.Helper()
+	return newRFixOn(t, quotas, true)
+}
+
+func newRFixOn(t *testing.T, quotas map[string]Quota, prod bool) *rfix {
+	t.Helper()
+	f := &rfix{t: t, srv: newIdentity(t), clock: rt0, dir: shortDir(t), prod: prod}
+	if prod {
+		f.h = newIdentity(t)
+	}
 	f.o, f.m, f.p, f.l, f.x = newIdentity(t), newIdentity(t), newIdentity(t), newIdentity(t), newIdentity(t)
 	f.room = ids.Room(f.o.ID(), ids.NamedSlot("plans"))
 	f.start(quotas)
@@ -43,12 +77,23 @@ func newRFix(t *testing.T, quotas map[string]Quota) *rfix {
 // start (again) runs the server on the fixture's state directory.
 func (f *rfix) start(quotas map[string]Quota) {
 	f.t.Helper()
-	if f.s != nil {
+	if f.stopProd != nil {
+		f.stopProd()
+		f.stopProd = nil
+	} else if f.s != nil {
 		_ = f.s.Close()
 	}
 	pins := f.pins
 	if pins == nil {
 		pins = []identity.Pin{f.o.Pin(), f.m.Pin(), f.p.Pin(), f.l.Pin(), f.x.Pin()}
+	}
+	if f.prod {
+		f.startProd(pins, quotas)
+		return
+	}
+	if f.stopProd != nil {
+		f.stopProd()
+		f.stopProd = nil
 	}
 	s, err := Listen(Config{StateDir: f.dir, Listen: "127.0.0.1:0", Server: f.srv, Pins: pins, Quotas: quotas, RecordsRequired: true})
 	if err != nil {
@@ -190,4 +235,104 @@ func digest(t *testing.T, b []byte) string {
 		t.Fatal(err)
 	}
 	return r.DigestHex()
+}
+
+// startProd runs the server as RunChild does: New, central, with records
+// required, on a socket and a TCP listener bound here, its store the
+// directory the compat Listen would use.
+func (f *rfix) startProd(pins []identity.Pin, quotas map[string]Quota) {
+	f.t.Helper()
+	sock, err := BindSocket(filepath.Join(f.dir, "c.sock"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	root := filepath.Join(f.dir, storeDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	cfg := Config{Server: f.srv, Local: f.h.ID(), SupervisorKey: f.h.PublicKey(), SupervisorPID: os.Getpid(),
+		Store: root, Pins: pins, Quotas: quotas, RecordsRequired: true, Name: "hub"}
+	s, err := New(cfg, Listeners{Unix: sock.Listener(), TCP: tcp})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	s.now = func() time.Time { return f.clock }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = s.Serve(ctx); close(done) }()
+	byID := map[string]*identity.Identity{}
+	for _, id := range []*identity.Identity{f.o, f.m, f.p, f.l, f.x} {
+		byID[id.ID()] = id
+	}
+	pp := &prodPath{sock: sock.Path(), tcp: tcp.Addr().String(), server: f.srv.Pin(), hub: f.h, ids: byID}
+	prodPaths.Store(s, pp)
+	stop := func() {
+		cancel()
+		<-done
+		prodPaths.Delete(s)
+		_ = sock.Close()
+	}
+	f.s = s
+	f.t.Cleanup(stop)
+	f.stopProd = stop
+}
+
+// prodPaths are the servers newRFixProd built; do sends their requests
+// over real connections (prodPath.do).
+var prodPaths sync.Map // *Server -> *prodPath
+
+type prodPath struct {
+	sock, tcp string
+	server    identity.Pin
+	hub       *identity.Identity
+	ids       map[string]*identity.Identity
+}
+
+// do sends one request as who over a new connection: the hub on the
+// socket, a served instance on TCP. A caller the path does not know (or
+// none) sends with a key no pin lists, so the handshake fails: 0.
+func (pp *prodPath) do(t *testing.T, who *Caller, method, path string, body []byte) answer {
+	t.Helper()
+	network, addr, id := "tcp", pp.tcp, (*identity.Identity)(nil)
+	switch {
+	case who == nil:
+	case who.Instance == pp.hub.ID():
+		network, addr, id = "unix", pp.sock, pp.hub
+	default:
+		id = pp.ids[who.Instance]
+	}
+	if id == nil {
+		id = newIdentity(t)
+	}
+	c, err := dialKeyed(t, network, addr, id, pp.server)
+	if err != nil {
+		return answer{}
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	req, err := http.NewRequest(method, "http://chat"+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(ProtocolHeader, "2")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if err := req.Write(c); err != nil {
+		return answer{}
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(c), req)
+	if err != nil {
+		return answer{}
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer{resp.StatusCode, b}
 }

@@ -339,8 +339,19 @@ func (c *Client) Post(ctx context.Context, m msgstore.Message) (uint64, error) {
 // before and after), oldest first, and whether more lie beyond it. limit 0
 // means the server's most.
 func (c *Client) History(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, error) {
+	p, err := c.HistoryPage(ctx, room, before, after, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	return p.Messages, p.More, nil
+}
+
+// HistoryPage is History with the page's epoch: the numbering its numbers
+// are in (chatserver.RoomTriple.Epoch). A reader that keeps a number of
+// the room starts again from 0 when the epoch changes.
+func (c *Client) HistoryPage(ctx context.Context, room string, before, after uint64, limit int) (chatserver.Page, error) {
 	if limit < 0 || limit > chatserver.MaxPage {
-		return nil, false, fmt.Errorf("chatclient: a page holds 1 to %d messages", chatserver.MaxPage)
+		return chatserver.Page{}, fmt.Errorf("chatclient: a page holds 1 to %d messages", chatserver.MaxPage)
 	}
 	q := url.Values{}
 	if before != 0 {
@@ -381,9 +392,9 @@ func (c *Client) History(ctx context.Context, room string, before, after uint64,
 		return nil
 	}
 	if err := c.call(ctx, http.MethodGet, path, nil, &ans, check); err != nil {
-		return nil, false, err
+		return chatserver.Page{}, err
 	}
-	return ans.Messages, ans.More, nil
+	return ans, nil
 }
 
 // Mark moves a read mark or a delivery state in room.

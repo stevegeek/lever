@@ -13,8 +13,10 @@ import (
 // TestNoCodeTurnsRecordsOff (design 3, W9): no non-test code of the
 // repository sets Config.RecordsRequired to anything but the constant
 // true, and only RunChild builds a server (New, Serve, Listen), so no new
-// caller can pass a Config with records off by leaving the field out. The
-// off state is reachable from tests only, until W11 deletes it.
+// caller can pass a Config with records off by leaving the field out. A
+// constructor taken as a value counts as a call, a dot import is refused,
+// and RunChild is allowed in the chatserver package only. The off state is
+// reachable from tests only, until W11 deletes it.
 func TestNoCodeTurnsRecordsOff(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -75,29 +77,45 @@ func TestNoCodeTurnsRecordsOff(t *testing.T) {
 				if im.Name != nil {
 					local = im.Name.Name
 				}
+				if local == "." || local == "_" {
+					t.Errorf("%s: imports the chat server as %s; name it, so its constructors can be found", fset.Position(im.Pos()), local)
+				}
 			}
 		}
+		rel, _ := filepath.Rel(root, p)
+		inPkg := local == "" && filepath.Dir(rel) == filepath.Join("internal", "chatserver")
 		for _, decl := range f.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Body == nil {
-				continue
-			}
-			rel, _ := filepath.Rel(root, p)
-			allowed := fd.Recv == nil && (fd.Name.Name == "RunChild" || local == "" && ctors[fd.Name.Name] || legacy[rel+" "+fd.Name.Name])
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
+			// A package-level declaration (var f = chatserver.New) is
+			// allowed nothing.
+			var body ast.Node = decl
+			who, allowed := "a declaration", false
+			if fd, ok := decl.(*ast.FuncDecl); ok {
+				if fd.Body == nil {
+					continue
 				}
+				body, who = fd.Body, fd.Name.Name
+				allowed = fd.Recv == nil && (inPkg && (fd.Name.Name == "RunChild" || ctors[fd.Name.Name]) || legacy[rel+" "+fd.Name.Name])
+			}
+			// Any use of a constructor counts, a call or a value
+			// (f := chatserver.New): a selector of the package, or in
+			// the package a bare name that is no selector's field.
+			sels := map[*ast.Ident]bool{}
+			ast.Inspect(body, func(n ast.Node) bool {
 				var name string
-				switch fn := call.Fun.(type) {
-				case *ast.Ident:
-					if local == "" {
-						name = fn.Name
-					}
+				var at token.Pos
+				switch x := n.(type) {
 				case *ast.SelectorExpr:
-					if x, ok := fn.X.(*ast.Ident); ok && local != "" && x.Name == local {
-						name = fn.Sel.Name
+					sels[x.Sel] = true
+					if id, ok := x.X.(*ast.Ident); ok && local != "" && local != "-" && id.Name == local {
+						name, at = x.Sel.Name, x.Pos()
+					}
+				case *ast.Field:
+					for _, id := range x.Names {
+						sels[id] = true // a field's or parameter's own name
+					}
+				case *ast.Ident:
+					if local == "" && !sels[x] {
+						name, at = x.Name, x.Pos()
 					}
 				}
 				if !ctors[name] {
@@ -105,7 +123,7 @@ func TestNoCodeTurnsRecordsOff(t *testing.T) {
 				}
 				builds++
 				if !allowed {
-					t.Errorf("%s: %s builds a chat server; only RunChild may (it sets RecordsRequired)", fset.Position(call.Pos()), fd.Name.Name)
+					t.Errorf("%s: %s uses a chat server constructor; only RunChild may (it sets RecordsRequired)", fset.Position(at), who)
 				}
 				return true
 			})

@@ -370,6 +370,7 @@ func RunChild(ctx context.Context, o ChildOptions) error {
 	// off (TestNoCodeTurnsRecordsOff).
 	cfg.RecordsRequired = true
 	cfg.Name, cfg.Description, cfg.Sandbox = o.Name, o.Description, sb.String()
+	cfg.SupervisorPID = os.Getppid()
 	srv, err := New(cfg, Listeners{Unix: unixLn, TCP: tcpLn})
 	if err != nil {
 		closeAll()

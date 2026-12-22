@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
@@ -178,6 +179,43 @@ func TestRecordFeedStaleRowsKeepTheSeenSet(t *testing.T) {
 	a.b.handleRecordRow(ctx, fr, row, false)
 	if n := sends(); n != 1 || drops("repeat") != 1 {
 		t.Fatalf("the delivered row served again: %d sends, %d repeats", n, drops("repeat"))
+	}
+}
+
+// Gate B, N4: the feed's counts of a room go where its cursor goes, when
+// the room leaves the feed.
+func TestRecordFeedPrunesItsMaps(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})
+	ctx := context.Background()
+	joint := x.create(t, "joint")
+	a := x.start()
+	a.b.recRooms.joinPass(ctx)
+	a.b.roomsFeedPass(ctx)
+	a.b.roomsFeedPass(ctx)
+	f := &a.b.shared
+	gone := ids.Room(x.hub.ID(), ids.PageSlot("0123456789abcdef0123456789abcdef"))
+	f.mu.Lock()
+	f.cursor[gone], f.cursor[feedEpochPrefix+gone] = 7, 1
+	f.lastPoll[gone] = a.b.now()
+	if f.dropped == nil {
+		f.dropped = map[string]map[string]uint64{}
+	}
+	f.dropped[gone] = map[string]uint64{"stale": 1}
+	f.delivered = map[string]uint64{gone: 2}
+	f.mu.Unlock()
+	a.b.roomsFeedPass(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, c := f.cursor[gone]
+	_, e := f.cursor[feedEpochPrefix+gone]
+	_, l := f.lastPoll[gone]
+	_, d := f.dropped[gone]
+	_, n := f.delivered[gone]
+	if c || e || l || d || n {
+		t.Fatalf("a room no longer in the feed keeps: cursor %v epoch %v last poll %v dropped %v delivered %v", c, e, l, d, n)
+	}
+	if _, ok := f.lastPoll[joint]; !ok {
+		t.Fatal("the live room's last poll went")
 	}
 }
 

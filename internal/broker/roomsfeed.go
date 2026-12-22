@@ -108,13 +108,17 @@ func (b *Broker) roomsFeedPass(ctx context.Context) {
 		live[fr.id] = true
 		b.pollRecordRoom(ctx, fr)
 	}
-	// A room that left the feed has its first look again if it returns.
+	// A room that left the feed has its first look again if it returns,
+	// and its counts go with it (gate B, N4).
 	f.mu.Lock()
 	for k := range f.cursor {
 		if !live[strings.TrimPrefix(k, feedEpochPrefix)] {
 			delete(f.cursor, k)
 		}
 	}
+	maps.DeleteFunc(f.lastPoll, func(id string, _ time.Time) bool { return !live[id] })
+	maps.DeleteFunc(f.dropped, func(id string, _ map[string]uint64) bool { return !live[id] })
+	maps.DeleteFunc(f.delivered, func(id string, _ uint64) bool { return !live[id] })
 	f.mu.Unlock()
 }
 

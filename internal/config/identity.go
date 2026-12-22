@@ -178,7 +178,6 @@ var (
 	chatServeKeys    = []string{"listen", "instances"}
 	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota"}
 	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib"}
-	hubBlockKeys     = []string{"instance", "operators", "agents", "max_rooms"}
 	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
 
@@ -234,13 +233,10 @@ func (s *ChatServeInstance) UnmarshalYAML(n *yaml.Node) error {
 	return n.Decode((*plain)(s))
 }
 
-// UnmarshalYAML refuses unknown keys.
+// UnmarshalYAML refuses the block: chat.hub was removed (removedKeyErr),
+// whatever form of the document reaches it.
 func (h *ChatHub) UnmarshalYAML(n *yaml.Node) error {
-	if err := strictKeys(n, "chat.hub", hubBlockKeys); err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	type plain ChatHub
-	return n.Decode((*plain)(h))
+	return removedKeyErr(keyChatHub, n.Line)
 }
 
 // UnmarshalYAML takes `local` or a map of url, card and fingerprint, and
@@ -259,6 +255,9 @@ func (s *ChatServer) UnmarshalYAML(n *yaml.Node) error {
 	type plain ChatServer
 	if err := n.Decode((*plain)(s)); err != nil {
 		return err
+	}
+	if s.AdminSocket != "" {
+		return removedKeyErr(keyAdminSocket, n.Line)
 	}
 	if s.URL == "" || s.Card == "" || s.Fingerprint == "" {
 		return fmt.Errorf("config: line %d: a central chat.server needs url, card and fingerprint", n.Line)
@@ -282,8 +281,8 @@ func (a *App) validateIdentity() error {
 		return a.validateChatServe()
 	}
 	if !a.Chat.Central() {
-		if len(a.Chat.Instances) > 0 || a.Chat.Hub != nil {
-			return errors.New("config: chat.instances and chat.hub need a central chat.server")
+		if len(a.Chat.Instances) > 0 {
+			return errors.New("config: chat.instances needs a central chat.server")
 		}
 		return nil
 	}
@@ -434,8 +433,6 @@ func (a *App) validateChatServe() error {
 		return errors.New("config: hub: set one of chat.serve (this hub runs the chat server) and chat.server (it uses another's), not both")
 	case len(a.Chat.Instances) > 0:
 		return errors.New("config: hub: chat.instances is refused with chat.serve; chat.serve.instances are this hub's pins")
-	case a.Chat.Hub != nil:
-		return errors.New("config: hub: chat.hub is for an agent instance that joins a hub's rooms; a hub does not set it")
 	}
 	if err := checkServeListen(s.Listen); err != nil {
 		return err

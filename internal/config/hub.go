@@ -333,9 +333,6 @@ func (a *App) validateHub() error {
 	if err := a.validateHubChat(); err != nil {
 		return err
 	}
-	if a.Chat.Hub != nil {
-		return errors.New("config: hub: chat.hub is for an agent instance that joins a hub's rooms; a hub does not set it")
-	}
 	for _, p := range a.Chat.Instances {
 		if p.Join != nil {
 			return errors.New("config: hub: chat.instances[].join is for an agent instance that takes part in another's rooms; a hub has no agents")

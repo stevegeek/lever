@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Keys lever 2.0 removed fail the load, naming the release.
@@ -105,5 +107,56 @@ func TestLever1xLandingLoadsForTheUpgrade(t *testing.T) {
 	want := fmt.Sprintf("line %d", strings.Count(remoteOn, "\n")+2)
 	if _, err := loadNoHostChecks(bad, true); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("an unknown key: %v, want %s", err, want)
+	}
+}
+
+// Gate C S4: forms of the document a scan by key name misses (an alias as
+// a key, two merge keys) still fail the load, and the decoders refuse the
+// removed blocks on their own, so no form sets a removed field.
+func TestRemovedKeysRefusedInEveryForm(t *testing.T) {
+	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"
+	for _, tc := range []struct{ body, want string }{
+		{"description: &h hub\nchat:\n  *h : {instance: x}\n", "chat.hub was removed"},
+		{"description: &s shared\nrooms:\n  - name: ops\n    members: [x]\n    *s : {id: x}\n", "rooms[].shared was removed"},
+		{"description: &a admin_socket\nchat:\n  server: {url: \"https://x\", *a : /x}\n", "chat.server.admin_socket was removed"},
+		{"chat:\n  <<: {server: local}\n  <<: {hub: {}}\n", "hub"},
+		// A merge of its own mapping: the scan ends (N6); the result does not matter.
+		{"x: &m {<<: *m}\nchat:\n  server: local\n", ""},
+	} {
+		_, err := loadNoHostChecks(writeConfig(t, base+tc.body), false)
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%q: err %v, want %q", tc.body, err, tc.want)
+		}
+	}
+	// On a hub, an alias as a key under chat.
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	b, _ := os.ReadFile(p)
+	hs := strings.Replace(strings.Replace(string(b), "description: the rooms", "description: &h hub", 1), "chat:\n", "chat:\n  *h : {instance: x}\n", 1)
+	if err := os.WriteFile(p, []byte(hs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.hub was removed") {
+		t.Errorf("hub alias: %v\n%s", err, hs)
+	}
+	// The decoders alone, with no scan.
+	for body, want := range map[string]string{
+		"chat: {hub: {instance: x}}":                                          "chat.hub was removed (line 1)",
+		"rooms: [{name: a, shared: {id: x}}]":                                 "rooms[].shared was removed (line 1)",
+		"chat: {server: {url: u, card: c, fingerprint: f, admin_socket: /x}}": "chat.server.admin_socket was removed (line 1)",
+	} {
+		var a App
+		if err := yaml.Unmarshal([]byte(body), &a); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("decode %q: %v, want %q", body, err, want)
+		}
+	}
+	// Validate refuses a removed field however it was set.
+	for _, a := range []App{
+		{Name: "x", Chat: Chat{Hub: &ChatHub{}}},
+		{Name: "x", Chat: Chat{Server: ChatServer{AdminSocket: "/x"}}},
+		{Name: "x", Rooms: []Room{{Name: "a", Shared: &RoomShared{}}}},
+	} {
+		if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "was removed") {
+			t.Errorf("Validate %+v: %v", a, err)
+		}
 	}
 }

@@ -127,7 +127,7 @@ func TestChatInstancesCard(t *testing.T) {
 	}
 }
 
-// A pinned instance's url (W14a): an https origin written exactly, on a
+// A pinned instance's url: an https origin written exactly, on a
 // pin of chat.instances or chat.serve.instances, with remote on, not this
 // instance's own base_url and not another pin's.
 func TestChatInstancesURL(t *testing.T) {

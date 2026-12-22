@@ -131,7 +131,7 @@ const (
 
 // ChatServerQuota is an instance's quota as chat.serve.instances[].quota
 // sets it; 0 is "the default". The connections of an instance are not set
-// here: the client opens up to 4 and the server allows 4 (plan 1.6).
+// here: the client opens up to 4 and the server allows 4.
 type ChatServerQuota struct {
 	Posts    int `yaml:"posts"`
 	BytesMiB int `yaml:"bytes_mib"`

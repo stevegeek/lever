@@ -221,7 +221,7 @@ func TestCheckHubRemoteFix(t *testing.T) {
 	}
 }
 
-// Gate C S3: the hub's chat state row fails as hub serve would on a chat
+// The hub's chat state row fails as hub serve would on a chat
 // store with no format file, and names the hub's start, not lever up.
 func TestCheckHubChatState(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)

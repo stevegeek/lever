@@ -364,7 +364,7 @@ func applySignalContext(parent context.Context) (ctx context.Context, stop func(
 // on an old skill. A refusal leaves the broker and the agents as they were.
 func preBringupChecks(cmd *cobra.Command, app *config.App, st state.State) error {
 	// Chat state this version does not read refuses before anything
-	// starts (design 5.3).
+	// starts.
 	if err := brokerctl.CheckChatState(app, st); err != nil {
 		return err
 	}

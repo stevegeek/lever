@@ -24,7 +24,7 @@ func newBrokerCmd() *cobra.Command {
 	return c
 }
 
-// newBrokerChatCmd is the chat server child (design 3.3), hidden: the
+// newBrokerChatCmd is the chat server child, hidden: the
 // broker and lever hub serve start it with its listeners and key on
 // descriptors 3 to 5, in the store, with no environment. Its flags are
 // parsed by brokerctl.RunChatChild. --self-test, run in a state

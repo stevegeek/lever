@@ -326,7 +326,8 @@ func serveRoomMember(add bool) func(g *gate, c *call) {
 			return
 		}
 		if req.Agent != "" {
-			c.line.Agent = req.Agent
+			// Page-chosen and not checked here: bounded before it is audited.
+			c.line.Agent = truncateAudit(req.Agent)
 		}
 		ctx, cancel := backendCtx(c)
 		defer cancel()

@@ -318,3 +318,18 @@ func TestRoomServerWordsReachThePage(t *testing.T) {
 		}
 	}
 }
+
+// A page-chosen agent name is bounded in the audit line.
+func TestRoomMemberAuditBounded(t *testing.T) {
+	f := &fakeAdmin{}
+	var lines lockedLines
+	h := adminGate(t, f, &lines)
+	long := strings.Repeat("w", 4*maxAuditFieldLen)
+	rw := serve(h, adminRequest("POST", "/lever/api/rooms/r1/members", chatOp, `{"agent":"`+long+`"}`))
+	if rw.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", rw.Code, rw.Body)
+	}
+	if got := lines.last().Agent; len(got) > maxAuditFieldLen+len("…") {
+		t.Fatalf("the audit line's agent is %d bytes", len(got))
+	}
+}

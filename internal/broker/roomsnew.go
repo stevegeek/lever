@@ -82,6 +82,9 @@ type recordRooms struct {
 	// other instances (fingerprint pins resolved as they are seen,
 	// pins.go) and pin history.
 	pins *pinSet
+	// pinWake is signalled when a fingerprint pin resolves: the records
+	// loop reconciles then (runRecords).
+	pinWake chan struct{}
 	// joins is chat.instances[].join by pinned instance.
 	joins map[string]JoinPolicy
 	// joined is the rooms of other owners this instance reads, as the
@@ -235,10 +238,21 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 		}
 	}
 	pins := newPinSet(trust, cr.Pins, cr.Fingerprints, cr.PinNames, cr.SavePins, b.now)
+	pinWake := make(chan struct{}, 1)
 	pins.note = func(inst, fp string) {
 		b.audit("rooms", "broker", "allow", "chat pins: the key of instance "+inst+" matches its pinned fingerprint; pinned", "fingerprint", fp)
+		// The records that name it (its remote/ rooms, a key that rotated)
+		// are written at once, not at the next retry.
+		select {
+		case pinWake <- struct{}{}:
+		default:
+		}
 	}
-	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins,
+	pins.warn = func(line string) { b.audit("rooms", "broker", "error", line) }
+	if pins.startErr != nil {
+		b.audit("rooms", "broker", "error", "chat pins: "+identity.PinsFile+" not written at the start: "+pins.startErr.Error())
+	}
+	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins, pinWake: pinWake,
 		joins: maps.Clone(cr.Joins), own: map[string]ownInfo{},
 		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{},
 		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}}

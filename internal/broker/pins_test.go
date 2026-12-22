@@ -2,7 +2,9 @@ package broker
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,5 +60,50 @@ func TestPinSetResolvesFingerprints(t *testing.T) {
 	}
 	if moved.name(hub.ID()) != instanceDigits(hub.ID()) {
 		t.Fatal("an unnamed pin is not named by its id's digits")
+	}
+}
+
+// S6 of the W9 review: a fingerprint pin that commits to the key of
+// another pin, or to this instance's own key, is refused at once and said,
+// so pins.json keeps being written; a pins.json that cannot be written is
+// said too.
+func TestPinSetRefusesATakenKey(t *testing.T) {
+	self, hub, mimic := newInstanceKey(t), newInstanceKey(t), newInstanceKey(t)
+	now := time.Now().UTC().Round(0)
+	clock := func() time.Time { return now }
+	var saved []identity.PinHistory
+	save := func(h identity.PinHistory) error { saved = append(saved, h); return nil }
+	base := identity.Trust{Self: self.ID(), SelfKey: self.PublicKey()}
+	// mimic's fingerprint pin commits to the hub's key, then to ours.
+	for _, key := range []ed25519.PublicKey{hub.PublicKey(), self.PublicKey()} {
+		p := newPinSet(base, []identity.Pin{hub.Pin()}, map[string]string{mimic.ID(): identity.Fingerprint(mimic.ID(), key)}, nil, save, clock)
+		var warned []string
+		p.warn = func(l string) { warned = append(warned, l) }
+		if p.learn(mimic.ID(), key) || len(warned) != 1 {
+			t.Fatalf("a taken key was pinned, or not said: %v", warned)
+		}
+		if _, ok := p.trust().Pins[mimic.ID()]; ok {
+			t.Fatal("the taken key is in the trust")
+		}
+	}
+	// pins.json holding such a key resolves nothing at start either.
+	h, err := identity.PinHistory{}.Observe(now, []identity.Pin{{ID: mimic.ID(), Key: hub.PublicKey()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.PinHistory = h
+	p := newPinSet(base, []identity.Pin{hub.Pin()}, map[string]string{mimic.ID(): identity.Fingerprint(mimic.ID(), hub.PublicKey())}, nil, save, clock)
+	if _, ok := p.trust().Pins[mimic.ID()]; ok || p.startErr != nil {
+		t.Fatalf("a taken key resolved at start: %v", p.startErr)
+	}
+	// A save that fails is said at a resolution.
+	other := newInstanceKey(t)
+	failing := newPinSet(identity.Trust{Self: self.ID(), SelfKey: self.PublicKey()}, nil,
+		map[string]string{other.ID(): identity.Fingerprint(other.ID(), other.PublicKey())}, nil,
+		func(identity.PinHistory) error { return errors.New("disk full") }, clock)
+	var warned []string
+	failing.warn = func(l string) { warned = append(warned, l) }
+	if failing.startErr == nil || !failing.learn(other.ID(), other.PublicKey()) || len(warned) != 1 || !strings.Contains(warned[0], "disk full") {
+		t.Fatalf("a failing save: %v %v", failing.startErr, warned)
 	}
 }

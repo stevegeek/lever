@@ -125,6 +125,11 @@ type JoinedOwner struct {
 	Refused map[string]int `json:"refused,omitempty"`
 	// Error is why the list could not be read ("" when it was).
 	Error string `json:"error,omitempty"`
+	// Unresolved says the instance is pinned by fingerprint only and its
+	// key has not been seen: its records do not verify and no remote/
+	// room with it is written until a record it owns that lists this
+	// instance shows the key, or config gives its card.
+	Unresolved bool `json:"unresolved,omitempty"`
 }
 
 // spanKey names an own party span in a joined file.
@@ -265,6 +270,7 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 		triples, err := r.listOwner(ctx, owner)
 		if err != nil {
 			st.Error = err.Error()
+			st.Unresolved = r.pins.unresolved(owner)
 			next.owners[owner] = st
 			if prev != nil {
 				for k, jr := range prev.rooms {
@@ -298,7 +304,10 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			var rec *identity.Record
 			var raw []byte
 			if floor != nil && floor.Rev == t.Rev && floor.DigestHex() == t.Hash {
-				// Unchanged: verified again with the trust of now.
+				// Unchanged: verified again with the trust of now. A key
+				// in it may resolve a fingerprint pin config changed
+				// since (a rotation), as a fetched record's does.
+				r.pins.learnFrom(floor)
 				rec, err = identity.VerifyRoom(floorRaw, r.trustNow(), identity.VerifyCheck{Now: now, Reader: true})
 				raw = floorRaw
 			} else {
@@ -368,6 +377,7 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			}
 		}
 		st.Joined, st.Shown = joinedN, shownN
+		st.Unresolved = r.pins.unresolved(owner)
 		next.owners[owner] = st
 	}
 	r.pruneJoined(dir, listed, now)

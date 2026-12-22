@@ -48,8 +48,13 @@ type pinSet struct {
 	hist identity.PinHistory
 	save func(identity.PinHistory) error
 	now  func() time.Time
-	// note is told of each resolution, for the audit.
+	// note is told of each resolution, for the audit; warn of a key that
+	// is refused or a pins.json that cannot be written.
 	note func(instance, fingerprint string)
+	warn func(line string)
+	// startErr is why pins.json could not be written at the start, or nil:
+	// newPinSet runs before warn is set, so its caller reports it.
+	startErr error
 }
 
 // fingerprintHex is a fingerprint as 32 lower-case hex digits, or "".
@@ -86,23 +91,45 @@ func newPinSet(base identity.Trust, full []identity.Pin, fps, names map[string]s
 		}
 		h := fingerprintHex(fp)
 		p.fps[inst] = h
-		// The newest key pins.json holds for inst that the fingerprint
-		// commits to: at most one key can match.
+	}
+	// The newest key pins.json holds for each fingerprint pin that the
+	// fingerprint commits to (at most one key can match), unless another
+	// pin holds it already, in id order so the outcome does not depend on
+	// the map's.
+	for _, inst := range slices.Sorted(maps.Keys(p.fps)) {
 		for _, ps := range base.PinHistory.Pins {
-			if ps.Instance == inst && keyMatches(inst, ps.Key, h) {
+			if ps.Instance == inst && keyMatches(inst, ps.Key, p.fps[inst]) && keyTaken(t, inst, ps.Key) == "" {
 				t.Pins[inst] = slices.Clone(ps.Key)
 			}
 		}
 	}
 	p.cur.Store(&t)
-	p.observe(now())
+	p.startErr = p.observe(now())
 	return p
+}
+
+// keyTaken is who already holds key in t other than instance ("this
+// instance", or "instance <id>"), or "": two pins never share a key
+// (identity.CheckPins), and no pin is this instance's own key. A
+// fingerprint commits to an id and a key, so another instance can pin
+// itself to a key it does not hold; it would sign nothing with it, but
+// the pin history would refuse every later write (S6 of the W9 review).
+func keyTaken(t identity.Trust, instance string, key ed25519.PublicKey) string {
+	if bytes.Equal(key, t.SelfKey) {
+		return "this instance"
+	}
+	for id, k := range t.Pins {
+		if id != instance && bytes.Equal(k, key) {
+			return "instance " + id
+		}
+	}
+	return ""
 }
 
 // observe records the pins resolved now in pins.json. A pin not resolved
 // yet is left out: its earlier span closes, which only makes its old rows
-// past, never current.
-func (p *pinSet) observe(now time.Time) {
+// past, never current. It returns why pins.json was not written.
+func (p *pinSet) observe(now time.Time) error {
 	t := p.trust()
 	cur := make([]identity.Pin, 0, len(t.Pins))
 	for _, id := range slices.Sorted(maps.Keys(t.Pins)) {
@@ -110,14 +137,15 @@ func (p *pinSet) observe(now time.Time) {
 	}
 	h, err := p.hist.Observe(now, cur)
 	if err != nil {
-		return
+		return err
 	}
 	p.hist = h
 	t.PinHistory = h
 	p.cur.Store(&t)
 	if p.save != nil {
-		_ = p.save(h)
+		return p.save(h)
 	}
+	return nil
 }
 
 // trust is the trust now: a copy whose maps the caller must not change.
@@ -130,6 +158,15 @@ func (p *pinSet) pinned(instance string) bool {
 	}
 	_, ok := p.trust().Pins[instance]
 	return ok
+}
+
+// unresolved reports a fingerprint pin whose key has not been seen yet.
+func (p *pinSet) unresolved(instance string) bool {
+	if _, ok := p.fps[instance]; !ok {
+		return false
+	}
+	_, ok := p.trust().Pins[instance]
+	return !ok
 }
 
 // all is every instance config pins, sorted.
@@ -162,11 +199,19 @@ func (p *pinSet) learn(instance string, key ed25519.PublicKey) bool {
 	if have, ok := t.Pins[instance]; ok {
 		return bytes.Equal(have, key)
 	}
+	if who := keyTaken(t, instance, key); who != "" {
+		if p.warn != nil {
+			p.warn("chat pins: instance " + instance + " has a fingerprint pin that commits to the key of " + who + "; not pinned")
+		}
+		return false
+	}
 	pins := maps.Clone(t.Pins)
 	pins[instance] = slices.Clone(key)
 	t.Pins = pins
 	p.cur.Store(&t)
-	p.observe(p.now())
+	if err := p.observe(p.now()); err != nil && p.warn != nil {
+		p.warn("chat pins: " + identity.PinsFile + " not written after the key of instance " + instance + " was resolved: " + err.Error())
+	}
 	if p.note != nil {
 		p.note(instance, fp)
 	}

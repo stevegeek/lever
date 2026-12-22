@@ -399,6 +399,9 @@ func joinedDetail(resp broker.ChatDroppedResponse) string {
 		if o.Error != "" {
 			s += " (list: " + termsafe.Sanitize(boundedField(o.Error)) + ")"
 		}
+		if o.Unresolved {
+			s += " (its key is not known yet: it is pinned by fingerprint only; give its pin a card:, or have that instance make a room with this one)"
+		}
 		if len(o.Refused) > 0 {
 			var why []string
 			for _, w := range slices.Sorted(maps.Keys(o.Refused)) {

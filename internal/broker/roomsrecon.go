@@ -396,6 +396,10 @@ func (b *Broker) runRecords() {
 			t.Stop()
 			reconcile(ctx)
 			repaired = repaired && b.chatOn() == nil
+		case <-r.pinWake:
+			t.Stop()
+			reconcile(ctx)
+			repaired = repaired && b.chatOn() == nil
 		case <-t.C:
 			switch {
 			case b.chatOn() != nil:

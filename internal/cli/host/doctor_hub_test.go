@@ -195,9 +195,11 @@ func TestDoctorOperatorSeen(t *testing.T) {
 // other instances not delivered (W9).
 func TestDoctorChatJoinedDetail(t *testing.T) {
 	d := joinedDetail(broker.ChatDroppedResponse{On: true,
-		Joined: []broker.JoinedOwner{{Instance: "x", Listed: 3, Joined: 1, Shown: 2, Refused: map[string]int{"unpinned member": 1}}},
-		Feed:   map[string]map[string]uint64{"r": {"unverified": 2}}})
-	for _, w := range []string{"3 rooms listed, 1 joined, 2 shown", "unpinned member 1", "unverified 2"} {
+		Joined: []broker.JoinedOwner{{Instance: "x", Listed: 3, Joined: 1, Shown: 2, Refused: map[string]int{"unpinned member": 1}},
+			{Instance: "y", Unresolved: true}},
+		Feed: map[string]map[string]uint64{"r": {"unverified": 2}}})
+	for _, w := range []string{"3 rooms listed, 1 joined, 2 shown", "unpinned member 1", "unverified 2",
+		"instance y: 0 rooms listed", "give its pin a card:, or have that instance make a room with this one"} {
 		if !strings.Contains(d, w) {
 			t.Fatalf("detail %q lacks %q", d, w)
 		}

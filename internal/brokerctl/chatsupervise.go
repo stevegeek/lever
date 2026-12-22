@@ -245,7 +245,7 @@ func (c *chatChild) once(ctx context.Context) error {
 	stop := func() {
 		c.up.Store(false)
 		c.client.swap(nil) // calls fail at once, not on a dead child's socket
-		_ = stdin.Close() // the child exits when its stdin closes
+		_ = stdin.Close()  // the child exits when its stdin closes
 		select {
 		case <-exited:
 		case <-time.After(chatStopGrace):

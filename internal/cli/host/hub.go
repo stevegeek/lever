@@ -99,7 +99,7 @@ func runHub(ctx context.Context, cmd *cobra.Command, app *config.App, st state.S
 		return errors.New("hub serve: refusing to run as root: run the hub as its own user (for example User= in its unit)")
 	}
 	defer syscall.Umask(syscall.Umask(0o077))
-	if err := brokerctl.CheckHubState(st, hubEUID()); err != nil {
+	if err := brokerctl.CheckHubState(st, app.ServesChat(), hubEUID()); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {

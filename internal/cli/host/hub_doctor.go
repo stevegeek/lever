@@ -46,7 +46,7 @@ func runHubDoctor(cmd *cobra.Command, configPath string) error {
 func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string, st state.State, probes doctorProbes, stateOf adminStater, uid int) []checkResult {
 	checks := []func() checkResult{
 		func() checkResult { return checkHubConfig(configPath, uid) },
-		func() checkResult { return checkHubState(st, uid) },
+		func() checkResult { return checkHubState(app, st, uid) },
 		func() checkResult { return checkHubRunning(st) },
 		func() checkResult { return checkHubRemote(ctx, app, st, probes) },
 		func() checkResult { return checkHubExposure(app) },
@@ -93,12 +93,12 @@ func checkHubConfig(path string, uid int) checkResult {
 // checkHubState: the state directory is the caller's and private, holds
 // only what a hub writes (brokerctl.CheckHubState), and the identity key is
 // 0600. A hub does not run as root (hub serve refuses it too).
-func checkHubState(st state.State, uid int) checkResult {
+func checkHubState(app *config.App, st state.State, uid int) checkResult {
 	const name = "hub state"
 	if uid == 0 {
 		return checkResult{name, false, "running as root: the hub holds the page's listener and its key as root", "run the hub as its own user"}
 	}
-	if err := brokerctl.CheckHubState(st, uid); err != nil {
+	if err := brokerctl.CheckHubState(st, app.ServesChat(), uid); err != nil {
 		return checkResult{name, false, termsafe.Sanitize(err.Error()), "fix " + st.Dir}
 	}
 	_, err := os.Lstat(st.Dir)

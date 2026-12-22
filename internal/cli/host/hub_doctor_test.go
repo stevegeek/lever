@@ -113,20 +113,20 @@ func TestCheckHubConfig(t *testing.T) {
 func TestCheckHubState(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)
 	uid := os.Getuid()
-	if r := checkHubState(st, uid); !r.ok {
+	if r := checkHubState(&config.App{}, st, uid); !r.ok {
 		t.Fatalf("pass: %+v", r)
 	}
-	if r := checkHubState(st, 0); r.ok || !strings.Contains(r.detail, "root") {
+	if r := checkHubState(&config.App{}, st, 0); r.ok || !strings.Contains(r.detail, "root") {
 		t.Fatalf("root: %+v", r)
 	}
-	if r := checkHubState(st, uid+1); r.ok || !strings.Contains(r.detail, "does not belong to the hub's user") {
+	if r := checkHubState(&config.App{}, st, uid+1); r.ok || !strings.Contains(r.detail, "does not belong to the hub's user") {
 		t.Fatalf("another user's: %+v", r)
 	}
 	key := identity.Path(identity.Dir(st.Dir))
 	if err := os.Chmod(key, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := checkHubState(st, uid); r.ok || !strings.Contains(r.detail, "not 0600") {
+	if r := checkHubState(&config.App{}, st, uid); r.ok || !strings.Contains(r.detail, "not 0600") {
 		t.Fatalf("key 0644: %+v", r)
 	}
 	if err := os.Chmod(key, 0o600); err != nil {
@@ -141,7 +141,7 @@ func TestCheckHubState(t *testing.T) {
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkHubState(st, uid); r.ok || !strings.Contains(r.detail, "is not something a hub keeps") {
+		if r := checkHubState(&config.App{}, st, uid); r.ok || !strings.Contains(r.detail, "is not something a hub keeps") {
 			t.Fatalf("%s: %+v", p, r)
 		}
 		if err := os.RemoveAll(p); err != nil {
@@ -151,10 +151,10 @@ func TestCheckHubState(t *testing.T) {
 	if err := os.Remove(st.PushDir()); err != nil {
 		t.Fatal(err)
 	}
-	if r := checkHubState(st, uid); !r.ok {
+	if r := checkHubState(&config.App{}, st, uid); !r.ok {
 		t.Fatalf("cleaned: %+v", r)
 	}
-	if r := checkHubState(state.ForConfig(filepath.Join(dir, "none")), uid); r.ok || !strings.Contains(r.detail, "does not exist") {
+	if r := checkHubState(&config.App{}, state.ForConfig(filepath.Join(dir, "none")), uid); r.ok || !strings.Contains(r.detail, "does not exist") {
 		t.Fatalf("missing: %+v", r)
 	}
 }

@@ -72,34 +72,34 @@ func TestStateInsideTreeHub(t *testing.T) {
 func TestCheckHubState(t *testing.T) {
 	_, st := hubTestApp(t)
 	uid := os.Geteuid()
-	if err := CheckHubState(st, uid); err != nil {
+	if err := CheckHubState(st, false, uid); err != nil {
 		t.Fatalf("missing dir: %v", err)
 	}
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid); err != nil {
+	if err := CheckHubState(st, false, uid); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid+1); err == nil || !strings.Contains(err.Error(), "does not belong to the hub's user") {
+	if err := CheckHubState(st, false, uid+1); err == nil || !strings.Contains(err.Error(), "does not belong to the hub's user") {
 		t.Fatalf("another owner: %v", err)
 	}
 	if err := os.Chmod(st.Dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid); err == nil || !strings.Contains(err.Error(), "open to other users") {
+	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "open to other users") {
 		t.Fatalf("0750: %v", err)
 	}
 	if err := os.Chmod(st.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Every entry a hub writes passes.
-	for _, p := range hubStateEntries(st) {
+	for _, p := range hubStateEntries(st, false) {
 		if err := os.WriteFile(filepath.Join(st.Dir, filepath.Base(p)), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := CheckHubState(st, uid); err != nil {
+	if err := CheckHubState(st, false, uid); err != nil {
 		t.Fatalf("a hub's own entries: %v", err)
 	}
 	// Anything else is refused: what an instance with agents leaves, and a
@@ -113,13 +113,28 @@ func TestCheckHubState(t *testing.T) {
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckHubState(st, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
+		if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
 			t.Fatalf("%s: %v", p, err)
 		}
 		rel, _ := filepath.Rel(st.Dir, p)
 		if err := os.RemoveAll(filepath.Join(st.Dir, strings.Split(rel, string(filepath.Separator))[0])); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The chat server's directory and socket only with chat.serve: a hub
+	// on another's server writes neither, and an old instance's chat store
+	// there is refused.
+	if err := os.MkdirAll(filepath.Join(st.ChatStore(), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
+		t.Fatalf("chat/ without chat.serve: %v", err)
+	}
+	if err := CheckHubState(st, true, uid); err != nil {
+		t.Fatalf("chat/ with chat.serve: %v", err)
+	}
+	if err := os.RemoveAll(st.ChatDir()); err != nil {
+		t.Fatal(err)
 	}
 	// A symbolic link among the allowed names.
 	if err := os.Remove(st.Log()); err != nil {
@@ -128,14 +143,14 @@ func TestCheckHubState(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "log"), st.Log()); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(st, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := CheckHubState(st, false, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("linked log: %v", err)
 	}
 	link := state.State{Dir: filepath.Join(t.TempDir(), "link")}
 	if err := os.Symlink(st.Dir, link.Dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckHubState(link, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+	if err := CheckHubState(link, false, uid); err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("symlink: %v", err)
 	}
 }
@@ -227,7 +242,7 @@ func TestServeHubServesAndEnds(t *testing.T) {
 		t.Errorf("broker.log: %v", err)
 	}
 	// What the hub left is what a hub may keep: it starts again.
-	if err := CheckHubState(st, os.Geteuid()); err != nil {
+	if err := CheckHubState(st, false, os.Geteuid()); err != nil {
 		t.Errorf("after a run: %v", err)
 	}
 }

@@ -3757,6 +3757,59 @@ test('an unverified row of another instance\'s person is never called this insta
   assert.doesNotMatch(r, /operator in this room/);
 });
 
+test('another instance\'s agent in the member list: links to its own page only when pinned with an address, through the leaves-Lever dialog', async () => {
+  const LAB = '22222222-3333-4444-8555-666666666666';
+  const FAR = '33333333-3333-4444-8555-666666666666';
+  const evil = '<img src=x onerror=alert(1)>';
+  const joint = { id: rid(73), name: 'joint', shape: 'group', source: 'hub', shared: true, canPost: true,
+    members: [ME(), { kind: 'agent', name: 'w9', instance: LAB, instanceName: evil }, { kind: 'agent', name: 'x1', instance: FAR, instanceName: 'Far' },
+      { kind: 'agent', name: 'u1', instance: LAB, instanceName: 'Lab', unverified: true }] };
+  const peers = [{ instance: LAB, name: 'lab', url: 'https://lab.example.com:8445' }];
+  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]) }),
+    { store: { 'lever-chat-open': rid(73) } });
+  const li = (name) => env.els.members.children.find((l) => l.children[0].textContent.startsWith(`${name} (`));
+  // Pinned with an address: Open and Terminal, each "#" with the address as data.
+  const w9 = li('w9');
+  assert.equal(w9.children.length, 2);
+  const box = w9.children[1];
+  assert.equal(box.className, 'peerlinks');
+  assert.deepEqual(box.children.map((a) => [a.tag, a.className, a.attrs.href, a.attrs['data-ext'], a.textContent]), [
+    ['a', 'extlink peerlink', '#', 'https://lab.example.com:8445/lever/go/w9/chat', 'Open on lab'],
+    ['a', 'extlink peerlink', '#', 'https://lab.example.com:8445/lever/go/w9/terminal', 'Terminal of w9 on lab'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(box.children.map((a) => a.attrs)), /img|onerror/, 'the instance\'s own name never reaches a link');
+  // Not pinned with an address: a plain note. Unverified: nothing.
+  assert.deepEqual(li('x1').children.slice(1).map((c) => [c.tag, c.className, c.textContent]), [['span', 'peernote', 'no address configured for this instance']]);
+  assert.equal(li('u1').children.length, 1);
+  // A click opens the "leaves Lever" dialog with the address, and says whose page it is.
+  const open = box.children[1];
+  env.els.members.dispatch('click', { target: open });
+  assert.equal(env.els.extlink.open, true);
+  assert.equal(env.els.extaddr.textContent, 'https://lab.example.com:8445/lever/go/w9/terminal');
+  assert.equal(env.els.extopen.attrs.href, 'https://lab.example.com:8445/lever/go/w9/terminal');
+  assert.match(env.els.extnote.textContent, /^It is the page of lab, an instance this one pins: you sign in there\.$/);
+  assert.equal(env.els.extnote.hidden, false);
+  env.els.extcancel.dispatch('click');
+  assert.equal(env.els.extlink.open, false);
+  assert.equal(env.els.extopen.attrs.href, undefined);
+  // No request went to the other instance.
+  assert.ok(env.log.every((l) => !l.includes('lab.example.com')), env.log.join(' | '));
+});
+
+test('another instance\'s agent: no link for a contact, nor without peers', async () => {
+  const LAB = '22222222-3333-4444-8555-666666666666';
+  const joint = { id: rid(74), name: 'joint', shape: 'group', source: 'hub', shared: true, canPost: true,
+    members: [ME(), { kind: 'agent', name: 'w9', instance: LAB, instanceName: 'Lab' }] };
+  const peers = [{ instance: LAB, name: 'lab', url: 'https://lab.example.com' }];
+  const env = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact', peers }), rooms: () => roomsAnswer([joint]) }),
+    { store: { 'lever-chat-open': rid(74) } });
+  const w9 = env.els.members.children.find((l) => l.children[0].textContent.startsWith('w9 ('));
+  assert.equal(w9.children.length, 1, 'a contact sees the chip only');
+  const env2 = await load(hubWith({ agents: () => roster([A('w1')]), rooms: () => roomsAnswer([joint]) }), { store: { 'lever-chat-open': rid(74) } });
+  const w9b = env2.els.members.children.find((l) => l.children[0].textContent.startsWith('w9 ('));
+  assert.deepEqual(w9b.children.slice(1).map((c) => c.textContent), ['no address configured for this instance']);
+});
+
 // reload asks the page for its lists again, as roomadmin.js does after a
 // change.
 async function reload(env) {

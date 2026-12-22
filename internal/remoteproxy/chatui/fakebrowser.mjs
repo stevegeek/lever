@@ -170,6 +170,8 @@ export async function load(hub, opts = {}) {
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
   globalThis.document = doc;
+  // The page's click handlers ask e.target instanceof Element.
+  globalThis.Element = FakeNode;
   env.document = doc;
   const winListeners = {};
   // confirm answers from env.confirmAnswers in turn (true once they run out)

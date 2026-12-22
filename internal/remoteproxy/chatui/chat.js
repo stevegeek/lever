@@ -122,6 +122,9 @@ import {
   mergeMessages,
   messageLength,
   externalLink,
+  peerFor,
+  peerLabel,
+  peerLink,
   messageText,
   oneLine,
   pushKeyBytes,
@@ -646,9 +649,33 @@ function renderMembers() {
   setText(el.membersTitle, r ? `In ${roomTitle(r, roster)}` : '');
   el.members.replaceChildren(...(r ? r.members : []).map((m) => {
     const li = document.createElement('li');
-    li.append(memberChip(m, true));
+    li.append(memberChip(m, true), ...peerLinks(m));
     return li;
   }));
+}
+
+// peerLinks: beside an agent of another instance, for an operator, its chat
+// and terminal on its own instance's page when this instance pins that
+// instance with an address, else a short note (peerLink). Each link is a
+// message link's kind: its href is only "#", the address is data-ext, and a
+// click opens the "leaves Lever" dialog, whose Open goes to a new tab with
+// no opener and no referrer. The page never calls that instance, and shows
+// the agent's state only as its messages' delivery states.
+function peerLinks(m) {
+  const p = peerLink(m, roster);
+  if (!p) return [];
+  if (!p.chat) return [span('peernote', p.note)];
+  const box = span('peerlinks', '');
+  for (const [text, link] of [[`Open on ${p.label}`, p.chat], ['Terminal', p.terminal]]) {
+    const a = document.createElement('a');
+    a.className = 'extlink peerlink';
+    a.setAttribute('href', '#');
+    a.setAttribute('data-ext', link);
+    setText(a, text);
+    if (text === 'Terminal') a.append(span('sr', ` of ${m.name} on ${p.label}`));
+    box.append(a);
+  }
+  return [box];
 }
 
 function syncWho() {
@@ -2713,6 +2740,10 @@ function askExternal(href) {
   const notes = [];
   if (l.creds) notes.push('This address carries a user name or password.');
   if (l.idn) notes.push('Its name uses letters outside a to z; the address above is the plain form the browser opens, so look it over.');
+  // An address on an instance this one pins (config's url): said, with its
+  // label from this instance's config.
+  const peer = peerFor(l.href, roster);
+  if (peer) notes.push(`It is the page of ${peerLabel(peer)}, an instance this one pins: you sign in there.`);
   setText(ext.note, notes.join(' '));
   ext.note.hidden = notes.length === 0;
   if (!ext.d.open) ext.d.showModal();
@@ -2720,13 +2751,16 @@ function askExternal(href) {
 }
 // A click, Enter on the focused link, Ctrl+click and a middle click (auxclick)
 // all reach the dialog; the link has no address of its own to open.
+// The member list's links to another instance's page (peerLinks) too.
 for (const type of ['click', 'auxclick']) {
-  el.list.addEventListener(type, (e) => {
-    const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
-    if (!a) return;
-    e.preventDefault();
-    askExternal(a.getAttribute('data-ext') || '');
-  });
+  for (const where of [el.list, el.members]) {
+    where.addEventListener(type, (e) => {
+      const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
+      if (!a) return;
+      e.preventDefault();
+      askExternal(a.getAttribute('data-ext') || '');
+    });
+  }
 }
 ext.cancel.addEventListener('click', () => ext.d.close());
 ext.open.addEventListener('click', () => ext.d.close());

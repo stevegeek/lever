@@ -58,6 +58,11 @@ import {
   messageText,
   sortedMessages,
   agentList,
+  peerList,
+  peerLink,
+  peerLabel,
+  peerFor,
+  NO_PEER_ADDRESS,
   chipText,
   badgeText,
   inputView,
@@ -935,4 +940,70 @@ test('a room\'s state: pending and failed read as data; retired is a source; eac
   assert.doesNotMatch(roomStateNote(room({ failed: 'server-refused' }), 'contact'), /lever/);
   assert.match(roomStateNote(room({ failed: 'server-ahead' }), 'operator'), /lever identity records/);
   assert.doesNotMatch(roomStateNote(room({ failed: 'server-ahead' }), ''), /lever/);
+});
+
+// Links to another instance's own page (W14a).
+const LAB = '22222222-3333-4444-8555-666666666666';
+const FAR = '33333333-3333-4444-8555-666666666666';
+const opRoster = (peers) => agentList({ login: 'op@x', tier: 'operator', agents: [], peers });
+
+test('agentList keeps the peers for an operator only, each well formed', () => {
+  const peers = [
+    { instance: LAB, name: 'lab', url: 'https://lab.example.com:8445', frames: true, fingerprint: 'leak' },
+    { instance: FAR, name: 'Not A Name', url: 'https://far.example.com' },
+    { instance: LAB, name: 'again', url: 'https://other.example.com' },
+    { instance: 'nope', url: 'https://x.example.com' },
+    { instance: '44444444-3333-4444-8555-666666666666', url: 'http://plain.example.com' },
+    { instance: '55555555-3333-4444-8555-666666666666', url: 'https://x.example.com/path' },
+    { instance: '66666666-3333-4444-8555-666666666666', url: 'https://u@x.example.com' },
+    { instance: '77777777-3333-4444-8555-666666666666', url: 'javascript:alert(1)//https://x' },
+    { instance: '88888888-3333-4444-8555-666666666666', url: 'https://x.example.com\n' },
+    null, 'x',
+  ];
+  assert.deepEqual(opRoster(peers).peers, [
+    { instance: LAB, name: 'lab', url: 'https://lab.example.com:8445' },
+    { instance: FAR, name: '', url: 'https://far.example.com' },
+  ]);
+  assert.deepEqual(agentList({ login: 'c', tier: 'contact', agents: [], peers }).peers, [], 'a contact gets none');
+  for (const junk of [undefined, null, 'x', {}, 7]) assert.deepEqual(peerList(junk), []);
+});
+
+test('peerLink: links only for a pinned instance with an address, a verified row, an operator', () => {
+  const roster = opRoster([{ instance: LAB, name: 'lab', url: 'https://lab.example.com:8445' }, { instance: FAR, url: 'https://far.example.com' }]);
+  const w9 = { kind: 'remote', name: 'w9', instance: LAB, instanceName: 'Evil <b>' };
+  assert.deepEqual(peerLink(w9, roster), { label: 'lab', chat: 'https://lab.example.com:8445/lever/go/w9/chat', terminal: 'https://lab.example.com:8445/lever/go/w9/terminal' });
+  // No name in config: the id's first 16 hex digits, never the name the instance gives itself.
+  assert.equal(peerLink({ ...w9, instance: FAR }, roster).label, '3333333333334444');
+  assert.equal(peerLabel({ instance: FAR, name: '' }), '3333333333334444');
+  // Not pinned with an address: a note, no link.
+  assert.deepEqual(peerLink({ ...w9, instance: '99999999-3333-4444-8555-666666666666' }, roster), { note: NO_PEER_ADDRESS });
+  assert.equal(NO_PEER_ADDRESS, 'no address configured for this instance');
+  // An unverified row, a contact, this instance's own agent, a person: nothing.
+  assert.equal(peerLink({ ...w9, unverified: true }, roster), null);
+  assert.equal(peerLink(w9, agentList({ login: 'c', tier: 'contact', agents: [], peers: roster.peers })), null);
+  assert.equal(peerLink(w9, null), null);
+  assert.equal(peerLink({ kind: 'agent', name: 'w1', state: 'running' }, roster), null);
+  assert.equal(peerLink({ kind: 'user', handle: 'op' }, roster), null);
+  // Hostile names never reach an address.
+  for (const name of ['../x', 'W9', 'a/b', 'x?y', 'x#y', '<b>', '', 'javascript:x']) assert.equal(peerLink({ ...w9, name }, roster), null, name);
+  assert.equal(peerLink({ ...w9, instance: 'lab.example.com' }, roster), null);
+});
+
+test('roomList carries a remote member\'s unverified mark, and no link is made for it', () => {
+  const [r] = roomList({ rooms: [{ id: '11111111-2222-4333-8444-555555555555.r' + '0'.repeat(31) + '1', name: 'j', shape: 'group', canPost: true,
+    members: [{ kind: 'agent', name: 'w9', instance: LAB, instanceName: 'Lab', unverified: true }, { kind: 'agent', name: 'w8', instance: LAB, unverified: 'yes' }] }] });
+  assert.equal(r.members[0].unverified, true);
+  assert.equal('unverified' in r.members[1], false);
+  const roster = opRoster([{ instance: LAB, url: 'https://lab.example.com' }]);
+  assert.equal(peerLink(r.members[0], roster), null);
+  assert.equal(peerLink(r.members[1], roster).chat, 'https://lab.example.com/lever/go/w8/chat');
+});
+
+test('peerFor names the pinned instance an address is on', () => {
+  const roster = opRoster([{ instance: LAB, name: 'lab', url: 'https://LAB.example.com:443' }]);
+  assert.equal(peerFor('https://lab.example.com/lever/go/w9/chat', roster).name, 'lab');
+  assert.equal(peerFor('https://lab.example.com:8445/x', roster), null);
+  assert.equal(peerFor('http://lab.example.com/x', roster), null);
+  assert.equal(peerFor('not a url', roster), null);
+  assert.equal(peerFor('https://lab.example.com/', null), null);
 });

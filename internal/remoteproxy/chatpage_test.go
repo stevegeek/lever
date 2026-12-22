@@ -380,10 +380,10 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        22,
+		`createElement\(`:        23,
 		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
 		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
-		`createElement\('a'\)`:   2, // the file download, and a message's web address (extlink: its href is only "#"; the address is data-ext, opened through the "leaves Lever" dialog)
+		`createElement\('a'\)`:   3, // the file download, a message's web address, and a member's link to its own instance's page (peerLinks; both extlink: the href is only "#", the address is data-ext, opened through the "leaves Lever" dialog)
 		// A room row's button, a speaker, a message's Send again (its
 		// text back in the message box; nothing is sent).
 		`createElement\('button'\)`: 3,
@@ -400,15 +400,16 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
 		// on a panel's button; role button and tabindex 0 on an operator's
 		// member chip and sender (agentHook, the keyboard's way to the info).
-		`setAttribute\(`:                                                           22,
-		`setAttribute\('data-ext', p\.text\)`:                                      1, // the address as written, read back by askExternal, which checks it with externalLink
+		`setAttribute\(`:                                                           24, // + a peer link's href "#" and data-ext
+		`setAttribute\('data-ext', p\.text\)`:                                      1,  // the address as written, read back by askExternal, which checks it with externalLink
+		`setAttribute\('data-ext', link\)`:                                         1,  // a peer link: chatcore.js peerLink's address, from config's url and a checked agent name
 		`setAttribute\('data-agent', m\.name\)`:                                    1,
 		`setAttribute\('data-agent', agent\)`:                                      1,
 		`setAttribute\('role', 'button'\)`:                                         1,
 		`setAttribute\('tabindex', '0'\)`:                                          1,
 		`setAttribute\('data-agent', dmAgent\)`:                                    1,
 		`setAttribute\('aria-activedescendant', `:                                  1,
-		`setAttribute\('href', `:                                                   3, // the download route, "#" on a message's web address, and the address the "leaves Lever" dialog names (a link the user follows; externalLink checked it)
+		`setAttribute\('href', `:                                                   4, // the download route, "#" on a message's web address and on a peer link, and the address the "leaves Lever" dialog names (a link the user follows; externalLink checked it)
 		`setAttribute\('download', `:                                               1,
 		`dispatchEvent\(`:                                                          2,
 		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,
@@ -539,6 +540,11 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`createElement\(|createTextNode\(|setAttribute\(|dispatchEvent\(`:   0,
 		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`: 0,
 		`https?:|//[a-z]`: 0,
+		// PEER_ORIGIN, the shape of a pinned instance's page address
+		// (config's url, from the agent list's peers): checked, never
+		// fetched; written with [:][/][/] as externalLink is, so no page
+		// asset names an outside URL (TestPageAssetsNameNoOutsideURL).
+		`const PEER_ORIGIN = /\^https\[:\]\[/\]\[/\]\[A-Za-z0-9\.-\]\{1,253\}\(\?::\[0-9\]\{1,5\}\)\?\$/;`: 1,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(core, -1)); got != want {
 			t.Errorf("chatcore.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)

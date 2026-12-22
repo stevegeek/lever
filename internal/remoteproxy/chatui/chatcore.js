@@ -101,7 +101,10 @@ function member(m, states) {
   if (!m || typeof m !== 'object') return null;
   if (m.kind === 'agent' && m.instance !== undefined) {
     if (!NAME.test(str(m.name)) || !INSTANCE_ID.test(str(m.instance))) return null;
-    return { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '' };
+    const r = { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '' };
+    // A row the broker marks unverified never gets a link (peerLink).
+    if (m.unverified === true) r.unverified = true;
+    return r;
   }
   if (m.kind === 'agent') {
     if (!NAME.test(str(m.name))) return null;
@@ -913,12 +916,81 @@ export function agentList(body) {
     // chatServer: the central chat server's host (operator only), shown as
     // text; '' for local chat.
     chatServer: body.tier === 'operator' ? oneLine(str(body.chatServer), 255) : '',
+    // peers: the pinned instances with a page address (operator only).
+    peers: body.tier === 'operator' ? peerList(body.peers) : [],
     agents,
     files: filesConfig(body),
     voice: voiceConfig(body),
     readAloud: !!(body && typeof body === 'object' && body.readAloud === true),
     speech: speechConfig(body),
   };
+}
+
+// Links to another instance's own page (W14a). The address of each comes
+// from this instance's config only (chat.instances[].url, on a hub
+// chat.serve.instances[].url), through the agent list's peers: never from a
+// room, a record or a message. The page never calls it; a person opens a
+// link in a new tab and signs in there.
+
+// PEER_ORIGIN is a page address as config allows it: the scheme, a host of
+// letters, digits, '-' and '.', and an optional port; nothing else.
+const PEER_ORIGIN = /^https[:][/][/][A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?$/;
+const PEERS_MAX = 64;
+
+// peerList reads the agent list's peers: {instance, name, url}, each with
+// a well-formed id and address, an instance once.
+export function peerList(v) {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const p of v.slice(0, PEERS_MAX)) {
+    if (!p || typeof p !== 'object' || !INSTANCE_ID.test(str(p.instance)) || !PEER_ORIGIN.test(str(p.url)) || seen.has(p.instance)) continue;
+    seen.add(p.instance);
+    out.push({ instance: p.instance, name: NAME.test(str(p.name)) ? p.name : '', url: p.url });
+  }
+  return out;
+}
+
+// peerLabel names a pinned instance as this instance's config does: its
+// name, else its id's first 16 hex digits. Never the name an instance gives
+// itself.
+export function peerLabel(p) {
+  return p.name || str(p.instance).replaceAll('-', '').slice(0, 16);
+}
+
+export const NO_PEER_ADDRESS = 'no address configured for this instance';
+
+// peerLink is what the member list shows beside an agent of another
+// instance, for an operator: {label, chat, terminal} (that instance's
+// stable links to the agent) when this instance pins it with a page
+// address, {note} when it has none, and null for anyone else, for any other
+// member, and for a row marked unverified.
+export function peerLink(m, roster) {
+  if (!m || m.kind !== 'remote' || m.unverified === true || !roster || roster.tier !== 'operator') return null;
+  if (!NAME.test(str(m.name)) || !INSTANCE_ID.test(str(m.instance))) return null;
+  const p = (Array.isArray(roster.peers) ? roster.peers : []).find((x) => x.instance === m.instance);
+  if (!p) return { note: NO_PEER_ADDRESS };
+  const base = `${p.url}/lever/go/${encodeURIComponent(m.name)}`;
+  return { label: peerLabel(p), chat: `${base}/chat`, terminal: `${base}/terminal` };
+}
+
+// peerFor is the pinned instance whose page href is on, or null: the
+// "leaves Lever" dialog says so.
+export function peerFor(href, roster) {
+  let origin;
+  try {
+    origin = new URL(str(href)).origin;
+  } catch {
+    return null;
+  }
+  for (const p of roster && Array.isArray(roster.peers) ? roster.peers : []) {
+    try {
+      if (new URL(p.url).origin === origin) return p;
+    } catch {
+      // a peer that is no address: none
+    }
+  }
+  return null;
 }
 
 const CHIP = {

@@ -209,7 +209,9 @@ func (r *recordRooms) putFailure(ctx context.Context, rec *identity.Record, err 
 		}
 		return ahead
 	}
-	return &putRefusedError{ID: rec.ID, Rev: rec.Rev, Status: ce.Status, Word: ce.Word}
+	// The word is the server's: bounded here, before an audit line or
+	// doctor shows it (gate B, N8).
+	return &putRefusedError{ID: rec.ID, Rev: rec.Rev, Status: ce.Status, Word: boundedLogin(ce.Word)}
 }
 
 // syncOwn puts the latest local record of the own id on the chat server

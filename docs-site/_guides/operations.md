@@ -1612,7 +1612,8 @@ opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%
   is the agent's word. Lever strips control and bidirectional characters and caps the length of
   every value before it is printed; the host never reads the line or the file back.
 - **Turning it off.** Set `status_line: false` at the top of `lever.yaml` and run `lever apply`;
-  each agent drops the line at its next start. An agent's own `statusLine`, in its
+  each agent drops the line at its next start (for a running manager, `lever apply` warns and
+  `lever stop && lever up` applies it). An agent's own `statusLine`, in its
   `~/.claude/settings.json` or its image, then applies; while lever's line is on, the managed
   setting wins over it.
 - **Images.** The line needs an agent image built from this lever or later.

@@ -128,3 +128,24 @@ func TestDescribeClaude(t *testing.T) {
 		t.Errorf("delivered describe = %q", got)
 	}
 }
+
+func TestParseClaudeDeliveredStatusLine(t *testing.T) {
+	for _, c := range []struct {
+		file string
+		want bool
+	}{
+		{`{"statusLine":{"type":"command","command":"/usr/local/bin/lever-agent statusline"}}`, true},
+		{`{"statusLine":{"type":"command","command":"lever-agent statusline"}}`, true},
+		{`{"statusLine":{"type":"command","command":"my-line"}}`, false},
+		{`{"statusLine":"lever-agent statusline"}`, false},
+		{`{}`, false},
+	} {
+		d, err := parseClaudeDelivered(c.file)
+		if err != nil || d.StatusLine != c.want {
+			t.Errorf("%s: StatusLine=%v err=%v, want %v", c.file, d.StatusLine, err, c.want)
+		}
+		if !d.Matches(nil) {
+			t.Errorf("%s: the status line is reported apart from the claude config", c.file)
+		}
+	}
+}

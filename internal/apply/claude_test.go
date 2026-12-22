@@ -65,3 +65,37 @@ func TestWarnManagerClaude(t *testing.T) {
 		t.Fatalf("unset: %q", logs)
 	}
 }
+
+func TestWarnManagerStatusLine(t *testing.T) {
+	var logs []string
+	off := false
+	r := &run{app: &config.App{Name: "assistant"}, d: Deps{Log: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}}
+	read := func(d jail.ClaudeDelivered) {
+		logs = nil
+		r.d.ReadClaudeSettings = func(context.Context, string) (jail.ClaudeDelivered, error) { return d, nil }
+		r.warnManagerClaude(context.Background(), "/lever/proj")
+	}
+
+	read(jail.ClaudeDelivered{AgentViewOff: true, StatusLine: true})
+	if len(logs) != 0 {
+		t.Fatalf("on as configured: %q", logs)
+	}
+	read(jail.ClaudeDelivered{})
+	if len(logs) != 0 {
+		t.Fatalf("a file boot did not write: %q", logs)
+	}
+	read(jail.ClaudeDelivered{AgentViewOff: true})
+	if len(logs) != 1 || !strings.Contains(logs[0], "status line off, but the config turns it on") || !strings.Contains(logs[0], "lever stop && lever up") {
+		t.Fatalf("turned on: %q", logs)
+	}
+
+	r.app.StatusLine = &off
+	read(jail.ClaudeDelivered{AgentViewOff: true})
+	if len(logs) != 0 {
+		t.Fatalf("off as configured: %q", logs)
+	}
+	read(jail.ClaudeDelivered{StatusLine: true})
+	if len(logs) != 1 || !strings.Contains(logs[0], "status line on, but the config turns it off") {
+		t.Fatalf("turned off: %q", logs)
+	}
+}

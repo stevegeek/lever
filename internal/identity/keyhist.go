@@ -67,6 +67,12 @@ type RetiredKey struct {
 }
 
 // RetiredKeys is retired.json, oldest rotation first.
+//
+// The current key may be listed: a rotation that stopped after writing
+// retired.json and before the new key leaves it there, until a rotation is
+// run again (doctor's row chat keys says so). A reader tests the current
+// key first, and W7's reconcile, which closes the old key spans in every
+// own record (design 5.2), must skip an entry equal to the current key.
 type RetiredKeys struct {
 	Keys []RetiredKey
 }
@@ -97,6 +103,11 @@ func (r RetiredKeys) Add(key ed25519.PublicKey, since, until time.Time, forgotte
 		keys = keys[len(keys)-MaxRetiredKeys:]
 	}
 	return RetiredKeys{Keys: keys}, nil
+}
+
+// without is r with key's entry removed.
+func (r RetiredKeys) without(key ed25519.PublicKey) RetiredKeys {
+	return RetiredKeys{Keys: slices.DeleteFunc(slices.Clone(r.Keys), func(k RetiredKey) bool { return bytes.Equal(k.Key, key) })}
 }
 
 // Forget marks a retired key forgotten. It reports whether the key is

@@ -84,22 +84,30 @@ func TestRotateForget(t *testing.T) {
 }
 
 // A rotation that stopped after retired.json was written and before the
-// new key was: the next one keeps the entry, and --forget then marks it.
+// new key was: the live key is listed with the stopped attempt's time. The
+// next rotation replaces the entry with one that ends at its own time, so
+// the rows signed between the two attempts stay inside the span; --forget
+// then marks it.
 func TestRotateAgainAfterAStop(t *testing.T) {
 	dir := newDir(t)
 	id, err := createLocked(dir, instA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := retire(dir, id, time.Now(), false); err != nil {
+	stopped := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := retire(dir, id, stopped, false); err != nil {
 		t.Fatal(err)
 	}
+	r, _ := ReadRetired(dir)
+	first, _ := r.Lookup(id.PublicKey())
+	before := time.Now()
 	if _, err := Rotate(dir, instA); err != nil {
 		t.Fatalf("a rotation after a stopped one: %v", err)
 	}
-	r, _ := ReadRetired(dir)
-	if len(r.Keys) != 1 {
-		t.Fatalf("retired %+v", r)
+	r, _ = ReadRetired(dir)
+	k, ok := r.Lookup(id.PublicKey())
+	if len(r.Keys) != 1 || !ok || !k.Since.Equal(first.Since) || k.Until.Before(before.Truncate(time.Second)) {
+		t.Fatalf("retired %+v (stopped at %v)", r, stopped)
 	}
 	id2, _ := Load(dir, instA)
 	if err := retire(dir, id2, time.Now(), false); err != nil {
@@ -163,5 +171,53 @@ func TestServerDirAndDrop(t *testing.T) {
 		if b != 0 {
 			t.Fatal("Drop left the key")
 		}
+	}
+}
+
+// identity keep binds a hub's chat server key to the new instance id too
+// (the same key); identity new replaces it, and drops the old UUID's
+// retired keys.
+func TestKeepAndReplaceServerKey(t *testing.T) {
+	dir := newDir(t)
+	if _, err := createLocked(dir, instA); err != nil {
+		t.Fatal(err)
+	}
+	if HasServerKey(dir) {
+		t.Fatal("a server key before one was made")
+	}
+	if _, err := Keep(dir, instB); err != nil {
+		t.Fatalf("keep without a server key: %v", err)
+	}
+	if _, err := Replace(ServerDir(dir), instB, true); err != nil {
+		t.Fatal(err)
+	}
+	server, err := Load(ServerDir(dir), instB)
+	if err != nil || !HasServerKey(dir) {
+		t.Fatal(err)
+	}
+	if _, err := Rotate(dir, instB); err != nil {
+		t.Fatal(err)
+	}
+	// Moved: keep rebinds both, and the server key is the same.
+	if _, err := Keep(dir, instA); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := Load(ServerDir(dir), instA)
+	if err != nil || !kept.Pin().Equal(server.Pin()) {
+		t.Fatalf("server key after keep: %v", err)
+	}
+	// A copy: new replaces the server key and drops retired.json.
+	if r, _ := ReadRetired(dir); len(r.Keys) != 1 {
+		t.Fatalf("retired before new %+v", r)
+	}
+	if _, err := Replace(dir, instB, true); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := Load(ServerDir(dir), instB)
+	if err != nil || fresh.Pin().Equal(server.Pin()) || fresh.Pin().Key.Equal(server.Pin().Key) {
+		t.Fatalf("server key after new: %v", err)
+	}
+	if r, err := ReadRetired(dir); err != nil || len(r.Keys) != 0 {
+		t.Fatalf("retired after new %+v %v", r, err)
 	}
 }

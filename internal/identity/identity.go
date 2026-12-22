@@ -362,8 +362,11 @@ func sweep(dir string) error {
 
 // Replace makes a new identity in dir for instanceID, replacing any there
 // (`lever identity new`: a copied state directory becomes an instance of its
-// own). The old UUID and key are gone. Without force, an identity that
-// already loads for instanceID is ErrOwn and is kept. It holds Lock.
+// own). The old UUID and key are gone, and so is the old UUID's
+// retired.json. A hub's chat server key (ServerDir) is replaced too: a copy
+// must not serve with the original's key, so every instance it serves must
+// pin the new server card. Without force, an identity that already loads for
+// instanceID is ErrOwn and is kept. It holds Lock.
 func Replace(dir, instanceID string, force bool) (*Identity, error) {
 	id, err := fresh(instanceID)
 	if err != nil {
@@ -381,15 +384,25 @@ func Replace(dir, instanceID string, force bool) (*Identity, error) {
 	case lerr != nil && !errors.Is(lerr, ErrNone) && !errors.Is(lerr, ErrOtherInstance):
 		return nil, lerr
 	}
+	// The retired keys were the old UUID's: none of them is this one's.
+	if err := os.Remove(filepath.Join(dir, RetiredFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("identity: %w", err)
+	}
 	if err := write(dir, id, true); err != nil {
 		return nil, err
+	}
+	if _, err := os.Lstat(Path(ServerDir(dir))); err == nil {
+		if _, err := Replace(ServerDir(dir), instanceID, true); err != nil {
+			return nil, fmt.Errorf("identity: the chat server key: %w", err)
+		}
 	}
 	return id, nil
 }
 
 // Keep binds the identity in dir to instanceID (`lever identity keep`: the
-// state directory was moved or restored, and is still this instance). It
-// holds Lock.
+// state directory was moved or restored, and is still this instance), and a
+// hub's chat server key (ServerDir) with it: the same key, so no served
+// instance pins anything new. It holds Lock.
 func Keep(dir, instanceID string) (*Identity, error) {
 	if !state.ValidInstanceID(instanceID) {
 		return nil, fmt.Errorf("identity: invalid instance id")
@@ -407,7 +420,36 @@ func Keep(dir, instanceID string) (*Identity, error) {
 	if err := write(dir, id, true); err != nil {
 		return nil, err
 	}
+	if err := keepServer(ServerDir(dir), instanceID); err != nil {
+		return nil, fmt.Errorf("identity: the chat server key: %w", err)
+	}
 	return id, nil
+}
+
+// keepServer binds the chat server key in sdir, if there is one, to
+// instanceID. The caller holds the identity lock of sdir's parent.
+func keepServer(sdir, instanceID string) error {
+	if _, err := os.Lstat(Path(sdir)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	unlock, err := lock(sdir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	key, err := read(sdir)
+	if err != nil {
+		return err
+	}
+	key.instanceID = instanceID
+	return write(sdir, key, true)
+}
+
+// HasServerKey reports whether the identity directory dir holds a hub's
+// chat server key.
+func HasServerKey(dir string) bool {
+	_, err := os.Lstat(Path(ServerDir(dir)))
+	return err == nil
 }
 
 // Rotate gives the identity in dir made for instanceID a new key under the
@@ -451,24 +493,24 @@ func rotate(dir, instanceID string, forget bool) (*Identity, error) {
 	return id, nil
 }
 
-// retire records id's key in retired.json, from its first use to now. A
-// key already there (a rotation that stopped before the new key was
-// written) keeps its entry, made forgotten with forget.
+// retire records id's key in retired.json, from its first use to now. It
+// runs before the new key is written, so a stop between the two leaves the
+// live key listed with the time of that attempt; the broker goes on signing
+// with it. A rotation run again finds the entry and replaces it with one
+// that ends now (forgotten if either attempt said so), so the rows signed
+// between the attempts stay inside the retired span.
 func retire(dir string, id *Identity, now time.Time, forget bool) error {
 	r, err := ReadRetired(dir)
 	if err != nil {
 		return err
 	}
 	key := id.PublicKey()
-	if _, ok := r.Lookup(key); ok {
-		if forget {
-			r, _ = r.Forget(key)
-			return WriteRetired(dir, r)
-		}
-		return nil
-	}
 	until := now.UTC()
 	since := id.keySince
+	if old, ok := r.Lookup(key); ok {
+		since, forget = old.Since, forget || old.Forgotten
+		r = r.without(key)
+	}
 	if since.IsZero() || !since.Before(until) {
 		since = unknownKeySince
 	}

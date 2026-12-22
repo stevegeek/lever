@@ -372,9 +372,6 @@ func TestChatServeRules(t *testing.T) {
 		"both":    {func(c identity.Card) string { return serveBlock("100.64.0.5:7443")(c) + server }, "set one of chat.serve"},
 		"neither": {func(identity.Card) string { return "  instances: []\n" }, "a hub needs chat.serve"},
 		"pins":    {func(c identity.Card) string { return serveBlock("100.64.0.5:7443")(c) + pin(c) }, "chat.instances is refused with chat.serve"},
-		"chat.hub": {func(c identity.Card) string {
-			return serveBlock("100.64.0.5:7443")(c) + "  hub: {instance: " + c.ID + "}\n"
-		}, "chat.hub was removed"},
 		"join on a hub": {func(c identity.Card) string {
 			return server + "  instances:\n    - {instance: " + c.ID + ", fingerprint: \"" + c.Fingerprint() + "\", join: {agents: [x]}}\n"
 		}, "join is for an agent instance"},

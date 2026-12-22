@@ -280,13 +280,12 @@ func statOwner(fi os.FileInfo) int {
 }
 
 // checkHubHostPaths stands in for checkHostPathsOutsideTree, which needs a
-// tree: the cards and the admin socket are absolute, have no "..", and are
+// tree: the cards are absolute, have no "..", and are
 // not symbolic links themselves. rawServe and rawPins are the chat.serve
 // and chat.instances cards as written.
 func (a *App) checkHubHostPaths(rawCard string, rawServe, rawPins []string) error {
 	paths := []struct{ key, raw, path string }{
 		{"chat.server.card", rawCard, a.Chat.Server.Card},
-		{"chat.server.admin_socket", a.Chat.Server.AdminSocket, a.Chat.Server.AdminSocket},
 	}
 	if a.Chat.Serve != nil {
 		for i, in := range a.Chat.Serve.Instances {

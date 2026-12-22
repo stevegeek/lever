@@ -1129,8 +1129,9 @@ starts without a login), with the same `PATH` your shell gives `lever` — the b
 commands go in a LaunchAgent (`RunAtLoad`), in the user's session; OrbStack itself must be running
 first.
 
-A [hub with no jail](/hub/) is the exception: `lever hub serve` is one foreground process made for
-a service manager, with its own unit in that guide.
+A [hub with no jail](/hub/) is the exception: `lever hub serve` is one foreground service made for
+a service manager (with `chat.serve`, its chat server runs as a child process), with its own unit in
+that guide.
 
 ## Agent session heals
 

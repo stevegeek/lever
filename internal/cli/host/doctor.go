@@ -151,6 +151,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 
 	spawnedState, spawnedErr := brokerctl.LoadAgents(state)
 
+	// One read of the chat state for the rows chat rooms, chat messages
+	// and message queue.
+	chatRep, chatWhy := chatRecordsReport(app, state)
 	checks := []func() checkResult{
 		func() checkResult { return checkBrokerAlive(state, app.EffectiveJailPort(), probes) },
 		func() checkResult {
@@ -233,6 +236,10 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkChatChild(app, state, processAlive) },
 		func() checkResult { return checkChatKeys(app, state) },
 		func() checkResult { return checkMessageStore(app, state) },
+		func() checkResult { return checkChatState(app, state) },
+		func() checkResult { return checkChatRooms(state, chatRep, chatWhy) },
+		func() checkResult { return checkChatMessages(state, chatRep) },
+		func() checkResult { return checkMessageQueue(app, state, chatRep) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
 		func() checkResult { return checkOperatorSeen(app, state) },
 		func() checkResult { return checkRoomsAdmin(app, state, roomsAdminState(app.Chat.Server.AdminSocket)) },

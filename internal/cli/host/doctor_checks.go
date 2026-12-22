@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1884,4 +1885,173 @@ func lastChatSandbox(st state.State) string {
 		return s.Sandbox
 	}
 	return ""
+}
+
+// checkChatState is the doctor row of design 5.3: chat state of an
+// earlier 2.0 pre-release, or a format file of another format, which lever
+// up refuses with the same line.
+func checkChatState(app *config.App, st state.State) checkResult {
+	const name = "chat state"
+	if inside, _, _ := stateInTree(app, st); inside {
+		return checkResult{}
+	}
+	if err := brokerctl.CheckChatState(app, st); err != nil {
+		return checkResult{name, false, err.Error(), "move " + st.ChatDir() + " and " + st.RoomBook() + " away, then lever up"}
+	}
+	if st.ReadChatState(true).Kind == state.ChatStateCurrent {
+		return checkResult{name, true, "format " + state.ChatFormatVersion + " (" + stateRel(st, st.ChatFormat()) + ")", ""}
+	}
+	return checkResult{name, true, "no chat state yet", ""}
+}
+
+// chatRecordsReport is the chat state of an instance on its local chat
+// server, as doctor reads it; nil when the instance keeps no room records
+// (the state directory is in the tree, a central server, or no identity
+// yet), with why.
+func chatRecordsReport(app *config.App, st state.State) (*broker.ChatRecordsReport, string) {
+	if inside, _, _ := stateInTree(app, st); inside {
+		return nil, "the state directory is inside the tree"
+	}
+	if app.Chat.Central() {
+		return nil, "a central chat server keeps this instance's rooms"
+	}
+	iid, err := st.ReadInstanceID()
+	if err != nil {
+		return nil, "no instance identity yet"
+	}
+	dir := identity.Dir(st.Dir)
+	id, err := identity.Load(dir, iid)
+	if err != nil {
+		return nil, "the instance identity does not load: " + err.Error()
+	}
+	t := identity.Trust{Self: id.ID(), SelfKey: id.PublicKey()}
+	if r, err := identity.ReadRetired(dir); err == nil {
+		for _, k := range r.Keys {
+			if !bytes.Equal(k.Key, t.SelfKey) {
+				t.Retired.Keys = append(t.Retired.Keys, k)
+			}
+		}
+	}
+	if p, err := identity.ReadPins(dir); err == nil {
+		t.PinHistory = p
+	}
+	rep, err := broker.CheckChatRecords(broker.ChatCheckInput{RecordsDir: st.ChatRecords(), StoreDir: st.ChatStore(), BookDir: st.RoomBook(),
+		Trust: t, Now: time.Now(), Rows: doctorChatRows})
+	if err != nil {
+		return nil, "the room records cannot be listed: " + err.Error()
+	}
+	return &rep, ""
+}
+
+// cutField cuts a line of the chat state (a room id, with why) to 240
+// bytes for a doctor row: a room id alone is about 70.
+func cutField(s string) string {
+	if len(s) > 240 {
+		return s[:240] + "..."
+	}
+	return s
+}
+
+// doctorChatRows bounds the rows chat messages reads per room, the newest.
+const doctorChatRows = 2000
+
+// retiredWarn is when chat rooms warns of the retired rooms: 80 percent of
+// the most an owner keeps (design 4.3).
+const retiredWarn = 256 * 8 / 10
+
+// checkChatRooms is the doctor row of the own room records (design 4.1,
+// 4.3, 5.2): live, retired, made on the page and deleted; an own record
+// that does not read and a chat server ahead of the local file each fail.
+func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string) checkResult {
+	const name = "chat rooms"
+	if rep == nil {
+		if why == "the state directory is inside the tree" {
+			return checkResult{}
+		}
+		return checkResult{name, true, "no room records here: " + termsafe.Sanitize(why), ""}
+	}
+	if n := len(rep.Unreadable); n > 0 {
+		return checkResult{name, false, fmt.Sprintf("%d own room record(s) do not read, so those rooms refuse every post (%s)", n, termsafe.Sanitize(cutField(rep.Unreadable[0]))),
+			"check the owner and mode (0600) of the files in " + filepath.Join(st.ChatRecords(), "own") + ", or restore them from a backup"}
+	}
+	if n := len(rep.ServerAhead); n > 0 {
+		return checkResult{name, false, fmt.Sprintf("the chat server holds %d room record(s) newer than or other than this state directory's (%s): a state directory restored or copied apart from its chat store; those rooms refuse posts",
+			n, termsafe.Sanitize(cutField(rep.ServerAhead[0]))),
+			"restore " + stateRel(st, st.ChatRecords()) + "/ and " + stateRel(st, st.ChatDir()) + "/ from the same backup"}
+	}
+	detail := fmt.Sprintf("%d live, %d retired, %d made on the page, %d deleted", rep.Live, rep.Retired, rep.Page, rep.Tombstones)
+	if rep.NotOnServer > 0 {
+		detail += fmt.Sprintf("; %d not on the chat server yet (the broker puts them)", rep.NotOnServer)
+	}
+	if rep.Retired >= retiredWarn {
+		return warnResult(name, detail+fmt.Sprintf(": past %d retired rooms the one retired longest ago is deleted, with its history", 256),
+			"delete the retired rooms you no longer need, or keep their agents in lever.yaml")
+	}
+	return checkResult{name, true, detail, ""}
+}
+
+// checkChatMessages is the doctor row of the rows of the rooms with a
+// record (design 1.5): how many of the newest rows are current, past
+// (imported among them), unverified or dropped; rows of a room with no
+// record fail.
+func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResult {
+	const name = "chat messages"
+	if rep == nil {
+		return checkResult{}
+	}
+	if rep.StoreError != "" {
+		return checkResult{name, false, "the chat store cannot be read: " + termsafe.Sanitize(boundedField(rep.StoreError)), "check " + st.ChatStore()}
+	}
+	r := rep.Rows
+	detail := fmt.Sprintf("of the newest %d rows of each room: %d current, %d past (%d imported), %d unverified, %d dropped",
+		doctorChatRows, r[identity.ClassCurrent], r[identity.ClassPast], rep.Imported, r[identity.ClassUnverified], r[identity.ClassDropped])
+	if rep.Orphans > 0 {
+		return checkResult{name, false, fmt.Sprintf("%d room(s) in the chat store have rows and no record here, so no one is shown them; %s", rep.Orphans, detail),
+			"if " + stateRel(st, st.ChatStore()) + "/ is not this state directory's, move " + st.ChatDir() + " away"}
+	}
+	if r[identity.ClassDropped] > 0 {
+		return warnResult(name, detail+": the dropped rows do not verify against their room's record and are not shown",
+			"the chat store was changed by something other than lever; see the audit log")
+	}
+	return checkResult{name, true, detail, ""}
+}
+
+// checkMessageQueue is the doctor row of the persisted message queue
+// (design 5.3): what waits, the room posts an earlier 2.0 pre-release
+// queued (dropped at the next start), and posts for a room this instance
+// does not have (dropped at delivery), which fail.
+func checkMessageQueue(app *config.App, st state.State, rep *broker.ChatRecordsReport) checkResult {
+	const name = "message queue"
+	if inside, _, _ := stateInTree(app, st); inside {
+		return checkResult{}
+	}
+	q, err := broker.ReadQueue(st.MessageQueue())
+	if err != nil {
+		return checkResult{name, false, "the queue cannot be read: " + termsafe.Sanitize(err.Error()), "check " + st.MessageQueue()}
+	}
+	posts, unknown := 0, 0
+	first := ""
+	for _, e := range q.Entries {
+		if e.Room == "" {
+			continue
+		}
+		posts++
+		if rep != nil && !e.Earlier && !rep.Known[e.Room] {
+			unknown++
+			if first == "" {
+				first = fmt.Sprintf("to %s, queued %s", e.Agent, e.QueuedAt.UTC().Format(time.RFC3339))
+			}
+		}
+	}
+	detail := fmt.Sprintf("%d waiting (%d room posts, %d notes)", len(q.Entries), posts, len(q.Entries)-posts)
+	switch {
+	case unknown > 0:
+		return checkResult{name, false, fmt.Sprintf("%s; %d for a room this instance does not have (%s): they are dropped at delivery", detail, unknown, termsafe.Sanitize(first)),
+			"nothing to do: the broker drops them, with an audit line, when the agent next runs"}
+	case q.Earlier() > 0:
+		return warnResult(name, fmt.Sprintf("%s; %d queued by an earlier 2.0 pre-release for its rooms: the broker drops them at its next start, with an audit line each", detail, q.Earlier()), "")
+	case q.Unreadable > 0:
+		return warnResult(name, fmt.Sprintf("%s; %d file(s) could not be read", detail, q.Unreadable), "check "+st.MessageQueue())
+	}
+	return checkResult{name, true, detail, ""}
 }

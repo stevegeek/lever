@@ -1,0 +1,233 @@
+package host
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/state"
+)
+
+// chatStateFixture is an instance with its identity, the format file, and
+// one imported direct room: its record and two rows in the local store.
+type chatStateFixture struct {
+	app  *config.App
+	st   state.State
+	id   *identity.Identity
+	room string
+}
+
+func newChatStateFixture(t *testing.T) chatStateFixture {
+	t.Helper()
+	app, st := messageStoreFixture(t, "op@example.com")
+	iid, err := st.EnsureInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := identity.Lock(identity.Dir(st.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := identity.LoadOrCreate(held, iid)
+	held.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteChatFormat(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	imp, err := broker.ImportDirectRecord(st.ChatRecords(), id, identity.RetiredKeys{}, false, "w1", "op@example.com", now.Add(-time.Hour), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := chatStateFixture{app: app, st: st, id: id, room: imp.ID}
+	for i := range 2 {
+		f.post(t, imp.ID, fmt.Sprint(i), now.Add(-time.Hour+time.Duration(i)*time.Minute))
+	}
+	return f
+}
+
+// post writes an imported row of op@example.com into room.
+func (f chatStateFixture) post(t *testing.T, room, source string, at time.Time) {
+	t.Helper()
+	store, err := msgstore.Open(f.st.ChatStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := ids.Party{Kind: ids.KindUser, Instance: f.id.ID(), Name: "op@example.com"}.String()
+	m := msgstore.Message{ID: ids.ImportedMessage(f.id.ID(), room, source), Room: room, From: from, Text: "hi", Time: at, Imported: true}
+	m.Sig = f.id.SignImport(identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text})
+	if _, err := store.Post(m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f chatStateFixture) rows() (checkResult, checkResult, checkResult) {
+	rep, why := chatRecordsReport(f.app, f.st)
+	return checkChatRooms(f.st, rep, why), checkChatMessages(f.st, rep), checkMessageQueue(f.app, f.st, rep)
+}
+
+// queue writes one queued message for agent w1; a room post when room is
+// not "".
+func (f chatStateFixture) queue(t *testing.T, n int, room string) {
+	t.Helper()
+	dir := filepath.Join(f.st.MessageQueue(), "w1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("%016x", 0xa0+n)
+	body := `{"v":1,"id":"` + id + `","recipient":"w1","slug":"w1","sender":"user:op@example.com","to":"w1","kind":"operator","phase":"suspended","body":"x","queued_at":"2026-12-01T10:00:00Z"`
+	if room != "" {
+		body += `,"room":{"room":"` + room + `","msg_id":"m","from":"user:op@example.com","marker":"[x]","post":{}}`
+	}
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%020d-%s.msg", n, id)), []byte(body+"}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckChatStateRow(t *testing.T) {
+	app, st := messageStoreFixture(t, "op@example.com")
+	if r := checkChatState(app, st); !r.ok || !strings.Contains(r.detail, "no chat state yet") {
+		t.Fatalf("new: %+v", r)
+	}
+	if err := st.WriteChatFormat(); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatState(app, st); !r.ok || !strings.Contains(r.detail, "format 2") {
+		t.Fatalf("current: %+v", r)
+	}
+	// Format mismatch.
+	if err := os.WriteFile(st.ChatFormat(), []byte("7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatState(app, st); r.ok || !strings.Contains(r.detail, `says format "7"`) {
+		t.Fatalf("other format: %+v", r)
+	}
+	// An earlier pre-release: the refusal's own line, with the count.
+	app, st = messageStoreFixture(t, "op@example.com")
+	if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := chatStateFixture{app: app, st: st}
+	f.queue(t, 1, "dm:w1/op@example.com")
+	r := checkChatState(app, st)
+	if r.ok || !strings.Contains(r.detail, "earlier 2.0 pre-release") || !strings.Contains(r.detail, "1 queued chat messages will be dropped") {
+		t.Fatalf("earlier: %+v", r)
+	}
+	// Inside the tree: no row.
+	app.Tree = filepath.Dir(st.Dir)
+	if r := checkChatState(app, st); r.name != "" {
+		t.Fatalf("inside the tree: %+v", r)
+	}
+}
+
+func TestDoctorChatRowsPass(t *testing.T) {
+	f := newChatStateFixture(t)
+	f.queue(t, 1, f.room)
+	f.queue(t, 2, "")
+	rooms, msgs, queue := f.rows()
+	if !rooms.ok || rooms.fix != "" || !strings.Contains(rooms.detail, "1 live, 0 retired") || !strings.Contains(rooms.detail, "1 not on the chat server yet") {
+		t.Fatalf("chat rooms: %+v", rooms)
+	}
+	if !msgs.ok || msgs.fix != "" || !strings.Contains(msgs.detail, "0 current, 2 past (2 imported), 0 unverified, 0 dropped") {
+		t.Fatalf("chat messages: %+v", msgs)
+	}
+	if !queue.ok || queue.fix != "" || queue.detail != "2 waiting (1 room posts, 1 notes)" {
+		t.Fatalf("message queue: %+v", queue)
+	}
+}
+
+func TestDoctorChatRowsFail(t *testing.T) {
+	t.Run("unreadable own record", func(t *testing.T) {
+		f := newChatStateFixture(t)
+		if err := os.Chmod(filepath.Join(f.st.ChatRecords(), "own", f.room+".json"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if r, _, _ := f.rows(); r.ok || !strings.Contains(r.detail, "do not read") {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("server ahead", func(t *testing.T) {
+		f := newChatStateFixture(t)
+		raw, err := os.ReadFile(filepath.Join(f.st.ChatRecords(), "own", f.room+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := identity.ParseRecord(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Rev, rec.Time = 5, rec.Time.Add(time.Second)
+		if raw, err = f.id.SignRoom(*rec); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(f.st.ChatStore(), "records")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f.room+".json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r, _, _ := f.rows(); r.ok || !strings.Contains(r.detail, "rev 1 here, 5 on the chat server") {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("orphan rows", func(t *testing.T) {
+		f := newChatStateFixture(t)
+		f.post(t, ids.Room(f.id.ID(), "dm:w1/op@example.com"), "x", time.Now().UTC())
+		if _, r, _ := f.rows(); r.ok || !strings.Contains(r.detail, "1 room(s) in the chat store have rows and no record") {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("a queue entry for an unknown room", func(t *testing.T) {
+		f := newChatStateFixture(t)
+		f.queue(t, 1, ids.Room(f.id.ID(), "named/gone"))
+		if _, _, r := f.rows(); r.ok || !strings.Contains(r.detail, "1 for a room this instance does not have (to w1, queued 2026-12-01T10:00:00Z)") {
+			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("a queue entry of an earlier pre-release", func(t *testing.T) {
+		f := newChatStateFixture(t)
+		f.queue(t, 1, "dm:w1/op@example.com")
+		if _, _, r := f.rows(); !r.ok || !strings.Contains(r.detail, "1 queued by an earlier 2.0 pre-release") {
+			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+// A central chat server keeps the rooms: no record rows, a plain line.
+func TestDoctorChatRowsCentral(t *testing.T) {
+	f := newChatStateFixture(t)
+	f.app.Chat.Server.URL = "https://relay.example.com:7443"
+	rooms, msgs, queue := f.rows()
+	if !rooms.ok || !strings.Contains(rooms.detail, "a central chat server") || msgs.name != "" || !queue.ok {
+		t.Fatalf("%+v %+v %+v", rooms, msgs, queue)
+	}
+}
+
+// lever up, apply and reload refuse chat state of an earlier pre-release
+// in their checks before anything starts, with the one line.
+func TestPreBringupChecksRefuseAnEarlierChatState(t *testing.T) {
+	app, st := messageStoreFixture(t, "op@example.com")
+	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := preBringupChecks(&cobra.Command{}, app, st)
+	if err == nil || !strings.HasPrefix(err.Error(), ".lever-state holds chat state of an earlier 2.0 pre-release (chat/store, rooms/)") ||
+		!strings.Contains(err.Error(), "0 queued chat messages will be dropped") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Lstat(st.ChatFormat()); err == nil {
+		t.Fatal("a format file was written")
+	}
+}

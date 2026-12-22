@@ -287,6 +287,9 @@ records_whole() { python3 -c 'import json,sys; sys.exit(0 if any(a["name"] == "w
 consistent() {
 	local what=$1 ph n up
 	ph=$(wphase)
+	# A stop that won a race leaves the broker down: lever worker list then
+	# says there is no operator socket, and no container may run.
+	if [ -z "$ph" ] && grep -q '"reason":"no-operator-socket"' "$WORK/wl.json" 2>/dev/null; then ph=stopped; fi
 	n=$(X ps -a --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
 	up=$(X ps --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
 	checkx "$what: at most one container of the worker ($n)" '[ "$n" -le 1 ]'
@@ -765,7 +768,7 @@ wfault() {
 	fi
 	if [ "$kind" = broker-killed ]; then
 		ph=$(wphase)
-		checkx "$kind: the record reads running, starting or error ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ]'
+		checkx "$kind: the record reads running, starting, error or suspended (the kill came before the resume began) ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ] || [ "$ph" = suspended ]'
 		checkx "$kind: no env file is left" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
 	fi
 	consistent "$kind"

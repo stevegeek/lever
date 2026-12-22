@@ -59,9 +59,10 @@ The server refuses to read, post or mark in a room that has no record.
 
 ### Retired, deleted and reopened rooms
 
-- **Retired.** A standing room config no longer wants (an agent removed from a `rooms[]` entry, a
-  worker destroyed, a login removed) is retired: its agents' and contacts' spans are closed, and the
-  operators can still read it. A retired room with no message becomes a deleted room at once.
+- **Retired.** A standing room config no longer wants (a `rooms[]` entry removed, a worker
+  destroyed, a login removed) is retired: its agents' and contacts' spans are closed, and the
+  operators can still read it. A retired room with no message becomes a deleted room at once. An
+  agent or a person taken out of a room config still wants only has its span closed: the room stays.
 - **At most 256 retired rooms.** Past that, the room retired longest ago is deleted, with an audit
   line: **its history is then gone**. `lever doctor`'s `chat rooms` row shows the live and retired
   counts and warns at 80 percent.
@@ -129,35 +130,45 @@ There is no chat at all, and `msg send` between agents is refused ("chat is unav
 - the socket path is too long;
 - the state directory was moved or copied ([below](#a-moved-or-copied-state-directory));
 - the state directory holds chat state of an earlier pre-release
-  ([below](#upgrading-from-an-earlier-pre-release));
-- the chat server child needs its sandbox and cannot apply it ([below](#the-sandbox-of-the-chat-server-child)).
+  ([below](#upgrading-from-an-earlier-pre-release)).
 
-The broker log says why in a line that starts `no chat:`, and `lever doctor`'s `chat` row fails.
+The broker log says why in a line that starts `no chat:`, and `lever doctor`'s `chat` row fails. A
+child that requires its sandbox and cannot apply it ([below](#the-sandbox-of-the-chat-server-child))
+exits at each start instead: chat answers 503 as while the child is down, and `lever doctor`'s `chat
+server child` row says why.
 
 ### The sandbox of the chat server child
 
 The child holds the server's key, its store and two or three descriptors, and nothing else: it gets
-no identity file, no lock and no path outside its store. It then confines itself, on Linux:
+no identity file, no lock and no path outside its store, and of the environment only the Go
+runtime's limits (`GOGC`, `GOMEMLIMIT`, `GOMAXPROCS`) and the time zone (`TZ`), where they are set. It
+then confines itself, on Linux:
 
 - **no new privileges, and not dumpable** (the broker and `lever hub serve` are not dumpable either);
-- **Landlock**: the store read-write, nothing else; with a kernel whose Landlock has the network
-  rule, every TCP bind and connect denied;
-- **a seccomp filter**: no new socket, bind, connect or send call, no `io_uring`, no keyring, no
-  process creation, no program run, no other process reached.
+- **Landlock**: files read and written in the store only (the metadata of any path, such as whether
+  it exists, its size, mode and times, stays readable); with Landlock ABI 4 or later, every TCP bind
+  and connect denied; with ABI 6 or later, no signal to a process outside the sandbox and no abstract
+  Unix socket;
+- **a seccomp filter**, on amd64 and arm64: no new socket, bind, connect or send call, no
+  `io_uring`, no keyring, no process creation, no program run, no other process reached.
 
-A self-test at each start tries to open paths outside the store, the identity file among them, and to
-bind and connect a TCP port; the child refuses to serve when a layer it applied lets one through.
-**Mode `require`** (the child serves only with its
-sandbox) is used where this lever and kernel give Landlock; elsewhere the child runs in **mode
-`best`**: it applies what there is and serves either way. `lever doctor`'s `chat sandbox` row
-shows what holds, for example `landlock 4: the store only, no TCP bind or connect, no new sockets or
-processes, signals scoped (mode require)`, and warns when there is no sandbox.
+A self-test at each start checks each layer in force: with Landlock, opening paths outside the store,
+the identity file among them, must fail; with the filter, a TCP bind must fail; with either, a TCP
+connect must fail. The child refuses to serve when a layer it applied lets one through. **Mode
+`require`** (the child serves only with a Landlock domain) is used where this lever and kernel give
+Landlock; elsewhere the child runs in **mode `best`**: it applies what there is and serves either
+way. `lever doctor`'s `chat sandbox` row shows what holds, for example `landlock 6: the store only,
+no TCP bind or connect, no new sockets or processes, signals scoped (mode require)`, and warns when
+there is no sandbox.
 
 What the sandbox does not cover:
 
-- **Landlock needs kernel support** (5.13 or later, enabled in the `lsm=` boot list) and a release
-  build of lever (or one built with `CGO_ENABLED=0`, as `make install` does). The network rule needs
-  a newer kernel; without it the seccomp filter still stops new sockets.
+- **Landlock needs kernel support** (5.13 or later, enabled in the `lsm=` boot list) and either a
+  release build of lever (or one built with `CGO_ENABLED=0`, as `make install` does) or a kernel
+  whose Landlock is ABI 8 or later. The network rule needs ABI 4; without it the seccomp filter still
+  stops new sockets.
+- **The seccomp filter exists on amd64 and arm64 only.** On another architecture the child has
+  Landlock alone, and its listeners are bound again at each start.
 - **macOS has no sandbox.** The child runs with none, and says so at each start and in doctor.
 - **Without Landlock, a fault in the child can reach the instance key** through the identity file, or
   through the broker, which runs as the same user. On Linux with `kernel.yama.ptrace_scope` 0, not
@@ -202,13 +213,15 @@ instance owns and signs them again. The messages the old key signed stay readabl
 past messages, and **no agent ever reads them**.
 
 - **`lever identity rotate --forget`** is for a leaked key: the old key is recorded as forgotten,
-  and every message it signed is dropped, on the page too. Choose it at the rotation: a key already
-  retired cannot be marked later.
+  and every message it signed is dropped from this instance's page too. An instance that pinned the
+  old key still shows those messages as past (never to an agent), and as unverified once its operator
+  runs `lever identity pins --forget`. Choose it at the rotation: a key already retired cannot be
+  marked later.
 - **Other instances that pin this one** must pin the new fingerprint (or card). Until they do, they
   still trust the old key as this instance's current one, and refuse the records signed by the new
   one.
 - **A hub's chat server key** is rotated with `lever identity rotate --server`; every instance it
-  serves must then pin the new server card (`lever identity show --server`).
+  serves must then pin the new server card (`lever identity card --server`).
 
 `rotate`, `new` and `keep` take the identity's lock, which the broker holds for its whole life, so
 they refuse with "a broker is running: run `lever stop` first". Run them with the instance stopped,
@@ -219,7 +232,7 @@ then `lever up`. A rotation that stopped midway leaves the current key listed in
 
 `.lever-state/identity/pins.json` (0600) keeps every key this instance's config ever pinned for
 another instance, with since when and until when it was the pin: at most 4 keys per instance, the
-oldest out. A message signed by an old pin's key is class past: shown, never for an agent.
+current pin included, the oldest out. A message signed by an old pin's key is class past: shown, never for an agent.
 
 ```sh
 lever identity pins                        # the history
@@ -308,7 +321,8 @@ remote:
   chat.serve.listen ...: name one address of this host"), and so is the hub page's own address.
   Listen on the address the served instances reach the hub by, such as a tailnet or LAN address: a
   loopback address is reachable by every agent container on the same host, and doctor warns of it.
-- **`chat.serve.instances`** are the hub's pins, and the only way in: 1 to 64 entries, each with the
+- **`chat.serve.instances`** are the hub's pins, and the only way in: at most 64 entries (with none,
+  the server serves no instance), each with the
   instance's card file and the fingerprint its operator sent by another channel. A key no entry pins
   fails the TLS handshake before any HTTP byte; the server keeps the last 16 refused fingerprints with
   their counts. There are no connection requests and no approval step. On such a hub `chat.instances`
@@ -316,10 +330,11 @@ remote:
 - **The server's key** is stable, in `.lever-state/identity/server/` (0600), separate from the hub's
   own identity key. `lever identity show --server` prints the server card and its fingerprint, which
   every served instance pins; `lever identity card --server` writes the card alone.
-- **Quotas**, per instance: `posts` (2,000 an hour), `bytes_mib` (16 MiB an hour), `rooms` (256
-  rooms with messages in its store) and `store_mib` (a 256 MiB store). A value of 0, or one left out,
-  is the default. Posts and bytes are charged to the poster. Past the posts or bytes the server
-  answers 429; a store at its rooms or bytes refuses new posts (507) until rooms are deleted.
+- **Quotas**, per instance: `posts` (2,000 an hour), `bytes_mib` (16 MiB an hour) and `store_mib`
+  (a 256 MiB store). A value of 0, or one left out, is the default. `rooms` is accepted but not
+  applied: an owner's rooms are bounded by its records (below). Posts and bytes are charged to the
+  poster. Past the posts or bytes the server answers 429; a store at its bytes refuses new posts (507)
+  until rooms are deleted.
   A room is kept in its owner's store; another instance's messages there are bounded to 32 MiB per
   poster instance and 128 MiB for all of them together, so an owner always keeps half of its store
   for its own posts ("quota: your share of this owner's store is full"). An owner keeps at most 512
@@ -336,11 +351,12 @@ it serves, and its broker is a client of its own server over the socket.
 chat:
   server:
     url: https://relay.example.com:7443      # https://host[:port], no path
-    card: pins/relay.card.json               # the hub's server card: lever identity show --server
+    card: pins/relay.card.json               # the hub's server card: lever identity card --server
     fingerprint: "9b07 1c2e 4d5f 6a7b 8c9d 0e1f 2a3b 4c5d"
 ```
 
-At load, config reads the card (it may not be in the tree or reached through a symbolic link),
+At load, config reads the card (it may not be in the tree, and the file itself may not be a
+symbolic link),
 checks its signature, requires `kind: server`, and requires its fingerprint to equal the one in
 `lever.yaml`: the fingerprint in the config is the pin. The broker refuses chat when the pinned card
 carries this instance's own UUID or key, and `lever doctor`'s `chat server` row names it. Such an
@@ -368,7 +384,8 @@ The hub that runs the server, its host and anyone with its server key:
 - **Drop, delay or reorder** messages, and **stop all chat** for an instance, the manager's messages
   to its workers included. Chat fails closed.
 - **Withhold a change**: keep serving the last record a reader saw. A removal can be delayed this way
-  for that reader for at most 72 hours, since an owner signs its shared rooms again every 24 hours
+  for that reader for at most 72 hours, since an owner signs its rooms with other instances again
+  every 24 hours
   and a reader refuses an older record.
 - **Lie about delivery states, read marks and unread counts**, which are the server's own records and
   carry no signature. Nothing in a broker decides a delivery, a permission or a wake by them.
@@ -433,7 +450,8 @@ chat:
       fingerprint: "..."
       name: relay
       join:
-        agents: [manager, reviewer]   # required: agents of this instance that may take part
+        agents: [lab, reviewer]       # required: agents of this instance that may take part
+                                      # (its manager by this instance's name, lab here; its workers)
         operators: [you@example.com]  # logins of that instance that count here as an operator
         max_rooms: 16                 # the default; 1 to 64
         wake: false                   # true: those operators may start a stopped agent
@@ -466,8 +484,9 @@ their messages are unverified. At most 32 such rooms per owner are shown, the fi
 the pin's `name`, else the owner's id digits, never text of the record.
 
 **A quiet owner.** An owner signs every room it shares again every 24 hours. A room whose owner is
-away for 72 hours goes stale: it is not joined and nothing is delivered from it, the page marks it
-stale, and it comes back by itself with the next record.
+away for 72 hours goes stale: it is not joined, nothing is delivered from it, and it leaves the page
+and the agents' rooms (the `chat` doctor row counts it as refused, `stale`) until the owner's next
+record brings it back.
 
 **The join pass's bounds.** Each pinned owner is read once a minute: at most 64 record fetches of one
 owner a pass, and 30 s per owner. A refused record is not fetched again until it changes. An owner
@@ -529,8 +548,9 @@ delivered (over a rate, the agent not running or not ready, the operator record 
 per room and reason each 10 minutes, with a count.
 
 A message an agent or a person posts without an `@` mention goes to the whole room. To address one agent
-of another instance, name it with its instance: `@planner@acme`, where `acme` is the name that instance
-gives itself; only that agent is an addressee. A name no member has, or that two members share, is
+of another instance, name it with its instance: `@planner@acme`, where `acme` is the `name` this
+instance's pin gives that instance (or the first 16 hex digits of its id), never a name the other
+instance gives itself; only that agent is an addressee. A name no member has, or that two members share, is
 refused, with the names that can be used.
 
 ### Limits
@@ -539,7 +559,7 @@ refused, with the names that can be used.
   all; 4 keys per instance. When a list is full the owner drops the oldest closed span, with an audit
   line: the messages of that span are then hidden, not removed.
 - A whole-room post with more addressees than a message may hold (64) is refused, never cut.
-- Every shared room is read once every 5 seconds, one after another, so many rooms add latency.
+- Every room with other instances is read once every 5 seconds, one after another, so many rooms add latency.
 
 ## Changing the server
 

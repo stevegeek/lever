@@ -71,7 +71,7 @@ graph TB
 - **The broker**: a host process outside the jail. It holds the credentials, gates every tool call
   and relays every message.
 - **The chat server**: keeps every message as a post in a room, and every room as a record its owner
-  signs. By default it is local, a sandboxed child of the broker on the host, with nothing to set up.
+  signs. By default it is local, a child of the broker on the host (sandboxed on Linux), with nothing to set up.
   Several instances can instead share one central server, run by a hub (`lever hub serve` with
   `chat.serve`) and pinned in `chat.server` by its card and fingerprint, so a room can hold agents of
   more than one instance (`lever identity ...` shows and checks cards). See [the chat

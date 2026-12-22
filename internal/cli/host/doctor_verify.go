@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
@@ -70,6 +71,24 @@ func chatLiveGetter(ctx context.Context, st state.State) func(*broker.ChatDroppe
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		return operatorGet(ctx, st.OperatorSock(), broker.PathOperatorChatDropped, out)
+	}
+}
+
+// onceChatLive is get with its first answer kept, so the rows that read the
+// broker's chat answer ask it once; nil for nil.
+func onceChatLive(get func(*broker.ChatDroppedResponse) error) func(*broker.ChatDroppedResponse) error {
+	if get == nil {
+		return nil
+	}
+	first := sync.OnceValues(func() (broker.ChatDroppedResponse, error) {
+		var resp broker.ChatDroppedResponse
+		err := get(&resp)
+		return resp, err
+	})
+	return func(out *broker.ChatDroppedResponse) error {
+		resp, err := first()
+		*out = resp
+		return err
 	}
 }
 

@@ -386,6 +386,14 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
 	}
 	contact += joinedDetail(resp)
+	if o := resp.OperatorRecord; o != nil && (o.Full || o.Error != "") {
+		why := fmt.Sprintf("is full at %d entries", o.Entries)
+		if o.Error != "" {
+			why = "cannot be used: " + termsafe.Sanitize(boundedField(o.Error))
+		}
+		return warnResult(name, "on, but no message of another instance counts as an operator's now: the operator record "+why+contact,
+			"see the operator record row, and the broker log")
+	}
 	if len(resp.Rooms) == 0 {
 		return checkResult{name, true, "on; no message read from the chat server failed its checks" + contact, ""}
 	}
@@ -2016,7 +2024,10 @@ const retiredWarn = 256 * 8 / 10
 // checkChatRooms is the doctor row of the own room records (design 4.1,
 // 4.3, 5.2): live, retired, made on the page and deleted; an own record
 // that does not read and a chat server ahead of the local file each fail.
-func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string) checkResult {
+// From the running broker (live, nil when none runs): a broker with no
+// rooms fails, rooms whose records are failed now warn, and the record
+// puts of the last hour are shown.
+func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string, live func(*broker.ChatDroppedResponse) error) checkResult {
 	const name = "chat rooms"
 	if rep == nil {
 		if why == "the state directory is inside the tree" {
@@ -2033,9 +2044,28 @@ func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string) c
 			n, termsafe.Sanitize(cutField(rep.ServerAhead[0]))),
 			"restore " + stateRel(st, st.ChatRecords()) + "/ and " + stateRel(st, st.ChatDir()) + "/ from the same backup"}
 	}
+	var resp broker.ChatDroppedResponse
+	running := live != nil && live(&resp) == nil
+	if running && resp.RoomsOff != "" {
+		return checkResult{name, false, "the broker has no rooms, so every message between agents is refused: " + termsafe.Sanitize(boundedField(resp.RoomsOff)),
+			"fix what `lever apply` says of the rooms, then restart the broker"}
+	}
 	detail := fmt.Sprintf("%d live, %d retired, %d made on the page, %d deleted", rep.Live, rep.Retired, rep.Page, rep.Tombstones)
 	if rep.NotOnServer > 0 {
 		detail += fmt.Sprintf("; %d not on the chat server yet (the broker puts them)", rep.NotOnServer)
+	}
+	if running {
+		detail += fmt.Sprintf("; %d record puts in the last hour, of the chat server's %d", resp.RecordPuts, chatserver.MaxRecordWrites)
+		if n := len(resp.RecordFailures); n > 0 {
+			f := resp.RecordFailures[0]
+			room := f.Room
+			if room == "" {
+				room = f.ID
+			}
+			return warnResult(name, fmt.Sprintf("%s: %d room(s) whose records are not in line refuse posts (%s, %s: %s)", detail, n,
+				termsafe.Sanitize(boundedField(room)), termsafe.Sanitize(f.Kind), termsafe.Sanitize(boundedField(f.Error))),
+				"a room the chat server is ahead in or holds alone: `lever identity records`; the broker tries the others again")
+		}
 	}
 	if rep.Retired >= retiredWarn {
 		return warnResult(name, detail+fmt.Sprintf(": past %d retired rooms the one retired longest ago is deleted, with its history", 256),

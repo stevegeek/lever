@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -74,7 +76,7 @@ func (f chatStateFixture) post(t *testing.T, room, source string, at time.Time) 
 
 func (f chatStateFixture) rows() (checkResult, checkResult, checkResult) {
 	rep, why := chatRecordsReport(f.app, f.st)
-	return checkChatRooms(f.st, rep, why), checkChatMessages(f.st, rep), checkQueuedMessages(f.app, f.st, rep)
+	return checkChatRooms(f.st, rep, why, nil), checkChatMessages(f.st, rep), checkQueuedMessages(f.app, f.st, rep)
 }
 
 // queue writes one queued message for agent w1; a room post when room is
@@ -160,6 +162,42 @@ func TestDoctorChatRowsPass(t *testing.T) {
 	}
 	if !queue.ok || queue.fix != "" || queue.detail != "2 waiting (1 room posts, 1 notes)" {
 		t.Fatalf("message queue: %+v", queue)
+	}
+}
+
+// The chat rooms row with the running broker's answer: its record puts of
+// the hour, rooms whose records are failed (warn), and no rooms at all
+// (fail). The answer is read once for the rows that use it.
+func TestDoctorChatRoomsLive(t *testing.T) {
+	f := newChatStateFixture(t)
+	rep, why := chatRecordsReport(f.app, f.st)
+	asks := 0
+	answer := func(resp broker.ChatDroppedResponse) func(*broker.ChatDroppedResponse) error {
+		return onceChatLive(func(out *broker.ChatDroppedResponse) error { asks++; *out = resp; return nil })
+	}
+	live := answer(broker.ChatDroppedResponse{On: true, RecordPuts: 12})
+	r := checkChatRooms(f.st, rep, why, live)
+	if !r.ok || r.fix != "" || !strings.Contains(r.detail, fmt.Sprintf("12 record puts in the last hour, of the chat server's %d", chatserver.MaxRecordWrites)) {
+		t.Fatalf("puts: %+v", r)
+	}
+	_ = checkChatLive(live)
+	if asks != 1 {
+		t.Fatalf("the broker was asked %d times", asks)
+	}
+	r = checkChatRooms(f.st, rep, why, answer(broker.ChatDroppedResponse{On: true, RecordPuts: 3,
+		RecordFailures: []broker.RecordFailure{{ID: f.room, Room: "room:core", Kind: broker.FailureAhead, Error: "the server is ahead"}}}))
+	if r.fix == "" || !strings.Contains(r.detail, "1 room(s) whose records are not in line") || !strings.Contains(r.detail, "room:core") ||
+		!strings.Contains(r.detail, "3 record puts") {
+		t.Fatalf("failed rooms: %+v", r)
+	}
+	r = checkChatRooms(f.st, rep, why, answer(broker.ChatDroppedResponse{On: true, RoomsOff: "rooms: a bad room"}))
+	if r.ok || !strings.Contains(r.detail, "the broker has no rooms") || !strings.Contains(r.detail, "a bad room") {
+		t.Fatalf("no rooms: %+v", r)
+	}
+	// No broker, or no answer: the files alone.
+	r = checkChatRooms(f.st, rep, why, onceChatLive(func(*broker.ChatDroppedResponse) error { return errors.New("refused") }))
+	if !r.ok || strings.Contains(r.detail, "record puts") {
+		t.Fatalf("no answer: %+v", r)
 	}
 }
 

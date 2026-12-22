@@ -154,6 +154,8 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	// One read of the chat state for the rows chat rooms, chat messages
 	// and message queue.
 	chatRep, chatWhy := chatRecordsReport(app, state)
+	// One read of the broker's chat answer for the rows chat rooms and chat.
+	chatLive := onceChatLive(chatLiveGetter(ctx, state))
 	checks := []func() checkResult{
 		func() checkResult { return checkBrokerAlive(state, app.EffectiveJailPort(), probes) },
 		func() checkResult {
@@ -238,10 +240,10 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkChatKeys(app, state) },
 		func() checkResult { return checkChatStore(app, state) },
 		func() checkResult { return checkChatState(app, state) },
-		func() checkResult { return checkChatRooms(state, chatRep, chatWhy) },
+		func() checkResult { return checkChatRooms(state, chatRep, chatWhy, chatLive) },
 		func() checkResult { return checkChatMessages(state, chatRep) },
 		func() checkResult { return checkQueuedMessages(app, state, chatRep) },
-		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
+		func() checkResult { return checkChatLive(chatLive) },
 		func() checkResult { return checkOperatorSeen(app, state) },
 		func() checkResult { return checkChatLabels(app) },
 		func() checkResult { return checkVMSize(app, vm, vmErr) },

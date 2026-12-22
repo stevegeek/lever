@@ -243,6 +243,13 @@ func TestCheckChatLive(t *testing.T) {
 		!strings.Contains(r.detail, "last answered") || !strings.Contains(r.detail, "2 answers broke") {
 		t.Fatalf("client stats: %+v", r)
 	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, OperatorRecord: &broker.ChatOperatorRecord{Entries: 9, Full: true}}, nil)); r.fix == "" ||
+		!strings.Contains(r.detail, "the operator record is full at 9 entries") {
+		t.Fatalf("operator record full: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, OperatorRecord: &broker.ChatOperatorRecord{Entries: 1}}, nil)); !r.ok || r.fix != "" {
+		t.Fatalf("operator record in use: %+v", r)
+	}
 	r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Rooms: map[string]uint64{"room:core": 2, "dm:a:b": 1}}, nil))
 	if !r.ok || r.fix == "" || !strings.Contains(r.detail, "3 messages") || !strings.Contains(r.detail, "room:core: 2") {
 		t.Fatalf("drops: %+v", r)

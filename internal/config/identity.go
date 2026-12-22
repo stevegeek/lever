@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"syscall"
 
 	"github.com/stevegeek/lever/internal/hostledger"
@@ -28,15 +30,75 @@ type Chat struct {
 	// Hub lets this instance's agents join rooms that the named instance
 	// makes on the central server, with no rooms[] entry per room.
 	Hub *ChatHub `yaml:"hub"`
+	// Serve makes a hub run the central chat server for the instances it
+	// lists (hub: only).
+	Serve *ChatServe `yaml:"serve"`
 }
 
 // ChatInstancePin is one `chat.instances` entry: an instance id (lever
 // identity show) and its fingerprint, got from its operator by another
-// channel.
+// channel. Name is this instance's own label for it, shown in place of the
+// id's digits; Join lets this instance take part in the rooms it owns.
 type ChatInstancePin struct {
-	Instance    string `yaml:"instance"`
-	Fingerprint string `yaml:"fingerprint"`
+	Instance    string    `yaml:"instance"`
+	Fingerprint string    `yaml:"fingerprint"`
+	Name        string    `yaml:"name"`
+	Join        *ChatJoin `yaml:"join"`
 }
+
+// ChatJoin is `chat.instances[].join`: the rooms the pinned instance owns
+// in which this instance takes part. Agents are this instance's agents that
+// may be members, Operators the logins of the pinned instance that count as
+// this instance's operator there, MaxRooms bounds the rooms joined
+// (default DefaultJoinRooms), and Wake gives those operators a local
+// operator's wake.
+type ChatJoin struct {
+	Agents    []string `yaml:"agents"`
+	Operators []string `yaml:"operators"`
+	MaxRooms  int      `yaml:"max_rooms"`
+	Wake      bool     `yaml:"wake"`
+}
+
+// EffectiveMaxRooms is max_rooms, or DefaultJoinRooms when unset.
+func (j ChatJoin) EffectiveMaxRooms() int {
+	if j.MaxRooms == 0 {
+		return DefaultJoinRooms
+	}
+	return j.MaxRooms
+}
+
+// ChatServe is `chat.serve` on a hub: the one address its chat server
+// listens on, and the instances it serves, each pinned by its card.
+type ChatServe struct {
+	Listen    string              `yaml:"listen"`
+	Instances []ChatServeInstance `yaml:"instances"`
+}
+
+// ChatServeInstance is one `chat.serve.instances` entry: the instance's id,
+// its card file and the fingerprint its operator sent by another channel,
+// a local label, and its quota (a field left out is the default).
+type ChatServeInstance struct {
+	Instance    string           `yaml:"instance"`
+	Fingerprint string           `yaml:"fingerprint"`
+	Card        string           `yaml:"card"`
+	Name        string           `yaml:"name"`
+	Quota       *ChatServerQuota `yaml:"quota"`
+
+	// card is the verified card, set at load.
+	card *identity.Card
+}
+
+// Pin is the instance's verified pin; false for an entry that was not
+// loaded from a file.
+func (s ChatServeInstance) Pin() (identity.Pin, bool) {
+	if s.card == nil {
+		return identity.Pin{}, false
+	}
+	return s.card.Pin(), true
+}
+
+// ServesChat reports a hub that runs the central chat server (chat.serve).
+func (a *App) ServesChat() bool { return a.IsHub() && a.Chat.Serve != nil }
 
 // ChatHub is `chat.hub`: the instance (an id chat.instances pins) whose
 // rooms of two members, that instance and this one, this instance joins.
@@ -52,12 +114,15 @@ type ChatHub struct {
 
 // Bounds of chat.instances and chat.hub. MaxHubRooms and the 16 configured
 // shared rooms (MaxSharedRooms) together are the 64 rooms the chat client
-// accepts in one directory answer.
+// accepts in one directory answer. A join's rooms are bounded by the 64
+// live rooms a reader keeps of one owner.
 const (
 	MaxChatInstances = 64
 	MaxHubOperators  = 32
 	DefaultHubRooms  = 16
 	MaxHubRooms      = 48
+	DefaultJoinRooms = 16
+	MaxJoinRooms     = 64
 )
 
 // EffectiveMaxRooms is max_rooms, or DefaultHubRooms when unset.
@@ -88,9 +153,13 @@ type ChatServer struct {
 const ChatServerLocal = "local"
 
 var (
-	chatKeys         = []string{"server", "instances", "hub"}
+	chatKeys         = []string{"server", "instances", "hub", "serve"}
 	chatServerKeys   = []string{"url", "card", "fingerprint", "admin_socket"}
-	chatInstanceKeys = []string{"instance", "fingerprint"}
+	chatInstanceKeys = []string{"instance", "fingerprint", "name", "join"}
+	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
+	chatServeKeys    = []string{"listen", "instances"}
+	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota"}
+	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib"}
 	hubBlockKeys     = []string{"instance", "operators", "agents", "max_rooms"}
 	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
@@ -111,6 +180,40 @@ func (p *ChatInstancePin) UnmarshalYAML(n *yaml.Node) error {
 	}
 	type plain ChatInstancePin
 	return n.Decode((*plain)(p))
+}
+
+// UnmarshalYAML refuses unknown keys.
+func (j *ChatJoin) UnmarshalYAML(n *yaml.Node) error {
+	if err := strictKeys(n, "chat.instances[].join", chatJoinKeys); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	type plain ChatJoin
+	return n.Decode((*plain)(j))
+}
+
+// UnmarshalYAML refuses unknown keys.
+func (s *ChatServe) UnmarshalYAML(n *yaml.Node) error {
+	if err := strictKeys(n, "chat.serve", chatServeKeys); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	type plain ChatServe
+	return n.Decode((*plain)(s))
+}
+
+// UnmarshalYAML refuses unknown keys, in the entry and in its quota.
+func (s *ChatServeInstance) UnmarshalYAML(n *yaml.Node) error {
+	if err := strictKeys(n, "chat.serve.instances[]", chatServeInstKey); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "quota" {
+			if err := strictKeys(n.Content[i+1], "chat.serve.instances[].quota", chatQuotaKeys); err != nil {
+				return fmt.Errorf("config: %w", err)
+			}
+		}
+	}
+	type plain ChatServeInstance
+	return n.Decode((*plain)(s))
 }
 
 // UnmarshalYAML refuses unknown keys.
@@ -153,6 +256,12 @@ func (c Chat) Central() bool { return c.Server.URL != "" }
 func (a *App) validateIdentity() error {
 	if err := identity.CheckText("description", a.Description, identity.MaxDescription); err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+	if a.Chat.Serve != nil {
+		if !a.IsHub() {
+			return errors.New("config: chat.serve needs hub: (an instance with agents never listens for chat)")
+		}
+		return a.validateChatServe()
 	}
 	if !a.Chat.Central() {
 		if len(a.Chat.Instances) > 0 || a.Chat.Hub != nil {
@@ -199,6 +308,14 @@ func (a *App) validateChatInstances() (map[string]string, error) {
 		}
 		pins[p.Instance] = fp
 	}
+	if err := checkPinNames("chat.instances", a.Chat.Instances, func(p ChatInstancePin) string { return p.Name }); err != nil {
+		return nil, err
+	}
+	for _, p := range a.Chat.Instances {
+		if err := a.validateJoin(p); err != nil {
+			return nil, err
+		}
+	}
 	for _, r := range a.Rooms {
 		if r.Shared == nil {
 			continue
@@ -210,6 +327,163 @@ func (a *App) validateChatInstances() (map[string]string, error) {
 		}
 	}
 	return pins, nil
+}
+
+// checkPinNames refuses a local label that is not a name (nameRE), or that
+// two entries share.
+func checkPinNames[T any](key string, entries []T, name func(T) string) error {
+	seen := map[string]bool{}
+	for _, e := range entries {
+		n := name(e)
+		if n == "" {
+			continue
+		}
+		if !nameRE.MatchString(n) {
+			return fmt.Errorf("config: %s: name %q must match %s", key, n, nameRE)
+		}
+		if seen[n] {
+			return fmt.Errorf("config: %s: two instances are named %q", key, n)
+		}
+		seen[n] = true
+	}
+	return nil
+}
+
+// validateJoin checks one pin's join block: this instance's agents, logins
+// of the pinned instance, and a room bound.
+func (a *App) validateJoin(p ChatInstancePin) error {
+	j := p.Join
+	if j == nil {
+		return nil
+	}
+	what := "config: chat.instances: instance " + p.Instance + ": join"
+	switch {
+	case j.MaxRooms < 0 || j.MaxRooms > MaxJoinRooms:
+		return fmt.Errorf("%s.max_rooms is %d; it must be 1 to %d (unset: %d)", what, j.MaxRooms, MaxJoinRooms, DefaultJoinRooms)
+	case len(j.Agents) == 0:
+		return fmt.Errorf("%s lists no agents; list the agents of this instance that may take part in that instance's rooms", what)
+	case len(j.Operators) > MaxHubOperators:
+		return fmt.Errorf("%s lists %d operators; at most %d", what, len(j.Operators), MaxHubOperators)
+	}
+	for i, ag := range j.Agents {
+		switch {
+		case !a.knownAgent(ag):
+			return fmt.Errorf("%s.agents lists %q, which is not a declared worker or the manager (%s)", what, ag, a.Name)
+		case slices.Contains(j.Agents[:i], ag):
+			return fmt.Errorf("%s.agents lists %q twice", what, ag)
+		}
+	}
+	for i, l := range j.Operators {
+		switch {
+		case !ids.ValidLogin(l):
+			return fmt.Errorf("%s.operators lists %q, which is not a login (lower case, no spaces or '/' ':' ',')", what, l)
+		case slices.Contains(j.Operators[:i], l):
+			return fmt.Errorf("%s.operators lists %q twice", what, l)
+		}
+	}
+	return nil
+}
+
+// validateChatServe checks a hub's chat.serve: one literal address of this
+// host, and the served instances (their cards are read at load,
+// loadServeCards). A hub that serves sets no chat.server and no
+// chat.instances: chat.serve.instances are its pins.
+func (a *App) validateChatServe() error {
+	s := a.Chat.Serve
+	switch {
+	case a.Chat.Server != (ChatServer{}):
+		return errors.New("config: hub: set one of chat.serve (this hub runs the chat server) and chat.server (it uses another's), not both")
+	case len(a.Chat.Instances) > 0:
+		return errors.New("config: hub: chat.instances is refused with chat.serve; chat.serve.instances are this hub's pins")
+	case a.Chat.Hub != nil:
+		return errors.New("config: hub: chat.hub is for an agent instance that joins a hub's rooms; a hub does not set it")
+	}
+	if err := checkServeListen(s.Listen); err != nil {
+		return err
+	}
+	if len(s.Instances) > MaxChatInstances {
+		return fmt.Errorf("config: chat.serve.instances lists %d instances; at most %d", len(s.Instances), MaxChatInstances)
+	}
+	seen := map[string]bool{}
+	for _, in := range s.Instances {
+		what := fmt.Sprintf("config: chat.serve.instances: instance %q", in.Instance)
+		switch {
+		case !ids.ValidInstance(in.Instance):
+			return fmt.Errorf("%s is not an instance id (lever identity show on that instance prints it)", what)
+		case seen[in.Instance]:
+			return fmt.Errorf("config: chat.serve.instances lists instance %s twice", in.Instance)
+		case !fingerprintRE.MatchString(in.Fingerprint):
+			return fmt.Errorf("%s: the fingerprint must be eight groups of four lower-case hex digits separated by single spaces, as `lever identity show` prints it", what)
+		case in.Card == "":
+			return fmt.Errorf("%s needs card: the instance's card file (lever identity card on that instance)", what)
+		}
+		seen[in.Instance] = true
+		if q := in.Quota; q != nil {
+			for _, v := range []int{q.Posts, q.BytesMiB, q.Rooms, q.StoreMiB} {
+				if v < 0 || v > maxQuotaValue {
+					return fmt.Errorf("%s: a quota is at most %d (0 or left out: the default)", what, maxQuotaValue)
+				}
+			}
+		}
+	}
+	return checkPinNames("chat.serve.instances", s.Instances, func(in ChatServeInstance) string { return in.Name })
+}
+
+// checkServeListen requires one literal IP address of this host and a
+// port: never an unspecified address in any form, and never a host name
+// (the address a name gives can change after the check).
+func checkServeListen(listen string) error {
+	bad := fmt.Errorf("config: chat.serve.listen %q: name one address of this host", listen)
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return bad
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return bad
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+		return bad
+	}
+	return nil
+}
+
+// loadServeCards reads the card of each chat.serve instance (paths were
+// resolved at load and checked by checkHubHostPaths): an instance's card,
+// verified, with the id of its entry and the pinned fingerprint. No two
+// share a key, and none is this hub's chat server's own (startChat checks
+// the hub's ids, which config cannot know).
+func (a *App) loadServeCards() error {
+	if a.Chat.Serve == nil {
+		return nil
+	}
+	pins := make([]identity.Pin, 0, len(a.Chat.Serve.Instances))
+	for i := range a.Chat.Serve.Instances {
+		in := &a.Chat.Serve.Instances[i]
+		what := fmt.Sprintf("config: chat.serve.instances: instance %s: card %q", in.Instance, in.Card)
+		b, err := readCardFile(in.Card)
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		c, err := identity.ParseCard(b)
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		switch {
+		case c.Kind != identity.KindInstance:
+			return fmt.Errorf("%s is a card of kind %q, not of an instance", what, c.Kind)
+		case c.ID != in.Instance:
+			return fmt.Errorf("%s is the card of another instance (%s)", what, c.ID)
+		case c.Fingerprint() != in.Fingerprint:
+			return fmt.Errorf("%s does not match its fingerprint; get the instance's fingerprint from its operator by another channel", what)
+		}
+		in.card = &c
+		pins = append(pins, c.Pin())
+	}
+	if err := identity.CheckPins(pins); err != nil {
+		return fmt.Errorf("config: chat.serve.instances: %w", err)
+	}
+	return nil
 }
 
 // validateChatHub checks chat.hub against the pins. Whether the hub is the

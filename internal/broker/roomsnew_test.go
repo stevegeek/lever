@@ -249,6 +249,8 @@ func recBroker(t *testing.T, dir string, recs *fakeRecs, chat *fakeChat, opts ..
 	if chat != nil {
 		f.chat = chat
 	}
+	// The loop's first reconcile, as at a start, then no loop.
+	f.b.Start()
 	halt := stopRecords(t, f.b)
 	return &recFixture{chatFixture: f, dir: dir, recs: recs, halt: halt}
 }

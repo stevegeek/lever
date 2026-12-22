@@ -22,7 +22,7 @@ import (
 // no /llm proxy, no usage meter, no capability or tool route, no
 // supervisor and no agent, queue, healer or host-watch loop: NewHub gives
 // it no identity, runtime, LLM, usage, queue or directive config; the
-// records loops New starts are its only background work.
+// records loops Start starts are its only background work.
 
 // HubConfig is what a hub's broker is built from.
 type HubConfig struct {
@@ -153,6 +153,7 @@ func (b *Broker) ServeHub(ctx context.Context, operatorLn net.Listener) error {
 	b.bgMu.Lock()
 	b.bgCtx = ctx
 	b.bgMu.Unlock()
+	b.Start()
 	srv := &http.Server{
 		Handler:           b.HubOperatorHandler(),
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 16,

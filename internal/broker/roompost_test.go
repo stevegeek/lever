@@ -699,6 +699,7 @@ func TestPendingFromBeforeTheStartFails(t *testing.T) {
 		c.Dispatch.Rooms = chatRooms("assistant", []string{"scratch", "worker"})
 		c.Chat.Records = f.records
 	}))
+	b2.Start()
 	if b2.recRooms != nil {
 		stopRecords(t, b2)
 	}

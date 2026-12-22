@@ -522,7 +522,7 @@ type Broker struct {
 	ownPosts ownPosts
 	// states is the delivery states waiting to be written back (setState).
 	states stateRetry
-	// sweepJob is the sweep of old pending states New starts
+	// sweepJob is the sweep of old pending states Start starts
 	// (sweepOldPending), and sweepStop ends one that is waiting to retry,
 	// for tests; sweepEvery is its retry (sweepRetry when zero).
 	sweepJob   sync.WaitGroup
@@ -621,11 +621,38 @@ type Broker struct {
 	// bgCtx is the serving context, for background work (background).
 	bgMu  sync.Mutex
 	bgCtx context.Context
+	// started runs Start once.
+	started sync.Once
 	// term is the web terminal's sessions and keyboards (terminal.go).
 	term *terminals
 }
 
-// New builds a Broker from c.
+// Start starts the background work of the chat: the sweep of old pending
+// delivery states, the records loop, and with pinned instances the joins
+// and the feed. ServeListeners and ServeHub call it once the broker serves,
+// so nothing runs before its fields are set; it runs once.
+func (b *Broker) Start() {
+	b.started.Do(func() {
+		if b.chat != nil && b.chatID != nil && b.rooms != nil {
+			b.sweepJob.Add(1)
+			go b.sweepOldPending(time.Now())
+		}
+		if b.recRooms != nil {
+			b.recJob.Add(1)
+			go b.runRecords()
+			if len(b.recRooms.pins.all()) > 0 {
+				// The rooms of the instances this one pins (roomsjoin.go)
+				// and the feed of every room with another member instance
+				// (roomsfeed.go).
+				b.recJob.Add(2)
+				go b.runJoins()
+				go b.runRoomsFeed()
+			}
+		}
+	})
+}
+
+// New builds a Broker from c. Its background work starts with Start.
 func New(c Config) *Broker {
 	id, pe, llm, d, dir := c.Identity, c.Persistence, c.LLM, c.Dispatch, c.Directives
 	if id.GrantTTL <= 0 {
@@ -764,22 +791,6 @@ func New(c Config) *Broker {
 		b.events = newEventLog(d.EventDir)
 	}
 	b.webQueue.b = b
-	if b.chat != nil && b.chatID != nil && b.rooms != nil {
-		b.sweepJob.Add(1)
-		go b.sweepOldPending(time.Now())
-	}
-	if b.recRooms != nil {
-		b.recJob.Add(1)
-		go b.runRecords()
-		if len(b.recRooms.pins.all()) > 0 {
-			// The rooms of the instances this one pins (roomsjoin.go) and
-			// the feed of every room with another member instance
-			// (roomsfeed.go).
-			b.recJob.Add(2)
-			go b.runJoins()
-			go b.runRoomsFeed()
-		}
-	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions
 		b.sessions = &sc

@@ -396,7 +396,7 @@ func TestVerifyMessageReopenAndDroppedSpan(t *testing.T) {
 	wantClass(t, "row against the tombstone", verifyMessage(tomb, tr, before), identity.ClassDropped)
 
 	want := rooms.StandingRoom{ID: f.id, Members: []ids.Party{agentP(o, "dev"), userP(o, "op@x")}}
-	next, _, err := standingRecord(tomb, want, tr, rcAt(3*time.Hour))
+	next, _, _, err := standingRecord(tomb, want, tr, rcAt(3*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

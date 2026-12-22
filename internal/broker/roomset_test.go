@@ -3,7 +3,10 @@ package broker
 import (
 	"crypto/ed25519"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,14 +60,15 @@ func (a *auditLog) add(what, id string, dropped []string) {
 func (f sfx) reconcile(t *testing.T, rs *roomSet, now time.Time, noRows ...string) auditLog {
 	t.Helper()
 	var log auditLog
-	err := rs.reconcile(reconcileArgs{
+	failed, err := rs.reconcile(reconcileArgs{
 		Write:      f.write(now),
 		IsOperator: func(l string) bool { return l == "op@x" },
-		HasRows:    func(id string) bool { return !slices.Contains(noRows, id) },
+		HasRows:    func(id string) (bool, bool) { return !slices.Contains(noRows, id), true },
+		Server:     func(string) serverRec { return serverRec{Known: true} },
 		Audit:      log.add,
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(failed) != 0 {
+		t.Fatalf("reconcile: %v %v", err, failed)
 	}
 	return log
 }
@@ -196,8 +200,8 @@ func TestRoomSetReconcile(t *testing.T) {
 	w.Trust.Pins = map[string]ed25519.PublicKey{peer: newPeer.PublicKey()}
 	w.Trust.PinHistory, _ = identity.PinHistory{}.Observe(rcT0, []identity.Pin{{ID: peer, Key: f.peer.PublicKey()}})
 	var log2 auditLog
-	if err := rs.reconcile(reconcileArgs{Write: w, IsOperator: func(l string) bool { return l == "op@x" }, Audit: log2.add}); err != nil {
-		t.Fatal(err)
+	if failed, err := rs.reconcile(reconcileArgs{Write: w, IsOperator: func(l string) bool { return l == "op@x" }, Audit: log2.add}); err != nil || len(failed) != 0 {
+		t.Fatal(err, failed)
 	}
 	if !slices.Equal(log2, auditLog{"update " + f.id(remote)}) {
 		t.Errorf("pin change: %v", log2)
@@ -213,8 +217,8 @@ func TestRoomSetReconcile(t *testing.T) {
 	c.Remote = nil
 	rs = f.roomSet(t, c)
 	w.Now = rcAt(8 * time.Hour)
-	if err := rs.reconcile(reconcileArgs{Write: w, IsOperator: func(l string) bool { return l == "op@x" }}); err != nil {
-		t.Fatal(err)
+	if failed, err := rs.reconcile(reconcileArgs{Write: w, IsOperator: func(l string) bool { return l == "op@x" }}); err != nil || len(failed) != 0 {
+		t.Fatal(err, failed)
 	}
 	rr, _ = f.recs.ownRecord(w.Trust, f.id(remote))
 	if pe, _ := rr.Entry(peer); pe.Open() || len(rr.OpenInstances()) != 1 {
@@ -232,7 +236,9 @@ func TestRoomSetLeavesPageRooms(t *testing.T) {
 		Keys:   []identity.KeySpan{keySpan(f.me.PublicKey(), rcT0, time.Time{})},
 		Agents: []identity.PartySpan{party("dev", rcT0, time.Time{})},
 	}}}
-	if _, _, err := f.recs.signOwn(f.write(rcT0), r); err != nil {
+	w := f.write(rcT0)
+	w.Page = true
+	if _, _, err := f.recs.signOwn(w, r); err != nil {
 		t.Fatal(err)
 	}
 	c := f.setConfig()
@@ -257,13 +263,13 @@ func TestPlanReconcileRetiredCap(t *testing.T) {
 		own[id] = &identity.Record{V: identity.RecordVersion, ID: id, Rev: 1, Time: at, Cut: rcT0, Members: []identity.Member{{
 			Instance: me, Span: identity.Span{Since: rcT0},
 			Keys:   []identity.KeySpan{keySpan(f.me.PublicKey(), rcT0, time.Time{})},
-			Agents: []identity.PartySpan{party("dev", rcT0, rcAt(-time.Second+time.Minute))},
+			Agents: []identity.PartySpan{party("dev", rcT0, at.Add(30*time.Second))},
 		}}}
 	}
 	set, _ := rooms.Standing(rooms.StandingConfig{Self: me, Manager: "dev"}, nil)
-	changes, err := planReconcile(set, own, f.trust(), func(string) bool { return false }, rcAt(24*time.Hour))
-	if err != nil {
-		t.Fatal(err)
+	changes, failed := planReconcile(set, own, nil, reconcileArgs{Write: f.write(rcAt(24 * time.Hour))})
+	if len(failed) != 0 {
+		t.Fatal(failed)
 	}
 	if len(changes) != 1 || changes[0].ID != oldest || changes[0].What != "tombstone" || !changes[0].Next.Deleted {
 		for _, c := range changes {
@@ -294,5 +300,226 @@ func TestPruneRecord(t *testing.T) {
 	}
 	if got.Keys[0].Since.Equal(rcT0) || got.Agents[0].Name != "a001" {
 		t.Errorf("did not drop the oldest: key since %v, agent %s", got.Keys[0].Since, got.Agents[0].Name)
+	}
+}
+
+// B1: a named room with spawned-agent churn and long names stays under the
+// size cap: the oldest closed spans go first, with an audit line, before
+// the count bound is reached.
+func TestRoomSetChurnSizeCap(t *testing.T) {
+	f := newSfx(t)
+	me := f.me.ID()
+	slot := ids.NamedSlot("team")
+	id := f.id(slot)
+	name := func(i int) string { return fmt.Sprintf("agent-%033d", i) } // 40 bytes
+	var prev *identity.Record
+	var dropped []string
+	for i := 0; i < 200; i++ {
+		now := rcAt(time.Duration(i) * time.Minute)
+		want := rooms.StandingRoom{ID: id, Slot: slot, Members: []ids.Party{agentP(me, "dev"), agentP(me, name(i))}}
+		next, d, unpinned, err := standingRecord(prev, want, f.trust(), now)
+		if err != nil || len(unpinned) != 0 {
+			t.Fatal(err, unpinned)
+		}
+		dropped = append(dropped, d...)
+		r, b, err := f.recs.signOwn(f.write(now), next)
+		if err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+		if len(b) > identity.MaxRecordBytes {
+			t.Fatalf("round %d: %d bytes", i, len(b))
+		}
+		prev = r
+	}
+	if len(dropped) == 0 || partySpans(prev) >= identity.MaxPartySpans {
+		t.Errorf("the size cap did not bind first: %d dropped, %d spans", len(dropped), partySpans(prev))
+	}
+	if dev := prev.PartySpans(agentP(me, "dev")); len(dev) != 1 || !dev[0].Open() || !dev[0].Since.Equal(rcT0) || !prev.PartyOpen(agentP(me, name(199))) {
+		t.Errorf("open spans were dropped: %+v", dev)
+	}
+	// The oldest closed span went first.
+	if prev.PartyAt(agentP(me, name(0)), rcT0) || !prev.PartyAt(agentP(me, name(198)), rcAt(198*time.Minute)) {
+		t.Error("dropped spans out of order")
+	}
+	if !strings.Contains(dropped[0], "agent span in "+me) {
+		t.Errorf("audit line: %q", dropped[0])
+	}
+}
+
+// B1: a standing room's members are bounded by the record's open spans.
+func TestRoomPartiesBound(t *testing.T) {
+	if rooms.MaxRoomParties != identity.MaxOpenPartySpans {
+		t.Fatalf("rooms.MaxRoomParties %d, identity.MaxOpenPartySpans %d", rooms.MaxRoomParties, identity.MaxOpenPartySpans)
+	}
+}
+
+// S1: one unreadable file, one unsigned room and one unpinned member are
+// failures for their rooms; the others are still reconciled.
+func TestRoomSetReconcileFailsPerRoom(t *testing.T) {
+	f := newSfx(t)
+	me, peer := f.me.ID(), f.peer.ID()
+	rs := f.roomSet(t, f.setConfig())
+	f.reconcile(t, rs, rcT0)
+	for _, slot := range []string{ids.NamedSlot("team"), ids.NamedSlot("ops")} {
+		if _, err := rs.ensureRecord(f.write(rcT0), f.id(slot)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bad := f.id(ids.NamedSlot("ops"))
+	os.Chmod(filepath.Join(f.dir, "own", bad+".json"), 0o640)
+
+	// Config drops w and ops; the peer is no longer pinned.
+	c := f.setConfig()
+	c.Workers, c.Contacts = nil, nil
+	c.Named = []rooms.StandingNamed{{Name: "team", Members: []string{"dev"}, People: []string{"op@x"}}}
+	rs = f.roomSet(t, c)
+	w := f.write(rcAt(time.Hour))
+	w.Trust.Pins = nil
+	remote := f.id(ids.RemoteSlot("dev", peer))
+	before := f.rec(t, ids.RemoteSlot("dev", peer))
+	var log auditLog
+	failed, err := rs.reconcile(reconcileArgs{Write: w, Server: func(string) serverRec { return serverRec{Known: true} }, Audit: log.add})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]error{}
+	for _, fl := range failed {
+		got[fl.ID] = fl.Err
+	}
+	if len(failed) != 2 || got[bad] == nil || got[remote] == nil || !strings.Contains(got[remote].Error(), "not pinned") {
+		t.Errorf("failures: %v", failed)
+	}
+	if !slices.Equal(log, auditLog{"update " + f.id(ids.NamedSlot("team"))}) {
+		t.Errorf("the other rooms: %v", log)
+	}
+	if s := f.rec(t, ids.NamedSlot("team")).PartySpans(agentP(me, "w")); len(s) != 1 || s[0].Open() {
+		t.Errorf("an agent span stayed open: %+v", s)
+	}
+	after, _ := f.recs.ownRecord(w.Trust, remote)
+	if after.DigestHex() != before.DigestHex() {
+		t.Error("an unpinned member's room changed")
+	}
+	// A new remote room for an unpinned instance is not made.
+	g := newSfx(t)
+	gw := g.write(rcT0)
+	gw.Trust.Pins = nil
+	failed, _ = g.roomSet(t, g.setConfig()).reconcile(reconcileArgs{Write: gw, Server: func(string) serverRec { return serverRec{Known: true} }})
+	if len(failed) != 1 || failed[0].ID != g.id(ids.RemoteSlot("dev", g.peer.ID())) {
+		t.Errorf("new room of an unpinned member: %v", failed)
+	}
+	if list, _ := g.recs.ownIDs(g.me.ID()); len(list) != 0 {
+		t.Errorf("records made: %v", list)
+	}
+}
+
+// B3: a room that becomes a tombstone at once does not count toward the
+// retired cap, and "unknown" never means "no rows" or "no record".
+func TestRoomSetRetiredCapAndUnknown(t *testing.T) {
+	f := newSfx(t)
+	me := f.me.ID()
+	own := map[string]*identity.Record{}
+	for i := 0; i < maxRetiredRooms; i++ {
+		id := ids.Room(me, fmt.Sprintf("named/r%d", i))
+		own[id] = &identity.Record{V: identity.RecordVersion, ID: id, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: []identity.Member{{
+			Instance: me, Span: identity.Span{Since: rcT0},
+			Keys:   []identity.KeySpan{keySpan(f.me.PublicKey(), rcT0, time.Time{})},
+			Agents: []identity.PartySpan{party("dev", rcT0, rcAt(time.Minute))},
+		}}}
+	}
+	empty := ids.Room(me, "named/empty")
+	own[empty] = &identity.Record{V: identity.RecordVersion, ID: empty, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: []identity.Member{{
+		Instance: me, Span: identity.Span{Since: rcT0},
+		Keys:   []identity.KeySpan{keySpan(f.me.PublicKey(), rcT0, time.Time{})},
+		Agents: []identity.PartySpan{party("dev", rcT0, time.Time{})},
+	}}}
+	set, _ := rooms.Standing(rooms.StandingConfig{Self: me, Manager: "dev"}, nil)
+	a := reconcileArgs{Write: f.write(rcAt(24 * time.Hour)), HasRows: func(id string) (bool, bool) { return id != empty, true }}
+	changes, failed := planReconcile(set, own, nil, a)
+	if len(failed) != 0 || len(changes) != 1 || changes[0].ID != empty || changes[0].What != "tombstone" {
+		for _, c := range changes {
+			t.Errorf("cap with an empty room: %s %s", c.What, c.ID)
+		}
+	}
+	// Unknown rows: retired, not a tombstone.
+	a.HasRows = func(string) (bool, bool) { return false, false }
+	changes, _ = planReconcile(set, own, nil, a)
+	whats := map[string]int{}
+	for _, c := range changes {
+		whats[c.What]++
+	}
+	if whats["retire"] != 1 || whats["tombstone"] != 1 || changes[0].ID != empty {
+		t.Errorf("unknown rows: %v", whats)
+	}
+}
+
+// S4: a member instance added again starts a fresh entry: the server must
+// not serve it the rows of the time it was out.
+func TestRoomSetMemberAddedAgain(t *testing.T) {
+	f := newSfx(t)
+	peer := f.peer.ID()
+	slot := ids.RemoteSlot("dev", peer)
+	f.reconcile(t, f.roomSet(t, f.setConfig()), rcT0)
+	c := f.setConfig()
+	c.Remote = nil
+	f.reconcile(t, f.roomSet(t, c), rcAt(time.Hour))
+	var log []string
+	failed, err := f.roomSet(t, f.setConfig()).reconcile(reconcileArgs{
+		Write: f.write(rcAt(2 * time.Hour)), IsOperator: func(l string) bool { return l == "op@x" },
+		Audit: func(what, id string, dropped []string) { log = append(log, dropped...) },
+	})
+	if err != nil || len(failed) != 0 {
+		t.Fatal(err, failed)
+	}
+	r := f.rec(t, slot)
+	pe, _ := r.Entry(peer)
+	if !pe.Open() || !pe.Since.Equal(rcAt(2*time.Hour)) || len(pe.Keys) != 1 || len(pe.People) != 1 || r.PartyAt(userP(peer, "boss@p"), rcAt(30*time.Minute)) {
+		t.Errorf("entry added again: %+v", pe)
+	}
+	if len(log) != 1 || !strings.Contains(log[0], "added again") {
+		t.Errorf("audit: %v", log)
+	}
+}
+
+// S7: a page room's tombstone (no name) that config does not want is left
+// alone by reconcile.
+func TestRoomSetLeavesPageTombstones(t *testing.T) {
+	f := newSfx(t)
+	id := ids.Room(f.me.ID(), "page/1")
+	w := f.write(rcT0)
+	w.Page = true
+	tomb, _, err := f.recs.deleteOwn(w, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.setConfig()
+	c.Remote = nil
+	if log := f.reconcile(t, f.roomSet(t, c), rcAt(time.Hour)); len(log) != 0 {
+		t.Errorf("reconcile touched a page tombstone: %v", log)
+	}
+	if r := f.rec(t, "page/1"); r.DigestHex() != tomb.DigestHex() {
+		t.Error("the tombstone changed")
+	}
+}
+
+// A clock that went back: a closing span ends at the previous record's
+// time, so it keeps its history.
+func TestRoomSetClockBack(t *testing.T) {
+	f := newSfx(t)
+	me := f.me.ID()
+	rs := f.roomSet(t, f.setConfig())
+	r0, err := rs.ensureRecord(f.write(rcT0), f.id(ids.NamedSlot("team")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.recs.signOwn(f.write(rcAt(time.Hour)), cloneRecord(r0)); err != nil {
+		t.Fatal(err)
+	}
+	c := f.setConfig()
+	c.Remote = nil
+	c.Named = []rooms.StandingNamed{{Name: "team", Members: []string{"dev"}, People: []string{"op@x"}}}
+	f.reconcile(t, f.roomSet(t, c), rcAt(30*time.Minute)) // 30 minutes back
+	r := f.rec(t, ids.NamedSlot("team"))
+	if s := r.PartySpans(agentP(me, "w")); len(s) != 1 || !s[0].Until.Equal(rcAt(time.Hour)) || !r.Time.Equal(rcAt(time.Hour)) {
+		t.Errorf("clock back: spans %+v, time %v", s, r.Time)
 	}
 }

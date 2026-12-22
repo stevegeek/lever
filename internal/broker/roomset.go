@@ -18,7 +18,8 @@ package broker
 //     with cut kept, so no row of before the tombstone returns.
 //
 // A standing room's record has no name; a room made on the page always has
-// one, which is how reconcile tells the two apart. Not wired yet.
+// one, which is how reconcile tells the two apart (standingRecordOf;
+// signOwn enforces it). Not wired yet.
 
 import (
 	"bytes"
@@ -53,7 +54,9 @@ func newRoomSet(standing *rooms.StandingSet, records *roomRecords) *roomSet {
 
 // ensureRecord returns the live record of the standing room id, writing it
 // first when there is none or the id was deleted (a reopen keeps cut). The
-// caller calls it just before a post that is not a system row.
+// caller calls it just before a post that is not a system row, with
+// w.Server set: with no local file an unknown server state refuses the
+// write (errServerUnknown).
 func (rs *roomSet) ensureRecord(w ownWrite, id string) (*identity.Record, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
@@ -68,10 +71,14 @@ func (rs *roomSet) ensureRecord(w ownWrite, id string) (*identity.Record, error)
 	if !ok {
 		return nil, fmt.Errorf("chat records: %s is not a standing room", id)
 	}
-	next, _, err := standingRecord(prev, want, w.Trust, w.Now)
+	next, _, unpinned, err := standingRecord(prev, want, w.Trust, w.Now)
 	if err != nil {
 		return nil, err
 	}
+	if len(unpinned) > 0 {
+		return nil, fmt.Errorf("chat records: %s: member instance %s is not pinned", id, strings.Join(unpinned, ", "))
+	}
+	w.KeepLocal, w.Page, w.ImportCut = false, false, time.Time{}
 	r, _, err := rs.records.signOwn(w, next)
 	return r, err
 }
@@ -89,14 +96,18 @@ func (rs *roomSet) systemLineRecord(t identity.Trust, id string, now time.Time) 
 
 // reconcileArgs is what reconcile needs besides the room set.
 type reconcileArgs struct {
-	Write ownWrite // ServerRev is set per id from ServerRev below
+	// Write is the identity, trust and time of every write; its Server,
+	// KeepLocal, ImportCut and Page are ignored (Server comes from below).
+	Write ownWrite
 	// IsOperator names this instance's operators now.
 	IsOperator func(login string) bool
-	// HasRows reports whether a room has rows on the server; nil: assume
-	// it has.
-	HasRows func(id string) bool
-	// ServerRev is the server's rev of an id (0: none); nil: 0.
-	ServerRev func(id string) uint64
+	// HasRows reports whether a room has rows on the server, and whether
+	// that is known. Unknown counts as having rows: only a known "no rows"
+	// makes a retired room a tombstone. nil: every room has rows.
+	HasRows func(id string) (has, known bool)
+	// Server is the server's record of an id (serverRec). nil: unknown for
+	// every id, so no record is written for an id with no local file.
+	Server func(id string) serverRec
 	// Audit is told of each record a reconcile changes: what ("update",
 	// "retire", "tombstone", "reopen", "new") and the spans dropped to keep
 	// the record within its bounds (2.1), whose rows are hidden from then on.
@@ -104,50 +115,53 @@ type reconcileArgs struct {
 }
 
 // reconcile brings every own standing record in line with the standing set
-// and writes each change, local file first.
-func (rs *roomSet) reconcile(a reconcileArgs) error {
+// and writes each change, local file first. It goes room by room: a room
+// whose file does not read, whose next record cannot be made or signed, or
+// whose member instance is not pinned is a failure, and the other rooms
+// are still done. It returns the failures, sorted by id; the error is for
+// a records directory that does not list. The signed bytes are not
+// returned: the repair pass (W7) puts each local record the server lacks
+// or holds at a lower rev.
+func (rs *roomSet) reconcile(a reconcileArgs) ([]roomFailure, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	t := a.Write.Trust
 	ownIDs, err := rs.records.ownIDs(t.Self)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	own := map[string]*identity.Record{}
+	var failed []roomFailure
+	unreadable := map[string]bool{}
 	for _, id := range ownIDs {
 		r, err := rs.records.ownRecord(t, id)
 		if err != nil {
-			return err
+			failed = append(failed, roomFailure{ID: id, Err: err})
+			unreadable[id] = true
+			continue
 		}
 		if r != nil {
 			own[id] = r
 		}
 	}
-	isOp := a.IsOperator
-	if isOp == nil {
-		isOp = func(string) bool { return false }
-	}
-	changes, err := planReconcile(rs.standing, own, t, isOp, a.Write.Now)
-	if err != nil {
-		return err
-	}
+	changes, planFailed := planReconcile(rs.standing, own, unreadable, a)
+	failed = append(failed, planFailed...)
 	for _, c := range changes {
-		if c.What == "retire" && a.HasRows != nil && !a.HasRows(c.ID) {
-			c.What, c.Next, c.Dropped = "tombstone", identity.NewTombstone(c.ID, 1, signedNow(a.Write.Now), t.SelfKey), nil
-		}
 		w := a.Write
-		w.ServerRev = 0
-		if a.ServerRev != nil {
-			w.ServerRev = a.ServerRev(c.ID)
+		w.Server, w.KeepLocal, w.ImportCut, w.Page = serverRec{}, false, time.Time{}, false
+		if a.Server != nil {
+			w.Server = a.Server(c.ID)
 		}
 		if _, _, err := rs.records.signOwn(w, c.Next); err != nil {
-			return fmt.Errorf("chat records: %s %s: %w", c.What, c.ID, err)
+			failed = append(failed, roomFailure{ID: c.ID, Err: fmt.Errorf("%s: %w", c.What, err)})
+			continue
 		}
 		if a.Audit != nil {
 			a.Audit(c.What, c.ID, c.Dropped)
 		}
 	}
-	return nil
+	slices.SortStableFunc(failed, func(x, y roomFailure) int { return strings.Compare(x.ID, y.ID) })
+	return failed, nil
 }
 
 // recordChange is one record reconcile writes.
@@ -158,15 +172,53 @@ type recordChange struct {
 	Dropped []string
 }
 
-// planReconcile is reconcile's decision, with no I/O: for each own standing
-// record (no name) the next record config wants, a retire for one config
-// no longer wants, a new or reopened record for a remote/ room, and
-// tombstones for the retired rooms past maxRetiredRooms, oldest first. A
-// record that would not change is left alone. A deleted standing id is
-// reopened lazily, by ensureRecord, unless it is a remote/ room.
-func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, t identity.Trust, isOperator func(string) bool, now time.Time) ([]recordChange, error) {
-	now = signedNow(now)
+// planReconcile is reconcile's decision, with no I/O but a's callbacks:
+// for each own standing record (no name) the next record config wants, a
+// retire for one config no longer wants (a tombstone when the server is
+// known to hold no rows of it), a new or reopened record for a remote/
+// room, and tombstones for the retired rooms past maxRetiredRooms, the one
+// retired longest ago first. A room that becomes a tombstone at once does
+// not count toward the cap. A record that would not change is left alone.
+// A deleted standing id is reopened lazily, by ensureRecord, unless it is a
+// remote/ room. Ids in unreadable are left alone (never written anew). A
+// room whose next record cannot be made is a failure; one with a member
+// instance that is not pinned is a failure as well, and is written (with
+// that entry left as it was, so its own spans still close) only when it
+// has a live record.
+func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unreadable map[string]bool, a reconcileArgs) ([]recordChange, []roomFailure) {
+	t := a.Write.Trust
+	now := signedNow(a.Write.Now)
+	isOperator := a.IsOperator
+	if isOperator == nil {
+		isOperator = func(string) bool { return false }
+	}
+	hasRows := func(id string) bool {
+		if a.HasRows == nil {
+			return true
+		}
+		has, known := a.HasRows(id)
+		return has || !known
+	}
 	var out []recordChange
+	var failed []roomFailure
+	fail := func(id string, err error) { failed = append(failed, roomFailure{ID: id, Err: err}) }
+	want := func(id, what string, prev *identity.Record, room rooms.StandingRoom) {
+		next, dropped, unpinned, err := standingRecord(prev, room, t, now)
+		if err != nil {
+			fail(id, fmt.Errorf("%s: %w", what, err))
+			return
+		}
+		if len(unpinned) > 0 {
+			if prev == nil || prev.Deleted {
+				fail(id, fmt.Errorf("%s: member instance %s is not pinned", what, strings.Join(unpinned, ", ")))
+				return // not made without its member
+			}
+			fail(id, fmt.Errorf("%s: member instance %s is not pinned: its entry is left as it was", what, strings.Join(unpinned, ", ")))
+		}
+		if prev == nil || prev.Deleted || !sameContent(prev, &next) {
+			out = append(out, recordChange{id, what, next, dropped})
+		}
+	}
 	type retired struct {
 		id string
 		at time.Time
@@ -174,44 +226,33 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, t id
 	var ret []retired
 	for _, id := range slices.Sorted(maps.Keys(own)) {
 		prev := own[id]
-		if prev.Name != "" {
+		if !standingRecordOf(prev) {
 			continue // a room made on the page
 		}
-		want, wanted := set.Room(id)
+		room, wanted := set.Room(id)
 		switch {
 		case prev.Deleted:
-			if wanted && strings.HasPrefix(want.Slot, ids.SlotRemote) {
-				next, dropped, err := standingRecord(prev, want, t, now)
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, recordChange{id, "reopen", next, dropped})
+			if wanted && strings.HasPrefix(room.Slot, ids.SlotRemote) {
+				want(id, "reopen", prev, room)
 			}
 		case wanted:
-			next, dropped, err := standingRecord(prev, want, t, now)
-			if err != nil {
-				return nil, err
-			}
-			if !sameContent(prev, &next) {
-				out = append(out, recordChange{id, "update", next, dropped})
-			}
+			want(id, "update", prev, room)
 		default:
 			next, dropped := retireRecord(prev, t, isOperator, now)
-			if sameContent(prev, &next) {
-				ret = append(ret, retired{id, prev.Time})
-			} else {
+			switch {
+			case sameContent(prev, &next):
+				ret = append(ret, retired{id, retiredAt(prev)})
+			case !hasRows(id):
+				out = append(out, recordChange{ID: id, What: "tombstone", Next: identity.NewTombstone(id, 1, now, t.SelfKey)})
+			default:
 				out = append(out, recordChange{id, "retire", next, dropped})
 				ret = append(ret, retired{id, now})
 			}
 		}
 	}
 	for _, r := range set.Rooms() {
-		if _, ok := own[r.ID]; !ok && strings.HasPrefix(r.Slot, ids.SlotRemote) {
-			next, dropped, err := standingRecord(nil, r, t, now)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, recordChange{r.ID, "new", next, dropped})
+		if _, ok := own[r.ID]; !ok && !unreadable[r.ID] && strings.HasPrefix(r.Slot, ids.SlotRemote) {
+			want(r.ID, "new", nil, r)
 		}
 	}
 	if len(ret) > maxRetiredRooms {
@@ -226,7 +267,38 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, t id
 			out = append(out, recordChange{ID: r.id, What: "tombstone", Next: identity.NewTombstone(r.id, 1, now, t.SelfKey)})
 		}
 	}
-	return out, nil
+	return out, failed
+}
+
+// standingRecordOf reports whether r is a standing room's record: one with
+// no name. A room made on the page always has a name (signOwn refuses one
+// without when ownWrite.Page is set, and W8 sets it for every page write),
+// so reconcile never retires a page room. A tombstone has no name either
+// way; a deleted id config does not want is left alone, so a page room's
+// tombstone is never touched.
+func standingRecordOf(r *identity.Record) bool { return r.Name == "" }
+
+// retiredAt is when a retired room was retired: the latest end of a span
+// in it (retiring closes its agent spans), else its time. A re-sign moves
+// the time, not this.
+func retiredAt(r *identity.Record) time.Time {
+	var at time.Time
+	for _, m := range r.Members {
+		for _, l := range [][]identity.PartySpan{m.Agents, m.People} {
+			for _, p := range l {
+				if p.Until.After(at) {
+					at = p.Until
+				}
+			}
+		}
+		if m.Until.After(at) {
+			at = m.Until
+		}
+	}
+	if at.IsZero() {
+		return r.Time
+	}
+	return at
 }
 
 // sameContent reports whether next holds what prev holds, rev, time and
@@ -248,8 +320,9 @@ func newPartyWant() *partyWant {
 // standingRecord is the next record of a standing room: from nothing (cut
 // now), from a tombstone (a reopen: cut kept, nothing of before), or from
 // its live record (unchanged members keep their spans). Rev and time are
-// signOwn's to set.
-func standingRecord(prev *identity.Record, want rooms.StandingRoom, t identity.Trust, now time.Time) (identity.Record, []string, error) {
+// signOwn's to set. unpinned lists the wanted member instances with no
+// pin: their entries are left as they were (nextRecord).
+func standingRecord(prev *identity.Record, want rooms.StandingRoom, t identity.Trust, now time.Time) (identity.Record, []string, []string, error) {
 	w := map[string]*partyWant{t.Self: newPartyWant()}
 	for _, p := range want.Members {
 		pw := w[p.Instance]
@@ -263,10 +336,11 @@ func standingRecord(prev *identity.Record, want rooms.StandingRoom, t identity.T
 		case ids.KindUser:
 			pw.people[p.Name] = true
 		default:
-			return identity.Record{}, nil, fmt.Errorf("chat records: %s: a member is not an agent or a person", want.ID)
+			return identity.Record{}, nil, nil, fmt.Errorf("chat records: %s: a member is not an agent or a person", want.ID)
 		}
 	}
-	return nextRecord(prev, want.ID, w, t, now)
+	r, dropped, unpinned := nextRecord(prev, want.ID, w, t, now)
+	return r, dropped, unpinned, nil
 }
 
 // retireRecord is the record of a room config no longer wants: its agents
@@ -289,11 +363,16 @@ func retireRecord(prev *identity.Record, t identity.Trust, isOperator func(strin
 // parties), built on prev. This instance's entry is always open, with its
 // key in memory: an older open key is closed at its rotation time when
 // retired.json has it. Another wanted instance gets its current pin as its
-// open key; an instance no longer wanted is closed. Spans close at now; a
-// span opened at now and closed at now is removed (it holds no instant).
-func nextRecord(prev *identity.Record, id string, want map[string]*partyWant, t identity.Trust, now time.Time) (identity.Record, []string, error) {
+// open key; an instance no longer wanted is closed. A closed entry wanted
+// again starts afresh at now, its old spans dropped (their rows hidden):
+// the server serves an instance the rows from its entry's since, and must
+// not serve it the rows of the time it was out. A wanted instance with no
+// pin is not added, and its entry is left as it was; it is returned in
+// unpinned. Spans close at now (never before prev's time: a clock that
+// went back); a span opened at now and closed at now is removed (it holds
+// no instant). dropped has an audit line per span dropped.
+func nextRecord(prev *identity.Record, id string, want map[string]*partyWant, t identity.Trust, now time.Time) (r identity.Record, dropped, unpinned []string) {
 	now = signedNow(now)
-	var r identity.Record
 	switch {
 	case prev == nil:
 		r = identity.Record{ID: id, Cut: now}
@@ -302,13 +381,26 @@ func nextRecord(prev *identity.Record, id string, want map[string]*partyWant, t 
 	default:
 		r = cloneRecord(prev)
 	}
+	if prev != nil && now.Before(prev.Time) {
+		now = prev.Time
+	}
 	r.V = identity.RecordVersion
 	have := map[string]bool{}
 	for _, m := range r.Members {
 		have[m.Instance] = true
 	}
-	for inst := range want {
-		if !have[inst] {
+	pinOf := func(inst string) ed25519.PublicKey {
+		if k := t.Pins[inst]; len(k) == ed25519.PublicKeySize {
+			return k
+		}
+		return nil
+	}
+	for _, inst := range slices.Sorted(maps.Keys(want)) {
+		switch {
+		case have[inst]:
+		case inst != t.Self && pinOf(inst) == nil:
+			unpinned = append(unpinned, inst)
+		default:
 			r.Members = append(r.Members, identity.Member{Instance: inst, Span: identity.Span{Since: now}})
 		}
 	}
@@ -326,13 +418,20 @@ func nextRecord(prev *identity.Record, id string, want map[string]*partyWant, t 
 				}
 			}
 		case pw != nil:
-			key = t.Pins[m.Instance]
-			if len(key) != ed25519.PublicKeySize {
-				return identity.Record{}, nil, fmt.Errorf("chat records: %s: member instance %s is not pinned", id, m.Instance)
+			if key = pinOf(m.Instance); key == nil {
+				if !slices.Contains(unpinned, m.Instance) {
+					unpinned = append(unpinned, m.Instance)
+				}
+				continue // left as it was
 			}
 		}
 		if pw == nil {
 			pw = newPartyWant()
+		}
+		if key != nil && !m.Open() {
+			// Added again: a fresh entry from now.
+			dropped = append(dropped, fmt.Sprintf("entry of %s ending %s (added again)", m.Instance, identity.FormatSignedTime(m.Until)))
+			*m = identity.Member{Instance: m.Instance, Span: identity.Span{Since: now}}
 		}
 		m.Agents = syncParties(m.Agents, pw.agents, now)
 		m.People = syncParties(m.People, pw.people, now)
@@ -344,7 +443,6 @@ func nextRecord(prev *identity.Record, id string, want map[string]*partyWant, t 
 			}
 			continue
 		}
-		m.Until = time.Time{}
 		m.Keys = syncKey(m.Keys, key, keyAt)
 	}
 	// An entry closed at the instant it opened holds nothing: remove it.
@@ -352,7 +450,8 @@ func nextRecord(prev *identity.Record, id string, want map[string]*partyWant, t 
 		return !m.Open() && !m.Until.After(m.Since)
 	})
 	slices.SortFunc(r.Members, func(a, b identity.Member) int { return strings.Compare(a.Instance, b.Instance) })
-	return r, pruneRecord(&r), nil
+	slices.Sort(unpinned)
+	return r, append(dropped, pruneRecord(&r)...), unpinned
 }
 
 // syncParties closes the open spans of names not wanted and opens a span
@@ -420,58 +519,130 @@ func syncKey(keys []identity.KeySpan, key ed25519.PublicKey, at time.Time) []ide
 	return append(out, identity.KeySpan{Key: slices.Clone(key), Span: identity.Span{Since: at}})
 }
 
-// pruneRecord keeps r within the bounds of 2.1 by dropping the closed spans
-// that ended first: key spans per entry, party spans of all entries, and
-// closed entries. Rows of a dropped span are hidden, not removed. It
-// returns a line per dropped span for the audit log.
+// pruneRecord keeps r within the bounds of 2.1 by dropping closed spans,
+// the one that ended first each time: key spans per entry, party spans of
+// all entries, closed entries, and then, while the record would sign to
+// more than MaxRecordBytes, any of these. Open spans are never dropped: a
+// record whose open spans alone pass a bound fails to sign. Rows of a
+// dropped span are hidden, not removed. It returns a line per dropped span
+// for the audit log.
 func pruneRecord(r *identity.Record) []string {
 	var dropped []string
 	for i := range r.Members {
 		m := &r.Members[i]
-		for len(m.Keys) > identity.MaxKeySpans {
-			dropped = append(dropped, fmt.Sprintf("key span of %s ending %s", m.Instance, identity.FormatSignedTime(m.Keys[0].Until)))
-			m.Keys = m.Keys[1:]
+		for len(m.Keys) > identity.MaxKeySpans && !m.Keys[0].Open() {
+			dropped = append(dropped, dropSpan(r, closedSpan{at: m.Keys[0].Until, entry: i, kind: "key"}))
 		}
 	}
-	for {
-		total := 0
-		oi, oj, okind := -1, -1, ""
-		var oldest time.Time
-		for i, m := range r.Members {
-			total += len(m.Agents) + len(m.People)
-			for kind, l := range map[string][]identity.PartySpan{"agent": m.Agents, "person": m.People} {
-				for j, p := range l {
-					if !p.Open() && (oi < 0 || p.Until.Before(oldest) || p.Until.Equal(oldest) && (i < oi || i == oi && kind < okind)) {
-						oi, oj, okind, oldest = i, j, kind, p.Until
-					}
+	for partySpans(r) > identity.MaxPartySpans {
+		v, ok := oldestClosed(r, "agent", "person")
+		if !ok {
+			break
+		}
+		dropped = append(dropped, dropSpan(r, v))
+	}
+	for len(r.Members) > identity.MaxEntries {
+		v, ok := oldestClosed(r, "entry")
+		if !ok {
+			break
+		}
+		dropped = append(dropped, dropSpan(r, v))
+	}
+	for signedSize(r) > identity.MaxRecordBytes {
+		v, ok := oldestClosed(r, "entry", "key", "agent", "person")
+		if !ok {
+			break
+		}
+		dropped = append(dropped, dropSpan(r, v))
+	}
+	return dropped
+}
+
+// closedSpan names one closed span of a record: an entry, or a key, agent
+// or person span (index span) of entry.
+type closedSpan struct {
+	at          time.Time // its until
+	entry, span int
+	kind        string // "entry", "key", "agent" or "person"
+}
+
+// oldestClosed is the closed span of the kinds asked that ended first.
+// Ties go to the earlier entry (instance order), then to the kind in the
+// order asked, then to the earlier span in the list: the choice is the
+// same on every run.
+func oldestClosed(r *identity.Record, kinds ...string) (closedSpan, bool) {
+	var best closedSpan
+	found := false
+	consider := func(c closedSpan) {
+		if !found || c.at.Before(best.at) {
+			best, found = c, true
+		}
+	}
+	for i, m := range r.Members {
+		for _, kind := range kinds {
+			if kind == "entry" {
+				if !m.Open() {
+					consider(closedSpan{at: m.Until, entry: i, kind: kind})
+				}
+				continue
+			}
+			var spans []identity.Span
+			switch kind {
+			case "key":
+				for _, k := range m.Keys {
+					spans = append(spans, k.Span)
+				}
+			case "agent":
+				for _, p := range m.Agents {
+					spans = append(spans, p.Span)
+				}
+			case "person":
+				for _, p := range m.People {
+					spans = append(spans, p.Span)
+				}
+			}
+			for j, sp := range spans {
+				if !sp.Open() {
+					consider(closedSpan{at: sp.Until, entry: i, span: j, kind: kind})
 				}
 			}
 		}
-		if total <= identity.MaxPartySpans || oi < 0 {
-			break
-		}
-		m := &r.Members[oi]
-		dropped = append(dropped, fmt.Sprintf("%s span in %s ending %s", okind, m.Instance, identity.FormatSignedTime(oldest)))
-		if okind == "agent" {
-			m.Agents = slices.Delete(m.Agents, oj, oj+1)
-		} else {
-			m.People = slices.Delete(m.People, oj, oj+1)
-		}
 	}
-	for len(r.Members) > identity.MaxEntries {
-		oi := -1
-		for i, m := range r.Members {
-			if !m.Open() && (oi < 0 || m.Until.Before(r.Members[oi].Until)) {
-				oi = i
-			}
-		}
-		if oi < 0 {
-			break
-		}
-		dropped = append(dropped, fmt.Sprintf("entry of %s ending %s", r.Members[oi].Instance, identity.FormatSignedTime(r.Members[oi].Until)))
-		r.Members = slices.Delete(r.Members, oi, oi+1)
+	return best, found
+}
+
+// dropSpan removes c from r and returns its audit line.
+func dropSpan(r *identity.Record, c closedSpan) string {
+	m := &r.Members[c.entry]
+	line := fmt.Sprintf("%s span in %s ending %s", c.kind, m.Instance, identity.FormatSignedTime(c.at))
+	switch c.kind {
+	case "entry":
+		line = fmt.Sprintf("entry of %s ending %s", m.Instance, identity.FormatSignedTime(c.at))
+		r.Members = slices.Delete(r.Members, c.entry, c.entry+1)
+	case "key":
+		m.Keys = slices.Delete(m.Keys, c.span, c.span+1)
+	case "agent":
+		m.Agents = slices.Delete(m.Agents, c.span, c.span+1)
+	case "person":
+		m.People = slices.Delete(m.People, c.span, c.span+1)
 	}
-	return dropped
+	return line
+}
+
+func partySpans(r *identity.Record) int {
+	n := 0
+	for _, m := range r.Members {
+		n += len(m.Agents) + len(m.People)
+	}
+	return n
+}
+
+// signedSize is the length r will have once signed: the largest rev, a
+// signature, and a time in the signed form (whose length is fixed).
+func signedSize(r *identity.Record) int {
+	c := *r
+	c.V, c.Rev, c.Time, c.Sig = identity.RecordVersion, identity.MaxRev, c.Cut, make([]byte, ed25519.SignatureSize)
+	return len(c.Marshal())
 }
 
 // cloneRecord is a deep copy of r, without its signature.

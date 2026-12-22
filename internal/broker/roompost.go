@@ -1184,11 +1184,19 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 			continue
 		}
 		if bound && am.Time.Before(joined) {
+			if mi, _ := ids.MessageInstance(m.ID); mi != b.chatID.ID() {
+				// Another instance's time is its own word: a member may
+				// date a row back as far as it likes (gate B, S3). Such
+				// a row is not shown and ends nothing.
+				continue
+			}
 			// What is older still was said before the reader joined too:
 			// there is no page before this one for it. This takes sequence
-			// order for time order; an imported row (an old time, a new
-			// number) breaks it, but rows are imported only into rooms of
-			// two, which have no join bound.
+			// order for time order, which holds for this instance's own
+			// rows only (this broker signs a post just before the server
+			// numbers it); an imported row (an old time, a new number)
+			// breaks it, but rows are imported only into rooms of two,
+			// which have no join bound.
 			cut, more = true, false
 			continue
 		}

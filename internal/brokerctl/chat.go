@@ -297,6 +297,12 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	if err := markChatFormat(app, st); err != nil {
 		return fail(err.Error())
 	}
+	child.format = func() error {
+		if cs := st.ReadChatState(true); cs.Kind != state.ChatStateCurrent {
+			return fmt.Errorf("%s does not hold chat format %s; the chat server is not started on it (lever up says why)", st.ChatDir(), state.ChatFormatVersion)
+		}
+		return nil
+	}
 	records, err := chatRecords(st, child.client)
 	if err != nil {
 		return fail(err.Error())
@@ -308,8 +314,9 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	// The first bind runs here, not in the supervisor's loop: an address
 	// that cannot be bound (not this host's, in use) is a reason for no
 	// chat, and lever hub serve exits with it, rather than a retry for ever.
-	if err := child.listeners(); err != nil {
-		child.closeListeners()
+	// It is tried again for a few seconds (chatBindWait): the child of a
+	// broker that just stopped may still hold them.
+	if err := child.bindFirst(ctx); err != nil {
 		return fail(err.Error())
 	}
 	child.onUp = func() { recordChatServer(app, st, st.Log()) }

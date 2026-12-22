@@ -211,7 +211,8 @@ keeps the instance local.
 
 - **Membership** is the room's record. This instance's own records come from three inputs:
   `lever.yaml`, the broker's registry of spawned agents, and the rooms operators make on the page.
-  They are host files only the broker writes (`.lever-state/chat-records/`, 0600), the local file is
+  They are host files only the broker writes (`.lever-state/chat-records/`, 0600; `lever identity
+  records --keep-local` too, with the broker stopped), the local file is
   the truth and the server a copy, and only operator-only routes change a page room. Other owners'
   rooms are taken part in by the join rule (12.4). No agent tool takes a member, and the page cannot
   change a room set in `lever.yaml`. Who may message whom in a standing room is answered from config,

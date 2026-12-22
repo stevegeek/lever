@@ -220,6 +220,11 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 			}
 		}
 	}
+	// A broker with no manager is a hub's: it serves only ServeHub.
+	if b.managerSlug == "" || b.isHub() {
+		closeAll()
+		return errors.New("broker: a broker with no manager (a hub) has no jail or admin listener; run it with ServeHub")
+	}
 	if ta, ok := adminLn.Addr().(*net.TCPAddr); !ok || !ta.IP.IsLoopback() {
 		closeAll()
 		return fmt.Errorf("broker: admin listener must be loopback, got %s", adminLn.Addr())

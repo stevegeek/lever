@@ -18,7 +18,12 @@ import (
 // newTestIdentity is an identity in a fresh state directory.
 func newTestIdentity(t *testing.T) *identity.Identity {
 	t.Helper()
-	dir := t.TempDir()
+	return newTestIdentityIn(t, t.TempDir())
+}
+
+// newTestIdentityIn makes the identity of the state directory dir.
+func newTestIdentityIn(t *testing.T, dir string) *identity.Identity {
+	t.Helper()
 	iid, err := state.State{Dir: dir}.EnsureInstanceID()
 	if err != nil {
 		t.Fatal(err)
@@ -118,10 +123,9 @@ func writeBook(t *testing.T, st state.State, sharedID string) {
 func TestDoctorRoomsAdmin(t *testing.T) {
 	srv := newTestIdentity(t)
 	st := state.State{Dir: t.TempDir()}
-	self, err := st.EnsureInstanceID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A room's hub on the server is the identity's id, not the state
+	// directory's instance id.
+	self := newTestIdentityIn(t, st.Dir).ID()
 	called := false
 	stateOf := func(as chatserver.AdminState, err error) adminStater {
 		return func(context.Context) (chatserver.AdminState, error) { called = true; return as, err }

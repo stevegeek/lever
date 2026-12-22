@@ -87,9 +87,15 @@ type Config struct {
 	// wake follow it; the broker checks a contact's post itself. Nil counts
 	// every session as not fresh.
 	ContactSession func(agent string) error
-	// ChatAgent is the manager's name. Empty refuses every /lever/ route but
-	// "/" with 503: there is no page without a manager.
+	// ChatAgent is the manager's name. Empty with no Hub refuses every
+	// /lever/ route but "/" with 503: there is no page without a manager or
+	// a hub.
 	ChatAgent string
+	// Hub is the hub's name (config hub:, hub.go); "" is not a hub. It turns
+	// the page on with no manager and no agent: the route table drops every
+	// agent, lifecycle, terminal, files, voice, push and spawn row, and
+	// Files, Voice and Push are not used. A hub sets no ChatAgent.
+	Hub string
 	// ChatCentral is the central chat server's host when chat is kept on
 	// one ("" for local chat). The page shows it to operators: that server
 	// reads every room (plan 7.1).
@@ -310,16 +316,18 @@ func navigationReason(r *http.Request) string {
 // NewHandler returns the gate: every request is answered here.
 func NewHandler(cfg Config) http.Handler {
 	g := &gate{cfg: cfg}
-	g.routes = newRouteTable()
+	g.routes = newRouteTable(cfg.Hub != "")
 	g.lifeAgent.n, g.lifeAgent.per = 1, lifeEvery
 	g.lifeLogin.n, g.lifeLogin.per = lifeLoginHour, time.Hour
 	g.newConvs.n, g.newConvs.per = newConvHour, time.Hour
-	if cfg.ChatAgent != "" {
+	if cfg.pageOn() {
 		g.chat = newChatPage(cfg)
 		if cfg.Chat != nil {
 			g.events = newChatEvents()
 			g.events.listRooms = g.roomIDs
 		}
+	}
+	if cfg.ChatAgent != "" && cfg.Hub == "" {
 		if cfg.Files != nil {
 			g.files = newFilesState(*cfg.Files)
 		}
@@ -364,11 +372,11 @@ func checkOrigin(r *http.Request, serveHost string) (Decision, string) {
 type gate struct {
 	cfg    Config
 	routes *routeTable
-	chat   *chatPage   // nil unless Config.ChatAgent is set
-	events *chatEvents // nil unless Config.Chat and ChatAgent are set
-	push   *Push       // nil unless Config.Push and ChatAgent are set
-	files  *filesState // nil unless Config.Files and ChatAgent are set
-	voice  *voiceState // nil unless Config.Voice and ChatAgent are set
+	chat   *chatPage   // nil unless Config.ChatAgent or Hub is set
+	events *chatEvents // nil unless Config.Chat and ChatAgent or Hub are set
+	push   *Push       // nil unless Config.Push and ChatAgent are set, and no Hub
+	files  *filesState // nil unless Config.Files and ChatAgent are set, and no Hub
+	voice  *voiceState // nil unless Config.Voice and ChatAgent are set, and no Hub
 	speak  *speakState // nil unless Config.Voice.Speech is set too
 	wakes  wakeLimiter // the chat page's wake route, one per agent a minute
 	// wakeWaitFor overrides wakeAnswerWait (tests).

@@ -114,22 +114,40 @@ func LoadNoHostChecks(path string) (*App, error) {
 
 // loadNoHostChecks is LoadNoHostChecks; lever1x lets a Lever 1.x block
 // through (LoadLever1x).
+// A hub config is refused with ErrHubConfig (LoadHubAware loads one).
 func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	hub, err := detectHub(b)
+	if err != nil {
+		return nil, err
+	}
+	if hub {
+		return nil, ErrHubConfig
+	}
+	return loadInstance(path, b, lever1x)
+}
+
+// loadInstance loads b, the config of an instance with a jail, read from
+// path.
+func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
 	if err := refuseRemovedKeys(b, lever1x); err != nil {
 		return nil, err
 	}
 	var app App
 	if lever1x {
+		var err error
 		if b, err = dropLever1xKeys(b); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
 	}
 	if err := yaml.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if app.IsHub() {
+		return nil, ErrHubConfig
 	}
 	if !lever1x {
 		if err := refuseUnknownAgentKeys(b); err != nil {

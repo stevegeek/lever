@@ -171,6 +171,7 @@ For subscription mode instead: drop `egress`, set `broker.llm_auth: subscription
 | `templates_dir` | path | no | - | A directory a deploy writes, with more templates: each `*.yaml` file in it holds one template, with the keys of a `templates:` entry (an unknown key is refused). It is a relative path inside the instance root, **outside `tree`** (agents can write the tree, and these files decide what an agent is), and neither it nor a file in it may be a link. A name starting with a dot is skipped; any other name that is not `*.yaml` refuses the load. At most 100 files of 64 KiB, one YAML document each. The files join the config when it loads, so a bad file fails `lever up` and `lever apply` by name before anything is changed, and the running instance stays as it is. Names, prefixes and `dir_root`s must be unique across `lever.yaml` and the directory, and a file's `instructions_file` is relative to the instance root, as in `lever.yaml`. A new template's `dir_root` is mounted into the manager when the manager starts, so after adding one run `lever stop` and `lever up`; until then a spawn from it is refused (`shared-access`). |
 | `rooms` | list | no | `[]` | Configured rooms: the agents and people in one room may message each other (see below). Unset: workers reach only the manager, and each person only its rooms of two. |
 | `chat` | object | no | `server: local` | Where the instance's chat is kept (see below). |
+| `hub` | object | no | - | `hub: {}` makes this `lever.yaml` a [hub with no jail](/hub/), run by `lever hub serve`: then only `name`, `description`, `hub`, `chat` and `remote` are allowed, and the keys this table marks required are not (see below). |
 | `shared_folders` | list | no | `[]` | Opt-in tree folders that named agents mount at `/shared/<name>`, read-write for writers and read-only for readers (see below). Unset: a worker mounts only its own `dir`. |
 | `egress` | enum | no | `open` | Jail outbound network posture (`open` \| `closed`), applied jail-wide and **independent of `llm_auth`**. `open`: LAN and non-allowlisted host ports dropped, public internet reachable. `closed`: catch-all DROP so the jail reaches **only** the broker port, and `/llm` refuses requests that would have the model API reach out (server-side tools, `mcp_servers`, sources by URL); requires a uniformly `api-key` instance. One template's agents can be closed in an open instance with [`templates[].egress`](#templates). See [security-model §2.2](/security-model/jail/). |
 | `broker` | object | no | - | The host-side capability broker: LLM-auth mode, API-key file, registered tools (see below). |
@@ -371,13 +372,49 @@ chat:
 | `server.url` | string | yes, central | - | `https://<host>[:<port>]`, no path. |
 | `server.card` | path | yes, central | - | The server's card (`lever chat card` on its host). Read at load; it may not be in the tree or reached through a symbolic link, and it must be a server's card with a valid signature. |
 | `server.fingerprint` | string | yes, central | - | The card's fingerprint, eight groups of four hex digits, got from the server's operator by another channel. A card whose fingerprint differs fails the load: this is the pin. |
-| `server.admin_socket` | path | no | - | Makes this instance a [hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances): the absolute, clean path of the central server's admin socket (`<state>/admin/admin.sock`) on this host, through which operators make shared rooms on the chat page. Any process that reaches the socket is the server's full admin: it must lie outside the tree and every jail mount. With it set, `remote.allow_wildcard_bind` and `remote.trust_forwarded_host` are refused, and `lever doctor` fails on any warning about the proxy's exposure. |
+| `server.admin_socket` | path | no | - | Makes this instance a [hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances), or lets a [hub with no jail](/hub/) make rooms: the absolute, clean path of the central server's admin socket (`<state>/admin/admin.sock`) on this host, through which operators make shared rooms on the chat page. Any process that reaches the socket is the server's full admin: it must lie outside the tree and every jail mount. With it set, `remote.allow_wildcard_bind` and `remote.trust_forwarded_host` are refused, and `lever doctor` fails on any warning about the proxy's exposure. |
 | `instances` | list | no | `[]` | Pins of other instances of the central server: `{instance, fingerprint}`, the id and fingerprint `lever identity show` prints on that instance, got from its operator by another channel. A message of another instance counts as that instance's only while the server gives the id the key with this fingerprint; otherwise it is marked "unverified" ([pinning](/chat-server/#pinning-other-instances-chatinstances)). At most 64, each id once; an id that a room's `shared.operators` also pins must have the same fingerprint. Needs a central `server`. |
 | `hub` | object | no | - | Join the rooms a hub makes, with no `rooms[]` entry for each ([a hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances)). Needs a central `server`. |
 | `hub.instance` | string | yes, with `hub` | - | The hub's instance id. It must be pinned in `instances`, and may not be the chat server's own id. |
 | `hub.operators` | list | no | `[]` | Logins of the hub whose posts in its rooms count as this instance's operator's, while the hub's key matches its pin. At most 32. Every other person of the hub is information. |
 | `hub.agents` | list | **yes**, with `hub` | - | This instance's agents (declared workers, or the manager by the app name) that may join the hub's rooms. Only the ones the server lists for this instance in a room join it. |
 | `hub.max_rooms` | int | no | `16` | The most hub rooms joined, in the order of their ids; 1 to 48. |
+
+### `hub`
+
+`hub: {}` marks a [hub with no jail](/hub/): no backend, tree, manager, agents or credential, only
+the chat page of its operators and the rooms they make with other instances' agents. It is run by
+`lever hub serve [CONFIG]`; every command that acts on a jail (`up`, `apply`, `reload`, `stop`,
+`destroy`, `health` and the rest) refuses it in one line.
+
+```yaml
+name: hub
+hub: {}
+chat:
+  server:
+    url: https://relay.example.com:7443
+    card: relay.card.json
+    fingerprint: "<the server's fingerprint>"
+    admin_socket: /var/lib/lever-chat/admin/admin.sock   # optional; without it the hub makes no rooms
+  instances: [{instance: "<id>", fingerprint: "<fp>"}]   # optional pins of member instances
+remote:
+  enabled: true
+  base_url: https://hub.example.ts.net
+  allowed_users: [you@example.com, {login: other@example.com, handle: other}]
+```
+
+| Key | Rule on a hub |
+|---|---|
+| `hub` | `{}` only. `hub:` with no value, a scalar or any key under it fails the load, with the form to write. |
+| top level | Only `name`, `description`, `hub`, `chat` and `remote`. Any other key fails the load, naming it and its line. |
+| `name` | Required, as for any instance; it is the name on the hub's identity card, not an agent. |
+| `chat.server` | Required and central (`url`, `card`, `fingerprint`). `card` and `admin_socket` must be absolute after resolution (`card` relative to `lever.yaml`), with no `..`, and not symbolic links. Without `admin_socket` the hub makes no rooms. |
+| `chat.instances` | Optional pins of member instances, as on any instance. |
+| `chat.hub` | Refused: it is how an agent instance joins a hub's rooms. |
+| `remote.enabled` | Must be `true`. |
+| `remote` | Only `enabled`, `port`, `base_url`, `allowed_users`, `identity_header` and `bind`. `bind` must be a loopback address (and the listener is loopback in code whatever it says). Every other key (`files`, `voice`, `push`, `room_contacts`, `labels_file`, `agent_messages`, `allow_wildcard_bind`, `trust_forwarded_host`) is refused. |
+| `remote.allowed_users` | Operator logins only, each with an optional `handle`: a hub has no agents, so no contacts, and no `agents`, `see`, `files` or `voice`. Every login may make and delete the hub's rooms. |
+| `lever.yaml` | Yours or root's, never writable by group or others: it names who acts as the hub's operators. |
 
 ### `shared_folders[]`
 

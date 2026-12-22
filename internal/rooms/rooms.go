@@ -129,6 +129,9 @@ type Config struct {
 	Pins map[string]string `json:",omitempty"`
 	// Hub is config's chat.hub; nil: this instance joins no hub room.
 	Hub *HubPin `json:",omitempty"`
+	// NoManager marks the table of a hub (config hub:, hub.go): no manager
+	// and no agents, only its operators and their page rooms.
+	NoManager bool `json:",omitempty"`
 }
 
 // HubPin is the instance whose rooms this instance joins (chat.hub):
@@ -354,7 +357,13 @@ type Table struct {
 // Registry means no spawned agents; a nil Book no page rooms; a nil Hub no
 // hub rooms.
 func New(c Config, r Registry, book Book, hub Hub) (*Table, error) {
-	if !nameRE.MatchString(c.Manager) {
+	if c.NoManager {
+		if err := checkNoManager(c); err != nil {
+			return nil, err
+		}
+		// A hub has no agents, so whatever a registry says, none is spawned.
+		r = nil
+	} else if !nameRE.MatchString(c.Manager) {
 		return nil, fmt.Errorf("rooms: manager %q must match %s", c.Manager, nameRE)
 	}
 	t := &Table{
@@ -389,7 +398,7 @@ func New(c Config, r Registry, book Book, hub Hub) (*Table, error) {
 		t.isWorker[w] = true
 		t.workers = append(t.workers, w)
 	}
-	configAgent := func(name string) bool { return name == t.manager || t.isWorker[name] }
+	configAgent := func(name string) bool { return name != "" && (name == t.manager || t.isWorker[name]) }
 	seenLogin := map[string]bool{}
 	addLogin := func(login string) (string, error) {
 		if !ids.ValidLogin(strings.ToLower(login)) {
@@ -690,6 +699,10 @@ type agentState struct {
 // agent looks a name up: config first, then the registry. A name the
 // registry reports that is not a well-formed agent name is unknown.
 func (t *Table) agent(name string) agentState {
+	// An empty name is never an agent, also on a table with no manager.
+	if name == "" {
+		return agentState{}
+	}
 	if name == t.manager || t.isWorker[name] {
 		return agentState{known: true}
 	}
@@ -823,7 +836,7 @@ func (v view) members(room string) ([]Party, bool) {
 		return []Party{Agent(agent), User(login)}, true
 	case strings.HasPrefix(room, agentPrefix):
 		name := strings.TrimPrefix(room, agentPrefix)
-		if name == t.manager {
+		if name == t.manager || t.manager == "" {
 			return nil, false
 		}
 		st := t.agent(name)
@@ -1024,7 +1037,11 @@ func (t *Table) spawnedNames() []string {
 // agentNames is every agent the table knows: the manager, config workers in
 // config order, then spawned agents sorted.
 func (t *Table) agentNames() []string {
-	out := append([]string{t.manager}, t.workers...)
+	var out []string
+	if t.manager != "" {
+		out = append(out, t.manager)
+	}
+	out = append(out, t.workers...)
 	return append(out, t.spawnedNames()...)
 }
 

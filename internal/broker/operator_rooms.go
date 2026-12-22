@@ -226,6 +226,10 @@ func (j bookJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 func (b *Broker) bookMember(p rooms.Party) (time.Time, string) {
 	switch p.Kind {
 	case rooms.KindAgent:
+		// A hub has no agents of its own (hubserve.go).
+		if p.Name == "" || b.managerSlug == "" {
+			return time.Time{}, ReasonRoomBadMember
+		}
 		if p.Name == b.managerSlug || slices.Contains(b.roomsCfg.Workers, p.Name) {
 			return time.Time{}, ""
 		}
@@ -629,7 +633,9 @@ func (b *Broker) handleOperatorRoomsCandidates(w http.ResponseWriter, r *http.Re
 		return
 	}
 	out := RoomCandidatesResponse{Agents: []RoomCandidate{}, People: []RoomCandidate{}}
-	out.Agents = append(out.Agents, RoomCandidate{Kind: string(rooms.KindAgent), Name: b.managerSlug, Role: "manager"})
+	if b.managerSlug != "" {
+		out.Agents = append(out.Agents, RoomCandidate{Kind: string(rooms.KindAgent), Name: b.managerSlug, Role: "manager"})
+	}
 	for _, wk := range b.roomsCfg.Workers {
 		out.Agents = append(out.Agents, RoomCandidate{Kind: string(rooms.KindAgent), Name: wk, Role: "worker"})
 	}

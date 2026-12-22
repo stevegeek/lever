@@ -37,7 +37,7 @@ func newIdentityCmd() *cobra.Command {
 // directory. It refuses a state directory inside the tree: such an instance
 // has no identity.
 func identityEnv(verb string, args []string) (*config.App, state.State, string, error) {
-	app, st, err := loadAppAndState(args)
+	app, st, err := loadHubAwareAppAndState(args)
 	if err != nil {
 		return nil, state.State{}, "", cli.WithExitCode(fmt.Errorf("identity %s: %w", verb, err), 1)
 	}
@@ -268,11 +268,11 @@ func newIdentityRotateCmd() *cobra.Command {
 			}
 			id, err := identity.Rotate(dir, instanceID)
 			if err != nil {
-				return identityErr("rotate", err)
+				return identityErrFor(app, "rotate", err)
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
-			fmt.Fprintln(w, identityRestartMsg)
+			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},
 	}
@@ -302,11 +302,11 @@ func newIdentityNewCmd() *cobra.Command {
 					"use `lever identity rotate` for a new key, or pass --force for a new id as well"), 1)
 			}
 			if err != nil {
-				return identityErr("new", err)
+				return identityErrFor(app, "new", err)
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
-			fmt.Fprintln(w, identityRestartMsg)
+			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},
 	}
@@ -335,11 +335,11 @@ func newIdentityKeepCmd() *cobra.Command {
 				return cli.WithExitCode(errors.New("identity keep: this state directory has no identity to keep"), 1)
 			}
 			if err != nil {
-				return identityErr("keep", err)
+				return identityErrFor(app, "keep", err)
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
-			fmt.Fprintln(w, identityRestartMsg)
+			fmt.Fprintln(w, identityRestartFor(app))
 			return nil
 		},
 	}

@@ -41,6 +41,10 @@ const dialProbe = time.Second
 // LOCAL_PEERCRED); a variable so a test can play another user.
 var peerUID = peerCredUID
 
+// PeerUID is the user id of a Unix connection's peer, as the local server
+// reads it; it fails where the platform cannot say.
+func PeerUID(c *net.UnixConn) (int, error) { return peerCredUID(c) }
+
 // ownUID is the server's own user id; a variable for tests.
 var ownUID = os.Getuid
 

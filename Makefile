@@ -178,11 +178,19 @@ E2E_LOCKED = command -v flock >/dev/null 2>&1 || { echo "flock not found: the li
 	mkdir -p "$$(dirname "$(E2E_LOCK)")" && flock -n -o -E 75 "$(E2E_LOCK)"
 E2E_HELD = { rc=$$?; [ "$$rc" != 75 ] || echo "another live e2e holds $(E2E_LOCK); wait for it to finish"; exit "$$rc"; }
 
-.NOTPARALLEL: test-lima-e2e test-lima-stack-e2e test-lima-shared-e2e test-lima-github-e2e test-lima-chaos-e2e
+.NOTPARALLEL: test-lima-e2e test-lima-stack-e2e test-lima-shared-e2e test-lima-github-e2e test-lima-chaos-e2e test-hub-e2e
 
 .PHONY: e2e-lock-free
 e2e-lock-free:
 	@$(E2E_LOCKED) true || $(E2E_HELD)
+
+# A hub with no jail (lever hub serve) on the host alone: no VM, no podman.
+# A central chat server, a hub and a stand-in member instance in a temporary
+# directory; it builds its own binaries and measures the hub's peak resident
+# memory (over 64 MiB fails). It holds the e2e lock like the Lima targets.
+.PHONY: test-hub-e2e
+test-hub-e2e: e2e-lock-free
+	@$(E2E_LOCKED) bash tools/test/e2e-watchdog.sh 900 bash tools/test/hub-e2e.sh || $(E2E_HELD)
 
 # Live e2e on a real Lima VM (Lima >= 2.0): acceptance checks under both
 # egress postures, port-forward suppression, re-bring-up and teardown. The VM

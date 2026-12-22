@@ -292,7 +292,15 @@ func push(p string) func(g *gate, c *call) {
 
 type routeTable struct{ rows []route }
 
-func newRouteTable() *routeTable { return &routeTable{rows: routeRows()} }
+// newRouteTable is every row, or for a hub only the rows hubRow keeps: the
+// others do not exist on a hub, so their paths are a 404.
+func newRouteTable(hub bool) *routeTable {
+	rows := routeRows()
+	if hub {
+		rows = slices.DeleteFunc(rows, func(r route) bool { return !hubRow(r) })
+	}
+	return &routeTable{rows: rows}
+}
 
 // segmentOK checks one wildcard value. Names are agent names; a room is
 // checked by its own package, so here it is only bounded to printable ASCII.

@@ -639,7 +639,8 @@ func newRemoteStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			app, err := config.Load(path)
+			// A hub's proxy is lever hub serve's; its status reads the same.
+			app, err := config.LoadHubAware(path)
 			if err != nil {
 				return err
 			}

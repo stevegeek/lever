@@ -21,8 +21,30 @@ version bump moves the block under the new version heading.
   starts,** because Lever now passes `--model claude-opus-5-6` by default. Set `manager.model` in `lever.yaml`
   to a model the account can use (for example `model: claude-opus-5-5` under `manager:`; workers with no
   `model:` of their own follow it), then restart (`lever stop && lever up`).
+- **A hub you run by hand on alpha.6 keeps working** (T2097). An instance with agents that sets
+  `chat.server.admin_socket` is still a hub, with no change. The hub with no jail (`hub: {}`, `lever hub
+  serve`) is new and optional; to move a hub to it and keep its identity, follow [moving a hub that has a
+  jail](/hub/#moving-a-hub-that-has-a-jail).
 
 ### Added
+
+- **A hub with no jail** (T2097): a `lever.yaml` with `hub: {}` runs as one foreground process, `lever hub
+  serve [CONFIG]`, on a host with no VM, podman, image, manager, agents or Claude credential. It serves the
+  chat page of its operators and the rooms they make with other instances' agents on a central chat server:
+  the hub's broker on a 0600 operator socket with the rooms routes only, and the page on one loopback port
+  (loopback in code too), with no agent, terminal, file, voice or push route. Its config allows only `name`,
+  `description`, `hub`, `chat` (a central server; `admin_socket` to make rooms) and `remote` (operator logins,
+  no extras); any other key fails the load. It exits non-zero on any failure, chat off included (`hub: chat
+  is off: <reason>`), for the service manager to restart it, and refuses a state directory holding an agent
+  instance's CA key, broker key, agent records or directive socket. `lever up`, `apply`, `reload`, `stop`,
+  `destroy`, `health` and every other jail command refuse a hub's directory in one line and reach no
+  backend; `lever doctor` runs the hub's own rows with no `limactl` or `podman`; `lever identity` and `lever
+  remote status` work on it. The [hub guide](/hub/) has a hardened systemd unit and an nftables rule that
+  limits the loopback port to the front's user; neither is run by lever's tests yet, so try both once on
+  your host. The chat server's admin socket answers only its own user, so a hub that makes rooms still runs
+  as that user (the unit hides the server's state from it). `make test-hub-e2e` runs a chat server, a hub
+  and a stand-in member on the host alone, and fails when the hub's peak resident memory passes 64 MiB
+  (about 33 MiB measured).
 
 - **A template's `cache`** (T2015): `cache: [{host: caches/go-mod, path: /cache/go-mod}]` mounts a tree
   directory read-only in every agent and command run of the template, such as a module cache that jobs share.
@@ -73,6 +95,19 @@ version bump moves the block under the new version heading.
 - **The record check before a resume fails closed** (T2015): a resume is refused when lever cannot read
   the agent's record to check its shared folder and cache mounts, with or without a shared folder or
   cache configured, since a record may keep a mount the config has since dropped.
+
+### Fixed
+
+- **`lever doctor`'s `room admin` row on a hub counts the rooms the hub made** (T2097). It compared each
+  server room's hub with the state directory's instance id instead of the identity's id, so it always said
+  0 rooms and never named a room the room book had lost.
+- **A hub's chat-off reason for a held identity lock** names the lock, not `lever stop`, which a hub refuses.
+
+### Security
+
+- **`lever hub serve` is strict about what it trusts.** It refuses root, sets umask 077, accepts operator socket
+  connections only from its own user, and refuses a config or state directory another user owns or may write, any
+  key under `remote:` a hub does not have, an alias key, and any state directory entry a hub does not write.
 
 ## [2.0.0-alpha.6] - 2026-12-21
 

@@ -176,7 +176,7 @@ func TestJoinedRoomsOnOneServer(t *testing.T) {
 	rs, _ := chatRoomsAs(t, ab, "worker")
 	found := false
 	for _, r := range rs.Rooms {
-		if r.Room == joint && r.Name == foreignRoomName(joint) && r.Kind == "room" {
+		if r.Room == joint && r.Name == foreignRoomName(joint) {
 			found = true
 		}
 		if r.Room == three {

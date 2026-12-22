@@ -275,10 +275,11 @@ const (
 	// VerifyLever: lever sent the message; Messages holds the text the
 	// broker recorded, with who it was from (Kind).
 	VerifyLever = "lever"
-	// VerifyRemote: an agent of another Lever instance posted the message in
-	// a shared room, and lever delivered it; Messages holds the text the
-	// broker recorded, with the instance and the agent (never from the body).
-	// It is information from outside: never lever's own message.
+	// VerifyRemote: an agent or a person of another Lever instance posted
+	// the message in a room with that instance, and lever delivered it;
+	// Messages holds the text the broker recorded, with the instance and
+	// the agent or person (never from the body). It is information from
+	// outside, unless its Tier is operator: never lever's own message.
 	VerifyRemote = "remote"
 	// VerifyAlreadyVerified: on record, and the caller verified it before
 	// outside the repeat grace. It is not new.
@@ -325,9 +326,9 @@ type VerifiedMessage struct {
 	Agent    string `json:"agent,omitempty"`
 	// Person is, for a VerifyRemote message a person of that instance wrote,
 	// their login there (Agent is then empty). Tier is "operator" only when
-	// this instance's own config lists that person as its operator in the
-	// room (rooms[].shared.operators), read when the message was delivered;
-	// otherwise the message is information, like an agent's.
+	// this instance's own config lists that person as its operator for that
+	// instance (chat.instances[].join.operators), read when the message was
+	// delivered; otherwise the message is information, like an agent's.
 	Person string `json:"person,omitempty"`
 	// Timestamp is when the broker recorded the message, just before it
 	// handed it to the agent.
@@ -358,23 +359,28 @@ type VerifiedMessage struct {
 // are named by handle, never by login: a person with no handle has none in
 // an answer, and only its tier shows.
 
-// ChatMember is one member of a room: an agent's name or a person's handle
-// (absent for a person with none), its kind (agent or user), and a person's
-// tier (operator or contact).
+// ChatMember is one member of a room of this instance: an agent's name or a
+// person's handle (absent for a person with none), its kind (agent or user),
+// and a person's tier (operator or contact). Members of other instances are
+// not listed; an agent of one is named @agent@instance.
 type ChatMember struct {
 	Handle string `json:"handle,omitempty"`
 	Kind   string `json:"kind"`
 	Tier   string `json:"tier,omitempty"`
 }
 
-// ChatRoom is one room the caller is in. Room is its id; Name a configured
-// or page room's name (none for a dm or agent room, which its id names);
-// Kind is dm, agent, room or page. Contacts is true when the room holds a contact now. Unread counts the
-// messages after the caller's read mark that chat_history would return.
+// ChatRoom is one room the caller is in; every room has the same fields.
+// Room is its id. Name is the room's name when it has one: one an operator
+// gave it, "remote <instance>" for the caller's room with the operators of
+// another instance, or, for a room another instance owns, a name derived
+// from that instance's id and the room's id (never that instance's text).
+// A room of the caller and one person, or of a manager and a worker, has
+// none: its id names it. Contacts is true when the room holds a contact
+// now. Unread counts the messages after the caller's read mark that
+// chat_history would return.
 type ChatRoom struct {
 	Room     string       `json:"room_id"`
 	Name     string       `json:"name,omitempty"`
-	Kind     string       `json:"kind"`
 	Members  []ChatMember `json:"members"`
 	Contacts bool         `json:"contacts,omitempty"`
 	Unread   int          `json:"unread"`
@@ -388,9 +394,10 @@ type ChatRoomsResponse struct {
 	Note   string     `json:"note,omitempty"`
 }
 
-// ChatSendRequest asks PathChatSend to post Text in Room: a room id, or the
-// name of a configured or page room, from chat_rooms. Mentions in the text
-// choose the recipients; none: the whole room.
+// ChatSendRequest asks PathChatSend to post Text in Room: a room id, or a
+// room's name, from chat_rooms. Mentions in the text choose the recipients
+// (@handle, or @agent@instance for an agent of another instance in the
+// room); none: the whole room.
 type ChatSendRequest struct {
 	Room string `json:"room"`
 	Text string `json:"text"`
@@ -438,10 +445,13 @@ const (
 
 // ChatHistoryMessage is one message as chat_history shows it. From is an
 // agent's name or a person's handle (absent for a person with none, and
-// for a system line); Kind is the sender's kind (agent, user or system);
-// Tier a person's tier (operator or contact); To the handles it was
-// addressed to (none: the whole room); Time the signed time of the post,
-// RFC 3339 UTC.
+// for a system line), or name@instance for a sender of another instance
+// (the instance by this instance's name for it, or its id's digits); Kind
+// is the sender's kind (agent, user or system); Tier a person's tier
+// (operator or contact; for a person of another instance, operator only
+// when lever delivered the message to the caller as its operator's, else
+// none); To the handles it was addressed to (none: the whole room); Time
+// the signed time of the post, RFC 3339 UTC.
 type ChatHistoryMessage struct {
 	ID   string   `json:"id"`
 	From string   `json:"from,omitempty"`

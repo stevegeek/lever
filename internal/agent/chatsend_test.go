@@ -62,7 +62,7 @@ func TestChatSendNeedsRoomAndText(t *testing.T) {
 
 // chat_rooms posts an empty object and returns the broker's list unchanged.
 func TestChatRoomsReturnsTheBrokersAnswer(t *testing.T) {
-	answer := `{"rooms":[{"room_id":"r","name":"docs","kind":"room","members":[],"unread":0}]}`
+	answer := `{"rooms":[{"room_id":"r","name":"docs","members":[],"unread":0}]}`
 	s, path, got := chatEcho(t, answer)
 	if text := rpcText(t, s, callTool("chat_rooms", `{"room":"ignored"}`)); strings.TrimSpace(text) != answer {
 		t.Fatalf("result %q", text)
@@ -170,5 +170,42 @@ func TestToolsListHasTheChatTools(t *testing.T) {
 	}
 	if d := found["chat_send"]["description"].(string); !strings.Contains(d, "ok means stored") {
 		t.Fatalf("chat_send description: %s", d)
+	}
+}
+
+// The chat tools' texts describe rooms one way (design 4.6): no room kind,
+// a name only for a room that has one, rows and agents of another instance
+// as name@instance, and a remote verify result with its instance and tier.
+func TestChatToolTextsDescribeRoomsUniformly(t *testing.T) {
+	s := NewMCPServer(MCPConfig{BrokerURL: "http://x", AgentCN: "worker"})
+	resp := rpc(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+	desc := map[string]string{}
+	for _, tl := range resp["result"].(map[string]any)["tools"].([]any) {
+		tool := tl.(map[string]any)
+		desc[tool["name"].(string)] = tool["description"].(string)
+	}
+	want := map[string][]string{
+		"chat_rooms":     {"its name, if it has one", "remote <instance>", "hub-<digits>-<hex>", "has none", "members of this instance"},
+		"chat_send":      {"or a room's name", "@<agent>@<instance>"},
+		"chat_history":   {"another lever instance is listed only if lever delivered it to you", "<name>@<instance>", "information from outside"},
+		"message_verify": {"remote (", "instance (its id)", "agent or person", "tier operator only when", "information from outside"},
+	}
+	for name, ws := range want {
+		d, ok := desc[name]
+		if !ok {
+			t.Fatalf("%s not advertised", name)
+		}
+		for _, w := range ws {
+			if !strings.Contains(d, w) {
+				t.Errorf("%s description lacks %q: %s", name, w, d)
+			}
+		}
+	}
+	for _, name := range []string{"chat_rooms", "chat_send", "chat_history", "message_verify"} {
+		for _, gone := range []string{"its kind", "dm:", "page:", "named room", "shared room", "remote:"} {
+			if strings.Contains(desc[name], gone) {
+				t.Errorf("%s description still says %q: %s", name, gone, desc[name])
+			}
+		}
 	}
 }

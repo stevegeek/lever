@@ -40,7 +40,7 @@ func newPageFixture(t *testing.T, extra ...configOpt) *recFixture {
 // local file holds it.
 func (f *recFixture) pageRec(t *testing.T, id string) *identity.Record {
 	t.Helper()
-	r, err := f.b.recRooms.rs.records.ownRecord(f.b.recRooms.trust, id)
+	r, err := f.b.recRooms.rs.records.ownRecord(f.b.recRooms.trustNow(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestPageRoomReopenKeepsCut(t *testing.T) {
 	}
 	tomb := f.pageRec(t, cr.ID)
 	r := f.b.recRooms
-	next, _, _ := nextRecord(tomb, cr.ID, r.wantMap(pageWant{people: []string{opLogin}, agents: []string{"scratch"}}), r.trust, f.b.now())
+	next, _, _ := nextRecord(tomb, cr.ID, r.wantMap(pageWant{people: []string{opLogin}, agents: []string{"scratch"}}), r.trustNow(), f.b.now())
 	next.Name = "pair"
 	w := r.write(serverRec{Known: true, Rev: tomb.Rev, Digest: tomb.DigestHex()})
 	w.Page = true

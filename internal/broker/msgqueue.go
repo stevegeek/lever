@@ -1056,6 +1056,10 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		}
 		return ""
 	}
+	if _, _, _, remote := sentledger.ParseRemotePersonKind(m.Room.From); remote {
+		// A pinned operator's message in a remote/ room (roomsfeed.go).
+		return b.remoteQueuedAllowed(m, m.Room.From)
+	}
 	from, ok := parseLocal(m.Room.From)
 	if !ok {
 		return "it is not a message lever queued"

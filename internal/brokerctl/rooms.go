@@ -3,6 +3,7 @@ package brokerctl
 import (
 	"slices"
 
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/rooms"
 )
@@ -84,18 +85,40 @@ func chatPins(app *config.App, c *rooms.Config) {
 	}
 }
 
+// ChatJoins is chat.instances[].join by pinned instance (design 1.3, 4.5):
+// the rooms each pinned instance owns in which this instance takes part,
+// and the remote/ rooms of its operators. A hub has none (config refuses
+// join on a hub).
+func ChatJoins(app *config.App) map[string]broker.JoinPolicy {
+	if app.IsHub() {
+		return nil
+	}
+	var out map[string]broker.JoinPolicy
+	for _, p := range app.Chat.Instances {
+		if p.Join == nil {
+			continue
+		}
+		if out == nil {
+			out = map[string]broker.JoinPolicy{}
+		}
+		out[p.Instance] = broker.JoinPolicy{Agents: slices.Clone(p.Join.Agents), Operators: slices.Clone(p.Join.Operators),
+			MaxRooms: p.Join.EffectiveMaxRooms(), Wake: p.Join.Wake}
+	}
+	return out
+}
+
 // checkRooms builds the table once with no spawned agents, so a config
 // the table refuses stops the broker at start instead of leaving it with
-// no table, which would refuse every message. Where the standing rooms
-// are kept on records (an instance on its local chat server: a manager,
-// no hub, no central server), it builds the standing set as well, which
-// refuses more (a configured room past rooms.MaxRoomParties members), for
-// the same reason (t2098-w7a-review.md, S4).
+// no table, which would refuse every message. For an instance with agents
+// it builds the standing set as well, which refuses more (a configured
+// room past rooms.MaxRoomParties members), for the same reason
+// (t2098-w7a-review.md, S4); dispatchConfig adds the remote/ rooms of the
+// joins (broker.CheckStandingRooms).
 func checkRooms(c rooms.Config) error {
 	if _, err := rooms.New(c, nil, nil, nil); err != nil {
 		return err
 	}
-	if c.NoManager || c.Hub != nil || c.SharedServer != "" {
+	if c.NoManager || c.Hub != nil {
 		return nil
 	}
 	sc := rooms.StandingConfig{Self: checkRoomsSelf, Manager: c.Manager, Workers: c.Workers, Operators: c.Operators,

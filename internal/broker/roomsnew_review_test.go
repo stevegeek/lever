@@ -261,14 +261,14 @@ func TestRecordRoomsConfigStandingRefuses(t *testing.T) {
 	if _, err := rooms.New(big, nil, nil, nil); err != nil {
 		t.Fatalf("the table refuses the config too: %v", err)
 	}
-	if err := CheckStandingRooms(big); err == nil || !strings.Contains(err.Error(), "at most") {
+	if err := CheckStandingRooms(big, nil); err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Fatalf("CheckStandingRooms = %v", err)
 	}
 	shared := rooms.Config{Manager: "assistant", Operators: []string{opLogin}, Named: []rooms.Named{{Name: "s", Shared: &rooms.Shared{}}}}
-	if err := CheckStandingRooms(shared); err == nil {
+	if err := CheckStandingRooms(shared, nil); err == nil {
 		t.Fatal("a shared room passed")
 	}
-	if err := CheckStandingRooms(rooms.Config{Manager: "assistant", Workers: []string{"worker"}, Operators: []string{opLogin}}); err != nil {
+	if err := CheckStandingRooms(rooms.Config{Manager: "assistant", Workers: []string{"worker"}, Operators: []string{opLogin}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	f := chatBroker(t, withRecords(filepath.Join(t.TempDir(), "recs"), newFakeRecs(), identity.RetiredKeys{}), func(c *Config) {
@@ -333,7 +333,7 @@ func TestRecordRoomsLoopRetriesFailures(t *testing.T) {
 	}
 	worker := ids.Party{Kind: ids.KindAgent, Instance: testID.ID(), Name: "worker"}
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		r, err := g.b.recRooms.rs.records.ownRecord(g.b.recRooms.trust, id)
+		r, err := g.b.recRooms.rs.records.ownRecord(g.b.recRooms.trustNow(), id)
 		if err == nil && r != nil && !r.PartyOpen(worker) && len(g.b.FailedRooms()) == 0 {
 			return
 		}

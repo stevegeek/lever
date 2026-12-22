@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -62,6 +64,13 @@ type ChatDroppedResponse struct {
 	// (FailedRooms); posts there are refused until a pass brings them in
 	// line.
 	RecordFailures []RecordFailure `json:"record_failures,omitempty"`
+	// Joined is each pinned owner's rooms as the last join pass saw them
+	// (roomsjoin.go); Feed the rows of other instances the feed of rooms
+	// on records did not deliver, by room id and why (a class unverified
+	// or past, a dropped row, a rate), and Delivered those it delivered.
+	Joined    []JoinedOwner                `json:"joined,omitempty"`
+	Feed      map[string]map[string]uint64 `json:"feed,omitempty"`
+	Delivered map[string]uint64            `json:"delivered,omitempty"`
 }
 
 // ChatOperatorRecord is the operator record's state: the ids it holds, and
@@ -308,7 +317,12 @@ func chatActor(login string) string { return "remote:" + boundedLogin(login) }
 // 6), its own rooms for anyone else.
 func (b *Broker) readable(login string) []string {
 	if b.roomq().Tier(login) == rooms.TierOperator {
-		return b.roomq().AllRooms()
+		// A room of another owner is an operator's to read only when its
+		// record lists the login (design 1.3): an operator of this
+		// instance is not one of the owner's.
+		return slices.DeleteFunc(b.roomq().AllRooms(), func(k string) bool {
+			return isJoinedKey(k) && !b.roomq().May(rooms.User(login), rooms.Read, k)
+		})
 	}
 	return b.roomq().Rooms(rooms.User(login))
 }
@@ -324,6 +338,11 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
+	if b.recRooms != nil {
+		if v, ok := b.viewForeign(m, v); ok {
+			return v
+		}
+	}
 	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
 		// A person of another instance: its login there, as text; the page
 		// marks it only when this instance's config lists it as an operator.
@@ -526,7 +545,7 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 	// A message of this instance's, or, in a shared room, another instance's
 	// (the page shows them, so the mark must be able to pass them: the
 	// server's own count of unread messages would otherwise never clear).
-	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() && b.sharedKey(b.roomID(room)) == "" {
+	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() && !b.othersIn(room) {
 		refuse(w, ReasonChatBadID, "not a message id", http.StatusBadRequest)
 		return
 	}
@@ -587,9 +606,19 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			// posts or changes it.
 			cr.Kind, cr.Source = "room", "retired"
 		case "hub":
-			// A room of the hub: a room to the page, named by its id; the
-			// hub's own name for it is the label.
+			// A room of another owner: a room to the page, named by its id;
+			// its label is the local name this instance's config gives the
+			// owner (never the owner's words).
 			cr.Kind, cr.Source, cr.Label = "room", rooms.SourceHub, b.hubRoomLabel(cr.ID)
+			if b.recRooms != nil {
+				if owner, ok := ids.RoomOwner(cr.ID); ok {
+					cr.Label = b.recRooms.pins.name(owner)
+				}
+			}
+		case "remote":
+			// A remote/ room (design 4.5): an agent and the operators of a
+			// pinned instance.
+			cr.Kind = "dm"
 		}
 		cr.Shape = roomShape(cr.Kind)
 		for _, m := range members {
@@ -604,16 +633,15 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			}
 			cr.Members = append(cr.Members, cm)
 		}
-		if id, shared := b.roomq().SharedID(key); shared {
-			cr.Shared = true
-			cr.Members = append(cr.Members, b.foreignMembers(id)...)
-		}
-		if b.recRooms != nil {
-			// The other instances of a room made on the page, from its record.
-			if others := b.recRooms.otherMembers(key); len(others) > 0 {
+		if b.recRooms == nil {
+			if id, shared := b.roomq().SharedID(key); shared {
 				cr.Shared = true
-				cr.Members = append(cr.Members, others...)
+				cr.Members = append(cr.Members, b.foreignMembers(id)...)
 			}
+		} else if others := b.recRooms.otherMembers(key); len(others) > 0 {
+			// The other instances of the room, from its record.
+			cr.Shared = true
+			cr.Members = append(cr.Members, others...)
 		}
 		if b.recRooms != nil && b.recRooms.onRecords(cr.ID) {
 			if cr.Pending, cr.Failed = b.recRooms.roomMark(cr.ID); cr.Failed != "" {
@@ -756,8 +784,21 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 	}
 	out.Shared = b.sharedStatus()
 	out.HubRooms = b.hubStatus()
-	if b.runsSharedFeed() {
+	if b.runsSharedFeed() || b.recRooms != nil && len(b.recRooms.pins.all()) > 0 {
 		out.OperatorRecord = b.operatorRecordStatus()
+	}
+	if b.recRooms != nil {
+		out.Joined = b.JoinedRooms()
+		f := &b.shared
+		f.mu.Lock()
+		for id, by := range f.dropped {
+			if out.Feed == nil {
+				out.Feed = map[string]map[string]uint64{}
+			}
+			out.Feed[id] = maps.Clone(by)
+		}
+		out.Delivered = maps.Clone(f.delivered)
+		f.mu.Unlock()
 	}
 	out.RoomsOff, out.RecordFailures = b.roomsOff, b.FailedRooms()
 	var keys []string

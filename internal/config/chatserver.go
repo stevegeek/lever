@@ -92,6 +92,10 @@ type chatServerInstYAML struct {
 	Quota       *ChatServerQuota `yaml:"quota"`
 }
 
+// chatServerFileRemoved makes LoadChatServer refuse every file; the code
+// below the refusal is deleted with the standalone server.
+const chatServerFileRemoved = true
+
 // maxChatServerFile bounds chat-server.yaml, and maxChatInstances the
 // instances it pins.
 const (
@@ -105,7 +109,12 @@ const (
 // relative to the file's directory; each card is read without following a
 // final symbolic link, must verify as an instance card, and must match its
 // fingerprint. Two cards with one UUID or one key fail the load.
+//
+// A chat-server.yaml is refused: the standalone server was removed.
 func LoadChatServer(path string) (*ChatServerFile, error) {
+	if chatServerFileRemoved {
+		return nil, fmt.Errorf("config: %s: chat-server.yaml was removed: run the chat server on a hub: hub: with chat.serve in its lever.yaml, started by lever hub serve", path)
+	}
 	b, err := readSmallFile(path, maxChatServerFile)
 	if err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)

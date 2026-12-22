@@ -299,7 +299,7 @@ func (r *recordRooms) resignStale(ctx context.Context, rec *identity.Record, srv
 	defer r.pageMu.Unlock()
 	r.rs.mu.Lock()
 	defer r.rs.mu.Unlock()
-	prev, err := r.rs.records.ownRecord(r.trust, rec.ID)
+	prev, err := r.rs.records.ownRecord(r.trustNow(), rec.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +311,7 @@ func (r *recordRooms) resignStale(ctx context.Context, rec *identity.Record, srv
 	case prev.Deleted && now.Sub(prev.Time) <= resignAge:
 		return prev, nil
 	case prev.Deleted:
-		next = identity.NewTombstone(prev.ID, 1, now, r.trust.SelfKey)
+		next = identity.NewTombstone(prev.ID, 1, now, r.trustNow().SelfKey)
 	default:
 		next = freshen(prev, held, r.cfg.Self, now)
 		if sameContent(prev, &next) {
@@ -423,7 +423,7 @@ func freshen(rec, held *identity.Record, self string, now time.Time) identity.Re
 func (r *recordRooms) discardPage(id string) bool {
 	r.pageMu.Lock()
 	defer r.pageMu.Unlock()
-	gone, err := r.rs.records.discardOwn(r.trust, id)
+	gone, err := r.rs.records.discardOwn(r.trustNow(), id)
 	if err != nil {
 		r.b.log.Error("chat records: discard a refused room", "room", id, "err", err)
 	}

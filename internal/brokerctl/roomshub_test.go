@@ -62,8 +62,13 @@ func testServerCard(t *testing.T) identity.Card {
 func TestRoomsConfigHubAndPins(t *testing.T) {
 	card := testServerCard(t)
 	pins := "  instances:\n    - {instance: " + hubTestID + ", fingerprint: \"" + hubTestFP + "\"}\n"
-	hub := "  hub:\n    instance: " + hubTestID + "\n    agents: [demo]\n    operators: [boss@x]\n"
-	app := centralApp(t, card, pins+hub)
+	// chat.hub is refused in a file, so it is set on the loaded App.
+	withHub := func() *config.App {
+		a := centralApp(t, card, pins)
+		a.Chat.Hub = &config.ChatHub{Instance: hubTestID, Agents: []string{"demo"}, Operators: []string{"boss@x"}}
+		return a
+	}
+	app := withHub()
 	c := RoomsConfig(app)
 	if c.SharedServer != card.ID || c.Pins[hubTestID] != config.SharedOperatorFingerprint(hubTestFP) || len(c.Pins) != 1 {
 		t.Fatalf("server %q pins %v", c.SharedServer, c.Pins)
@@ -90,7 +95,7 @@ func TestRoomsConfigHubAndPins(t *testing.T) {
 	if ConfigHash(centralApp(t, card, other)) == withPins {
 		t.Fatal("a changed pin does not change the hash")
 	}
-	if ConfigHash(centralApp(t, card, pins+hub)) == withPins {
+	if ConfigHash(withHub()) == withPins {
 		t.Fatal("chat.hub does not change the hash")
 	}
 	// Unset fields add nothing to the table's config.

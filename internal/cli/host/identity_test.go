@@ -109,7 +109,7 @@ func TestIdentityShowPrintsHubBlock(t *testing.T) {
 }
 
 func TestIdentitySubcommands(t *testing.T) {
-	wantSubcommands(t, "identity", "show", "card", "check", "rotate", "new", "keep")
+	wantSubcommands(t, "identity", "show", "card", "check", "rotate", "new", "keep", "records", "pins")
 }
 
 func TestIdentityShowAndCard(t *testing.T) {

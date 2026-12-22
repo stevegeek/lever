@@ -476,7 +476,7 @@ func (b *Broker) orphanDelete(ctx context.Context, w http.ResponseWriter, req Ro
 	r.pageMu.Lock()
 	wr := r.write(srv)
 	wr.Page = true
-	tomb, _, err := r.rs.records.signOwn(wr, identity.NewTombstone(req.Room, 1, signedNow(b.now()), r.trust.SelfKey))
+	tomb, _, err := r.rs.records.signOwn(wr, identity.NewTombstone(req.Room, 1, signedNow(b.now()), r.trustNow().SelfKey))
 	if err == nil {
 		r.wrote(tomb)
 	} else {
@@ -526,8 +526,8 @@ func (b *Broker) pageInstances(w http.ResponseWriter) {
 		if as == nil {
 			as = []string{}
 		}
-		fp := normFingerprint(identity.Fingerprint(inst, b.recRooms.trust.Pins[inst]))
-		out.Instances = append(out.Instances, RoomInstanceView{ID: inst, Name: safeInstanceName(b.recRooms.pinNames[inst]), Fingerprint: fp,
+		fp := normFingerprint(identity.Fingerprint(inst, b.recRooms.trustNow().Pins[inst]))
+		out.Instances = append(out.Instances, RoomInstanceView{ID: inst, Name: safeInstanceName(b.recRooms.pins.names[inst]), Fingerprint: fp,
 			Pinned: true, Agents: as})
 	}
 	writeJSON(w, out)

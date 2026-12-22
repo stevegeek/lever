@@ -327,6 +327,15 @@ func (r *recordRooms) roomName(key string) (string, bool) {
 		h := strings.TrimPrefix(key, keyRetired)
 		return "retired room " + h[:min(8, len(h))], true
 	}
+	if id, ok := strings.CutPrefix(key, keyJoined); ok {
+		return foreignRoomName(id), true
+	}
+	if rest, ok := strings.CutPrefix(key, keyRemote); ok {
+		// remote/<agent>/<instance>: the pinned instance by its local name.
+		if _, inst, ok := strings.Cut(rest, "/"); ok {
+			return "remote " + r.pins.name(inst), true
+		}
+	}
 	return "", false
 }
 
@@ -363,11 +372,11 @@ func retiredName(rec *identity.Record, self string) string {
 }
 
 // otherMembers is the agents of the other member instances of the room
-// made on the page key, each with its instance and the local name config
+// key (own or of another owner), from its record, each with its instance and the local name config
 // gives it (never the other instance's own word): information for the page.
 func (r *recordRooms) otherMembers(key string) []ChatMember {
-	rec, ok := r.pageRecord(key)
-	if !ok {
+	rec, err := r.record(r.b.roomID(key))
+	if err != nil || rec == nil || rec.Deleted {
 		return nil
 	}
 	var out []ChatMember
@@ -375,10 +384,7 @@ func (r *recordRooms) otherMembers(key string) []ChatMember {
 		if m.Instance == r.cfg.Self || !m.Open() {
 			continue
 		}
-		label := r.pinNames[m.Instance]
-		if label == "" {
-			label = instanceDigits(m.Instance)
-		}
+		label := r.pins.name(m.Instance)
 		for _, a := range m.Agents {
 			if a.Open() {
 				out = append(out, ChatMember{Kind: string(rooms.KindAgent), Name: a.Name, Instance: m.Instance, InstanceName: label})
@@ -473,7 +479,7 @@ func (w pageWant) parties() []rooms.Party {
 // the other instances this one still pins (one that is no longer pinned is
 // closed at the next change or prune: closing needs no pin).
 func (r *recordRooms) wantOf(rec *identity.Record) pageWant {
-	w := pageWant{name: rec.Name, others: r.otherInstancesIf(rec, func(inst string) bool { return len(r.trust.Pins[inst]) > 0 })}
+	w := pageWant{name: rec.Name, others: r.otherInstancesIf(rec, r.pins.pinned)}
 	ps, _ := r.ownParties(rec)
 	for _, p := range ps {
 		if p.Kind == rooms.KindAgent {
@@ -601,10 +607,10 @@ func (r *recordRooms) signPage(id string, pw pageWrite, change func(prev *identi
 	now := r.b.now()
 	var next identity.Record
 	if want.delete {
-		next = identity.NewTombstone(id, 1, signedNow(now), r.trust.SelfKey)
+		next = identity.NewTombstone(id, 1, signedNow(now), r.trustNow().SelfKey)
 	} else {
 		var unpinned []string
-		next, _, unpinned = nextRecord(prev, id, r.wantMap(want), r.trust, now)
+		next, _, unpinned = nextRecord(prev, id, r.wantMap(want), r.trustNow(), now)
 		if len(unpinned) > 0 {
 			return nil, nil, roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "an instance this one does not pin: "+strings.Join(unpinned, ", "))
 		}
@@ -648,7 +654,7 @@ func (r *recordRooms) prunePages(server func(id string) serverRec) []roomFailure
 		}
 		want := r.wantOf(rec)
 		now := r.b.now()
-		next, _, _ := nextRecord(rec, id, r.wantMap(want), r.trust, now)
+		next, _, _ := nextRecord(rec, id, r.wantMap(want), r.trustNow(), now)
 		next.Name = rec.Name
 		if sameContent(rec, &next) {
 			r.pageMu.Unlock()
@@ -702,5 +708,5 @@ func (r *recordRooms) wantMap(w pageWant) map[string]*partyWant {
 
 // pinned is the pinned instances, sorted.
 func (r *recordRooms) pinned() []string {
-	return slices.Sorted(maps.Keys(r.trust.Pins))
+	return slices.Sorted(maps.Keys(r.trustNow().Pins))
 }

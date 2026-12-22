@@ -20,17 +20,41 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// `lever chat serve`: the chat server. In local mode the broker starts it
-// as its child and is its only client; it is not a command to run by hand.
-// A central server is started by its operator, on any host, with
-// `lever chat serve --config chat-server.yaml`; `lever chat card --config`
-// prints its card and fingerprint for the operators of the instances it
-// serves.
+// `lever chat serve`, `lever chat card` and `lever chat admin`, the
+// standalone chat server, were removed: a hub runs the central chat server
+// (chat.serve, started by lever hub serve) and the broker runs the local
+// one as `lever broker chat`. Every command under `lever chat` is refused
+// in one line that names the replacement; the code below the refusal is
+// unreachable.
+
+// What replaces each command under `lever chat`.
+const (
+	chatServeReplacement = "run the chat server on a hub: hub: with chat.serve in its lever.yaml, started by lever hub serve"
+	chatCardReplacement  = "use lever identity show --server on the hub"
+)
 
 func newChatCmd() *cobra.Command {
-	c := &cobra.Command{Use: "chat", Short: "The chat server, which keeps the rooms' messages"}
-	c.AddCommand(newChatServeCmd(), newChatCardCmd(), newChatAdminCmd())
+	c := &cobra.Command{Use: "chat", Short: "Removed: the standalone chat server", Hidden: true}
+	card := newChatCardCmd()
+	c.AddCommand(newChatServeCmd(), card, newChatAdminCmd())
+	refuseCmd(c, chatServeReplacement)
+	refuseCmd(card, chatCardReplacement)
 	return c
+}
+
+// refuseCmd makes c and every command under it fail, whatever the
+// arguments and flags, with one line: the command was removed, and what
+// replaces it.
+func refuseCmd(c *cobra.Command, replacement string) {
+	c.Args = cobra.ArbitraryArgs
+	c.DisableFlagParsing = true
+	c.PreRunE, c.PersistentPreRunE = nil, nil
+	c.RunE = func(cmd *cobra.Command, _ []string) error {
+		return cli.WithExitCode(fmt.Errorf("%s was removed: %s", cmd.CommandPath(), replacement), 2)
+	}
+	for _, s := range c.Commands() {
+		refuseCmd(s, replacement)
+	}
 }
 
 // chatServeOpts are the flags of `lever chat serve`.

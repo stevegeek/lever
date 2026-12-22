@@ -17,35 +17,35 @@ package broker
 // standing key to its new id, ids.Room(self, slot). Rooms made on the page
 // are records too (roomspage.go, W8): keys "page:<hex>" of the ids
 // ids.Room(self, ids.PageSlot(random)), and a retired standing room, which
-// operators still read, is listed as "rec:<hex>". The config policy (Tier,
-// Handle, Pin) and the joins are still the table's until W9. A config with
-// a shared room or a hub join is not one this type takes (newRecordRooms
-// refuses it): those need a central server, where the table still answers.
-// A hub that runs its own chat server (chat.serve) has no standing rooms:
-// only rooms made on its page, with member instances it pins.
+// operators still read, is listed as "rec:<hex>". The remote/ rooms of the
+// joins (design 4.5) are standing rooms with keys
+// "remote:<agent>/<instance>", and the rooms of other owners this
+// instance joined or is shown (roomsjoin.go, W9) have keys "hub:<id>". The
+// config policy (Tier, Handle) is still the table's. Since W9 every room is
+// on records, on the local chat server or a central one, and the chat
+// server requires them: config refuses a room shared by config and
+// chat.hub, and a hub (its own chat server or another's) has no standing
+// rooms, only rooms made on its page, with member instances it pins.
 //
-// Before W9 turns records required on (t2098-w7a-review.md, list at its
-// end), W9 must still:
+// What W9 settled of the list W7a left (t2098-w7a-review.md):
 //
-//  1. W9: wire SpanOpen, the skew guard and the pin rules for rows of other
-//     instances (hubs on another's server and the central-client path
-//     still use the table and the old feed), and the member side of rooms
-//     a hub makes (an instance's own checks on the hub's records).
-//  2. W9: remote/ rooms (standingConfig sets no Remote) and the 24 hour
-//     re-sign of rooms with another member.
-//  3. W9: lever identity records (the remedy errServerAhead names) and the
-//     doctor rows over FailedRooms and RoomsOff.
-//  4. Upgrade (5.3): every standing room has a new id, so rows, marks,
-//     queued deliveries and files of alpha.6 ids are unreachable until
-//     5.3's refusal or import lands; nothing may be released in between.
-//  5. W9: confirm that a key rotation always restarts the broker (trust is
-//     built once, at start).
+//  1. SpanOpen, the skew guard and the pin rules for rows of other
+//     instances are the feed's (roomsfeed.go); the member side of rooms
+//     another instance makes is roomsjoin.go.
+//  2. remote/ rooms and the 24 hour re-sign (roomsrecon.go, resign).
+//  3. lever identity records (recverbs.go, cli/host/identity_records.go);
+//     doctor's rows over FailedRooms, RoomsOff and JoinedRooms read the
+//     dropped route.
+//  4. Upgrade: 5.3's refusal and the importer landed in W7.
+//  5. A key rotation needs the identity lock, which the broker's process
+//     holds for its whole life (brokerctl.startChat), so it never runs
+//     under a running broker: the trust built at start holds, and only a
+//     fingerprint pin's resolution adds to it (pins.go).
 
 import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"maps"
@@ -61,6 +61,7 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/sentledger"
 )
 
 // errNotPut is a record written here that the chat server did not take
@@ -74,13 +75,19 @@ type recordRooms struct {
 	cfg   rooms.StandingConfig
 	// hub is a hub on its own chat server: no standing rooms, only rooms
 	// made on its page.
-	hub   bool
-	rs    *roomSet
-	srv   RecordServer
-	trust identity.Trust
-	// pinNames is the local name of each pinned instance, for the page.
-	pinNames map[string]string
-	cur      atomic.Pointer[standingSnap] // set's cache
+	hub bool
+	rs  *roomSet
+	srv RecordServer
+	// pins is the reader's trust: the own key, retired keys, the pins of
+	// other instances (fingerprint pins resolved as they are seen,
+	// pins.go) and pin history.
+	pins *pinSet
+	// joins is chat.instances[].join by pinned instance.
+	joins map[string]JoinPolicy
+	// joined is the rooms of other owners this instance reads, as the
+	// last join pass decided them (roomsjoin.go).
+	foreign atomic.Pointer[joinedSnap]
+	cur     atomic.Pointer[standingSnap] // set's cache
 	// pageMu orders the changes of rooms made on the page (roomspage.go):
 	// each from its checks to its local write. No network call is made
 	// under it: the puts are ordered per room by putLocks (syncOwn).
@@ -120,11 +127,16 @@ type recordRooms struct {
 
 var _ brokerRooms = (*recordRooms)(nil)
 
-// standingConfig is the standing part of a rooms config. It refuses what
-// only a central server has: a shared room, a hub, pins of other instances.
-func standingConfig(self string, c rooms.Config) (rooms.StandingConfig, error) {
-	if c.NoManager || c.Hub != nil || c.SharedServer != "" {
-		return rooms.StandingConfig{}, errors.New("rooms on records: a hub, or a central server's rooms, are the rooms table's until W9")
+// trustNow is the reader's trust now (pins.go).
+func (r *recordRooms) trustNow() identity.Trust { return r.pins.trust() }
+
+// standingConfig is the standing part of a rooms config, with the
+// remote/ rooms of the joins (design 4.5). It refuses what config refuses
+// since W9 (config/removedkeys.go): a room shared by config (rooms[].shared)
+// and chat.hub; a hub has no standing rooms.
+func standingConfig(self string, c rooms.Config, joins map[string]JoinPolicy) (rooms.StandingConfig, error) {
+	if c.NoManager || c.Hub != nil {
+		return rooms.StandingConfig{}, errors.New("rooms on records: chat.hub is removed (chat.instances[].join), and a hub has no standing rooms")
 	}
 	sc := rooms.StandingConfig{Self: self, Manager: c.Manager, Workers: slices.Clone(c.Workers),
 		Operators: slices.Clone(c.Operators), RoomContacts: slices.Clone(c.RoomContacts)}
@@ -136,9 +148,13 @@ func standingConfig(self string, c rooms.Config) (rooms.StandingConfig, error) {
 	}
 	for _, n := range c.Named {
 		if n.Shared != nil {
-			return rooms.StandingConfig{}, fmt.Errorf("rooms on records: room %q is shared: the rooms table's until W9", n.Name)
+			return rooms.StandingConfig{}, fmt.Errorf("rooms on records: room %q sets shared, which is removed: make the room on the owner's page", n.Name)
 		}
 		sc.Named = append(sc.Named, rooms.StandingNamed{Name: n.Name, Members: slices.Clone(n.Members), People: slices.Clone(n.People)})
+	}
+	for _, inst := range slices.Sorted(maps.Keys(joins)) {
+		j := joins[inst]
+		sc.Remote = append(sc.Remote, rooms.RemoteJoin{Instance: inst, Agents: slices.Clone(j.Agents), Operators: slices.Clone(j.Operators)})
 	}
 	return sc, nil
 }
@@ -147,15 +163,17 @@ func standingConfig(self string, c rooms.Config) (rooms.StandingConfig, error) {
 // makes are thrown away, so any valid instance id will do.
 const checkInstance = "00000000-0000-4000-8000-000000000000"
 
-// CheckStandingRooms reports whether the standing rooms of c can be built:
-// what newRecordRooms refuses besides the rooms table's own checks (a
-// shared room or a hub, which need a central server until W9, and
-// rooms.Standing's bounds, such as a named room of more than
-// rooms.MaxRoomParties members). brokerctl calls it at start where the
-// standing rooms are on records, so such a config stops the start with
-// this error instead of leaving the broker with no rooms.
-func CheckStandingRooms(c rooms.Config) error {
-	sc, err := standingConfig(checkInstance, c)
+// CheckStandingRooms reports whether the standing rooms of c, with the
+// remote/ rooms of joins, can be built: what newRecordRooms refuses besides
+// the rooms table's own checks (rooms.Standing's bounds, such as a named
+// room of more than rooms.MaxRoomParties members). brokerctl calls it at
+// start, so such a config stops the start with this error instead of
+// leaving the broker with no rooms. A hub has no standing rooms.
+func CheckStandingRooms(c rooms.Config, joins map[string]JoinPolicy) error {
+	if c.NoManager {
+		return nil
+	}
+	sc, err := standingConfig(checkInstance, c, joins)
 	if err != nil {
 		return err
 	}
@@ -170,12 +188,13 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	if b.chatID == nil || cr.Server == nil {
 		return nil, errors.New("rooms on records: no identity or no record server")
 	}
-	// A hub on its own chat server: no manager, no standing room.
-	hub := c.NoManager && c.Hub == nil && c.SharedServer == ""
+	// A hub (its own chat server or another's): no manager, no standing
+	// room.
+	hub := c.NoManager
 	sc := rooms.StandingConfig{Self: b.chatID.ID(), Operators: slices.Clone(c.Operators)}
 	if !hub {
 		var err error
-		if sc, err = standingConfig(b.chatID.ID(), c); err != nil {
+		if sc, err = standingConfig(b.chatID.ID(), c, cr.Joins); err != nil {
 			return nil, err
 		}
 		if _, err := rooms.Standing(sc, spawnedRegistry{b}); err != nil {
@@ -204,13 +223,23 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 		if p.ID == trust.Self || !ids.ValidInstance(p.ID) {
 			return nil, fmt.Errorf("rooms on records: the pin of %q is not another instance's", p.ID)
 		}
-		if trust.Pins == nil {
-			trust.Pins = map[string]ed25519.PublicKey{}
-		}
-		trust.Pins[p.ID] = slices.Clone(p.Key)
 	}
-	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, trust: trust,
-		pinNames: maps.Clone(cr.PinNames), own: map[string]ownInfo{},
+	for inst, fp := range cr.Fingerprints {
+		if inst == trust.Self || !ids.ValidInstance(inst) || fingerprintHex(fp) == "" {
+			return nil, fmt.Errorf("rooms on records: the pin of %q is not another instance's fingerprint", inst)
+		}
+	}
+	for inst := range cr.Joins {
+		if _, full := cr.Fingerprints[inst]; !full && !slices.ContainsFunc(cr.Pins, func(p identity.Pin) bool { return p.ID == inst }) {
+			return nil, fmt.Errorf("rooms on records: join of %q, which is not pinned", inst)
+		}
+	}
+	pins := newPinSet(trust, cr.Pins, cr.Fingerprints, cr.PinNames, cr.SavePins, b.now)
+	pins.note = func(inst, fp string) {
+		b.audit("rooms", "broker", "allow", "chat pins: the key of instance "+inst+" matches its pinned fingerprint; pinned", "fingerprint", fp)
+	}
+	r := &recordRooms{b: b, table: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins,
+		joins: maps.Clone(cr.Joins), own: map[string]ownInfo{},
 		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{},
 		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}}
 	r.rs.fresh = r.set
@@ -278,18 +307,47 @@ func (r *recordRooms) standingID(key string) (string, bool) {
 			return "", false
 		}
 		return ids.Room(self, ids.NamedSlot(n)), true
+	case strings.HasPrefix(key, keyRemote):
+		agent, inst, ok := strings.Cut(strings.TrimPrefix(key, keyRemote), "/")
+		if !ok || !ids.ValidSlug(agent) || !ids.ValidInstance(inst) {
+			return "", false
+		}
+		return ids.Room(self, ids.RemoteSlot(agent, inst)), true
 	}
 	return "", false
 }
 
-// isStandingKey says whether key is the standing set's to answer: a dm:,
-// agent: or room: key. One that names no room the set has gets no room.
-func isStandingKey(key string) bool {
-	return strings.HasPrefix(key, "dm:") || strings.HasPrefix(key, "agent:") || strings.HasPrefix(key, "room:")
+// keyRemote starts the key of a remote/ room (design 4.5): "remote:" and
+// "<agent>/<instance>", the slot's own words.
+const keyRemote = "remote:"
+
+// remoteOf is the agent and the pinned instance of the own remote/ room
+// id; false for any other id.
+func (r *recordRooms) remoteOf(id string) (agent, inst string, ok bool) {
+	s := r.set()
+	if s == nil {
+		return "", "", false
+	}
+	sr, ok := s.Room(id)
+	if !ok {
+		return "", "", false
+	}
+	rest, ok := strings.CutPrefix(sr.Slot, ids.SlotRemote)
+	if !ok {
+		return "", "", false
+	}
+	return strings.Cut(rest, "/")
 }
 
-// keyOf is the table key of a standing room; "" for a remote/ room, which
-// no table key names.
+// isStandingKey says whether key is the standing set's to answer: a dm:,
+// agent:, room: or remote: key. One that names no room the set has gets no
+// room.
+func isStandingKey(key string) bool {
+	return strings.HasPrefix(key, "dm:") || strings.HasPrefix(key, "agent:") || strings.HasPrefix(key, "room:") ||
+		strings.HasPrefix(key, keyRemote)
+}
+
+// keyOf is the key of a standing room.
 func keyOf(sr rooms.StandingRoom) string {
 	switch {
 	case strings.HasPrefix(sr.Slot, ids.SlotDirect):
@@ -303,6 +361,8 @@ func keyOf(sr rooms.StandingRoom) string {
 		return rooms.AgentRoom(strings.TrimPrefix(sr.Slot, ids.SlotAgents))
 	case strings.HasPrefix(sr.Slot, ids.SlotNamed):
 		return rooms.NamedRoom(strings.TrimPrefix(sr.Slot, ids.SlotNamed))
+	case strings.HasPrefix(sr.Slot, ids.SlotRemote):
+		return keyRemote + strings.TrimPrefix(sr.Slot, ids.SlotRemote)
 	}
 	return ""
 }
@@ -351,6 +411,8 @@ func (r *recordRooms) May(p rooms.Party, act rooms.Action, room string) bool {
 		return r.pageMay(p, act, room)
 	case isRetiredKey(room):
 		return r.retiredMay(p, act, room)
+	case isJoinedKey(room):
+		return r.joinedMay(p, act, room)
 	case !isStandingKey(room):
 		return r.table.May(p, act, room)
 	}
@@ -365,6 +427,12 @@ func (r *recordRooms) Members(room string) ([]rooms.Party, bool) {
 		return r.pageMembers(room)
 	case isRetiredKey(room):
 		return r.retiredMembers(room)
+	case isJoinedKey(room):
+		jr := r.joinedRoomOf(room)
+		if jr == nil {
+			return nil, false
+		}
+		return jr.members(), true
 	case !isStandingKey(room):
 		return r.table.Members(room)
 	}
@@ -397,19 +465,16 @@ func (r *recordRooms) standingKeys(keep func(rooms.StandingRoom) bool) []string 
 	return out
 }
 
-// tableOnly is the keys the table answers for: hub rooms (the table has
-// no room book here).
-func tableOnly(keys []string) []string {
-	return slices.DeleteFunc(keys, func(k string) bool { return isStandingKey(k) || isPageKey(k) })
-}
-
 // AllRooms is the standing rooms, then the rooms made on the page (by cut,
-// then id), then the retired standing rooms operators still read (by id).
+// then id), then the retired standing rooms operators still read (by id),
+// then the rooms of other owners this instance's agents or people are in
+// (by id). An operator of this instance reads only those of another
+// owner's rooms that list it.
 func (r *recordRooms) AllRooms() []string {
 	out := r.standingKeys(func(rooms.StandingRoom) bool { return true })
 	out = append(out, r.pageKeys()...)
 	out = append(out, r.retiredKeys()...)
-	return append(out, tableOnly(r.table.AllRooms())...)
+	return append(out, r.joinedKeys(func(*joinedRoom) bool { return true })...)
 }
 
 // Rooms is the rooms p is a member of: a retired room has no member that
@@ -422,7 +487,8 @@ func (r *recordRooms) Rooms(p rooms.Party) []string {
 			out = append(out, k)
 		}
 	}
-	return append(out, tableOnly(r.table.Rooms(p))...)
+	lp := normLocal(p)
+	return append(out, r.joinedKeys(func(jr *joinedRoom) bool { return slices.Contains(jr.members(), lp) })...)
 }
 
 func (r *recordRooms) HoldsContact(room string) bool {
@@ -432,8 +498,8 @@ func (r *recordRooms) HoldsContact(room string) bool {
 		return slices.ContainsFunc(m, func(p rooms.Party) bool {
 			return p.Kind == rooms.KindUser && r.table.Tier(p.Name) == rooms.TierContact
 		})
-	case isRetiredKey(room):
-		return false
+	case isRetiredKey(room), isJoinedKey(room):
+		return false // a room of another owner never lists a contact (joinRule)
 	case !isStandingKey(room):
 		return r.table.HoldsContact(room)
 	}
@@ -524,7 +590,7 @@ func (r *recordRooms) Peers(p rooms.Party) []rooms.Party {
 }
 
 func (r *recordRooms) Address(sender rooms.Party, room string, names []string, first string) (rooms.Addressing, bool) {
-	if !isStandingKey(room) && !isPageKey(room) {
+	if !isStandingKey(room) && !isPageKey(room) && !isJoinedKey(room) {
 		return r.table.Address(sender, room, names, first)
 	}
 	if !r.May(sender, rooms.Post, room) {
@@ -549,7 +615,7 @@ func (r *recordRooms) SharedOperatorPin(id, instance, login string) (string, boo
 
 // write is the identity, trust and time of a record write.
 func (r *recordRooms) write(srv serverRec) ownWrite {
-	return ownWrite{Me: r.b.chatID, Trust: r.trust, Server: srv, Now: r.b.now(),
+	return ownWrite{Me: r.b.chatID, Trust: r.trustNow(), Server: srv, Now: r.b.now(),
 		IsContact: func(l string) bool { return r.table.Tier(l) == rooms.TierContact }}
 }
 
@@ -576,9 +642,13 @@ func (r *recordRooms) serverRecOf(ctx context.Context, id string) serverRec {
 	return serverRec{Known: true, Rev: rec.Rev, Digest: rec.DigestHex()}
 }
 
-// record is the verified local record of the own room id; nil when there
-// is none.
+// record is the verified local record of the own room id, or the record
+// of a room of another owner as the last join pass kept it while it is
+// fresh; nil when there is none.
 func (r *recordRooms) record(id string) (*identity.Record, error) {
+	if owner, ok := ids.RoomOwner(id); !ok || owner != r.cfg.Self {
+		return r.joinedRecord(id), nil
+	}
 	r.mu.Lock()
 	if rec, ok := r.cache[id]; ok {
 		r.mu.Unlock()
@@ -586,7 +656,7 @@ func (r *recordRooms) record(id string) (*identity.Record, error) {
 	}
 	epoch := r.epoch
 	r.mu.Unlock()
-	rec, err := r.rs.records.ownRecord(r.trust, id)
+	rec, err := r.rs.records.ownRecord(r.trustNow(), id)
 	if err != nil {
 		return nil, err
 	}
@@ -778,36 +848,71 @@ func (r *recordRooms) systemOK(key string) bool {
 	return err == nil && rec != nil && !rec.Deleted && rec.SystemRowAllowed(r.cfg.Self, signedNow(r.b.now()))
 }
 
-// accept checks one row of the standing room id against its record
-// (verifyMessage) and returns it in its local form, and whether an agent
-// may see it (class current, not imported). A room with no record has no
-// row.
+// Local marks of a row of another instance in its local form: the class
+// of its sender key (design 1.5), kept in Tier, which such a row never
+// carries otherwise (1.4: the signed tier of another instance is
+// ignored). The page marks an unverified row "sender not pinned here".
+const (
+	tierUnverified = "unverified"
+	tierPast       = "past"
+)
+
+// accept checks one row of the room id (own, or of another owner) against
+// its record (verifyMessage) and returns it in its local form, and whether
+// an agent may see it as a row of the room (class current, of this
+// instance, not imported). A room with no record has no row.
+//
+// A row of another instance is shown to people only here: its sender is
+// "remote:<instance>/<agent>" or the person's remote kind (as this
+// instance's operator only when countsAsOperator says so), its class is in
+// Tier (tierUnverified, tierPast; "" when current), and its addressees are
+// this instance's own. An agent learns of it only from the feed, which
+// records each delivery in the sent ledger (design 4.5).
 func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	rec, err := r.record(id)
 	if err != nil || rec == nil {
 		return msgstore.Message{}, false, false
 	}
-	v := verifyMessage(rec, r.trust, m, r.b.now())
+	v := verifyMessage(rec, r.trustNow(), m, r.b.now())
 	if !v.shown() {
 		return msgstore.Message{}, false, false
 	}
 	out := m
 	out.Tier = v.Tier // the signed tier of an own current row; else none (1.4, B6)
 	out.From, out.To, out.States = "", nil, map[string]string{}
-	if v.System {
+	forAgents := v.forAgents()
+	switch p, local := r.localParty(v.From); {
+	case v.System:
 		out.From = partySystem
-	} else if p, ok := r.localParty(v.From); ok {
+	case local:
 		out.From = p.String()
-	} else {
+	case v.From.Kind == ids.KindAgent:
+		out.From, forAgents = sentledger.RemoteKind(v.From.Instance, v.From.Name), false
+	case v.From.Kind == ids.KindUser:
+		op := v.Class == identity.ClassCurrent && v.SpanOpen && r.countsAsOperator(rec, v.From.Instance, v.From.Name)
+		out.From, forAgents = sentledger.RemotePersonKind(v.From.Instance, v.From.Name, op), false
+		if out.From == "" {
+			return msgstore.Message{}, false, false
+		}
+	default:
 		return msgstore.Message{}, false, false
+	}
+	if v.From.Instance != r.cfg.Self && !v.System {
+		switch v.Class {
+		case identity.ClassUnverified:
+			out.Tier = tierUnverified
+		case identity.ClassPast:
+			out.Tier = tierPast
+		}
 	}
 	for _, t := range m.To {
 		p, ok := ids.ParseParty(t)
-		lp, local := r.localParty(p)
-		if !ok || !local {
+		if !ok {
 			return msgstore.Message{}, false, false
 		}
-		out.To = append(out.To, lp.String())
+		if lp, local := r.localParty(p); local {
+			out.To = append(out.To, lp.String())
+		}
 	}
 	// The states are the server's own records and decide nothing: only
 	// this instance's agents, in a known state, at most MaxParties.
@@ -820,7 +925,29 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 			out.States[lp.String()] = st
 		}
 	}
-	return out, v.forAgents(), true
+	return out, forAgents, true
+}
+
+// countsAsOperator reports whether login of instance inst counts as this
+// instance's operator in the room of rec (design 1.3): inst's pin has a
+// join that lists login, and the room is one inst owns that this
+// instance's agents joined, or this instance's remote/ room with inst. The
+// caller has the row's class current and its span open.
+func (r *recordRooms) countsAsOperator(rec *identity.Record, inst, login string) bool {
+	j, ok := r.joins[inst]
+	if !ok || !slices.Contains(j.Operators, strings.ToLower(login)) {
+		return false
+	}
+	owner := rec.Owner()
+	switch {
+	case owner == inst:
+		jr := r.joinedRoomOf(joinedKey(rec.ID))
+		return jr != nil && len(jr.agents) > 0
+	case owner == r.cfg.Self:
+		_, with, ok := r.remoteOf(rec.ID)
+		return ok && with == inst
+	}
+	return false
 }
 
 // joined is the read bound of p in the own room key: an agent or a
@@ -869,7 +996,7 @@ func (r *recordRooms) noRecord(id string) bool {
 // a file that does not read) has no row.
 func (r *recordRooms) onRecords(id string) bool {
 	owner, ok := ids.RoomOwner(id)
-	return ok && owner == r.cfg.Self
+	return ok && (owner == r.cfg.Self || r.pins.pinned(owner))
 }
 
 // recordJoins is the join bound with the standing rooms on records: the
@@ -882,6 +1009,9 @@ type recordJoins struct {
 func (j recordJoins) joined(room string, p rooms.Party) (time.Time, bool) {
 	if isOwnKey(room) {
 		return j.r.joined(room, p)
+	}
+	if isJoinedKey(room) {
+		return j.r.joinedBound(room, p), true
 	}
 	return j.other.joined(room, p)
 }

@@ -255,7 +255,7 @@ func newRecFixture(t *testing.T, opts ...configOpt) *recFixture {
 
 func (f *recFixture) localRecord(t *testing.T, key string) *identity.Record {
 	t.Helper()
-	r, err := f.b.recRooms.rs.records.ownRecord(f.b.recRooms.trust, f.id(key))
+	r, err := f.b.recRooms.rs.records.ownRecord(f.b.recRooms.trustNow(), f.id(key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func TestRecordRoomsReconcile(t *testing.T) {
 	none := recBroker(t, dir, recs, chat)
 	none.halt()
 	none.b.recRooms.reconcile(context.Background())
-	r5, err := none.b.recRooms.rs.records.ownRecord(none.b.recRooms.trust, ids.Room(testID.ID(), ids.NamedSlot("team")))
+	r5, err := none.b.recRooms.rs.records.ownRecord(none.b.recRooms.trustNow(), ids.Room(testID.ID(), ids.NamedSlot("team")))
 	if err != nil {
 		t.Fatal(err)
 	}

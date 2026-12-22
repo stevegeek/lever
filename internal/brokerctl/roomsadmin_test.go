@@ -148,12 +148,13 @@ func TestRoomsAdminOnlyPinnedMembers(t *testing.T) {
 }
 
 // startChat in central mode marks chat central, puts the operator record in
-// the state directory, and holds a rooms admin only with
-// chat.server.admin_socket, for the pinned card's server and this instance.
-func TestChatConfigWiresRoomsAdmin(t *testing.T) {
+// the state directory, keeps the instance's rooms on records on the
+// central server, and never holds a rooms admin (W9: the admin socket is
+// removed, and refused by config).
+func TestChatConfigCentralOnRecords(t *testing.T) {
 	srvID := newID(t)
 	for _, sock := range []string{"", "/run/chat-server/admin/admin.sock"} {
-		app, st, self := centralState(t, "https://127.0.0.1:1", func(*identity.Identity) identity.Card {
+		app, st, _ := centralState(t, "https://127.0.0.1:1", func(*identity.Identity) identity.Card {
 			return srvID.Card(identity.KindServer, "relay", "")
 		})
 		app.Chat.Server.AdminSocket = sock
@@ -163,15 +164,11 @@ func TestChatConfigWiresRoomsAdmin(t *testing.T) {
 		if !cfg.Central || cfg.OperatorSeenPath != filepath.Join(st.Dir, "chat-operator-seen.json") {
 			t.Fatalf("central %v seen %q", cfg.Central, cfg.OperatorSeenPath)
 		}
-		if sock == "" {
-			if cfg.RoomsAdmin != nil {
-				t.Fatal("a rooms admin with no admin socket")
-			}
-			continue
+		if cfg.RoomsAdmin != nil {
+			t.Fatal("a rooms admin")
 		}
-		a, ok := cfg.RoomsAdmin.(*roomsAdmin)
-		if !ok || a.server != srvID.ID() || a.self != self.ID() {
-			t.Fatalf("rooms admin %#v", cfg.RoomsAdmin)
+		if cfg.Records == nil || cfg.Records.Dir != st.ChatRecords() || cfg.Records.Server == nil || cfg.Records.SavePins == nil {
+			t.Fatalf("records %+v", cfg.Records)
 		}
 	}
 }

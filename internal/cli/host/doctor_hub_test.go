@@ -42,13 +42,11 @@ func newTestIdentityIn(t *testing.T, dir string) *identity.Identity {
 
 // hubApp is an instance with a central chat server whose card is server's,
 // with chat.server.admin_socket sock ("" for none) and the rest of extra.
+// The key is refused in a file, so sock is set on the loaded App.
 func hubApp(t *testing.T, server *identity.Identity, sock, extra string) *config.App {
 	t.Helper()
 	card := server.Card(identity.KindServer, "relay", "")
 	chat := "chat:\n  server:\n    url: https://relay.example.com:7443\n    card: relay.card.json\n    fingerprint: \"" + card.Fingerprint() + "\"\n"
-	if sock != "" {
-		chat += "    admin_socket: " + sock + "\n"
-	}
 	dir := writeInstance(t, chat+extra)
 	if err := os.WriteFile(filepath.Join(dir, "relay.card.json"), card.Marshal(), 0o644); err != nil {
 		t.Fatal(err)
@@ -57,6 +55,7 @@ func hubApp(t *testing.T, server *identity.Identity, sock, extra string) *config
 	if err != nil {
 		t.Fatal(err)
 	}
+	app.Chat.Server.AdminSocket = sock
 	return app
 }
 
@@ -189,5 +188,21 @@ func TestDoctorOperatorSeen(t *testing.T) {
 	}
 	if r := checkOperatorSeen(&config.App{}, st); !r.ok || !strings.Contains(r.detail, "not on a central server") {
 		t.Fatalf("local chat: %+v", r)
+	}
+}
+
+// The chat row names each pinned owner's rooms and the feed's rows of
+// other instances not delivered (W9).
+func TestDoctorChatJoinedDetail(t *testing.T) {
+	d := joinedDetail(broker.ChatDroppedResponse{On: true,
+		Joined: []broker.JoinedOwner{{Instance: "x", Listed: 3, Joined: 1, Shown: 2, Refused: map[string]int{"unpinned member": 1}}},
+		Feed:   map[string]map[string]uint64{"r": {"unverified": 2}}})
+	for _, w := range []string{"3 rooms listed, 1 joined, 2 shown", "unpinned member 1", "unverified 2"} {
+		if !strings.Contains(d, w) {
+			t.Fatalf("detail %q lacks %q", d, w)
+		}
+	}
+	if joinedDetail(broker.ChatDroppedResponse{On: true}) != "" {
+		t.Fatal("a detail with nothing joined")
 	}
 }

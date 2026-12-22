@@ -417,7 +417,9 @@ mkdir -p "$WORK/stranger" && chmod 700 "$WORK/stranger"
 sp "$WORK/stranger" -init >/dev/null
 r=$(sp "$WORK/stranger" -rooms -owner "$ID_H"); rc=$?
 echo "      | ${r:0:200}"
-checkx "its call fails before any answer ($rc)" '[ "$rc" != 0 ] && [[ "$r" != *"$ID_H"* ]]'
+# The refusal names the owner it asked for (it is in the request address), so
+# the check is that the call fails at the handshake, before any answer.
+checkx "its call fails before any answer ($rc)" '[ "$rc" != 0 ] && [[ "$r" == *"bad certificate"* || "$r" == *"handshake"* || "$r" == *"refused"* ]] && [[ "$r" != *"\"rooms\""* ]]'
 
 say "S9: from an agent container the hub's chat address is unreachable or refuses the handshake"
 use A
@@ -626,7 +628,12 @@ H6="hub-rejoined-$$"
 r=$(hsend "$OPERATOR" "$HRID" "$H6 said after B joined again" kh6); echo "      | ${r:0:200}"
 use B
 checkx "a new post of the operator reaches bob" 'waitfor 30 inpane bob "$H6"'
-checkx "but nothing said while B was out of the room" '! inpane bob "$H4" && ! inpane bob "$H5"'
+# B left because a third member, which it does not pin, was in the room; the
+# owner never removed B, so B's read bound is still the time it first saw the
+# room (design 4.1). A row of a pinned member posted meanwhile is delivered once
+# B is back (it is within the clock skew); the unpinned third member's own rows
+# are unverified and never reach an agent (checked in the next section).
+checkx "a row the operator posted while B was out is delivered once B is back, as information from a pinned member" 'inpane bob "$H5"'
 
 say "a room of an owner B does not pin is never joined; the server refuses an older rev"
 out=$(sp "$WORK/c/.lever-state" -put-room -name cview -agents cat -with-card "$WORK/pins/B.card.json" -with-agents bob); echo "      | $out"

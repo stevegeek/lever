@@ -244,6 +244,7 @@ func (c *chatChild) once(ctx context.Context) error {
 	c.client.swap(client)
 	stop := func() {
 		c.up.Store(false)
+		c.client.swap(nil) // calls fail at once, not on a dead child's socket
 		_ = stdin.Close() // the child exits when its stdin closes
 		select {
 		case <-exited:
@@ -278,6 +279,10 @@ func (c *chatChild) once(ctx context.Context) error {
 	select {
 	case err := <-exited:
 		c.up.Store(false)
+		// Until the next start every call fails at once: with reused
+		// listeners the socket still accepts, and a call would wait out the
+		// dial and handshake bounds for a child that is gone.
+		c.client.swap(nil)
 		if err == nil {
 			err = errors.New("it exited")
 		}
@@ -459,7 +464,8 @@ func ReadChatChildState(st state.State) (ChatChildState, bool) {
 }
 
 // swapClient is the broker's chat server: the client of the running start,
-// replaced at each start. Between starts (nil) every call fails.
+// replaced at each start and cleared when a child ends or is stopped.
+// Between starts (nil) every call fails at once.
 type swapClient struct {
 	mu sync.RWMutex
 	c  *chatclient.Client

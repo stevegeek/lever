@@ -438,3 +438,26 @@ func TestChatChildInheritedDescriptor(t *testing.T) {
 		t.Fatalf("hello %+v %v", h, err)
 	}
 }
+
+// When the child ends, the broker's calls fail at once until the next
+// start, rather than waiting on the socket the parent still holds.
+func TestChatChildDeadFailsFast(t *testing.T) {
+	app, st := localChat(t)
+	chatBackoffFirst, chatBackoffMost = time.Minute, time.Minute // no restart within the test
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	if s.off != "" {
+		t.Fatalf("chat off: %s", s.off)
+	}
+	defer s.stop()
+	c := s.child
+	waitChat(t, "the first start", c.Ready)
+	if err := syscall.Kill(int(c.pid.Load()), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitChat(t, "the client to go", func() bool { return c.client.Client() == nil })
+	start := time.Now()
+	_, err := s.cfg.Server.Summary(context.Background(), "agent:"+s.cfg.Identity.ID()+"/demo", nil)
+	if !errors.Is(err, errChatChildDown) || time.Since(start) > time.Second {
+		t.Fatalf("a call with the child gone: %v after %s", err, time.Since(start))
+	}
+}

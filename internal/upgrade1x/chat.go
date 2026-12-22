@@ -3,11 +3,14 @@ package upgrade1x
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"time"
 
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
@@ -59,6 +62,15 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	if inside, err := brokerctl.StateInsideTreeErr(e.App, st); err != nil || inside {
 		return errors.New("the state directory is inside the tree, where 2.0 keeps no chat; run import with --skip-chat")
 	}
+	// Chat state of an earlier 2.0 pre-release (an import made by an
+	// earlier build included) is refused as lever up refuses it; the
+	// format file goes before the store is made (design 5.3).
+	if err := brokerctl.CheckChatState(e.App, st); err != nil {
+		return err
+	}
+	if err := st.WriteChatFormat(); err != nil {
+		return err
+	}
 	if err := ensurePrivateDir(st.ChatDir()); err != nil {
 		return err
 	}
@@ -83,6 +95,10 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	if err != nil {
 		return fmt.Errorf("the instance identity: %w", err)
 	}
+	retired, err := identity.ReadRetired(identity.Dir(st.Dir))
+	if err != nil {
+		return fmt.Errorf("the instance identity: %w", err)
+	}
 	store, err := msgstore.Open(st.ChatStore())
 	if err != nil {
 		return err
@@ -93,7 +109,7 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	}
 	total := 0
 	for _, r := range chat.Rooms {
-		n, skipped, note, err := e.importRoom(store, table, id, r)
+		n, skipped, note, err := e.importRoom(store, table, id, retired, r)
 		if err != nil {
 			return fmt.Errorf("chat: %s with %s: %w", safe(r.Login), safe(r.Agent), err)
 		}
@@ -111,13 +127,16 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	return nil
 }
 
-// importRoom writes one DM. The room must exist for the login under 2.0's
-// config, and a contact's gets nothing while agent messages are on. A row
-// that fails a check (another side, no usable id, an id given twice, no
-// time or one past now and chatImportSkew, text the store refuses) is
-// skipped, never the whole room. The newest chatImportRows rows are kept,
-// in time order.
-func (e *Env) importRoom(store *msgstore.Store, table *rooms.Table, id *identity.Identity, r ChatRoom) (imported, skipped int, note string, err error) {
+// importRoom writes one DM into the direct room of the agent and the login
+// (ids.DirectSlot) and its record (broker.ImportDirectRecord: cut and the
+// spans at the oldest row kept), so each row verifies as an imported row
+// of class past (design 2.4, 5.3). The room must exist for the login under
+// 2.0's config, and a contact's gets nothing while agent messages are on.
+// A row that fails a check (another side, no usable id, an id given twice,
+// no time or one past now and chatImportSkew, text the store refuses, a
+// time before the cut of a record the room already had) is skipped, never
+// the whole room. The newest chatImportRows rows are kept, in time order.
+func (e *Env) importRoom(store *msgstore.Store, table *rooms.Table, id *identity.Identity, retired identity.RetiredKeys, r ChatRoom) (imported, skipped int, note string, err error) {
 	if r.Login == "" || !agentNameRE.MatchString(r.Agent) || table.Tier(r.Login) == "" {
 		return 0, 0, "the login or the agent is not in lever.yaml", nil
 	}
@@ -130,7 +149,6 @@ func (e *Env) importRoom(store *msgstore.Store, table *rooms.Table, id *identity
 		return 0, 0, "a contact gets no import while agent messages are on", nil
 	}
 	inst := id.ID()
-	room := ids.Room(inst, key)
 	party := map[string]string{
 		"user":  ids.Party{Kind: ids.KindUser, Instance: inst, Name: user.Name}.String(),
 		"agent": ids.Party{Kind: ids.KindAgent, Instance: inst, Name: r.Agent}.String(),
@@ -155,6 +173,28 @@ func (e *Env) importRoom(store *msgstore.Store, table *rooms.Table, id *identity
 	if len(rows) > chatImportRows {
 		rows = rows[len(rows)-chatImportRows:]
 	}
+	if len(rows) == 0 {
+		return 0, len(r.Rows), "", nil
+	}
+	room := ids.Room(inst, ids.DirectSlot(r.Agent, user.Name))
+	if room == "" {
+		return 0, 0, "no room id for this login and agent", nil
+	}
+	// The chat server's copy of a record (chatserver's records directory
+	// in its store): one there with no local record is a restored state
+	// directory, which lever identity records resolves, not import.
+	_, serr := os.Lstat(filepath.Join(e.State.ChatStore(), "records", room+".json"))
+	if serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+		return 0, 0, "", serr
+	}
+	imp, err := broker.ImportDirectRecord(e.State.ChatRecords(), id, retired, serr == nil, r.Agent, user.Name, rows[0].Time, e.now())
+	if errors.Is(err, broker.ErrImportServerHolds) {
+		return 0, 0, "the chat store holds a record of this room that the local records do not; nothing is imported into it", nil
+	}
+	if err != nil {
+		return 0, 0, "", err
+	}
+	rows = slices.DeleteFunc(rows, func(m row) bool { return m.Time.Before(imp.Since) })
 	skipped = len(r.Rows) - len(rows)
 	for _, m := range rows {
 		msg := msgstore.Message{ID: ids.ImportedMessage(inst, room, m.Source), Room: room, From: m.from, Text: m.Text,

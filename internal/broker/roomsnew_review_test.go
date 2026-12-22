@@ -1,6 +1,8 @@
 package broker
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
@@ -106,5 +109,43 @@ func TestRecordRoomsPageRooms(t *testing.T) {
 	}
 	if r, err := f.b.recRooms.Between(rooms.Agent("scratch"), rooms.Agent("worker")); err != nil || r == "" {
 		t.Fatalf("between = %q %v", r, err)
+	}
+}
+
+// S4: a config the table takes and the standing rooms refuse stops the
+// start (CheckStandingRooms), and a broker given one anyway says why it has
+// no rooms in doctor's view.
+func TestRecordRoomsConfigStandingRefuses(t *testing.T) {
+	var workers, members []string
+	for i := range rooms.MaxRoomParties {
+		w := fmt.Sprintf("w%d", i)
+		workers, members = append(workers, w), append(members, w)
+	}
+	big := rooms.Config{Manager: "assistant", Workers: workers, Operators: []string{opLogin},
+		Named: []rooms.Named{{Name: "all", Members: append(members, "assistant")}}}
+	if _, err := rooms.New(big, nil, nil, nil); err != nil {
+		t.Fatalf("the table refuses the config too: %v", err)
+	}
+	if err := CheckStandingRooms(big); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("CheckStandingRooms = %v", err)
+	}
+	shared := rooms.Config{Manager: "assistant", Operators: []string{opLogin}, Named: []rooms.Named{{Name: "s", Shared: &rooms.Shared{}}}}
+	if err := CheckStandingRooms(shared); err == nil {
+		t.Fatal("a shared room passed")
+	}
+	if err := CheckStandingRooms(rooms.Config{Manager: "assistant", Workers: []string{"worker"}, Operators: []string{opLogin}}); err != nil {
+		t.Fatal(err)
+	}
+	f := chatBroker(t, withRecords(filepath.Join(t.TempDir(), "recs"), newFakeRecs(), identity.RetiredKeys{}), func(c *Config) {
+		c.Dispatch.Rooms.Workers = append(c.Dispatch.Rooms.Workers, workers...)
+		c.Dispatch.Rooms.Named = []rooms.Named{{Name: "all", Members: append(slices.Clone(members), "assistant")}}
+	})
+	if f.b.rooms != nil || f.b.recRooms != nil {
+		t.Fatal("the broker built rooms the standing set refuses")
+	}
+	rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatDropped, "")
+	var out ChatDroppedResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || !strings.Contains(out.RoomsOff, "at most") {
+		t.Fatalf("doctor's view %d %s", rec.Code, rec.Body)
 	}
 }

@@ -55,6 +55,9 @@ type ChatDroppedResponse struct {
 	// OperatorRecord is the record of other instances' messages counted as
 	// an operator's (sharedseen.go); nil when the shared feed does not run.
 	OperatorRecord *ChatOperatorRecord `json:"operator_record,omitempty"`
+	// RoomsOff is why the broker has no rooms (every room is refused): a
+	// config the standing rooms refused at start. "" when it has them.
+	RoomsOff string `json:"rooms_off,omitempty"`
 }
 
 // ChatOperatorRecord is the operator record's state: the ids it holds, and
@@ -720,6 +723,7 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 	if b.runsSharedFeed() {
 		out.OperatorRecord = b.operatorRecordStatus()
 	}
+	out.RoomsOff = b.roomsOff
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
 		keys = b.roomq().AllRooms()

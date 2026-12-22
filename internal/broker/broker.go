@@ -530,10 +530,13 @@ type Broker struct {
 	// recRooms is b.rooms when the standing rooms are on records
 	// (roomsnew.go), else nil; recJob is its loop (runRecords), recStop
 	// ends it, and recordEvery is its repair period (0: each minute).
+	// roomsOff is why the rooms could not be built at start ("" when they
+	// were): every room is then refused.
 	recRooms    *recordRooms
 	recJob      sync.WaitGroup
 	recStop     chan struct{}
 	recordEvery time.Duration
+	roomsOff    string
 	// webQueue is the in-memory delivery queue (chatdeliver.go), and
 	// chatLocks one mutex per room and per sender (lockFor).
 	webQueue  webQueues

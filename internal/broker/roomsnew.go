@@ -90,6 +90,26 @@ func standingConfig(self string, c rooms.Config) (rooms.StandingConfig, error) {
 	return sc, nil
 }
 
+// checkInstance stands for this instance in CheckStandingRooms: the ids it
+// makes are thrown away, so any valid instance id will do.
+const checkInstance = "00000000-0000-4000-8000-000000000000"
+
+// CheckStandingRooms reports whether the standing rooms of c can be built:
+// what newRecordRooms refuses besides the rooms table's own checks (a
+// shared room or a hub, which need a central server until W9, and
+// rooms.Standing's bounds, such as a named room of more than
+// rooms.MaxRoomParties members). brokerctl calls it at start where the
+// standing rooms are on records, so such a config stops the start with
+// this error instead of leaving the broker with no rooms.
+func CheckStandingRooms(c rooms.Config) error {
+	sc, err := standingConfig(checkInstance, c)
+	if err != nil {
+		return err
+	}
+	_, err = rooms.Standing(sc, nil)
+	return err
+}
+
 // newRecordRooms builds the rooms of a broker with records: the table for
 // page rooms and policy, and the standing set over the registry. Any error
 // leaves the broker with no rooms (fail closed).
@@ -99,6 +119,9 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	}
 	sc, err := standingConfig(b.chatID.ID(), c)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := rooms.Standing(sc, spawnedRegistry{b}); err != nil {
 		return nil, err
 	}
 	var book rooms.Book
@@ -141,7 +164,8 @@ type standingSnap struct {
 // set is the standing set now: rebuilt when the registry changed since it
 // was built (the generation is read before the build, so a change during
 // it builds again at the next call). nil only when config is one
-// rooms.Standing refuses (brokerctl checked it at start), which refuses
+// rooms.Standing refuses (brokerctl refuses it at start with
+// CheckStandingRooms, and newRecordRooms builds it once), which refuses
 // every standing question. It takes no lock of the room set, so no
 // question waits for a record write.
 func (r *recordRooms) set() *rooms.StandingSet {

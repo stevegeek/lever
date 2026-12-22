@@ -317,6 +317,9 @@ func (f *sharedFeed) refresh() {
 // addressees at the server, each starting pending. Empty when the directory
 // is not known.
 func (b *Broker) sharedRecipients(room string) ([]string, bool) {
+	if b.recRooms != nil {
+		return b.recRooms.recordRecipients(room)
+	}
 	f := &b.shared
 	f.mu.Lock()
 	r, ok := f.dir[room]
@@ -375,6 +378,9 @@ func (b *Broker) sharedPageFilter(r chatclient.SharedRoom) chatclient.SharedRoom
 // and so is an agent the room does not list for that member. The refusal says
 // what can be named. known is false when the directory is not fresh.
 func (b *Broker) sharedForeign(id string, named []mention.Foreign) (parties []string, refusal string, known bool) {
+	if b.recRooms != nil {
+		return b.recRooms.recordForeign(id, named)
+	}
 	f := &b.shared
 	f.mu.Lock()
 	r, ok := f.dir[id]
@@ -496,6 +502,10 @@ func (b *Broker) runSharedFeed(ctx context.Context) {
 // chat is on and kept on a central server, where shared page rooms and hub
 // rooms come and go while the broker runs, or a configured room is shared.
 func (b *Broker) runsSharedFeed() bool {
+	if b.recRooms != nil {
+		// On records the feed is roomsfeed.go's, started with the rooms.
+		return false
+	}
 	return b.chat != nil && b.chatID != nil && b.rooms != nil && (b.central || len(b.roomq().SharedRooms()) > 0)
 }
 
@@ -700,9 +710,13 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	// A person counted as the operator had its key match the room's pin
 	// (rooms[].shared.operators), so it is pinned too, as on the page.
 	remote := "(remote)"
-	if _, match := b.pinnedKey(id, inst); !match && !operator {
-		remote = "(remote, key not pinned)"
+	if b.recRooms == nil {
+		if _, match := b.pinnedKey(id, inst); !match && !operator {
+			remote = "(remote, key not pinned)"
+		}
 	}
+	// On records every delivered row is of class current: its key is the
+	// instance's pin (roomsfeed.go).
 	of := " of instance " + instanceDigits(inst) + " " + remote + "]"
 	marker := "[lever: shared room " + b.roomName(key) + " from agent " + from.Name + of
 	kind, info := sentledger.RemoteKind(inst, from.Name), remoteInfoLine

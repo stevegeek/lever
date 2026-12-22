@@ -1,0 +1,440 @@
+package broker
+
+// The feed of rooms with other instances, on records (design 4.5). It
+// replaces the directory feed of sharedfeed.go: every 5 s it reads the new
+// rows of each room whose record has another member instance (an own room
+// made on the page with another instance, an own remote/ room, a room of
+// another owner this instance joined or is shown), and checks each row of
+// another instance against the room's record (verifyMessage). The page
+// hears of every row a person may see; a row reaches an agent only when
+// all of these hold:
+//
+//   - its class is current (the sender's key is its instance's current
+//     pin, in an open key span) and the sender's party span is open now
+//     (SpanOpen): unverified and past rows are page-only, whatever tier
+//     they carry;
+//   - it is a plain message (not a system row, not an import) addressed to
+//     an agent of this instance whose span in the record is open and who
+//     is a member of the room here (May: in a room of another owner, an
+//     agent join.agents allows);
+//   - its signed time is within sharedMaxSkew of this broker's clock, its
+//     id was not seen before (firstSight), and its sender is under its
+//     rate (a pinned operator has its own window, others share their
+//     instance's, at most sharedPeerLogins people of one instance an hour);
+//   - a row counted as this instance's operator's (countsAsOperator: the
+//     pin's join.operators, in a joined room of that owner or this
+//     instance's remote/ room with it) has its id taken by the operator
+//     record (sharedseen.go) first; one the record cannot take is
+//     information.
+//
+// In a remote/ room an operator's message to a stopped agent is queued as
+// a local operator's is, with ledger kind remote:<instance>/<login>, and
+// wakes the agent only with join.wake; a row this broker first sees older
+// than sharedMaxSkew gets the state expired, which the sender's page
+// offers to retry. Any other row of another instance is information: it is
+// pasted to a running agent only, never queued, never a wake. Every
+// delivery is in the sent ledger, which is how chat_history shows it.
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/mention"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/sentledger"
+)
+
+// runRoomsFeed polls the rooms with other instances until the broker's
+// background work ends.
+func (b *Broker) runRoomsFeed() {
+	defer b.recJob.Done()
+	t := time.NewTicker(sharedPollEvery)
+	defer t.Stop()
+	for {
+		if b.chatOn() == nil {
+			b.roomsFeedPass(b.background())
+		}
+		select {
+		case <-b.recStop:
+			return
+		case <-b.background().Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// feedRoom is one room of the feed: its local key, id and record.
+type feedRoom struct {
+	key, id string
+	rec     *identity.Record
+}
+
+// feedRooms is every room this broker answers for whose record has a
+// member instance other than this one with an open span.
+func (r *recordRooms) feedRooms() []feedRoom {
+	var out []feedRoom
+	seen := map[string]bool{}
+	for _, key := range r.AllRooms() {
+		id := r.b.roomID(key)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		rec, err := r.record(id)
+		if err != nil || rec == nil || rec.Deleted {
+			continue
+		}
+		if slices.ContainsFunc(rec.OpenInstances(), func(i string) bool { return i != r.cfg.Self }) {
+			out = append(out, feedRoom{key: key, id: id, rec: rec})
+		}
+	}
+	return out
+}
+
+// roomsFeedPass reads each feed room's new rows once.
+func (b *Broker) roomsFeedPass(ctx context.Context) {
+	f := &b.shared
+	live := map[string]bool{}
+	for _, fr := range b.recRooms.feedRooms() {
+		live[fr.id] = true
+		b.pollRecordRoom(ctx, fr)
+	}
+	// A room that left the feed starts at its top again if it returns:
+	// nothing said meanwhile is delivered.
+	f.mu.Lock()
+	for id := range f.cursor {
+		if !live[id] {
+			delete(f.cursor, id)
+		}
+	}
+	f.mu.Unlock()
+}
+
+// pollRecordRoom reads the rows of one room after its cursor: at the first
+// look the cursor is the room's newest row, so nothing from before this
+// broker started (or before the room entered the feed) is delivered.
+func (b *Broker) pollRecordRoom(ctx context.Context, fr feedRoom) {
+	f := &b.shared
+	pctx, cancel := context.WithTimeout(ctx, chatCallTimeout)
+	defer cancel()
+	f.mu.Lock()
+	cur, started := f.cursor[fr.id]
+	f.mu.Unlock()
+	if !started {
+		msgs, _, err := b.chat.History(pctx, fr.id, 0, 0, 1)
+		if err != nil {
+			return
+		}
+		var top uint64
+		for _, m := range msgs {
+			top = max(top, m.Seq)
+		}
+		f.mu.Lock()
+		if f.cursor == nil {
+			f.cursor = map[string]uint64{}
+		}
+		f.cursor[fr.id] = top
+		f.mu.Unlock()
+		return
+	}
+	for range 4 { // a few pages a pass; the rest next time
+		msgs, more, err := b.chat.History(pctx, fr.id, 0, cur, sharedPage)
+		if err != nil {
+			return
+		}
+		slices.SortFunc(msgs, func(a, c msgstore.Message) int { return cmp.Compare(a.Seq, c.Seq) })
+		for _, m := range msgs {
+			if m.Seq <= cur {
+				continue // a server that repeats itself
+			}
+			cur = m.Seq
+			b.handleRecordRow(ctx, fr, m)
+		}
+		f.mu.Lock()
+		f.cursor[fr.id] = cur
+		if f.lastPoll == nil {
+			f.lastPoll = map[string]time.Time{}
+		}
+		f.lastPoll[fr.id] = b.now()
+		f.mu.Unlock()
+		if !more || len(msgs) == 0 {
+			return
+		}
+	}
+}
+
+// handleRecordRow applies every check of the file comment to one row of
+// another instance, and delivers it to the agents of this instance it
+// names. Whatever fails is counted, never delivered.
+func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Message) {
+	f := &b.shared
+	r := b.recRooms
+	self := r.cfg.Self
+	inst, ok := ids.MessageInstance(m.ID)
+	if !ok {
+		f.drop(fr.id, "id")
+		return
+	}
+	if inst == self {
+		return // this instance's own row: delivered when it was posted
+	}
+	// The record as it is now (a change since the pass began counts).
+	rec, err := r.record(fr.id)
+	if err != nil || rec == nil {
+		f.drop(fr.id, "no record")
+		return
+	}
+	now := b.now()
+	v := verifyMessage(rec, r.trustNow(), m, now)
+	if !v.shown() {
+		f.drop(fr.id, "dropped: "+v.Why)
+		return
+	}
+	// A person may read it on the page: the page hears of it once.
+	if f.firstAnnounce(m.ID, now) {
+		b.publishChat(ChatEvent{Kind: "message", Room: fr.id, ID: m.ID, FromKind: "remote"})
+	}
+	switch {
+	case v.Class != identity.ClassCurrent:
+		f.drop(fr.id, v.Class.String()) // page-only, never for an agent
+		return
+	case v.System || v.Imported || m.Kind != msgstore.KindMsg:
+		return
+	case !v.SpanOpen:
+		f.drop(fr.id, "sender left")
+		return
+	}
+	from := v.From
+	// The agents of this instance it names, open in the record and members
+	// of the room here.
+	var to []rooms.Party
+	for _, t := range m.To {
+		p, ok := ids.ParseParty(t)
+		if !ok || p.Kind != ids.KindAgent || p.Instance != self || !rec.PartyOpen(p) {
+			continue
+		}
+		q := rooms.Agent(p.Name)
+		if r.May(q, rooms.Post, fr.key) && !slices.Contains(to, q) {
+			to = append(to, q)
+		}
+	}
+	if len(to) == 0 {
+		return // not for an agent here: read on the page, not delivered
+	}
+	operator := from.Kind == ids.KindUser && r.countsAsOperator(rec, inst, from.Name)
+	_, remoteWith, remoteRoom := r.remoteOf(fr.id)
+	queues := operator && remoteRoom && remoteWith == inst
+	if now.Sub(m.Time) > sharedMaxSkew || m.Time.Sub(now) > sharedMaxSkew {
+		// Too old (or new) to deliver as new: the sender's page shows it
+		// expired and offers a retry, which is a new message (S6).
+		f.drop(fr.id, "stale")
+		if f.firstSight(m.ID, now) {
+			for _, q := range to {
+				b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateExpired)
+			}
+		}
+		return
+	}
+	if !f.firstSight(m.ID, now) {
+		f.drop(fr.id, "repeat")
+		return
+	}
+	name := b.roomName(fr.key)
+	switch {
+	case operator && !f.operatorOK(inst, from.Name, len(m.Text), now):
+		f.drop(fr.id, "rate")
+		b.audit("chat", "lever", "deny", "room "+name+": over the operator's rate; dropped", "instance", inst)
+		return
+	case operator:
+		switch b.operatorAdmit(m.ID, m.Time) {
+		case seenRepeat:
+			f.drop(fr.id, "repeat")
+			return
+		case seenNot:
+			operator, queues = false, false
+			b.audit("chat", "lever", "deny", "room "+name+": "+m.ID+": the operator record cannot take it; delivered as information", "instance", inst)
+		}
+	case !f.peerOK(inst, len(m.Text), now):
+		f.drop(fr.id, "rate")
+		b.audit("chat", "lever", "deny", "room "+name+": over the sender instance's rate; dropped", "instance", inst)
+		return
+	case from.Kind == ids.KindUser && !f.loginOK(inst, from.Name, now):
+		f.drop(fr.id, "too many different people")
+		return
+	}
+	for _, q := range to {
+		if queues {
+			b.deliverRemoteOperator(ctx, fr, inst, from.Name, m, q)
+			continue
+		}
+		b.deliverForeign(ctx, fr.key, fr.id, inst, from, operator, m, q)
+	}
+}
+
+// remoteOperatorMarker is the envelope's first line of a pinned operator's
+// message in a remote/ room.
+func (b *Broker) remoteOperatorMarker(key, inst, login string) string {
+	return "[lever: room " + b.roomName(key) + " from operator " + boundedLogin(login) + " of instance " +
+		instanceDigits(inst) + " " + b.recRooms.pins.name(inst) + "]"
+}
+
+// deliverRemoteOperator delivers a pinned operator's message in this
+// instance's remote/ room with that instance as a local operator's post is
+// (deliverRoom): pasted now to a running agent, else queued with ledger
+// kind remote:<instance>/<login>, and woken only with join.wake.
+func (b *Broker) deliverRemoteOperator(ctx context.Context, fr feedRoom, inst, login string, m msgstore.Message, to rooms.Party) {
+	kind := sentledger.RemotePersonKind(inst, login, true)
+	cn, slug, _, ok := b.identity(to.Name)
+	if kind == "" || !ok {
+		b.setState(fr.id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
+		return
+	}
+	phase := b.phases([]rooms.Party{to})[to.Name]
+	if phase == agentrt.PhaseRunning {
+		b.deliverForeign(ctx, fr.key, fr.id, inst, ids.Party{Kind: ids.KindUser, Instance: inst, Name: login}, true, m, to)
+		return
+	}
+	marker := b.remoteOperatorMarker(fr.key, inst, login)
+	waker := ""
+	if b.recRooms.joins[inst].Wake {
+		waker = operatorActor
+	}
+	post := sentledger.Post{MsgID: m.ID, Room: b.roomName(fr.key), RoomID: fr.id}
+	_, err := b.enqueue(b.background(), queuedSend{caller: kind, to: to.String(), recipientCN: cn, slug: slug,
+		kind: kind, phase: phase, body: m.Text, waker: waker, wake: waker != "",
+		room: &queuedRoom{Room: fr.key, MsgID: m.ID, From: kind, Tier: rooms.TierOperator, Marker: marker, Post: post}})
+	if err != nil {
+		b.audit("chat", "lever", "error", "room "+b.roomName(fr.key)+": queue "+m.ID+" to "+to.Name+": "+err.Error(), "delivery", msgstore.StateFailed)
+		b.setState(fr.id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
+		return
+	}
+	b.setState(fr.id, m.ID, rooms.Party{}, to, msgstore.StateQueued)
+}
+
+// remoteQueuedAllowed is queuedStillAllowed for a pinned operator's queued
+// message (from is its remote kind): the room is still this instance's
+// remote/ room with that instance, the recipient still its agent, and the
+// login still one join.operators lists.
+func (b *Broker) remoteQueuedAllowed(m queuedMsg, from string) string {
+	inst, login, operator, ok := sentledger.ParseRemotePersonKind(from)
+	r := b.recRooms
+	if !ok || !operator || r == nil || m.Kind != from || m.Room.Tier != rooms.TierOperator {
+		return "it is not a message lever queued"
+	}
+	agent, with, ok := r.remoteOf(m.Room.Room)
+	if !ok || with != inst || agent != m.Slug {
+		return "the room is no longer this agent's room with that instance"
+	}
+	rec, err := r.record(m.Room.Room)
+	if err != nil || rec == nil || !r.countsAsOperator(rec, inst, login) ||
+		!rec.PartyOpen(ids.Party{Kind: ids.KindUser, Instance: inst, Name: strings.ToLower(login)}) {
+		return "the sender no longer counts as this instance's operator in the room"
+	}
+	return ""
+}
+
+// multiRoom is the room's id and whether other instances take part in it:
+// on records, its record has another member instance with an open span;
+// otherwise the rooms table's shared rooms.
+func (b *Broker) multiRoom(room string) (string, bool) {
+	if b.recRooms == nil {
+		return b.roomq().SharedID(room)
+	}
+	id := b.roomID(room)
+	rec, err := b.recRooms.record(id)
+	if err != nil || rec == nil || rec.Deleted {
+		return id, false
+	}
+	return id, slices.ContainsFunc(rec.OpenInstances(), func(i string) bool { return i != b.recRooms.cfg.Self })
+}
+
+// recordOthers is the open agents of each member instance of the room id
+// other than this one, from its record: who a post there may address.
+// known is false when the room has no record here.
+func (r *recordRooms) recordOthers(id string) (map[string][]string, bool) {
+	rec, err := r.record(id)
+	if err != nil || rec == nil || rec.Deleted {
+		return nil, false
+	}
+	return r.otherInstances(rec), true
+}
+
+// recordRecipients is the agents of the other member instances of the
+// room id: a whole-room post's addressees there, each starting pending.
+func (r *recordRooms) recordRecipients(id string) ([]string, bool) {
+	others, ok := r.recordOthers(id)
+	if !ok {
+		return nil, false
+	}
+	var out []string
+	for _, inst := range slices.Sorted(maps.Keys(others)) {
+		for _, a := range others[inst] {
+			out = append(out, ids.Party{Kind: ids.KindAgent, Instance: inst, Name: a}.String())
+		}
+	}
+	return out, true
+}
+
+// recordForeign resolves the mentions @agent@instance of a post in the
+// room id to the agents' parties (design 6: an unlisted @x@y is refused).
+// The instance is named by the local name this instance's config gives
+// its pin, or by its id's digits (instanceDigits): never by a word of the
+// other instance or the server. The agent must have an open span in the
+// room's record.
+func (r *recordRooms) recordForeign(id string, named []mention.Foreign) (parties []string, refusal string, known bool) {
+	others, ok := r.recordOthers(id)
+	if !ok {
+		return nil, "", false
+	}
+	var options []string
+	for inst, agents := range others {
+		for _, a := range agents {
+			options = append(options, boundedLogin(a)+"@"+boundedLogin(r.pins.name(inst)))
+		}
+	}
+	slices.Sort(options)
+	list := func() string {
+		if len(options) == 0 {
+			return "no other member instance has an agent here"
+		}
+		if len(options) > 12 {
+			options = append(options[:12], "...")
+		}
+		return "name one of: " + strings.Join(options, ", ")
+	}
+	seen := map[string]bool{}
+	for _, q := range named {
+		var match []string
+		for inst := range others {
+			if strings.EqualFold(r.pins.name(inst), q.Instance) || strings.EqualFold(instanceDigits(inst), q.Instance) {
+				match = append(match, inst)
+			}
+		}
+		switch {
+		case len(match) == 0:
+			return nil, "no member instance of this room is called " + boundedLogin(q.Instance) + "; " + list(), true
+		case len(match) > 1:
+			return nil, "two member instances of this room are called " + boundedLogin(q.Instance) + "; name it by its id's digits", true
+		}
+		inst := match[0]
+		i := slices.IndexFunc(others[inst], func(a string) bool { return strings.EqualFold(a, q.Agent) })
+		if i < 0 {
+			return nil, "no agent " + boundedLogin(q.Agent) + " of " + boundedLogin(q.Instance) + " is in this room; " + list(), true
+		}
+		p := ids.Party{Kind: ids.KindAgent, Instance: inst, Name: others[inst][i]}.String()
+		if !seen[p] {
+			seen[p] = true
+			parties = append(parties, p)
+		}
+	}
+	return parties, "", true
+}

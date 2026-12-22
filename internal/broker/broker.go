@@ -776,6 +776,14 @@ func New(c Config) *Broker {
 	if b.recRooms != nil {
 		b.recJob.Add(1)
 		go b.runRecords()
+		if len(b.recRooms.pins.all()) > 0 {
+			// The rooms of the instances this one pins (roomsjoin.go) and
+			// the feed of every room with another member instance
+			// (roomsfeed.go).
+			b.recJob.Add(2)
+			go b.runJoins()
+			go b.runRoomsFeed()
+		}
 	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions

@@ -78,12 +78,41 @@ type ChatRecords struct {
 	// to it (a rotation that stopped half way) is left out.
 	Retired    identity.RetiredKeys
 	PinHistory identity.PinHistory
-	// Pins are the current pins of the other instances this one may make
-	// rooms with: a hub's chat.serve.instances (an instance with agents has
-	// none until W9). PinNames is the local name config gives each (the
-	// page's label; never the other instance's own word).
+	// Pins are the current pins of the other instances whose key config
+	// gives in full: a hub's chat.serve.instances, or a chat.instances
+	// entry with a card. PinNames is the local name config gives each
+	// pinned instance (the page's label; never the other instance's own
+	// word).
 	Pins     []identity.Pin
 	PinNames map[string]string
+	// Fingerprints are the chat.instances entries with no card: instance
+	// id -> the pinned fingerprint (any spacing). A fingerprint commits to
+	// one key (identity.Fingerprint), so the key is resolved without a
+	// card (pins.go): from pins.json, or from the instance's own entry in a
+	// record, accepted only on a full match; until then the instance is not
+	// pinned (its rows are unverified, nothing reaches an agent). Trust
+	// comes from the pin, never from the record.
+	Fingerprints map[string]string
+	// Joins is chat.instances[].join by pinned instance (design 1.3): the
+	// rooms that instance owns in which this one takes part.
+	Joins map[string]JoinPolicy
+	// SavePins writes pins.json (identity.WritePins in the identity
+	// directory, whose lock the broker's process holds): at start and each
+	// time a fingerprint pin is resolved. nil: the history is not written.
+	SavePins func(identity.PinHistory) error
+}
+
+// JoinPolicy is one pin's chat.instances[].join: Agents are this
+// instance's agents that may take part in the rooms the pinned instance
+// owns, Operators the logins of that instance that count as this
+// instance's operator (in its rooms this instance joined, and in this
+// instance's remote/ rooms with it), MaxRooms bounds the rooms joined, and
+// Wake gives those operators a local operator's wake in remote/ rooms.
+type JoinPolicy struct {
+	Agents    []string
+	Operators []string
+	MaxRooms  int
+	Wake      bool
 }
 
 // RecordServer is the chat server's record routes as the broker uses them

@@ -43,8 +43,13 @@ func (b *Broker) acceptRow(room string, m msgstore.Message) (msgstore.Message, b
 	if b.chatID == nil {
 		return msgstore.Message{}, false, false
 	}
-	if b.recRooms != nil && b.recRooms.onRecords(room) {
-		out, forAgents, ok := b.recRooms.accept(room, m)
+	if b.recRooms != nil {
+		// Every room is on records (W9): an id that is neither this
+		// instance's nor a pinned owner's has no row.
+		out, forAgents, ok := msgstore.Message{}, false, false
+		if b.recRooms.onRecords(room) {
+			out, forAgents, ok = b.recRooms.accept(room, m)
+		}
 		if !ok {
 			if n, audit := b.dropped.add(room, b.now()); audit {
 				b.audit("chat", "lever", "deny", "messages read from the chat server failed their checks; dropped", "room", room, "dropped", n)

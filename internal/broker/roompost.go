@@ -131,6 +131,9 @@ func (b *Broker) roomID(key string) string {
 		if id, ok := b.recRooms.keyID(key); ok {
 			return id
 		}
+		if id, ok := strings.CutPrefix(key, keyJoined); ok && ids.ValidRoom(id) {
+			return id
+		}
 	}
 	if b.rooms != nil {
 		if id, ok := b.roomq().SharedID(key); ok {
@@ -324,7 +327,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// @agent@instance. It is resolved against the chat server's directory
 		// by the instance's name (refused when no member, or two, have it);
 		// a text that starts with it is no unknown first mention.
-		if sid, shared := b.roomq().SharedID(room); shared {
+		if sid, shared := b.multiRoom(room); shared {
 			if named = mention.Qualified(text); len(named) > 0 {
 				var refusal string
 				var known bool
@@ -350,7 +353,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 		if a.UnknownFirst != "" && !(opt.wholeRoom && sender.Kind == rooms.KindUser) {
 			note := "no member of this room is called " + boundedLogin(a.UnknownFirst) + "; mention a member, or escape the @"
-			if _, shared := b.roomq().SharedID(room); shared {
+			if _, shared := b.multiRoom(room); shared {
 				note += "; an agent of another instance is named @agent@instance"
 			}
 			r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, note)
@@ -429,13 +432,13 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	m := msgstore.Message{ID: id, Room: b.roomID(room), From: b.fullParty(sender), Kind: msgstore.KindMsg,
 		Text: text, Time: now.UTC(), Tier: tier, Key: key, States: map[string]string{}}
-	if _, shared := b.roomq().SharedID(room); shared {
+	if _, shared := b.multiRoom(room); shared {
 		// A shared room takes no tier: the server refuses one, and what a
 		// person is to another instance is that instance's word, never this
 		// one's (T2080).
 		m.Tier = ""
 	}
-	sid, shared := b.roomq().SharedID(room)
+	sid, shared := b.multiRoom(room)
 	// fromDir: the post's foreign addressees were read from the server's
 	// directory (sharedForeign, sharedRecipients).
 	fromDir := false
@@ -1054,7 +1057,7 @@ func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 	if err := b.chatOn(); err != nil {
 		return err
 	}
-	if _, shared := b.roomq().SharedID(room); shared {
+	if _, shared := b.multiRoom(room); shared {
 		return nil // a shared room takes messages only: the server refuses a system line
 	}
 	if b.recRooms != nil && isOwnKey(room) {

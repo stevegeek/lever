@@ -206,7 +206,7 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 			continue
 		}
 		if rec.Deleted && now.Sub(rec.Time) > ownTombstoneKeep {
-			if err := r.rs.records.removeOwn(r.trust, id, now); err != nil {
+			if err := r.rs.records.removeOwn(r.trustNow(), id, now); err != nil {
 				fail(id, err)
 			}
 			r.forget(id)

@@ -319,11 +319,12 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	if err := checkRooms(d.Rooms); err != nil {
 		return broker.DispatchConfig{}, err
 	}
-	if !app.IsHub() && d.Rooms.SharedServer == "" {
-		// An instance on its local chat server keeps its standing rooms on
-		// records (startChatChild): a config those refuse stops the start
-		// here, as one the table refuses does.
-		if err := broker.CheckStandingRooms(d.Rooms); err != nil {
+	if !app.IsHub() {
+		// An instance keeps its standing rooms on records, on its local
+		// chat server or a central one: a config those refuse (with the
+		// remote/ rooms of its joins) stops the start here, as one the
+		// table refuses does.
+		if err := broker.CheckStandingRooms(d.Rooms, ChatJoins(app)); err != nil {
 			return broker.DispatchConfig{}, err
 		}
 	}

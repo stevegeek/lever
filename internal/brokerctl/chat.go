@@ -154,21 +154,13 @@ type chatSetup struct {
 	child *chatChild
 }
 
-// TODO(W9, design v3 sections 1.5 and 5.1; t2098-w4-w6-review.md, "The W9
-// gap"): chat.instances[] on an instance with agents pins an instance by
-// fingerprint only, while chat.serve.instances[] carries a card. A
-// fingerprint commits to one key (identity/card.go Fingerprint: the id and
-// the key), so W9 resolves the key without a card, and must:
-//   - take a candidate key only from the record's own entry for that
-//     instance (or the server's word), never from elsewhere;
-//   - accept it only when Fingerprint(instance, key) equals the pinned
-//     fingerprint, compared in full, with low-order keys refused;
-//   - treat "no key seen yet" as unpinned: unverified, nothing for an
-//     agent;
-//   - store the resolved key in pins.json (pin history needs the key);
-//   - keep the pin, never the record, as the reason for trust.
-// The other way is a card on chat.instances[], as chat.serve.instances[]
-// has. Nothing here resolves those pins yet.
+// chat.instances[] on an instance with agents pins an instance by
+// fingerprint, and optionally by card; chat.serve.instances[] always by
+// card. A fingerprint commits to one key, so a pin with no card is
+// resolved by the broker without one (broker/pins.go): only from the
+// instance's own entry in a record or from pins.json, only on a full
+// match, stored in pins.json; until then that instance is unpinned. Trust
+// comes from the pin, never from the record.
 
 // startChat takes the identity lock, loads or makes the identity, and
 // starts the chat server child (the local server, or a hub's central one
@@ -244,13 +236,17 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 			card:  id.Card(identity.KindInstance, app.Name, app.Description).Marshal(),
 			first: chatBackoffFirst, most: chatBackoffMost, every: chatRemoteEvery, done: make(chan struct{}),
 			onUp: func() { recordChatServer(app, st, st.Log()) }}
-		cfg := broker.ChatConfig{Server: client, Identity: id, Ready: remote.Ready, Why: remote.Why, ContactSession: env.ContactSession,
-			Central: true, OperatorSeenPath: OperatorSeenPath(st)}
-		if sock := app.Chat.Server.AdminSocket; sock != "" {
-			// The hub: rooms are made on the pinned server through its
-			// admin socket, checked to be that server's before each call.
-			cfg.RoomsAdmin = newRoomsAdmin(sock, card.ID, id.ID(), hubPins(app))
+		// Every room of this instance is a record it owns on the central
+		// server (its standing rooms, the rooms made on its page), and the
+		// rooms of the instances it pins are read from their records.
+		records, err := chatRecords(st, client)
+		if err != nil {
+			held.Unlock()
+			return off(err.Error())
 		}
+		instancePins(app, records)
+		cfg := broker.ChatConfig{Server: client, Identity: id, Ready: remote.Ready, Why: remote.Why, ContactSession: env.ContactSession,
+			Central: true, OperatorSeenPath: OperatorSeenPath(st), Records: records}
 		cctx, cancel := context.WithCancel(ctx)
 		go remote.run(cctx)
 		return chatSetup{
@@ -357,7 +353,24 @@ func chatRecords(st state.State, srv broker.RecordServer) (*broker.ChatRecords, 
 		slog.Warn("chat: pins.json cannot be read; rows of other instances count as unverified", "err", err)
 		pins = identity.PinHistory{}
 	}
-	return &broker.ChatRecords{Dir: st.ChatRecords(), Server: srv, Retired: retired, PinHistory: pins}, nil
+	return &broker.ChatRecords{Dir: st.ChatRecords(), Server: srv, Retired: retired, PinHistory: pins,
+		SavePins: func(h identity.PinHistory) error { return identity.WritePins(dir, h) }}, nil
+}
+
+// instancePins fills the pins of chat.instances (an instance or a hub on a
+// central server): each by its fingerprint (the broker resolves the key,
+// broker/pins.go), the local name config gives it, and the joins.
+func instancePins(app *config.App, records *broker.ChatRecords) {
+	for _, p := range app.Chat.Instances {
+		if records.Fingerprints == nil {
+			records.Fingerprints, records.PinNames = map[string]string{}, map[string]string{}
+		}
+		records.Fingerprints[p.Instance] = p.Fingerprint
+		if p.Name != "" {
+			records.PinNames[p.Instance] = p.Name
+		}
+	}
+	records.Joins = ChatJoins(app)
 }
 
 // servedPins is the pins of chat.serve.instances and the local name config

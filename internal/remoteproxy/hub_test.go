@@ -35,7 +35,7 @@ func TestHubRouteTable(t *testing.T) {
 	var got []string
 	for _, r := range newRouteTable(true).rows {
 		got = append(got, r.method+" "+r.pattern)
-		if r.act != ActPage && r.act != ActChat && r.act != ActRoomsAdmin {
+		if r.act != ActPage && r.act != ActChat && r.act != ActRoomEdit {
 			t.Errorf("hub row %s %s has action %s", r.method, r.pattern, r.act)
 		}
 		if strings.Contains(r.pattern, "{agent}") || strings.Contains(r.pattern, "{name}") {

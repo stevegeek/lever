@@ -25,10 +25,10 @@ import (
 
 // Room and start audit decisions.
 const (
-	DecisionRoomsAdmin     Decision = "remote-rooms-admin"
-	DecisionDenyRoomsAdmin Decision = "deny-rooms-admin"
-	DecisionSpawn          Decision = "remote-spawn"
-	DecisionDenySpawn      Decision = "deny-spawn"
+	DecisionRoomEdit     Decision = "remote-rooms-admin"
+	DecisionDenyRoomEdit Decision = "deny-rooms-admin"
+	DecisionSpawn        Decision = "remote-spawn"
+	DecisionDenySpawn    Decision = "deny-spawn"
 )
 
 // AdminError is the broker's refusal of a room or start route: its status,
@@ -271,7 +271,7 @@ func (a adminCall) answer(status int, body any, err error) {
 }
 
 func (g *gate) roomCall(c *call) adminCall {
-	return adminCall{g: g, c: c, allow: DecisionRoomsAdmin, deny: DecisionDenyRoomsAdmin, words: roomWords, backend: g.cfg.RoomAdmin != nil}
+	return adminCall{g: g, c: c, allow: DecisionRoomEdit, deny: DecisionDenyRoomEdit, words: roomWords, backend: g.cfg.RoomAdmin != nil}
 }
 
 func serveRoomCandidates(g *gate, c *call) {

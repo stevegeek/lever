@@ -148,7 +148,7 @@ func TestRoomAdminRoutes(t *testing.T) {
 		if rw.Code != c.status || f.last() != c.call {
 			t.Errorf("%s %s: %d %s, call %q", c.method, c.path, rw.Code, rw.Body, f.last())
 		}
-		if d := lines.last().Decision; d != DecisionRoomsAdmin && d != DecisionSpawn {
+		if d := lines.last().Decision; d != DecisionRoomEdit && d != DecisionSpawn {
 			t.Errorf("%s %s: decision %s", c.method, c.path, d)
 		}
 	}

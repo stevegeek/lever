@@ -268,6 +268,8 @@ export const agentsOf = (room) => room.members.filter((m) => m.kind === 'agent')
 // for a direct room the reader is in, "agent · person" for one it reads as
 // an operator; the agents of an agents room (a manager room).
 export function roomTitle(room, roster) {
+  const far = pairAgent(room, roster);
+  if (far) return far.name;
   if (room.shape === 'group') return `# ${room.name || 'room'}`;
   const agents = agentsOf(room).map((m) => m.name);
   if (room.shape === 'agents') return agents.join(' · ') || 'manager room';
@@ -275,6 +277,64 @@ export function roomTitle(room, roster) {
   const agent = agents[0] || 'direct';
   if (!person || room.canPost || isMe(person, roster)) return agent;
   return `${agent} · ${memberName(person, roster)}`;
+}
+
+// GENERATED is the name the server gives a room another instance owns (the
+// broker's foreignRoomName): digits nobody chose, and nobody can read.
+const GENERATED = /^hub-[0-9a-f]{16}-[0-9a-f]{32}$/;
+
+// pairAgent is the other instance's agent of a room that is a chat with it
+// alone: owned by another instance, so with no name of its own to show, with
+// one agent and the reader as its only person. The page lists such a room
+// under Direct by the agent's name. null for any other room.
+export function pairAgent(room, roster) {
+  if (!room || room.shape !== 'group' || !GENERATED.test(room.name) || room.members.length !== 2) return null;
+  const far = room.members.find((m) => m.kind === 'remote');
+  return far && room.members.some((m) => isMe(m, roster)) ? far : null;
+}
+
+// isDirect: the room belongs in the list's Direct part.
+export const isDirect = (room, roster) => room.shape !== 'group' || !!pairAgent(room, roster);
+
+// initials are the two letters of a name's avatar.
+export function initials(name) {
+  const parts = str(name).split(/[^a-z0-9]+/i).filter(Boolean);
+  if (!parts.length) return '?';
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : parts[0].slice(0, 2)).toUpperCase();
+}
+
+const listed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+// memberLine is a group room's members in one line: how many agents and on
+// which instances, then the people other than the reader, by name.
+export function memberLine(room, roster) {
+  const agents = room.members.filter((m) => m.kind !== 'user');
+  const far = [...new Set(agents.filter((m) => m.kind === 'remote').map((m) => m.instanceName || 'another instance'))];
+  const here = agents.some((m) => m.kind === 'agent') ? ['this instance'] : [];
+  const people = room.members.filter((m) => m.kind === 'user' && !isMe(m, roster)).map((m) => memberName(m, roster));
+  const count = agents.length === 1 ? '1 agent' : `${agents.length} agents`;
+  return [`${count}${far.length ? ` on ${listed([...here, ...far])}` : ''}`, ...(people.length ? [`with ${listed(people)}`] : [])].join(' · ');
+}
+
+// pairPlace is the instance of the one agent of a pair room, in words, so
+// its name never reads as an agent's here; '' for any other room.
+export function pairPlace(room, roster) {
+  const m = pairAgent(room, roster);
+  return m ? m.instanceName || 'another instance' : '';
+}
+
+// toHint says above the message box who gets what is typed there. The server
+// decides: with an "@" in the text the page gives the rule, not a guess.
+export function toHint(room, roster, text) {
+  const agents = room.members.filter((m) => m.kind !== 'user');
+  if (!agents.length) return 'No agent is in this room.';
+  if (isDirect(room, roster)) {
+    const place = pairPlace(room, roster);
+    return `Goes to ${agents[0].name}${place ? ` on ${place}` : ''}. No other agent gets it.`;
+  }
+  if (str(text).includes('@')) return 'With @name, only the agents you name get it. Everyone here can read it.';
+  if (agents.length === 1) return `Goes to ${agents[0].name}.`;
+  return `Goes to all ${agents.length} agents. Type @ to pick one.`;
 }
 
 // twoAgent is the agent of a room of two the reader is in (it may post in
@@ -352,11 +412,9 @@ export function roomHandles(room, roster) {
 // completes a name once its second "@" is typed.
 export const fullHandles = (room) => room.members.filter((m) => m.kind === 'remote').map(fullHandle);
 
-export const RULE = 'Everyone sees every message · no @ = every agent gets it · @name = only that agent';
-
 export function placeholder(room, roster) {
-  if (room.shape === 'group') return `Message ${roomTitle(room, roster)} · no @ = every agent, @name = only that agent`;
-  return 'Message';
+  const place = pairPlace(room, roster);
+  return `Message ${roomTitle(room, roster)}${place ? ` on ${place}` : ''}`;
 }
 
 // preview is a room's last line for the list: "who: text", one line.
@@ -510,6 +568,13 @@ export function fromName(m, roster) {
       return m.tier === 'contact' && roster && roster.tier === 'operator' ? `${who} (contact)` : who;
     }
   }
+}
+
+// writer is a message's name and, for one of another instance, the name that
+// instance goes by, apart: the page draws the instance as a tag.
+export function writer(m, roster) {
+  if (classify(m) !== 'remote') return { name: fromName(m, roster), instance: '' };
+  return { name: m.from || personShown(m.person), instance: m.instance };
 }
 
 // UNVERIFIED marks a message of another instance signed with a key this
@@ -1103,6 +1168,14 @@ export function peerLink(m, roster) {
   if (!p) return { note: NO_PEER_ADDRESS };
   const base = `${p.url}/lever/go/${encodeURIComponent(m.name)}`;
   return { label: peerLabel(p), chat: `${base}/chat`, terminal: `${base}/terminal` };
+}
+
+// peerPage is the address of the chat page of the instance m belongs to, for
+// an operator, or ''.
+export function peerPage(m, roster) {
+  if (!peerLink(m, roster)) return '';
+  const p = roster.peers.find((x) => x.instance === m.instance);
+  return p ? `${p.url}/lever/chat` : '';
 }
 
 // peerFor is the pinned instance whose page href is on, or null: the

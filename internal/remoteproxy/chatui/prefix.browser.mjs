@@ -71,10 +71,11 @@ const csp = doc.headers()['content-security-policy'];
 check('the policy names this prefix\'s files and nothing wider', ['style-src', 'img-src', 'manifest-src'].every((d) => csp.includes(`${d} ${host}${AT}/lever/;`)) &&
   csp.includes(`script-src ${['agentpanel', 'base', 'chat', 'chatcore', 'roomadmin'].map((f) => `${host}${AT}/lever/${f}.js`).join(' ')};`) && !csp.includes('nonce'), csp);
 check('/ leads to the chat page under the prefix', page.url() === `${origin}${AT}/lever/chat`, page.url());
-check('the page starts and lists its room', await until(async () => (await page.textContent('#rooms')).includes('w1')));
+check('the page starts and lists its room', await until(async () => (await page.textContent('#direct')).includes('w1')));
 check('its stylesheet applies', await page.evaluate(() => [...document.styleSheets].some((s) => s.href.endsWith('/s/one/lever/chat.css') && s.cssRules.length > 10)));
-await page.click('#rooms button');
+await page.click('#direct button');
 check('a room opens', await until(async () => (await page.textContent('#room')) === 'w1'));
+await page.click('#tabterm');
 check('the terminal link', await until(async () => (await page.getAttribute('#liveterm', 'href')) === `${AT}/lever/terminal/w1`));
 const cdp = await ctx.newCDPSession(page);
 const man = await cdp.send('Page.getAppManifest');

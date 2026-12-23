@@ -114,8 +114,11 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   });
   await page.setViewportSize({ width: 1100, height: 760 });
   await page.goto(`${base}/lever/chat`);
+  await page.click('#newmenu');
   await page.waitForSelector('#listslot button');
   check('list buttons', (await page.locator('#listslot button').allTextContents()).join('|') === '+ New room|+ Start an agent');
+  await page.keyboard.press('Escape');
+  check('Escape closes the + menu, focus on its button', (await page.isHidden('#listslot')) && await page.evaluate(() => document.activeElement.id === 'newmenu'));
   // Configured room header.
   await page.locator('#rooms button', { hasText: '# core' }).click();
   await page.waitForFunction(() => document.querySelector('#roomslot').textContent.includes('Set in lever.yaml'));
@@ -195,14 +198,15 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   await page.waitForFunction(() => document.querySelectorAll('#list .msg').length === 2);
   check('other owner labelled', await page.evaluate(() => {
     const b = [...document.querySelectorAll('#rooms button')].find((x) => x.textContent.includes('# hub-2222222233334444-9'));
-    return b.querySelector('.shared').textContent === 'shared' && b.querySelector('.rlabel').textContent === 'Lab two';
+    return b.querySelector('.rlabel').textContent === 'Lab two';
   }));
   check('no room controls', (await page.locator('#roomslot').textContent()) === '');
   check('unverified row', (await page.locator('#list .mark.unverified').textContent()).startsWith('unverified: the sender is not pinned here')
     && !(await page.locator('#list .msg.remote').textContent()).includes('operator in this room'));
   check('names as text', await page.evaluate((h) => !document.querySelector('img') && document.querySelector('#list .msg.remote').textContent.includes(h)
     // A name that is not plain text is left out of the member list.
-    && [...document.querySelectorAll('#members li')].some((li) => li.textContent.startsWith('w7 (another instance)'))
+    && [...document.querySelectorAll('#members .mname')].some((n) => n.textContent === 'w7')
+    && [...document.querySelectorAll('#members h3')].some((n) => n.textContent === 'another instance')
     && ![...document.querySelectorAll('#members li')].some((li) => li.textContent.includes('onerror')), HOSTILE));
   if (shots) await page.screenshot({ path: path.join(shots, 'foreign.png') });
   await page.locator('#list button.again').click();
@@ -210,6 +214,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
     && !requests.some((r) => r.startsWith('POST') && r.endsWith('/messages')), requests.filter((r) => r.startsWith('POST')));
   await page.locator('#text').fill('');
   // New room by keyboard: Enter submits.
+  await page.click('#newmenu');
   await page.locator('#listslot button', { hasText: '+ New room' }).click();
   await dlg.waitFor();
   await page.waitForFunction(() => document.querySelectorAll('dialog.dlg input[type=checkbox]').length === 3);
@@ -221,6 +226,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   check('new room opened', s.posts.at(-1).body.name === 'bench-talk' && s.posts.filter((p) => p.path === '/lever/api/rooms').length === 1, s.posts.at(-1));
   // On a hub: a room shared with another instance, through the form.
   s.hub = true;
+  await page.click('#newmenu');
   await page.locator('#listslot button', { hasText: '+ New room' }).click();
   await dlg.waitFor();
   await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length === 1);
@@ -236,6 +242,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   await page.waitForFunction(() => document.querySelector('#room').textContent === '# joint', null, { timeout: 8000 });
   check('shared room made', JSON.stringify(s.posts.at(-1).body) === JSON.stringify({ name: 'joint', agents: [], people: [], shared: [{ instance: OTHER, agents: ['w1', 'w2'] }] }), s.posts.at(-1));
   // Start an agent.
+  await page.click('#newmenu');
   await page.locator('#listslot button', { hasText: '+ Start an agent' }).click();
   await dlg.waitFor();
   await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length > 0);
@@ -247,6 +254,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   // Phone width: the dialog fits.
   await page.setViewportSize({ width: 380, height: 700 });
   await page.locator('#back').click().catch(() => {});
+  await page.click('#newmenu');
   await page.locator('#listslot button', { hasText: '+ New room' }).click();
   await dlg.waitFor();
   const box = await dlg.boundingBox();

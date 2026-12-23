@@ -179,7 +179,7 @@ test('a phone folds the chat actions into the More menu', () => {
 test('the chat header controls are named icons', () => {
   const html = readFileSync(new URL('./chat.html', import.meta.url), 'utf8');
   const header = /<section id="pane-chat"[\s\S]*?<header>([\s\S]*?)<\/header>/.exec(html)[1];
-  for (const [id, tag, name] of [['back', 'button', 'Back to the room list'], ['files', 'button', 'Files'], ['settings', 'button', 'Settings']]) {
+  for (const [id, tag, name] of [['back', 'button', 'Back to the chats'], ['files', 'button', 'Files'], ['settings', 'button', 'Settings'], ['showme', 'button', 'Only messages to me'], ['about', 'button', 'Agent details']]) {
     const m = new RegExp(`<${tag} id="${id}"([^>]*)>([\\s\\S]*?)</${tag}>`).exec(header);
     assert.ok(m, id);
     assert.match(m[1], new RegExp(`aria-label="${name}"`), `${id} aria-label`);
@@ -222,6 +222,7 @@ test('a phone hides the live panel\'s buttons, not the info modal\'s', () => {
     assert.equal(display(all, acts, [info], width), 'flex', `info at ${width}px`);
   }
   for (const width of [720, 1280]) assert.equal(display(all, acts, [live], width), 'flex', `live at ${width}px`);
-  assert.equal((css.match(/::backdrop/g) || []).length, 3, 'one backdrop rule for the three dialogs');
+  assert.equal((css.match(/::backdrop/g) || []).length, 4, 'one backdrop rule for the three dialogs, one for the members sheet');
+  assert.match(css, /\.memberpanel::backdrop \{/);
   assert.match(css, /\.agentinfo::backdrop, \.dlg::backdrop, \.extdlg::backdrop \{/);
 });

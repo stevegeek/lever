@@ -122,14 +122,14 @@ test('network text is only ever text, and a link never leaves the origin', async
   }), { store: { 'lever-chat-open': R.boss } });
   // Every node the page made holds text: nothing was parsed, and the only
   // attributes are the page's own words.
-  const tags = new Set(['div', 'span', 'code', 'pre', 'li', 'button', '#text']);
+  const tags = new Set(['div', 'span', 'code', 'pre', 'li', 'button', 'h3', '#text']);
   const walk = (n) => {
     assert.ok(tags.has(n.tag), n.tag);
     for (const [k, v] of Object.entries(n.attrs)) assert.ok(((k === 'aria-hidden' || k === 'aria-current') && v === 'true') || (k === 'data-agent' && /^[a-z0-9-]+$/.test(v)) ||
-      (k === 'role' && v === 'button') || (k === 'tabindex' && v === '0'), `${k}=${v}`);
+      (k === 'role' && v === 'button') || (k === 'tabindex' && v === '0') || (k === 'data-ini' && /^([A-Z0-9]{1,2}|\?)$/.test(v)) || (k === 'aria-expanded' && v === 'false') || k === 'data-key', `${k}=${v}`);
     for (const c of n.children) walk(c);
   };
-  for (const list of ['list', 'rooms', 'others', 'members']) for (const n of env.els[list].children) walk(n);
+  for (const list of ['list', 'rooms', 'direct', 'others', 'members']) for (const n of env.els[list].children) walk(n);
   assert.equal(env.roomRows().length, 2, 'a room with a malformed id is left out');
   assert.ok(env.rows()[0].endsWith(evil));
   assert.match(env.rows()[1], /^msg mine: You .* \/ <img src=x onerror=alert\(1\)><script>alert\(2\)<\/script> \/ not delivered$/);
@@ -137,8 +137,11 @@ test('network text is only ever text, and a link never leaves the origin', async
   assert.equal(env.els.state.textContent, 'running', 'an activity that is not a page word is not shown');
   assert.equal(env.els.room.textContent, 'boss');
   assert.equal(env.els.label.textContent, `${evil}`);
-  assert.equal(env.roomRows()[1].split(' | ')[0], `# ${evil}`);
-  assert.equal(env.roomRows()[1].split(' | ')[3], '[running] boss, you, operator', 'a member with a malformed name or tier is left out or named by its tier');
+  assert.equal(env.roomRows()[0].split(' | ')[0], `# ${evil}`);
+  await openRow(env, `# ${evil}`);
+  assert.equal(env.els.room.textContent, `# ${evil}`);
+  assert.deepEqual(env.memberRows(), ['== Agents', 'boss | running', '== People', 'you', 'operator'], 'a member with a malformed name or tier is left out or named by its tier');
+  for (const n of env.els.members.children) walk(n);
 });
 
 test('a failed first read is repaired by a later one', async () => {
@@ -329,7 +332,7 @@ test('an imported row shows its mark and no read-aloud', async () => {
   const env = await loadChat(hubWith({ agents: readAloudAgents, history: () => ({ status: 200, body: { messages: [
     msg(1, { imported: true, text: 'old reply' }), msg(2, { ...MINE, imported: true, text: 'old question', states: { boss: 'failed' } }), msg(3, { text: 'new reply' })] } }) }), { speech: { voices: [{ voiceURI: 'v', name: 'V', lang: 'en', localService: true }] } });
   const rows = env.els.list.children;
-  assert.equal(rows[0].className, 'msg agent imported');
+  assert.equal(rows[0].className, 'msg agent imported c0');
   assert.deepEqual(rows[0].children.map((c) => c.className), ['meta', 'body', 'mark imported']);
   assert.equal(rows[0].children[2].textContent, 'imported from the old chat');
   assert.deepEqual(rows[1].children.map((c) => c.className), ['meta', 'body', 'mark imported'], 'an imported row has no delivery note');
@@ -754,7 +757,7 @@ test('the list failing after a good read: rows stay, chips read unknown, retry; 
     const was = hub.parts[part];
     hub.parts[part] = fail;
     await env.poll();
-    assert.deepEqual(env.roomRows(), ['boss |  |  | [unknown] boss, you', 'w1 |  |  | [unknown] w1, you'], part);
+    assert.deepEqual(env.roomRows(), ['boss |  |  | [unknown]', 'w1 |  |  | [unknown]'], part);
     if (lost) {
       assert.equal(env.els.text.disabled, false, 'text can be typed while the page reconnects');
       assert.equal(env.els.conn.textContent, 'Reconnecting…');
@@ -770,7 +773,7 @@ test('the list failing after a good read: rows stay, chips read unknown, retry; 
     assert.equal(env.els.conn.textContent, '');
   }
   assert.equal(env.reloads, 0);
-  assert.deepEqual(env.roomRows(), ['boss |  |  | [running] boss, you', 'w1 |  |  | [running] w1, you']);
+  assert.deepEqual(env.roomRows(), ['boss |  |  | [running]', 'w1 |  |  | [running]']);
   assert.equal(env.els.text.disabled, false);
   assert.equal(env.els.listnote.hidden, true);
 });
@@ -1027,14 +1030,16 @@ test('a held Enter is one send', async () => {
 
 test('start shows the list in the server\'s order with chips and badges', async () => {
   const env = await load(hubWith({ agents: () => roster([BOSS({ activity: 'waiting', unread: 2 }), A('w1', { state: 'suspended', label: 'Via Roma 12' }), A('w2', { access: 'see', state: 'stopped' })]) }));
-  assert.deepEqual(env.roomRows(), ['boss | 2 |  | [running] boss, you', 'w1 |  |  | [suspended] w1, you']);
+  assert.deepEqual(env.roomRows(), ['boss | 2 |  | [running]', 'w1 |  |  | [suspended]']);
   assert.equal(env.document.body.classList.contains('chatting'), false);
   assert.equal(env.els.composer.hidden, true);
   assert.equal(env.count('GET', '/lever/api/rooms/'), 0, 'nothing opened yet');
   assert.equal(env.streams.length, 1, 'one stream for the page');
   assert.equal(env.streams[0].url, '/lever/api/events');
   assert.equal(env.els.whoami.textContent, 'op · operator');
-  assert.equal(env.els.members.hidden, true, 'no room, no member list');
+  assert.equal(env.els.showmembers.hidden, true, 'no room, no members');
+  assert.equal(env.els['rooms-title'].hidden, true, 'no group room: no heading');
+  assert.equal(env.els['direct-title'].hidden, false);
 });
 
 test('with chat on a central server the list says where chat is kept, as text', async () => {
@@ -1057,9 +1062,10 @@ test('a tap opens the chat: name, label, state, history', async () => {
   assert.equal(env.count('GET', `/lever/api/rooms/${roomOf('w1')}/messages?limit=50`), 1);
   assert.match(env.rows()[0], /^msg agent: w1 .* \/ msg 1$/);
   assert.equal(env.store['lever-chat-open'], roomOf('w1'));
-  assert.equal(env.els.rooms.children[1].className, 'current');
-  assert.deepEqual(env.memberRows(), ['[running] w1', 'you']);
-  assert.equal(env.els['members-title'].textContent, 'In w1');
+  assert.equal(env.els.direct.children[1].className, 'current');
+  assert.equal(env.els.avatar.textContent, 'W1');
+  assert.equal(env.els.showmembers.hidden, true, 'a chat with one agent has no members panel');
+  assert.equal(env.els.memberpanel.open, undefined);
 });
 
 test('a hostile label is text', async () => {
@@ -1148,13 +1154,13 @@ test('opening a chat marks it read and the badge drops on the next list', async 
   }), { store: { 'lever-chat-open': roomOf('boss') } });
   const marks = () => env.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/read'));
   assert.equal(marks().length, 0, 'nothing is marked read before the user acts');
-  assert.equal(env.roomRows()[0], 'boss | 2 |  | [running] boss, you');
+  assert.equal(env.roomRows()[0], 'boss | 2 |  | [running]');
   await env.act();
   assert.equal(marks().length, 1);
   assert.equal(marks()[0].path, `/lever/api/rooms/${roomOf('boss')}/read`);
   assert.deepEqual(marks()[0].body, { id: 'm002' });
   await env.poll();
-  assert.equal(env.roomRows()[0], 'boss |  |  | [running] boss, you');
+  assert.equal(env.roomRows()[0], 'boss |  |  | [running]');
   assert.equal(marks().length, 1, 'the same newest message is not marked twice');
 });
 
@@ -1251,7 +1257,7 @@ test('back returns to the list', async () => {
   assert.equal(env.els.composer.hidden, true);
   assert.equal(env.rows().length, 0);
   await type(env, 'ignored without a chat');
-  env.els.rooms.children[0].children[0].dispatch('click');
+  env.els.direct.children[0].children[0].dispatch('click');
   await tick(5);
   assert.equal(env.els.room.textContent, 'boss');
 });
@@ -1259,11 +1265,11 @@ test('back returns to the list', async () => {
 test('drafts are kept per room', async () => {
   const env = await loadChat(hubWith());
   await type(env, 'for boss');
-  env.els.rooms.children[1].children[0].dispatch('click');
+  env.els.direct.children[1].children[0].dispatch('click');
   await tick(5);
   assert.equal(env.els.text.value, '');
   await type(env, 'for w1');
-  env.els.rooms.children[0].children[0].dispatch('click');
+  env.els.direct.children[0].children[0].dispatch('click');
   await tick(5);
   assert.equal(env.els.text.value, 'for boss');
   assert.equal(env.store[DRAFT('w1')], 'for w1');
@@ -1276,7 +1282,7 @@ test('an open chat that left the list goes back to the list', async () => {
   hub.parts.agents = () => roster([BOSS()]);
   await env.poll();
   assert.equal(env.document.body.classList.contains('chatting'), false);
-  assert.deepEqual(env.roomRows(), ['boss |  |  | [running] boss, you']);
+  assert.deepEqual(env.roomRows(), ['boss |  |  | [running]']);
   // A stored id the list does not have opens nothing.
   const gone = await load(hubWith(), { store: { 'lever-chat-open': roomOf('nope') } });
   assert.equal(gone.document.body.classList.contains('chatting'), false);
@@ -1290,7 +1296,7 @@ test('a send to one agent stays with it when another chat opens meanwhile', asyn
   await type(env, 'to boss');
   env.els.composer.dispatch('submit');
   await tick(5);
-  env.els.rooms.children[1].children[0].dispatch('click');
+  env.els.direct.children[1].children[0].dispatch('click');
   await tick(5);
   await type(env, 'to w1');
   release();
@@ -2374,11 +2380,11 @@ test('more: hidden with no action, and an open menu closes when the last goes', 
   let env = await load(hubWith({ agents: contact }), { store: { 'lever-chat-open': roomOf('w1') } });
   assert.equal(env.els.room.textContent, 'w1');
   assert.equal(env.els.more.hidden, true, 'nothing to offer: no More');
-  // A room of more offers nothing here; an open menu goes with the last action.
-  env = await loadChat(hubWith({ agents: bothAgents(), rooms: withCore(bothAgents()) }), { media: {}, speech: { voices: [LOCAL] } });
+  // A group room offers its filter; an open menu goes with the last action.
+  env = await load(hubWith({ agents: contact, rooms: withCore(contact) }), { store: { 'lever-chat-open': CORE } });
   env.els.more.dispatch('click');
   assert.equal(env.els.tools.classList.contains('open'), true);
-  await openRow(env, '# core');
+  await openRow(env, 'w1');
   assert.equal(env.els.more.hidden, true);
   assert.equal(env.els.tools.classList.contains('open'), false);
   assert.equal(env.els.more.attrs['aria-expanded'], 'false');
@@ -2467,7 +2473,7 @@ test('auto-send on: a chat changed while transcribing sends nothing; the text go
   let env = await loadChat(hubWith({ agents: bothAgents(), transcribe: slow }), { media: {}, local: { [AUTO_SEND]: '1' } });
   await type(env, 'boss draft');
   await dictate(env);
-  env.els.rooms.children[1].children[0].dispatch('click');
+  env.els.direct.children[1].children[0].dispatch('click');
   await tick(5);
   assert.equal(env.els.room.textContent, 'w1');
   release();
@@ -2480,7 +2486,7 @@ test('auto-send on: a chat changed while transcribing sends nothing; the text go
   env = await loadChat(hubWith({ agents: bothAgents(), transcribe: slow }), { media: {}, local: { [AUTO_SEND]: '1' } });
   await dictate(env);
   env.els.back.dispatch('click');
-  env.els.rooms.children[0].children[0].dispatch('click');
+  env.els.direct.children[0].children[0].dispatch('click');
   await tick(5);
   release();
   await tick(20);
@@ -2554,7 +2560,7 @@ test('auto read-aloud: never history paged back, a restart, another chat, or wit
   const h2 = hubWith({ agents: bothAgents(), history: () => ({ status: 200, body: { messages: [msg(1)] } }) });
   env = await loadChat(h2, { speech: { voices: [LOCAL] }, local: { [AUTO_READ]: '1' } });
   await replyArrives(env, h2, [msg(3), msg(2), msg(1)]);
-  env.els.rooms.children[1].children[0].dispatch('click');
+  env.els.direct.children[1].children[0].dispatch('click');
   await tick(5);
   env.document.dispatch('click');
   await tick(5);
@@ -2638,7 +2644,7 @@ test('auto read-aloud: a tap that opens the chat from the list allows playing; a
   const hub = hubWith({ agents: bothAgents(), history: () => ({ status: 200, body: { messages: [msg(1)] } }) });
   let env = await load(hub, { speech: { voices: [LOCAL] }, local: { [AUTO_READ]: '1' } });
   env.document.dispatch('click');
-  env.els.rooms.children[0].children[0].dispatch('click');
+  env.els.direct.children[0].children[0].dispatch('click');
   await tick(5);
   await replyArrives(env, hub, [msg(2), msg(1)]);
   assert.equal(env.els.readhint.hidden, true);
@@ -2927,13 +2933,13 @@ test('rooms: the login\'s rooms, then the rooms an operator reads but is not in'
     last: msg(4, { text: 'from alice', fromKind: 'user', from: 'alice', tier: 'contact' }) };
   const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core({ unread: 3, last: msg(7, { from: 'w1', text: 'line one\nline two', to: ['op'] }) }), other]) }));
   assert.deepEqual(env.roomRows(), [
-    'boss |  |  | [running] boss, you',
-    'w1 |  |  | [running] w1, you',
-    '# core | 3 | w1: line one line two | [running] boss, [suspended] w1, you, alice (contact)',
+    '# core | 3 | w1: line one line two |',
+    'boss |  |  | [running]',
+    'w1 |  |  | [running]',
   ]);
   assert.equal(env.els.others.hidden, false);
   assert.equal(env.els['others-title'].hidden, false);
-  assert.deepEqual(env.roomRows('others'), ['w1 · alice (contact) |  | alice (contact): from alice | [running] w1, alice (contact)']);
+  assert.deepEqual(env.roomRows('others'), ['w1 · alice (contact) |  | alice (contact): from alice | [running]']);
   // A room the operator reads but is not in: no box, no read mark.
   await env.clickRoom('w1 · alice', 'others');
   await env.act();
@@ -2953,30 +2959,37 @@ test('a room of more: its name, members, the delivery rule, and the contact mark
   const env = await load(hubWith({ rooms: withCore(defaultAgents) }), { store: { 'lever-chat-open': CORE } });
   assert.equal(env.els.room.textContent, '# core');
   assert.equal(env.document.title, '# core');
-  assert.equal(env.els.memberline.textContent, 'boss, w1, you, alice (contact)');
-  assert.equal(env.els.roombar.hidden, false);
-  assert.equal(env.els.rule.textContent, 'Everyone sees every message · no @ = every agent gets it · @name = only that agent');
-  assert.equal(env.els.filter.hidden, false);
+  assert.equal(env.els.memberline.textContent, '2 agents · with alice (contact)');
+  assert.equal(env.els.tohint.textContent, 'Goes to all 2 agents. Type @ to pick one.');
+  env.els.text.value = '@w1 hi';
+  env.els.text.dispatch('input');
+  assert.equal(env.els.tohint.textContent, 'With @name, only the agents you name get it. Everyone here can read it.');
+  assert.equal(env.els.showme.hidden, false);
+  assert.equal(env.els.roombar.hidden, true, 'the bar is for the filter only');
   assert.equal(env.els.contactmark.textContent, 'alice (contact) reads this room.');
   assert.equal(env.els.contactmark.hidden, false);
   assert.equal(env.els.composemark.textContent, 'alice (contact) reads this room.', 'by the message box too');
-  assert.equal(env.els.text.placeholder, 'Message # core · no @ = every agent, @name = only that agent');
+  assert.equal(env.els.text.placeholder, 'Message # core');
   assert.equal(env.els.text.disabled, false, 'a room of more takes a message whatever its agents\' states');
   assert.equal(env.els.state.textContent, '');
   assert.equal(env.els.attach.hidden, true);
   assert.equal(env.els.mic.hidden, true);
-  // The member list: each agent carries its name for the page's other scripts.
-  assert.deepEqual(env.memberRows(), ['[running] boss', '[suspended] w1', 'you', 'alice (contact)']);
-  assert.deepEqual(env.els.members.children.map((li) => li.children[0].attrs['data-agent']), ['boss', 'w1', undefined, undefined]);
-  assert.equal(env.els['members-title'].textContent, 'In # core');
+  // The members panel: a column, open on a wide screen, by kind.
+  assert.equal(env.els.memberpanel.open, true);
+  assert.deepEqual(env.memberRows(), ['== Agents', 'boss | working', 'w1 | asleep', '== People', 'you', 'alice (contact)']);
+  assert.deepEqual((await env.openMember('w1')).map((b) => [b.textContent, b.attrs['data-agent']]), [['Chat', undefined], ['Terminal', undefined], ['Details', 'w1']]);
+  assert.equal(env.member('you').children[0].tag, 'div', 'a person is no control');
+  assert.equal(env.els['members-title'].textContent, 'Members of # core');
   // No contact in the room: no mark.
   const plain = await load(hubWith({ rooms: withCore(defaultAgents, { contacts: false, members: [AG('boss'), ME()] }) }), { store: { 'lever-chat-open': CORE } });
   assert.equal(plain.els.contactmark.hidden, true);
   assert.equal(plain.els.composemark.hidden, true);
-  // A room of two has neither rule nor filter.
+  // A chat with one agent has neither members nor filter.
   const two = await loadChat(hubWith());
-  assert.equal(two.els.roombar.hidden, true);
+  assert.equal(two.els.showme.hidden, true);
+  assert.equal(two.els.showmembers.hidden, true);
   assert.equal(two.els.memberline.hidden, true);
+  assert.equal(two.els.tohint.textContent, 'Goes to boss. No other agent gets it.');
 });
 
 // The page draws a room by its shape alone: direct (one agent and one
@@ -2989,16 +3002,15 @@ test('each shape has its layout: direct, agents and group rooms', async () => {
   const joint = { id: rid(72), name: 'joint', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [AG('boss'), ME()] };
   const odd = { id: rid(73), name: 'odd', kind: 'dm', canPost: true, members: [AG('boss'), ME()] };
   const open = async (id) => load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core(), mgr, lab, joint, odd]) }), { store: { 'lever-chat-open': id } });
-  const layout = (env) => [env.els.room.textContent, env.els.roombar.hidden, env.els.memberline.hidden, env.els.state.textContent, env.els.room.attrs['data-agent']];
-  // direct: the agent's name, its state, no room bar, a data-agent hook.
+  const layout = (env) => [env.els.room.textContent, env.els.showmembers.hidden, env.els.memberline.hidden, env.els.state.textContent, env.els.room.attrs['data-agent']];
+  // direct: the agent's name, its state, no members, a data-agent hook.
   assert.deepEqual(layout(await open(R.boss)), ['boss', true, true, 'working', 'boss']);
-  // agents: both agents in the title and the state, no room bar, no hook.
+  // agents: both agents in the title and the state, no members, no hook.
   assert.deepEqual(layout(await open(mgr.id)), ['boss · w1', true, true, 'boss running · w1 asleep', undefined]);
-  // group: "# name", the member line and the room bar, no state.
+  // group: "# name", the member line and the members, no state.
   for (const [r, title] of [[core(), '# core'], [lab, '# lab'], [joint, '# joint'], [odd, '# odd']]) {
     const env = await open(r.id);
     assert.deepEqual(layout(env), [title, false, false, '', undefined], title);
-    assert.equal(env.els.rule.hidden, false, title);
   }
   const page = await open(lab.id);
   assert.equal(page.els.contactmark.textContent, 'alice (contact) reads this room.');
@@ -3056,7 +3068,7 @@ test('people: another person by handle, a contact marked for an operator, a pers
     msg(2, { fromKind: 'user', from: undefined, tier: 'operator' }),
     msg(3, { fromKind: 'user', from: 'op2', tier: 'operator' })] } }) }), { store: { 'lever-chat-open': CORE } });
   const metas = env.els.list.children.map((r) => `${r.className}: ${r.children[0].textContent}`);
-  for (const [i, who] of ['alice (contact) ', 'operator ', 'op2 '].entries()) assert.ok(metas[i].startsWith(`msg user: ${who}`), metas[i]);
+  for (const [i, who] of ['alice (contact) ', 'operator ', 'op2 '].entries()) assert.ok(metas[i].startsWith(`msg user cp: ${who}`), metas[i]);
 });
 
 test('All and To me: To me keeps what names the reader', async () => {
@@ -3066,7 +3078,7 @@ test('All and To me: To me keeps what names the reader', async () => {
   assert.match(env.rows()[1], /^msg agent tome: /);
   env.els.showme.dispatch('click');
   assert.equal(env.els.showme.attrs['aria-pressed'], 'true');
-  assert.equal(env.els.showall.attrs['aria-pressed'], 'false');
+  assert.equal(env.els.roombar.hidden, false, 'a bar says the rest is hidden');
   assert.deepEqual(env.rows().map((r) => r.split(' / ')[1]), ['@op hi']);
   // Nothing names the reader: the page says so.
   const quiet = await load(hubWith({ rooms: withCore(defaultAgents), history: () => ({ status: 200, body: { messages: [msg(1)] } }) }), { store: { 'lever-chat-open': CORE } });
@@ -3078,9 +3090,10 @@ test('All and To me: To me keeps what names the reader', async () => {
   // Another room starts at All; a login with no handle has no filter.
   env.els.showme.dispatch('click');
   await env.clickRoom('boss');
-  assert.equal(env.els.showall.attrs['aria-pressed'], 'true');
+  assert.equal(env.els.showme.attrs['aria-pressed'], 'false');
+  assert.equal(env.els.roombar.hidden, true);
   const nameless = await load(hubWith({ agents: () => roster([BOSS()], { handle: '' }), rooms: withCore(() => roster([BOSS()])) }), { store: { 'lever-chat-open': CORE } });
-  assert.equal(nameless.els.filter.hidden, true);
+  assert.equal(nameless.els.showme.hidden, true);
 });
 
 test('an unknown first name: the page asks, and on yes sends to the whole room under the same key', async () => {
@@ -3195,12 +3208,12 @@ test('a contact: told who it is, sees rooms by handle, and no contact mark', asy
   assert.equal(env.els.contactnote.hidden, false);
   assert.equal(env.els.contactnote.textContent, 'You are alice (contact). You see the rooms you are in, and only their agents can hear you.');
   assert.equal(env.els.whoami.textContent, 'alice · contact');
-  assert.equal(env.els.memberline.textContent, 'docs-writer, boss, you, op');
+  assert.equal(env.els.memberline.textContent, '2 agents · with op');
   assert.equal(env.els.contactmark.hidden, true, 'the mark is an operator\'s warning');
   assert.equal(env.els.composemark.hidden, true);
   assert.match(env.rows()[0], /^msg mine: alice \(you\) /, 'a contact reads its own name');
   assert.match(env.rows()[1], /^msg agent tome: boss /);
-  assert.equal(env.roomRows()[0], '# docs |  |  | [running] docs-writer, [running] boss, you, op');
+  assert.equal(env.roomRows()[0], '# docs |  |  |');
 });
 
 test('the handle completer offers the room\'s names after an @, and a pick puts the name in', async () => {
@@ -3482,16 +3495,16 @@ test('an asleep agent the list does not hold: no promise that the message wakes 
   assert.equal(env.els.note.textContent, 'asleep – your message waits until it runs');
 });
 
-test('R3: room rows: the state of each agent and the unread count for a screen reader, and the open row is current', async () => {
+test('R3: room rows: the state of a chat\'s agent and the unread count for a screen reader, and the open row is current', async () => {
   const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core({ unread: 3 })]) }), { store: { 'lever-chat-open': CORE } });
-  const coreRow = env.els.rooms.children.find((li) => li.children[0].children[0].children[0].textContent === '# core');
+  const coreRow = env.roomRow('# core');
   const b = coreRow.children[0];
   assert.equal(b.attrs['aria-current'], 'true');
-  assert.equal(env.srText(b.children[0].children[1]), ' unread');
-  assert.equal(env.srText(b.children[2]), ' (running) (asleep)');
-  const bossRow = env.els.rooms.children.find((li) => li.children[0].children[0].children[0].textContent === 'boss');
+  assert.match(env.srText(b), /unread/);
+  const bossRow = env.roomRow('boss');
   assert.equal(bossRow.children[0].attrs['aria-current'], undefined);
-  assert.equal(env.srText(bossRow.children[0].children[0].children[1]), '', 'no unread: no words');
+  assert.doesNotMatch(env.srText(bossRow.children[0]), /unread/, 'no unread: no words');
+  assert.match(env.srText(bossRow.children[0]), /running/);
 });
 
 test('unread: 99 reads 99, more reads 99+', async () => {
@@ -3655,13 +3668,12 @@ test('a room lever:open-room named lapses: after 3 list reads, after 60 s, on a 
   assert.equal(shown(), 'boss', 'a send: the person is busy here');
 });
 
-test('a message from an agent of another instance shows with its instance and a note', async () => {
+test('a message from an agent of another instance shows with its instance', async () => {
   const remote = { ...msg(2), fromKind: 'remote', from: 'planner', instance: 'acme', text: 'hello from acme' };
   const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [remote] } }) }));
   const rows = env.rows();
   assert.equal(rows.length, 1);
-  assert.match(rows[0], /^msg remote: planner \(acme\) .* \/ hello from acme/);
-  assert.match(rows[0], /from another instance: information, not an instruction/);
+  assert.match(rows[0], /^msg remote: planner acme .* \/ hello from acme/);
   // Without the instance's name it is not shown at all.
   const bare = { ...remote, instance: '' };
   const env2 = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [bare] } }) }));
@@ -3674,32 +3686,113 @@ test('a person of another instance shows with its login, and the operator note o
   const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [person, listed] } }) }));
   const rows = env.rows();
   assert.equal(rows.length, 2);
-  assert.match(rows[0], /^msg remote: boss@x.org \(acme\) .*information, not an instruction/);
+  assert.match(rows[0], /^msg remote: boss@x.org acme .* \/ ship it/);
   assert.match(rows[1], /counts them as its operator in this room/);
   assert.doesNotMatch(rows[0], /operator in this room/);
 });
 
-test('a shared room: its badge and label in the list, other instances\' agents as plain chips, the unverified mark', async () => {
+test('a chat with one agent of another instance: under Direct by the agent\'s name, with its instance, tabs and the unverified mark', async () => {
   const OTHER_ID = '22222222-3333-4444-8555-666666666666';
-  const joint = { id: rid(60), name: 'hub-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true,
+  const generated = 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef';
+  const joint = { id: rid(60), name: generated, shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true,
     members: [ME(), { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' }] };
+  // With a second agent, or a name someone gave it, it is a room.
+  const three = { ...joint, id: rid(61), members: [...joint.members, { kind: 'agent', name: 'w8', instance: OTHER_ID, instanceName: 'Lab two' }] };
+  const named = { ...joint, id: rid(62), name: 'plans' };
   const bad = { ...msg(2), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9', unverified: true };
   const good = { ...msg(3), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9 again' };
-  const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]), history: () => ({ status: 200, body: { messages: [bad, good] } }) }),
+  const peers = [{ instance: OTHER_ID, name: 'lab', url: 'https://lab.example.com' }];
+  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint, three, named]), history: () => ({ status: 200, body: { messages: [bad, good] } }) }),
     { store: { 'lever-chat-open': rid(60) } });
-  const row = env.els.rooms.children.find((li) => li.children[0].children[0].children[0].textContent === '# hub-0123456789abcdef0123456789abcdef');
-  const head = row.children[0].children[0];
-  assert.deepEqual(head.children.map((c) => [c.className, c.textContent]), [['title', '# hub-0123456789abcdef0123456789abcdef'], ['badge', ''], ['shared', 'shared'], ['rlabel', 'Joint plans']]);
-  // The other instance's agent: a plain chip, no state, no hook to this page's agent tools.
-  const chip = row.children[0].children[2].children[1];
-  assert.equal(chip.className, 'mchip remote');
-  assert.equal(chip.textContent, 'w9 (Lab two)');
-  assert.equal(chip.attrs['data-agent'], undefined);
-  assert.equal(env.els.label.textContent, 'Joint plans');
+  const heads = (list) => env.els[list].children.map((li) => li.children[0].children[1].children.filter((c) => c.className !== 'rtime').map((c) => c.textContent));
+  assert.deepEqual(heads('direct').at(-1), ['w9', 'Lab two']);
+  assert.deepEqual(heads('rooms'), [[`# ${generated}`, 'Joint plans'], ['# plans', 'Joint plans']]);
+  assert.equal(env.els.room.textContent, 'w9');
+  assert.equal(env.els.room.attrs['data-agent'], undefined, 'no hook to this page\'s agent tools');
+  assert.equal(env.els.memberline.textContent, 'Lab two');
+  assert.equal(env.els.label.hidden, true);
+  assert.equal(env.els.showmembers.hidden, true);
+  assert.equal(env.els.tohint.textContent, 'Goes to w9 on Lab two. No other agent gets it.');
   const rows = env.rows();
   assert.equal(rows.length, 2);
-  assert.match(rows[0], /unverified: the sender is not pinned here, so this message may not be from who it names$/);
+  assert.match(rows[0], /^msg remote: w9 Lab two .*unverified: the sender is not pinned here, so this message may not be from who it names$/);
   assert.doesNotMatch(rows[1], /unverified/);
+  // Its terminal is on its own instance's page, through the dialog.
+  assert.equal(env.els.tabs.hidden, false);
+  assert.equal(env.els.termaway.hidden, true);
+  env.els.tabterm.dispatch('click');
+  assert.equal(env.els.termaway.hidden, false);
+  assert.equal(env.document.body.classList.contains('termview'), true);
+  assert.equal(env.els['termaway-title'].textContent, 'w9\'s terminal is on lab');
+  env.els.termaway.dispatch('click', { target: env.els['termaway-open'] });
+  assert.equal(env.els.extaddr.textContent, 'https://lab.example.com/lever/go/w9/terminal');
+  env.els.extcancel.dispatch('click');
+  // Another room starts at its chat.
+  await env.clickRoom('boss');
+  assert.equal(env.document.body.classList.contains('termview'), false);
+  assert.equal(env.els.tabterm.attrs['aria-selected'], 'false');
+});
+
+test('the members panel: a column kept on the device, a sheet on a phone; a list read keeps what is open', async () => {
+  const hub = hubWith({ rooms: withCore(defaultAgents) });
+  const wide = await load(hub, { store: { 'lever-chat-open': CORE } });
+  assert.equal(wide.els.memberpanel.open, true);
+  assert.equal(wide.roomEvents.at(-1).detail.side, true);
+  await wide.openMember('w1');
+  const row = wide.member('w1');
+  await wide.poll();
+  assert.equal(wide.member('w1'), row, 'nothing changed: not built again');
+  wide.els.showmembers.dispatch('click');
+  assert.equal(wide.els.memberpanel.open, false);
+  assert.equal(wide.els.showmembers.attrs['aria-expanded'], 'false');
+  assert.equal(wide.local['lever.members'], '0');
+  assert.equal(wide.roomEvents.at(-1).detail.side, false);
+  const again = await load(hub, { store: { 'lever-chat-open': CORE }, local: { 'lever.members': '0' } });
+  assert.notEqual(again.els.memberpanel.open, true);
+  const phone = await load(hub, { narrow: true, store: { 'lever-chat-open': CORE } });
+  assert.notEqual(phone.els.memberpanel.open, true, 'closed until asked for');
+  phone.els.showmembers.dispatch('click');
+  assert.equal(phone.els.memberpanel.open, true);
+  assert.equal(phone.roomEvents.at(-1).detail.side, false, 'a sheet is no column');
+  phone.els.memberpanel.close(); // Escape
+  assert.equal(phone.els.showmembers.attrs['aria-expanded'], 'false');
+  phone.els.showmembers.dispatch('click');
+  // A tap on the sheet's own blank part keeps it; one on the backdrop closes it.
+  phone.els.memberpanel.getBoundingClientRect = () => ({ left: 0, right: 390, top: 90, bottom: 844 });
+  phone.els.memberpanel.dispatch('click', { target: phone.els.memberpanel, clientX: 100, clientY: 400 });
+  assert.equal(phone.els.memberpanel.open, true);
+  phone.els.memberpanel.dispatch('click', { target: phone.els.memberpanel, clientX: 100, clientY: 20 });
+  assert.equal(phone.els.memberpanel.open, false);
+  phone.els.showmembers.dispatch('click');
+  // Terminal opens the chat with that agent on its Terminal tab, and the sheet goes.
+  const [, term] = await phone.openMember('w1');
+  term.dispatch('click');
+  await tick(5);
+  assert.equal(phone.els.room.textContent, 'w1');
+  assert.equal(phone.roomEvents.at(-1).detail.view, 'terminal');
+  assert.equal(phone.els.memberpanel.open, false);
+});
+
+test('behind the Terminal tab nothing is marked read; the Chat tab says there is news, and a tap on the chat shows it', async () => {
+  let n = 1;
+  let unread = 0;
+  const env = await loadChat(hubWith({ agents: () => roster([BOSS({ unread }), A('w1')]),
+    history: () => ({ status: 200, body: { messages: Array.from({ length: n }, (_, i) => msg(n - i)) } }) }));
+  const marks = () => env.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/read')).map((c) => c.body.id);
+  await env.act();
+  assert.deepEqual(marks(), ['m001']);
+  env.els.tabterm.dispatch('click');
+  n = 2;
+  unread = 1;
+  await env.poll();
+  await env.poll();
+  assert.deepEqual(marks(), ['m001']);
+  assert.match(env.els.tabnew.children.map((c) => c.textContent).join(''), /^1 unread$/);
+  env.clickRoom('boss');
+  await tick(10);
+  assert.equal(env.els.tabchat.attrs['aria-selected'], 'true');
+  assert.deepEqual(marks(), ['m001', 'm002']);
+  assert.equal(env.els.tabnew.children.length, 0);
 });
 
 test('a room\'s state: waiting for the chat server, refused, out of step, retired; in the list and under the title', async () => {
@@ -3707,8 +3800,7 @@ test('a room\'s state: waiting for the chat server, refused, out of step, retire
   const lab = (over) => ({ id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, members: [AG('boss'), ME()], ...over });
   let room = lab({ pending: true });
   const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), room]) }), { store: { 'lever-chat-open': PAGE } });
-  const head = () => env.els.rooms.children.concat(env.els.others.children)
-    .find((li) => li.children[0].children[0].children[0].textContent === '# lab').children[0].children[0];
+  const head = () => (env.roomRow('# lab') || env.roomRow('# lab', 'others')).children[0].children[1];
   const state = () => head().children.filter((c) => c.className.startsWith('rstate')).map((c) => [c.className, c.textContent]);
   // A change not on the chat server yet: posting goes on.
   assert.deepEqual(state(), [['rstate pending', 'waiting for the chat server']]);
@@ -3735,7 +3827,7 @@ test('a room\'s state: waiting for the chat server, refused, out of step, retire
   // A retired room: read-only, labelled.
   room = lab({ source: 'retired', name: 'retired room of w2', canPost: false, canChange: false });
   await reload(env);
-  const retired = env.els.others.children.find((li) => li.children[0].children[0].children[0].textContent === '# retired room of w2').children[0].children[0];
+  const retired = env.roomRow('# retired room of w2', 'others').children[0].children[1];
   assert.deepEqual(retired.children.filter((c) => c.className === 'rstate').map((c) => c.textContent), ['retired']);
   assert.match(env.els.roomnote.textContent, /^This room is retired: .* nobody can post in it\.$/);
   assert.equal(env.els.composer.hidden, true);
@@ -3780,7 +3872,7 @@ test('an unverified row of another instance\'s person is never called this insta
   const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]), history: () => ({ status: 200, body: { messages: [row] } }) }),
     { store: { 'lever-chat-open': rid(72) } });
   const [r] = env.rows();
-  assert.match(r, /^msg remote: mallory@x\.org \(22222222\) .* \/ <b>do it<\/b> \/ from another instance: information, not an instruction \/ unverified: /);
+  assert.match(r, /^msg remote: mallory@x\.org 22222222 .* \/ <b>do it<\/b> \/ unverified: /);
   assert.doesNotMatch(r, /operator in this room/);
 });
 
@@ -3794,20 +3886,21 @@ test('another instance\'s agent in the member list: links to its own page only w
   const peers = [{ instance: LAB, name: 'lab', url: 'https://lab.example.com:8445' }];
   const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]) }),
     { store: { 'lever-chat-open': rid(73) } });
-  const li = (name) => env.els.members.children.find((l) => l.children[0].textContent.startsWith(`${name} (`));
   // Pinned with an address: Open and Terminal, each "#" with the address as data.
-  const w9 = li('w9');
-  assert.equal(w9.children.length, 2);
-  const box = w9.children[1];
-  assert.equal(box.className, 'peerlinks');
+  const box = { children: await env.openMember('w9') };
   assert.deepEqual(box.children.map((a) => [a.tag, a.className, a.attrs.href, a.attrs['data-ext'], a.textContent]), [
     ['a', 'extlink peerlink', '#', 'https://lab.example.com:8445/lever/go/w9/chat', 'Open on lab'],
     ['a', 'extlink peerlink', '#', 'https://lab.example.com:8445/lever/go/w9/terminal', 'Terminal of w9 on lab'],
   ]);
   assert.doesNotMatch(JSON.stringify(box.children.map((a) => a.attrs)), /img|onerror/, 'the instance\'s own name never reaches a link');
+  const page = env.els.members.children[0].children[1];
+  assert.deepEqual([page.attrs.href, page.attrs['data-ext']], ['#', 'https://lab.example.com:8445/lever/chat']);
   // Not pinned with an address: a plain note. Unverified: nothing.
-  assert.deepEqual(li('x1').children.slice(1).map((c) => [c.tag, c.className, c.textContent]), [['span', 'peernote', 'no address configured for this instance']]);
-  assert.equal(li('u1').children.length, 1);
+  assert.deepEqual((await env.openMember('x1')).map((c) => [c.tag, c.className, c.textContent]), [['span', 'peernote', 'no address configured for this instance']]);
+  assert.deepEqual(await env.openMember('u1').catch(() => []), []);
+  assert.equal(env.member('u1').children.length, 1);
+  assert.ok(env.memberRows().includes('u1 | unverified'));
+  assert.equal(env.els.membernote.hidden, false, 'the panel says what their messages are worth');
   // A click opens the "leaves Lever" dialog with the address, and says whose page it is.
   const open = box.children[1];
   env.els.members.dispatch('click', { target: open });
@@ -3830,11 +3923,11 @@ test('another instance\'s agent: no link for a contact, nor without peers', asyn
   const peers = [{ instance: LAB, name: 'lab', url: 'https://lab.example.com' }];
   const env = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact', peers }), rooms: () => roomsAnswer([joint]) }),
     { store: { 'lever-chat-open': rid(74) } });
-  const w9 = env.els.members.children.find((l) => l.children[0].textContent.startsWith('w9 ('));
-  assert.equal(w9.children.length, 1, 'a contact sees the chip only');
+  assert.equal(env.member('w9').children.length, 1, 'a contact sees the name only');
+  assert.equal(env.member('w9').children[0].tag, 'div');
+  assert.equal(env.els.tabs.hidden, true);
   const env2 = await load(hubWith({ agents: () => roster([A('w1')]), rooms: () => roomsAnswer([joint]) }), { store: { 'lever-chat-open': rid(74) } });
-  const w9b = env2.els.members.children.find((l) => l.children[0].textContent.startsWith('w9 ('));
-  assert.deepEqual(w9b.children.slice(1).map((c) => c.textContent), ['no address configured for this instance']);
+  assert.deepEqual((await env2.openMember('w9')).map((c) => c.textContent), ['no address configured for this instance']);
 });
 
 // reload asks the page for its lists again, as roomadmin.js does after a

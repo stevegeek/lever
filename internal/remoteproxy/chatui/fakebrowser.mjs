@@ -164,8 +164,8 @@ export async function load(hub, opts = {}) {
   doc.body = Object.assign(new FakeNode('body'), { root: true });
   // The state chat.html starts in.
   for (const id of ['older', 'error', 'retry', 'discard', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
-    'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'chathost', 'memberline', 'roomnote', 'roombar',
-    'filter', 'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom', 'live', 'livebody', 'liveterm', 'livenote', 'livemsg', 'infonote', 'infomsg', 'infoterm',
+    'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'rooms-title', 'direct-title', 'newmenu', 'avatar', 'about', 'showme', 'tabs', 'termaway', 'termaway-open', 'showmembers', 'membernote', 'contactnote', 'chathost', 'memberline', 'roomnote', 'roombar',
+    'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom', 'live', 'liveterm', 'livenote', 'livemsg', 'infonote', 'infomsg', 'infoterm',
     ...['live', 'info'].flatMap((w) => ['start', 'suspend', 'restart', 'stop', 'new-conversation'].map((v) => `${w}-${v}`))]) doc.getElementById(id).hidden = true;
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
@@ -593,25 +593,41 @@ export async function load(hub, opts = {}) {
     await tick(5);
     await env.runTimers();
   };
-  env.rows = () => env.els.list.children.map((r) => `${r.className}: ${r.children.map((c) => c.textContent).join(' / ')}`);
-  // roomRows: each row of a room list (rooms, or others) as
-  // "title | badge | preview | chip, chip", a chip as "[state] name". The
-  // screen reader's words (.sr) are left out; srText reads them alone.
+  // rows leaves out the writer's colour, a class after the others.
+  env.rows = () => env.els.list.children.map((r) => `${r.className.replace(/ c[0-5p]$/, '')}: ${r.children.map((c) => c.textContent).join(' / ')}`);
+  // roomRows: each row of a list (rooms, direct or others; the login's own
+  // two in turn when none is named) as "title | badge | preview | [state]",
+  // the state its agent's dot. The screen reader's words (.sr) are left out;
+  // srText reads them alone.
   const seen = (n) => (n.className === 'sr' ? '' : n.text + n.children.map(seen).join(''));
+  const byClass = (n, c) => n.children.find((x) => x.className.split(' ')[0] === c);
   env.srText = (n) => (n.className === 'sr' ? n.textContent : n.children.map(env.srText).join(''));
-  const chip = (c) => (c.children[0] && c.children[0].tag === 'span' && c.children[0].className.startsWith('mdot') ? `[${c.children[0].className.replace('mdot st-', '')}] ` : '') + seen(c);
-  env.roomRows = (list = 'rooms') => env.els[list].children.map((li) => {
-    const [head, prev, chips] = li.children[0].children;
-    return [head.children[0].textContent, seen(head.children[1]), prev.textContent, chips.children.map(chip).join(', ')].join(' | ');
+  const dot = (n) => (byClass(n, 'avatar').children[0] ? `[${byClass(n, 'avatar').children[0].className.replace('mdot st-', '')}]` : '');
+  const inLists = (list) => (list ? [list] : ['rooms', 'direct']).flatMap((l) => env.els[l].children);
+  const titleOf = (li) => byClass(byClass(li.children[0], 'rhead'), 'title').textContent;
+  env.roomRows = (list) => inLists(list).map((li) => {
+    const b = li.children[0];
+    return [titleOf(li), seen(byClass(b, 'badge')), byClass(b, 'preview').textContent, dot(b)].join(' | ').trimEnd();
   });
+  env.roomRow = (title, list) => inLists(list).find((li) => titleOf(li).startsWith(title));
   // clickRoom opens the row whose title starts with title.
-  env.clickRoom = async (title, list = 'rooms') => {
-    const li = env.els[list].children.find((x) => x.children[0].children[0].children[0].textContent.startsWith(title));
+  env.clickRoom = async (title, list) => {
+    const li = env.roomRow(title, list);
     if (!li) throw new Error(`no room row ${title}`);
     li.children[0].dispatch('click');
     await tick(5);
   };
-  env.memberRows = () => env.els.members.children.map((li) => chip(li.children[0]));
+  // memberRows: the members panel, a group's heading as "== title", a member
+  // as "name | state".
+  env.memberRows = () => env.els.members.children.map((li) => (li.className === 'mgroup' ? `== ${li.children[0].textContent}`
+    : [byClass(li.children[0], 'mname').textContent, byClass(li.children[0], 'mstate').textContent].join(' | ').replace(/ \| $/, '')));
+  // openMember shows what can be done with a member and gives those controls.
+  env.member = (name) => env.els.members.children.find((li) => li.className === 'member' && byClass(li.children[0], 'mname').textContent === name);
+  env.openMember = async (name) => {
+    if (env.member(name).children.length === 1) env.member(name).children[0].dispatch('click');
+    await tick(5);
+    return env.member(name).children[1] ? env.member(name).children[1].children : [];
+  };
   env.count = (method, prefix) => env.calls.filter((c) => c.method === method && c.path.startsWith(prefix)).length;
   const n = ++loads;
   // opts.scripts: the page's other scripts. A browser runs them after

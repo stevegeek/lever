@@ -1,7 +1,8 @@
 // An operator's tools for the agents on the chat page (plan 4.3, 4.5, 4.7):
-// the live output panel (the right side on a desktop, an expandable bar on a
-// phone), the agent info modal (opened by tapping an agent's name: in the
-// room header, the member list or a message), and the lifecycle buttons:
+// the live output panel (the Terminal tab of a chat with an agent; on a wide
+// screen also, when the reader puts it there, a column beside the chat), the
+// agent info modal (opened from the header, the member list or a sender's
+// name), and the lifecycle buttons:
 // start, suspend, restart, stop and new conversation for a worker; start,
 // suspend, restart and new conversation for the manager (it has no stop).
 // The terminal link opens /lever/terminal/<agent>.
@@ -10,8 +11,7 @@
 // chat.js): the "lever:agents" event (the agent list: tier, states, roles)
 // and the "lever:room" event (the open room); it sends "lever:room-request"
 // at load and "lever:reload" after a button's run, and
-// it fills its own nodes only (#live, #agentinfo, and its own span in
-// #roomslot). A contact gets none of it: the proxy and the broker refuse a
+// it fills its own nodes only (#live, #agentinfo). A contact gets none of it: the proxy and the broker refuse a
 // contact every route used here all the same.
 //
 // SECURITY: everything read from the network (the pane's text above all,
@@ -31,6 +31,8 @@ export const VERB_LABEL = { start: 'Start', suspend: 'Suspend', restart: 'Restar
 // it, and the choice lasts on the device. It keeps at least LIVE_CHAT_MIN px
 // for the chat and never goes under LIVE_W_MIN, so a narrower window shrinks
 // it to fit and a wider one gets the saved width back.
+// LIVE_DOCK_KEY: '1' while the reader keeps the panel beside the chat.
+export const LIVE_DOCK_KEY = 'lever.livedock';
 export const LIVE_W_KEY = 'lever.livewidth';
 export const LIVE_W_MIN = 320;
 export const LIVE_W_DEFAULT = 448; // 28rem, the width before it could be set
@@ -562,7 +564,8 @@ function start() {
     facts: $('infofacts'),
     infoterm: $('infoterm'),
     infomsg: $('infomsg'),
-    slot: $('roomslot'),
+    about2: $('about'),
+    more: $('more'),
     members: $('members'),
     list: $('list'),
     room: $('room'),
@@ -578,19 +581,27 @@ function start() {
       });
     }
   }
-  // The span in #roomslot that holds the open room's agents: the slot is
-  // shared with the page's other scripts.
-  const chips = document.createElement('span');
-  chips.className = 'agentchips';
-  el.slot.append(chips);
-
   let roster = null; // {tier, newConversation, agents}
   let room = null; // the open room, as chat.js last told it
   let roomSeen = false; // chat.js has told it once
   let roomId = '';
   let picked = ''; // the agent the person chose in the panel
   let liveName = ''; // the agent the panel shows
-  let expanded = !!(window.matchMedia && window.matchMedia('(min-width: 1100px)').matches);
+  const wide = window.matchMedia('(min-width: 1100px)');
+  const none = { getItem: () => null, setItem() {} };
+  const store = () => {
+    try {
+      return typeof localStorage === 'undefined' ? none : localStorage;
+    } catch {
+      return none; // storage blocked: reading the global throws
+    }
+  };
+  let docked = false; // the reader keeps the panel beside the chat (wide screens)
+  try {
+    docked = store().getItem(LIVE_DOCK_KEY) === '1';
+  } catch {
+    // no storage: not docked
+  }
   let live = null; // the stream: {name, ctl}
   let liveFails = 0; // failures in a row
   let liveTimer = 0;
@@ -721,9 +732,20 @@ function start() {
 
   // ---- the live panel ----------------------------------------------------
 
+  // mode is where the panel shows: 'fill', the Terminal tab; 'dock', the
+  // right-hand column of a wide screen, unless the room's members have it;
+  // '' for not at all, and then it reads nothing.
+  function mode() {
+    if (!operator() || !agents().length) return '';
+    if (room && room.view === 'terminal' && agentOf(room.agent)) return 'fill';
+    // A chat with no agent of this instance never has one's output beside it.
+    if (room && !(room.members || []).some((m) => m && m.kind === 'agent')) return '';
+    return docked && wide.matches && !(room && room.side) ? 'dock' : '';
+  }
+
   function wantLive() {
     const a = agentOf(liveName);
-    return operator() && expanded && document.visibilityState !== 'hidden' && !!a && a.state === 'running' && !gone && refused !== liveName;
+    return mode() !== '' && document.visibilityState !== 'hidden' && !!a && a.state === 'running' && !gone && refused !== liveName;
   }
 
   function stopLive() {
@@ -744,7 +766,7 @@ function start() {
   }
 
   function syncWhenTimer() {
-    const want = !!liveAt && expanded && !el.live.hidden;
+    const want = !!liveAt && !el.live.hidden;
     if (want && !whenTimer) whenTimer = setInterval(setWhen, WHEN_MS);
     if (!want && whenTimer) {
       clearInterval(whenTimer);
@@ -890,14 +912,6 @@ function start() {
 
   // ---- the panel's width ---------------------------------------------------
 
-  const none = { getItem: () => null, setItem() {} };
-  const store = () => {
-    try {
-      return typeof localStorage === 'undefined' ? none : localStorage;
-    } catch {
-      return none; // storage blocked: reading the global throws
-    }
-  };
   // The width the chat and the column share: the chat pane's, which is the
   // window less the room list on a wide screen.
   const availW = () => (el.live.parentElement && el.live.parentElement.clientWidth) || window.innerWidth;
@@ -964,14 +978,15 @@ function start() {
 
   function syncLive() {
     const list = agents();
-    el.live.hidden = !operator() || !list.length;
+    const where = mode();
+    el.live.hidden = !where;
     if (el.live.hidden) {
       stopLive();
       syncWhenTimer();
       return;
     }
     const was = liveName;
-    liveName = pickAgent(list, room, picked, liveName);
+    liveName = where === 'fill' ? room.agent : pickAgent(list, room, picked, liveName);
     if (liveName !== was) {
       stopLive();
       clearText();
@@ -982,9 +997,16 @@ function start() {
     renderOptions();
     const a = agentOf(liveName);
     el.dot.className = `mdot st-${a ? a.state : 'unknown'}`;
-    el.toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-    el.live.className = (expanded ? 'live open' : 'live') + (sizing ? ' sizing' : '');
-    el.body.hidden = !expanded;
+    el.live.className = `live ${where}${sizing ? ' sizing' : ''}`;
+    el.agent.hidden = where === 'fill';
+    // The Terminal tab's panel, or a column of its own.
+    for (const [k, v] of where === 'fill' ? [['role', 'tabpanel'], ['aria-labelledby', 'tabterm']] : [['role', ''], ['aria-labelledby', '']]) {
+      if (v) el.live.setAttribute(k, v);
+      else el.live.removeAttribute(k);
+    }
+    el.toggle.hidden = where === 'fill' && !wide.matches;
+    const say = where === 'fill' ? 'Show beside the chat' : 'Close';
+    if (el.toggle.textContent !== say) el.toggle.textContent = say;
     link(el.term, liveName);
     syncButtons('live', liveName);
     if (!a) return;
@@ -994,9 +1016,7 @@ function start() {
       if (a.state !== 'running') gone.down = true;
       else if (gone.down || Date.now() - gone.at > GONE_MS) gone = null;
     }
-    if (!expanded) {
-      stopLive();
-    } else if (a.state === 'unknown' && live) {
+    if (a.state === 'unknown' && live) {
       // The list could not be read: the stream says for itself when it ends.
     } else if (wantLive()) {
       if (!live && !liveTimer) void connect();
@@ -1010,39 +1030,6 @@ function start() {
       }
     }
     syncWhenTimer();
-  }
-
-  // ---- the room header ---------------------------------------------------
-
-  // The chips are built again only when the agents' names change; a state
-  // change only sets each dot's class, so a list read never takes the focus
-  // from a chip.
-  let chipNames = '';
-  const chipDots = new Map(); // agent → its chip's dot
-  function renderChips() {
-    const members = (operator() && room ? room.members.filter((m) => m && m.kind === 'agent' && agentOf(m.name)) : []).slice(0, 12);
-    const names = members.map((m) => m.name).join(' ');
-    if (names !== chipNames) {
-      chipNames = names;
-      chipDots.clear();
-      chips.replaceChildren(...members.map((m) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'agentchip';
-        const dot = document.createElement('span');
-        dot.setAttribute('aria-hidden', 'true');
-        chipDots.set(m.name, dot);
-        b.append(dot, document.createTextNode(m.name));
-        b.setAttribute('aria-label', `About ${m.name}`);
-        b.addEventListener('click', () => openInfo(m.name, b));
-        return b;
-      }));
-    }
-    for (const m of members) {
-      const cls = `mdot st-${agentOf(m.name).state}`;
-      const dot = chipDots.get(m.name);
-      if (dot.className !== cls) dot.className = cls;
-    }
   }
 
   // ---- the info modal ----------------------------------------------------
@@ -1102,6 +1089,8 @@ function start() {
     void loadInfo(name);
   }
 
+  const shows = (n) => n && n.isConnected !== false && !n.hidden && n.offsetParent !== null;
+
   function closeInfo() {
     if (!infoName) return;
     infoName = '';
@@ -1111,16 +1100,15 @@ function start() {
     } else {
       el.info.hidden = true;
     }
-    // The opener may be gone (a list read drew the member list again): then
-    // the panel's Details.
-    const back = opener && opener.isConnected !== false ? opener : el.about;
-    if (back && typeof back.focus === 'function') back.focus();
+    // The opener may be gone (a list read drew the messages again) or in the
+    // shut More menu: then the header's own controls.
+    const back = [opener, el.about2, $('memberclose'), el.more].find(shows);
+    if (back) back.focus();
     opener = null;
   }
 
   function syncAll() {
     syncLive();
-    renderChips();
     syncInfo();
   }
 
@@ -1151,15 +1139,15 @@ function start() {
     syncAll();
   });
 
-  // An agent's name opens its info: in the member list, on a message and
-  // in a room of two's title (each carries data-agent). A keyboard opens it
-  // too: chat.js makes the member chips and the senders' names controls
+  // These open an agent's info: Details in the member list and in the
+  // header, a message's sender and a room of two's title (each carries
+  // data-agent). A keyboard does too: chat.js makes the senders' names controls
   // (role button, tabindex 0), and Enter or Space on one opens it.
   const agentNode = (e) => {
     const t = e && e.target;
     if (!t || typeof t.closest !== 'function' || !operator()) return null;
     const n = t.closest('[data-agent]');
-    if (!n || !(el.members.contains(n) || el.list.contains(n) || n === el.room)) return null;
+    if (!n || !(el.members.contains(n) || el.list.contains(n) || n === el.room || n === el.about2)) return null;
     const name = typeof n.getAttribute === 'function' ? n.getAttribute('data-agent') : '';
     return NAME.test(str(name)) && agentOf(name) ? { n, name } : null;
   };
@@ -1179,12 +1167,23 @@ function start() {
     picked = str(el.agent.value);
     syncAll();
   });
+  // From the tab to beside the chat, and from there away.
   el.toggle.addEventListener('click', () => {
-    expanded = !expanded;
-    if (expanded && gone && gone.name === liveName) gone = null;
-    if (expanded) refused = '';
+    docked = mode() === 'fill';
+    try {
+      store().setItem(LIVE_DOCK_KEY, docked ? '1' : '0');
+    } catch {
+      // no storage: the choice lasts until the page is closed
+    }
+    if (gone && gone.name === liveName) gone = null;
+    refused = '';
+    document.dispatchEvent(new CustomEvent('lever:view', { detail: { view: 'chat' } }));
     syncAll();
+    // Closed, the button is gone.
+    const to = docked ? null : [$('tabterm'), $('showmembers'), el.more].find(shows);
+    if (to) to.focus();
   });
+  if (typeof wide.addEventListener === 'function') wide.addEventListener('change', () => syncAll());
   el.about.addEventListener('click', () => {
     if (liveName) openInfo(liveName, el.about);
   });

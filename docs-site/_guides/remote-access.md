@@ -403,7 +403,8 @@ also share the browser's storage. Drafts, unsent messages and the open room are 
 those of two instances' own rooms do not mix. A room both instances are in has one id: in one tab, a
 draft or an unsent message of it can show, and be sent, through the other instance. These settings
 are shared: the read-aloud voice, "Send dictation at once" and
-"Read new replies aloud" of a login, and the live panel's width.
+"Read new replies aloud" of a login, the live panel's width and whether it is beside the chat, and
+whether a room's members are open.
 
 ### Worked example: exe.dev
 
@@ -610,15 +611,30 @@ remote:
   labels_file: workers/labels.json   # short labels the manager writes (see below)
 ```
 
-On a wide screen (1100px and up) the live output is a column on the right of the chat. Drag the strip
-on its left edge to make it wider or narrower (or focus it and use the arrow keys; Home and End jump to
-the narrowest and widest, Enter or a double click resets it). The width is kept in the browser, per
-device. The chat always keeps at least 420px, so a narrower window shrinks the column and a wider one
-gives your width back.
+**The list** on the left has two parts: **Rooms**, the group rooms, and **Direct**, your chats with one
+agent. A chat with one agent of another instance is under Direct too, with that instance's name. An
+operator also has **Other rooms**: those it may read but is not in. The **+** button holds New room and
+Start an agent.
+
+**A chat with an agent** has two tabs for an operator: **Chat**, and **Terminal**, which shows the
+agent's [live output](#the-live-output) in place of the messages. The info icon opens its
+[details](#agent-info).
+
+**A group room** has a **Members** button. On a wide screen (1100px and up) the members are a column on
+the right, open until you close it (kept in the browser, per device); on a smaller one, a sheet over the
+chat. Each instance's agents are under its name. Click an agent for Chat, Terminal and Details, as far as
+each applies. An operator's Manage room is there too.
+
+On a wide screen, **Show beside the chat** on the Terminal tab puts the live output in a column on the
+right of the chat, until you close it. In a group room the Members column takes its place while it is
+open. Drag the strip on the column's left edge to make it wider or narrower (or focus it and use the
+arrow keys; Home and End jump to the narrowest and widest, Enter or a double click resets it). Both
+choices are kept in the browser, per device. The chat always keeps at least 420px, so a narrower window
+shrinks the column and a wider one gives your width back.
 
 ### Rooms and mentions
 
-Everything is a room, and the page shows one list. Two parties may message each other only if one
+Everything is a room. Two parties may message each other only if one
 room holds both. The rooms that exist:
 
 | Room | Members | Exists when |
@@ -768,10 +784,10 @@ login.
   in `agents:` it may message, those in `see:` it may only see (name, label and state, greyed as
   "view only"). It gets no live output, info, terminal, buttons, or room or agent management.
 
-On a screen 720 px wide or more, the list, the open room and the live output panel show side by
-side; on a phone, one at a time, and the live output is a panel that expands. A room
-shows its members, an unread count, and under its title the rule for who gets a message. **All**
-and **To me** filter the messages; To me shows the messages that mention you.
+On a screen 720 px wide or more, the list and the open room show side by side; on a phone, one at a time.
+A room in the list shows its last message and an unread count. The line above the message box says who
+gets what you type. In a group room, **Only messages to me** (the @ icon) shows the messages that mention
+you, and a bar with **Show all** while it is on.
 
 ### States
 
@@ -823,8 +839,8 @@ resume the manager's `lever-manager agent resume` runs (ticket staging included)
 
 ### The live output
 
-An operator's page shows the screen of the agent it is looking at, live: the right side on a
-desktop, a panel that opens on a phone. It is text, without colour, and follows the agent's Claude
+An operator's page shows an agent's screen, live, on the **Terminal** tab of the chat with it, or in a
+column beside the chat on a wide screen. The page reads it only while it shows. It is text, without colour, and follows the agent's Claude
 Code pane. It sends no key; for that, open the [terminal](#the-terminal).
 
 - **How the pane is read.** The broker runs one fixed `tmux capture-pane` in the agent's container,
@@ -959,7 +975,8 @@ There is no Destroy on the page. Destroying an agent removes its workspace; it s
 
 ### Agent info
 
-An agent's name opens its info, for operators only (`GET /lever/api/agents/<name>/info`): role,
+**Agent details** in the header of a chat with an agent, **Details** in a room's members, or an agent's
+name on a message opens its info, for operators only (`GET /lever/api/agents/<name>/info`): role,
 template, who started it and when, state and since when, what it says it is doing (its last
 `report_status`, cleaned, at most 200 characters), the model, the context used against the
 model's window (when the broker's `/llm` proxy sees its requests), tokens today, how long it has
@@ -969,15 +986,15 @@ dash. Answers are kept for 5 seconds.
 
 ### Rooms made on the page
 
-An operator can make a room on the page (**+ New room**), add and remove its members (**Add to
-room**), and delete it. These are page rooms. A room from `rooms:` in `lever.yaml` is a configured
+An operator can make a room on the page (**+**, then **+ New room**), add and remove its members and
+delete it (**Members**, then **Manage room**). These are page rooms. A room from `rooms:` in `lever.yaml` is a configured
 room. The two never mix:
 
 | | A configured room | A page room |
 |---|---|---|
 | Members come from | `lever.yaml` only | the room's record only |
 | Changed by | editing `lever.yaml` and `lever apply` (the broker restarts) | an operator on the page, at once |
-| On the page | the room, with "Set in lever.yaml" where Add to room would be | the room, with Add to room, remove and delete |
+| On the page | the room, with "Set in lever.yaml" where Manage room would be | the room, with Manage room |
 | A template may name it | yes | no |
 
 - **The room's record** is this instance's own: each change (make, add, remove, rename, delete) is a

@@ -13,20 +13,22 @@
 // info modal and the buttons; roomadmin.js: the room and agent dialogs).
 // This block is the one list of them.
 //
-//   Slots: #roomslot (in the room header) and #listslot (under the room
-//   list) are theirs to fill; chat.js never touches their children.
+//   Slots: #roomslot (in the members panel) and #listslot (the menu of the
+//   list's + button) are theirs to fill; chat.js never touches their children.
 //
 //   data-agent="<name>": every element naming an agent carries it, so an
-//   agent's info can open from any agent name: each agent chip in the
-//   room list and in the member list (#members), the sender of each
-//   agent message (the .who span of its .meta line), and the room title
-//   (#room) of a room of two with an agent. The value is a config name.
+//   agent's info can open from it: Details under an agent in the member list
+//   (#members), the sender of each agent message (the .who span of its
+//   .meta line), the room title (#room) of a room of two with an agent, and
+//   the header's Agent details (#about). The value is a config name.
 //
 //   Events chat.js sends, on document:
 //     lever:room     detail: the open room ({id, name, shape, source,
 //                    shared, canPost, canChange, contacts, pending, failed,
-//                    members, agent}, plus
-//                    the viewer's login and tier) or null. Sent when a room
+//                    members, agent, view, side}, plus
+//                    the viewer's login and tier) or null. view is the tab
+//                    shown, 'chat' or 'terminal'; side: the members panel
+//                    holds the right-hand column. Sent when a room
 //                    opens or closes, AGAIN ON EVERY LIST READ (so its
 //                    members and states stay current), and on
 //                    lever:room-request.
@@ -41,6 +43,8 @@
 //                         agent just started) opens once a list read holds
 //                         it, unless the person opens another room first.
 //     lever:reload        no detail. Reads the room and agent lists now.
+//     lever:view          detail: {view: 'chat' or 'terminal'}. Shows that tab
+//                         of the open room, where it has tabs.
 //     lever:room-request  no detail. Sends lever:room and lever:agents
 //                         again (a script that loaded late asks).
 
@@ -73,7 +77,14 @@ import {
   thinkingShown,
   MAX_MESSAGE,
   IMPORTED,
-  RULE,
+  initials,
+  isDirect,
+  memberLine,
+  pairAgent,
+  pairPlace,
+  peerPage,
+  toHint,
+  writer,
   agentsOf,
   classify,
   completeAt,
@@ -167,11 +178,33 @@ const UNSENT_MS = 10 * 60000;
 // longer; past UNSENT_MS the page does not send it by itself.
 const HELD_MS = 24 * 3600000;
 const TOO_OLD = { stale: true, blocked: 'it waited for more than 10 minutes' };
+const MEMBERS_KEY = 'lever.members'; // localStorage: '0' when the members column is closed
 const STALE_NOTE = 'Not sent by itself after more than 10 minutes.';
 
 const $ = (id) => document.getElementById(id);
 const el = {
   rooms: $('rooms'),
+  roomsTitle: $('rooms-title'),
+  direct: $('direct'),
+  directTitle: $('direct-title'),
+  newmenu: $('newmenu'),
+  listslot: $('listslot'),
+  avatar: $('avatar'),
+  about: $('about'),
+  tabs: $('tabs'),
+  tabchat: $('tabchat'),
+  tabterm: $('tabterm'),
+  tabnew: $('tabnew'),
+  termaway: $('termaway'),
+  termawayTitle: $('termaway-title'),
+  termawayNote: $('termaway-note'),
+  termawayOpen: $('termaway-open'),
+  showmembers: $('showmembers'),
+  membercount: $('membercount'),
+  memberpanel: $('memberpanel'),
+  memberclose: $('memberclose'),
+  membernote: $('membernote'),
+  tohint: $('tohint'),
   others: $('others'),
   othersTitle: $('others-title'),
   members: $('members'),
@@ -188,8 +221,6 @@ const el = {
   memberline: $('memberline'),
   roomnote: $('roomnote'),
   roombar: $('roombar'),
-  rule: $('rule'),
-  filter: $('filter'),
   showall: $('showall'),
   showme: $('showme'),
   contactmark: $('contactmark'),
@@ -274,6 +305,12 @@ let olderMore = false; // the broker holds messages older than the oldest shown
 let emptyMore = false; // the newest page came back empty, yet said there was more
 let lateShown = 0; // the messages shown with "delivery not confirmed"
 let toMeOnly = false; // the To me filter
+let view = 'chat'; // the tab shown in a room with an agent: 'chat' or 'terminal'
+let sideOpen = kept(MEMBERS_KEY) !== '0'; // a wide screen's members column, kept on the device
+let sheetOpen = false; // the members sheet of a narrower screen, for the open room only
+let panelMode = ''; // how the members panel shows now: 'side', 'sheet' or ''
+let memberOpen = ''; // the member whose actions show
+let membersDrawn = ''; // what the member list was last built from
 // outbox: room id → the room's one send that is not settled: {c, text, key,
 // at, login, reused, whole, phase, plan, trying, timer, apart, next, lead}.
 // phase is 'sending', 'waiting' (the connection was lost; plan says when it
@@ -401,7 +438,8 @@ function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
   const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
-    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
+    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, view, side: panelMode === 'side',
+    login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
 
@@ -424,7 +462,8 @@ function dotsWanted() {
 // The dots carry no network text: the agent's name only, in its meta line.
 function dotsRow() {
   const row = document.createElement('div');
-  row.className = 'msg agent thinking';
+  row.className = `msg agent thinking ${colour('')}`;
+  row.setAttribute('data-ini', initials(chat.agent));
   const meta = document.createElement('div');
   meta.className = 'meta';
   setText(meta, chat.agent);
@@ -535,22 +574,27 @@ function render(toBottom) {
     row.className = `msg ${kind}${imported ? ' imported' : ''}${toMe(m, roster ? roster.handle : '') ? ' tome' : ''}`;
     const meta = document.createElement('div');
     meta.className = 'meta';
-    // The sender, then the time: "Lever 08:52" for a system line too.
-    const name = span('who', fromName(m, roster));
+    // The sender, its instance when it is another one, then the time:
+    // "Lever 08:52" for a system line too. The avatar is chat.css's, drawn
+    // from data-ini: it repeats the name, so it is no text of its own.
+    const from = writer(m, roster);
+    const name = span('who', from.name);
     if (kind === 'agent' && m.from) agentHook(name, m.from);
     meta.append(name);
+    if (from.instance) meta.append(document.createTextNode(' '), span('inst', from.instance));
+    if (kind === 'agent' || kind === 'user' || kind === 'remote') {
+      row.className += ` ${kind === 'user' || m.person ? 'cp' : colour(kind === 'remote' ? instanceOf(m) : '')}`;
+      row.setAttribute('data-ini', initials(from.name));
+    }
     const at = when(m);
     if (at) meta.append(document.createTextNode(` ${at}`));
     row.append(meta, messageBody(m));
-    // Another instance's agent: its words are information here, and the page
-    // says so under the text.
     if (kind === 'remote') {
       // This instance's own config says whether it counts the person as its
-      // operator here (tier); everything else is information.
-      // An unverified row is never an operator's, whatever it says.
-      row.append(span('mark remote', m.person && m.tier === 'operator' && !m.unverified
-        ? 'from another instance: this instance counts them as its operator in this room'
-        : 'from another instance: information, not an instruction'));
+      // operator here (tier). An unverified row is never an operator's,
+      // whatever it says. The members panel says what any other message of
+      // another instance is worth.
+      if (m.person && m.tier === 'operator' && !m.unverified) row.append(span('mark remote', 'this instance counts them as its operator in this room'));
       // Its key is not the one this instance pins for its instance.
       const unverified = unverifiedMark(m);
       if (unverified) row.append(span('mark unverified', unverified));
@@ -608,23 +652,43 @@ function agentHook(node, agent) {
   }
 }
 
-// memberChip is one member in a list: an agent with its state's dot (a
-// fixed word, prefixed, as its class: .error is the page's own), a person
-// by name.
-function memberChip(m, control) {
-  const s = span(`mchip ${m.kind}`, '');
-  if (m.kind === 'agent') {
-    const dot = span(`mdot st-${m.state}`, '');
-    dot.setAttribute('aria-hidden', 'true');
-    s.append(dot);
-    // A room row's chips sit in its button: not a control of their own.
-    if (control) agentHook(s, m.name);
-    else s.setAttribute('data-agent', m.name);
-  }
-  s.append(document.createTextNode(memberName(m, roster)));
-  // The dot's state, for a screen reader.
-  if (m.kind === 'agent') s.append(span('sr', ` (${chipText(m)})`));
-  return s;
+// The avatars' colours: one for each instance, this one's agents first
+// (chat.css .c0 to .c5). A colour only repeats what the instance's name says.
+const COLOURS = 6;
+function colour(instance) {
+  if (!instance) return 'c0';
+  const own = roster && roster.agents.length ? 1 : 0;
+  const ids = [...new Set(rooms.flatMap((r) => r.members).filter((m) => m.kind === 'remote').map((m) => m.instance))].sort();
+  return `c${own + (Math.max(0, ids.indexOf(instance)) % (COLOURS - own))}`;
+}
+
+// instanceOf is the instance id of a remote message's agent: the open
+// room's member of that name and instance name, or its name when none is.
+function instanceOf(m) {
+  const far = chat && chat.room.members.find((x) => x.kind === 'remote' && x.name === m.from && x.instanceName === m.instance);
+  return far ? far.instance : m.instance;
+}
+
+// avatar draws a member's, or a group room's "#". The dot is an agent's
+// state, a fixed word as its class.
+function avatar(m) {
+  if (!m) return hide(span('avatar hash', '#'));
+  const a = hide(span(`avatar ${m.kind === 'user' ? 'cp' : colour(m.kind === 'remote' ? m.instance : '')}`, initials(m.kind === 'user' ? m.handle || m.tier : m.name)));
+  if (m.kind === 'agent') a.append(span(`mdot st-${m.state}`, ''));
+  return a;
+}
+
+function hide(node) {
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}
+
+// rowTime is a last message's time in the list: today's clock, else the day.
+function rowTime(m) {
+  const t = Date.parse(m && typeof m.time === 'string' ? m.time : '');
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
 function roomRow(r) {
@@ -633,78 +697,291 @@ function roomRow(r) {
   const b = document.createElement('button');
   b.type = 'button';
   if (r.id === current) b.setAttribute('aria-current', 'true');
-  const head = span('rhead', '');
+  const far = pairAgent(r, roster);
+  const agents = agentsOf(r);
+  const face = r.shape === 'group' ? far : agents[0] || r.members[0] || null;
   const badge = span('badge', badgeText(r.unread));
   if (r.unread) badge.append(span('sr', ' unread'));
-  head.append(span('title', roomTitle(r, roster)), badge);
-  // A room on the central server, with the name the server or the hub
-  // gives it (the other side's word, as text). The badge stays last
-  // (chat.css orders it).
-  if (r.shared) head.append(span('shared', 'shared'));
-  if (r.label) head.append(span('rlabel', r.label));
+  const head = span('rhead', '');
+  head.append(span('title', roomTitle(r, roster)), span('rtime', rowTime(r.last)));
+  // The other instance: of the agent in a chat with it alone, else the name
+  // the server or the hub gives the room (the other side's word, as text).
+  const label = far ? pairPlace(r, roster) : r.label;
+  if (label) head.append(span('rlabel', label));
   // A change the chat server has not taken, or refused; a retired room.
   const state = roomStateMark(r);
   if (state) head.append(span(`rstate${r.pending && !r.failed ? ' pending' : ''}`, state));
-  const chips = span('chips', '');
-  for (const m of r.members) chips.append(memberChip(m));
-  b.append(head, span('preview', preview(r, roster)), chips);
+  b.append(avatar(face), head, span('preview', preview(r, roster)), badge);
+  // The dot's state, for a screen reader.
+  if (face && face.kind === 'agent') b.append(span('sr', ` (${chipText(face)})`));
+  if (r.unread) b.className = 'unread';
   b.addEventListener('click', () => {
     openWant = null; // the person's choice wins over a room still to be listed
     openRoom(r.id);
+    setView('chat');
   });
   li.append(b);
   return li;
 }
 
-// renderRooms: the rooms the login is in, then (an operator's) the rooms it
-// reads but is not in.
+// renderRooms: the group rooms the login is in, its chats with one agent
+// (Direct), then (an operator's) the rooms it reads but is not in.
 function renderRooms() {
   const mine = rooms.filter((r) => r.canPost);
-  const others = rooms.filter((r) => !r.canPost);
-  el.rooms.replaceChildren(...mine.map(roomRow));
-  el.others.replaceChildren(...others.map(roomRow));
-  el.others.hidden = !others.length;
-  el.othersTitle.hidden = !others.length;
-  if (!mine.length && !others.length) showListNote('You are in no room yet.');
-  renderMembers();
-}
-
-// renderMembers lists the open room's members under the room list: the
-// agents (data-agent, for the page's other scripts) and the people.
-function renderMembers() {
-  const r = chat ? chat.room : null;
-  el.members.hidden = !r;
-  el.membersTitle.hidden = !r;
-  setText(el.membersTitle, r ? `In ${roomTitle(r, roster)}` : '');
-  el.members.replaceChildren(...(r ? r.members : []).map((m) => {
-    const li = document.createElement('li');
-    li.append(memberChip(m, true), ...peerLinks(m));
-    return li;
-  }));
-}
-
-// peerLinks: beside an agent of another instance, for an operator, its chat
-// and terminal on its own instance's page when this instance pins that
-// instance with an address, else a short note (peerLink). Each link is a
-// message link's kind: its href is only "#", the address is data-ext, and a
-// click opens the "leaves Lever" dialog, whose Open goes to a new tab with
-// no opener and no referrer. The page never calls that instance, and shows
-// the agent's state only as its messages' delivery states.
-function peerLinks(m) {
-  const p = peerLink(m, roster);
-  if (!p) return [];
-  if (!p.chat) return [span('peernote', p.note)];
-  const box = span('peerlinks', '');
-  for (const [text, link] of [[`Open on ${p.label}`, p.chat], ['Terminal', p.terminal]]) {
-    const a = document.createElement('a');
-    a.className = 'extlink peerlink';
-    a.setAttribute('href', '#');
-    a.setAttribute('data-ext', link);
-    setText(a, text);
-    if (text === 'Terminal') a.append(span('sr', ` of ${m.name} on ${p.label}`));
-    box.append(a);
+  const lists = [
+    [el.rooms, el.roomsTitle, mine.filter((r) => !isDirect(r, roster))],
+    [el.direct, el.directTitle, mine.filter((r) => isDirect(r, roster))],
+    [el.others, el.othersTitle, rooms.filter((r) => !r.canPost)],
+  ];
+  for (const [list, title, rs] of lists) {
+    list.replaceChildren(...rs.map(roomRow));
+    list.hidden = title.hidden = !rs.length;
   }
-  return [box];
+  if (!rooms.length) showListNote('You are in no room yet.');
+  syncMembers();
+}
+
+// ---- the members of a group room -----------------------------------------
+// A column on the right of a wide screen (open unless closed there before),
+// a sheet over the chat below 1100px (closed until asked for). One <dialog>
+// serves both: only the sheet is modal.
+const widest = window.matchMedia('(min-width: 1100px)');
+
+function syncMembers() {
+  const r = chat && chat.room.shape === 'group' && !pairAgent(chat.room, roster) ? chat.room : null;
+  el.showmembers.hidden = !r;
+  setText(el.membercount, r ? String(r.members.length) : '');
+  el.showmembers.setAttribute('aria-label', r ? `Members, ${r.members.length}` : 'Members');
+  if (!r) sheetOpen = false;
+  const want = !r ? '' : widest.matches ? (sideOpen ? 'side' : '') : sheetOpen ? 'sheet' : '';
+  if (r) renderMembers(r);
+  if (want !== panelMode) {
+    panelMode = want;
+    if (el.memberpanel.open) el.memberpanel.close();
+    // open, not show(): the column must not take the focus.
+    if (want === 'side') el.memberpanel.open = true;
+    if (want === 'sheet') el.memberpanel.showModal();
+  }
+  expanded(el.showmembers, panelMode !== '');
+}
+
+function toggleMembers(open) {
+  if (widest.matches) {
+    sideOpen = open;
+    keep(MEMBERS_KEY, open ? '1' : '0');
+  } else {
+    sheetOpen = open;
+  }
+  syncMembers();
+  emitRoom();
+}
+
+const memberKey = (m) => `${m.kind} ${m.instance || ''} ${m.name || m.login || m.handle || m.tier}`;
+
+// renderMembers lists the room's members: this instance's agents, each other
+// instance's under its name, then the people. It is built again only when
+// something it shows changed, so a list read does not take the focus.
+function renderMembers(r) {
+  const act = (a) => (agentRow(a.name) || {}).activity || '';
+  const shows = (m) => (m.kind === 'agent' ? [chipText({ ...m, activity: act(m) }), (agentRow(m.name) || {}).access] : '');
+  const drawn = JSON.stringify([memberOpen, roomTitle(r, roster), roster.tier, roster.peers, r.members.map((m) => [m, shows(m)]), rooms.map((x) => [x.id, x.canPost])]);
+  if (drawn === membersDrawn) return;
+  membersDrawn = drawn;
+  const had = document.activeElement && el.members.contains(document.activeElement) ? document.activeElement.getAttribute('data-key') : null;
+  setText(el.membersTitle, `Members of ${roomTitle(r, roster)}`);
+  const groups = new Map();
+  const group = (key, title, m) => {
+    if (!groups.has(key)) groups.set(key, { title, members: [] });
+    groups.get(key).members.push(m);
+  };
+  const far = r.members.filter((m) => m.kind === 'remote');
+  for (const m of r.members) if (m.kind === 'agent') group('', far.length ? 'This instance' : 'Agents', m);
+  for (const m of far) group(m.instance, m.instanceName || 'another instance', m);
+  for (const m of r.members) if (m.kind === 'user') group('people', 'People', m);
+  el.membernote.hidden = !far.length;
+  const items = [];
+  for (const g of groups.values()) {
+    const head = document.createElement('li');
+    head.className = 'mgroup';
+    const h = document.createElement('h3');
+    setText(h, g.title);
+    head.append(h);
+    const page = g.members.map((m) => peerPage(m, roster)).find(Boolean);
+    if (page) {
+      const a = outLink('Open page', page, ` of ${g.title}`);
+      a.setAttribute('data-key', `page ${g.title}`);
+      head.append(a);
+    }
+    items.push(head);
+    for (const m of g.members) items.push(memberItem(m, act(m)));
+  }
+  el.members.replaceChildren(...items);
+  if (!had) return;
+  // The same control, else its member's row.
+  const all = items.flatMap((li) => [...li.children].flatMap((n) => [n, ...n.children])).filter((n) => n.getAttribute('data-key'));
+  const to = all.find((n) => n.getAttribute('data-key') === had) || all.find((n) => had.startsWith(`${n.getAttribute('data-key')} `)) || el.memberclose;
+  to.focus();
+}
+
+// outLink is a link to another instance's page, of a message link's kind:
+// its href is only "#", the address is data-ext, and a click opens the
+// "leaves Lever" dialog, whose Open goes to a new tab with no opener and no
+// referrer. The page never calls that instance.
+function outLink(text, address, more) {
+  const a = document.createElement('a');
+  a.className = 'extlink peerlink';
+  a.setAttribute('href', '#');
+  a.setAttribute('data-ext', address);
+  setText(a, text);
+  if (more) a.append(span('sr', more));
+  return a;
+}
+
+// memberItem is one member: a button that shows what can be done with it,
+// or a plain row when nothing can.
+function memberItem(m, activity) {
+  const li = document.createElement('li');
+  li.className = 'member';
+  const acts = memberActs(m);
+  const key = memberKey(m);
+  const row = document.createElement(acts.length ? 'button' : 'div');
+  row.setAttribute('data-key', key);
+  const text = span('mname', memberName(m, roster));
+  if (m.kind === 'remote') setText(text, m.name);
+  const state = m.kind === 'agent' ? chipText({ ...m, activity }) : m.unverified ? 'unverified' : '';
+  row.className = state ? 'mrow' : 'mrow one';
+  row.append(avatar(m), text, span('mstate', state));
+  li.append(row);
+  if (acts.length) {
+    const open = memberOpen === key;
+    row.type = 'button';
+    expanded(row, open);
+    row.addEventListener('click', () => {
+      memberOpen = open ? '' : key;
+      syncMembers();
+    });
+    if (open) {
+      const box = span('macts', '');
+      for (const n of acts) n.setAttribute('data-key', `${key} ${n.textContent}`);
+      box.append(...acts);
+      li.append(box);
+    }
+  }
+  return li;
+}
+
+// memberActs: Chat (the login's own room with that agent alone), Terminal
+// and Details. An agent of another instance has its terminal, and its chat
+// when there is no such room here, on its own instance's page: for an
+// operator, when this instance pins that one with an address (peerLink).
+function memberActs(m) {
+  if (m.kind === 'user') return [];
+  const button = (text, f) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    setText(b, text);
+    if (f) b.addEventListener('click', f);
+    return b;
+  };
+  const go = (id, tab) => () => {
+    openWant = null;
+    openRoom(id);
+    setView(tab);
+    // The pressed button went with the member list.
+    const to = tabsFor() ? (view === 'chat' ? el.tabchat : el.tabterm) : el.back.offsetParent !== null ? el.back : el.text;
+    to.focus();
+  };
+  const out = [];
+  if (m.kind === 'agent') {
+    const two = rooms.find((x) => twoAgent(x) === m.name);
+    if (two) out.push(button('Chat', go(two.id, 'chat')));
+    const row = agentRow(m.name);
+    if (!row || row.access !== 'message' || roster.tier !== 'operator') return out;
+    if (two) out.push(button('Terminal', go(two.id, 'terminal')));
+    const about = button('Details');
+    about.setAttribute('data-agent', m.name);
+    out.push(about);
+    return out;
+  }
+  const two = rooms.find((x) => {
+    const p = pairAgent(x, roster);
+    return x.canPost && p && p.name === m.name && p.instance === m.instance;
+  });
+  if (two) out.push(button('Chat', go(two.id, 'chat')));
+  const p = peerLink(m, roster);
+  if (p && p.note) out.push(span('peernote', p.note));
+  if (p && p.chat) {
+    if (!two) out.push(outLink(`Open on ${p.label}`, p.chat));
+    out.push(outLink('Terminal', p.terminal, ` of ${m.name} on ${p.label}`));
+  }
+  return out;
+}
+
+// ---- the tabs of a chat with one agent -------------------------------------
+
+// tabsFor: Chat and Terminal, for an operator. The terminal of an agent here
+// is the live panel over the whole chat (agentpanel.js); another instance's
+// is on its own page (#termaway).
+function tabsFor() {
+  if (!chat || !roster || roster.tier !== 'operator') return '';
+  const a = agentRow(chat.agent);
+  if (a) return a.access === 'message' ? 'here' : '';
+  return pairAgent(chat.room, roster) ? 'away' : '';
+}
+
+function setView(v) {
+  const was = view;
+  view = tabsFor() && v === 'terminal' ? 'terminal' : 'chat';
+  syncView();
+  if (was === view) return;
+  if (view === 'terminal') {
+    stopReading();
+    cancelDictation();
+    closeSettings(false);
+  }
+  emitRoom();
+  if (view === 'chat') {
+    stickToEnd();
+    void markRead(chat);
+  }
+}
+
+function syncView() {
+  const where = tabsFor();
+  if (!where) view = 'chat';
+  const term = view === 'terminal';
+  el.tabs.hidden = !where;
+  for (const [tab, on] of [[el.tabchat, !term], [el.tabterm, term]]) {
+    tab.setAttribute('aria-selected', on ? 'true' : 'false');
+    tab.setAttribute('tabindex', on ? '0' : '-1');
+  }
+  for (const [name, on] of [['tabbed', !!where], ['termview', term]]) {
+    if (on) document.body.classList.add(name);
+    else document.body.classList.remove(name);
+  }
+  // While there are tabs, what they show are their panels (the live panel
+  // names itself: agentpanel.js).
+  if (where) {
+    el.scroll.setAttribute('role', 'tabpanel');
+    el.scroll.setAttribute('aria-labelledby', 'tabchat');
+    el.tabterm.setAttribute('aria-controls', where === 'away' ? 'termaway' : 'live');
+  } else {
+    el.scroll.removeAttribute('role');
+    el.scroll.removeAttribute('aria-labelledby');
+  }
+  // Messages that came behind the terminal are not marked read.
+  const news = term && chat ? badgeText(chat.room.unread) : '';
+  el.tabnew.replaceChildren(...(news ? [span('', news), span('sr', ' unread')] : []));
+  el.termaway.hidden = !(term && where === 'away');
+  if (where !== 'away') return;
+  const m = pairAgent(chat.room, roster);
+  const p = peerLink(m, roster);
+  const at = p && p.chat ? p.label : m.instanceName || 'another instance';
+  setText(el.termawayTitle, `${m.name}'s terminal is on ${at}`);
+  setText(el.termawayNote, p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
+  el.termawayOpen.hidden = !(p && p.chat);
+  if (p && p.chat) el.termawayOpen.setAttribute('data-ext', p.terminal);
+  else el.termawayOpen.removeAttribute('data-ext');
 }
 
 function syncWho() {
@@ -716,6 +993,7 @@ function syncWho() {
   const note = roster.tier === 'contact'
     ? `You are ${roster.handle || 'a contact'} (contact). You see the rooms you are in, and only their agents can hear you.` : '';
   shown(el.contactnote, note);
+  el.newmenu.hidden = roster.tier !== 'operator';
   // The same in the room view, which a phone shows without the list.
   shown(el.contactroom, note);
 }
@@ -773,7 +1051,8 @@ for (const type of ['pointerdown', 'keydown', 'touchstart']) document.addEventLi
 // Only a member has a read mark: an operator reading a room it is not in
 // moves nobody's.
 async function markRead(c) {
-  if (document.visibilityState !== 'visible' || !hasActed() || !c.room.canPost) return;
+  // Behind the Terminal tab a message is not seen.
+  if (document.visibilityState !== 'visible' || !hasActed() || !c.room.canPost || view !== 'chat') return;
   const newest = sortedMessages(messages).pop();
   if (!newest || lastMarked.get(c.id) === newest.id) return;
   lastMarked.set(c.id, newest.id);
@@ -1074,31 +1353,49 @@ function applyView() {
   // A room renamed since it opened shows its new name.
   const title = roomTitle(r, roster);
   if (el.room.textContent !== title) {
-    document.title = title;
+    document.title = fullTitle(r);
     setText(el.room, title);
   }
   const many = r.shape === 'group';
-  shown(el.memberline, many ? r.members.map((m) => memberName(m, roster)).join(', ') : '');
+  const far = pairAgent(r, roster);
+  shown(el.memberline, far ? far.instanceName || 'another instance' : many ? memberLine(r, roster) : '');
+  syncAvatar(r);
   // A change the chat server has not taken, or refused, or a retired room:
   // said under the title. A refused or retired room needs no "you are not
   // in this room" line: the note says why nobody posts.
   shown(el.roomnote, roomStateNote(r, roster ? roster.tier : ''));
   el.readonly.hidden = r.canPost || !!r.failed || r.source === 'retired';
-  el.roombar.hidden = !many;
-  setText(el.rule, many ? RULE : '');
-  el.filter.hidden = !many || !(roster && roster.handle);
-  if (el.filter.hidden && toMeOnly) setFilter(false);
+  el.showme.hidden = !many || !(roster && roster.handle);
+  if (el.showme.hidden && toMeOnly) setFilter(false);
+  el.about.hidden = tabsFor() !== 'here';
+  if (el.about.hidden) el.about.removeAttribute('data-agent');
+  else el.about.setAttribute('data-agent', c.agent);
+  syncMore();
+  syncView();
   // An operator is told when a contact reads what it types here.
   const mark = roster && roster.tier === 'operator' ? contactMark(r) : '';
   shown(el.contactmark, mark);
   shown(el.composemark, r.canPost ? mark : '');
   el.text.placeholder = placeholder(r, roster);
+  syncToHint();
   el.text.disabled = !v.input;
   syncSend();
   showNote(waking.has(c.agent) ? `waking ${c.agent}…` : v.note || c.sent || '');
   el.ask.hidden = !v.ask;
   setText(el.ask, v.ask ? `Ask the manager to start ${c.agent}` : '');
   if (!v.input) closeComplete();
+}
+
+// The header's avatar: the agent of a chat with one, none in a group room.
+function syncAvatar(r) {
+  const m = r && (r.shape === 'group' ? pairAgent(r, roster) : agentsOf(r)[0]);
+  el.avatar.hidden = !m;
+  el.avatar.className = `avatar ${m ? colour(m.kind === 'remote' ? m.instance : '') : ''}`;
+  setText(el.avatar, m ? initials(m.name) : '');
+}
+
+function syncToHint() {
+  setText(el.tohint, chat && chat.room.canPost ? toHint(chat.room, roster, el.text.value) : '');
 }
 
 function syncSend() {
@@ -1129,7 +1426,7 @@ function syncAttach() {
 // The To me filter: messages whose to names the reader.
 function setFilter(on) {
   toMeOnly = on;
-  el.showall.setAttribute('aria-pressed', on ? 'false' : 'true');
+  el.roombar.hidden = !on;
   el.showme.setAttribute('aria-pressed', on ? 'true' : 'false');
   if (chat && loaded) render(!on);
 }
@@ -1274,8 +1571,9 @@ async function toggleMic() {
   }
   // A reply that began while the prompt was up would be recorded.
   stopReading();
-  // The page went away while the prompt was up: nothing to record for.
-  if (chat !== c || recording || document.visibilityState === 'hidden') {
+  // The page or the chat went away while the prompt was up: nothing to
+  // record for.
+  if (chat !== c || view !== 'chat' || recording || document.visibilityState === 'hidden') {
     stopTracks(stream);
     return;
   }
@@ -1835,7 +2133,7 @@ function closeSettings(refocus) {
 // The More menu: on a phone (chat.css) the chat's actions are not in the top
 // bar but in a menu that More opens. The same buttons serve both layouts;
 // only chat.css moves them. More shows while any action does.
-const actions = () => [el.files, el.settings];
+const actions = () => [el.showme, el.files, el.settings, el.about];
 
 function syncMore() {
   el.more.hidden = actions().every((b) => b.hidden);
@@ -2019,6 +2317,12 @@ function resetHistory() {
   el.list.replaceChildren();
 }
 
+// fullTitle is the page's title: another instance's agent with its instance.
+function fullTitle(r) {
+  const place = pairPlace(r, roster);
+  return roomTitle(r, roster) + (place ? ` · ${place}` : '');
+}
+
 function openRoom(id) {
   cancelDictation();
   const r = roomById(id);
@@ -2028,11 +2332,16 @@ function openRoom(id) {
   }
   closeMenu(false);
   closeComplete();
+  if (current !== r.id) {
+    view = 'chat';
+    sheetOpen = false;
+    memberOpen = '';
+  }
   current = r.id;
   store(OPEN_KEY, r.id);
   document.body.classList.add('chatting');
   const title = roomTitle(r, roster);
-  document.title = title;
+  document.title = fullTitle(r);
   setText(el.room, title);
   // A room of two's title names its agent (a hook: data-agent).
   const dmAgent = r.shape === 'direct' ? (agentsOf(r)[0] || {}).name : '';
@@ -2040,7 +2349,7 @@ function openRoom(id) {
   else el.room.removeAttribute('data-agent');
   const agent = twoAgent(r, roster);
   const a = agentRow(agent || (r.shape === 'direct' ? (agentsOf(r)[0] || {}).name : ''));
-  const label = a ? a.label : r.label;
+  const label = a ? a.label : pairAgent(r, roster) ? '' : r.label;
   setText(el.label, label);
   el.label.hidden = !label;
   resetHistory();
@@ -2086,6 +2395,13 @@ function closeChat() {
   el.room.removeAttribute('data-agent');
   setText(el.label, '');
   el.label.hidden = true;
+  view = 'chat';
+  memberOpen = '';
+  syncView();
+  syncMembers();
+  syncAvatar(null);
+  el.showme.hidden = true;
+  el.about.hidden = true;
   showState('', true);
   shown(el.memberline, '');
   shown(el.roomnote, '');
@@ -2560,6 +2876,7 @@ function showWakeView() {
 }
 
 function grow() {
+  syncToHint();
   el.text.style.height = 'auto';
   el.text.style.height = `${el.text.scrollHeight + 2}px`;
 }
@@ -2683,7 +3000,10 @@ function onWorkerMessage(ev) {
   const d = ev && ev.data;
   const room = d && typeof d.room === 'string' ? hashRoom(`#room=${d.room}`) : '';
   const name = !room && d && typeof d.agent === 'string' ? hashAgent(`#agent=${d.agent}`) : '';
-  if (room && roomById(room)) openRoom(room);
+  if (room && roomById(room)) {
+    openRoom(room);
+    setView('chat');
+  }
   else if (name && roster) openAgentRoom(name);
   onAct();
 }
@@ -2828,6 +3148,7 @@ document.addEventListener('lever:open-room', (ev) => {
   if (id) {
     openWant = null;
     if (id !== current) openRoom(id);
+    setView('chat');
     return;
   }
   openWant = { ...w, at: Date.now(), reads: 0 };
@@ -2899,8 +3220,57 @@ el.text.addEventListener('keydown', (ev) => {
   if (!ev.repeat) send();
 });
 el.older.addEventListener('click', () => void loadOlder());
-el.showall.addEventListener('click', () => setFilter(false));
-el.showme.addEventListener('click', () => setFilter(true));
+el.showall.addEventListener('click', () => {
+  setFilter(false);
+  el.text.focus();
+});
+el.showme.addEventListener('click', () => setFilter(!toMeOnly));
+el.showmembers.addEventListener('click', () => toggleMembers(panelMode === ''));
+el.memberclose.addEventListener('click', () => {
+  toggleMembers(false);
+  el.showmembers.focus();
+});
+// Escape closes the sheet by itself. The close of a panel that changed
+// between column and sheet comes late, when the new one is open.
+el.memberpanel.addEventListener('close', () => {
+  if (panelMode === 'sheet' && !el.memberpanel.open) toggleMembers(false);
+});
+// A tap on the sheet's backdrop, which is the dialog itself.
+el.memberpanel.addEventListener('click', (ev) => {
+  if (panelMode !== 'sheet' || ev.target !== el.memberpanel) return;
+  // Its own blank parts have the same target.
+  const at = el.memberpanel.getBoundingClientRect();
+  if (ev.clientX < at.left || ev.clientX >= at.right || ev.clientY < at.top || ev.clientY >= at.bottom) toggleMembers(false);
+});
+if (typeof widest.addEventListener === 'function') {
+  widest.addEventListener('change', () => {
+    sheetOpen = false;
+    syncMembers();
+    emitRoom();
+  });
+}
+el.tabchat.addEventListener('click', () => setView('chat'));
+el.tabterm.addEventListener('click', () => setView('terminal'));
+el.tabs.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+  ev.preventDefault();
+  setView(view === 'chat' ? 'terminal' : 'chat');
+  (view === 'chat' ? el.tabchat : el.tabterm).focus();
+});
+document.addEventListener('lever:view', (ev) => setView(ev && ev.detail && ev.detail.view));
+// The + menu of the list: its buttons are roomadmin.js's.
+function newMenu(open, refocus) {
+  expanded(el.newmenu, open);
+  if (open) el.listslot.classList.add('open');
+  else el.listslot.classList.remove('open');
+  if (refocus) el.newmenu.focus();
+}
+const newMenuOpen = () => el.newmenu.getAttribute('aria-expanded') === 'true';
+el.newmenu.addEventListener('click', () => newMenu(!newMenuOpen()));
+el.listslot.addEventListener('click', () => newMenu(false));
+document.addEventListener('pointerdown', (ev) => {
+  if (newMenuOpen() && ev.target && !el.listslot.contains(ev.target) && !el.newmenu.contains(ev.target)) newMenu(false);
+});
 el.back.addEventListener('click', closeChat);
 el.ask.addEventListener('click', askManager);
 el.push.addEventListener('click', () => void togglePush());
@@ -2922,6 +3292,9 @@ document.addEventListener('keydown', (ev) => {
   if (!el.settingspanel.hidden) {
     ev.preventDefault();
     closeSettings(true);
+  } else if (newMenuOpen()) {
+    ev.preventDefault();
+    newMenu(false, true);
   } else if (menuOpen) {
     ev.preventDefault();
     closeMenu(true);
@@ -2978,7 +3351,11 @@ if (speechOn() && typeof window.speechSynthesis.addEventListener === 'function')
   window.speechSynthesis.addEventListener('voiceschanged', syncReadVoice);
 }
 el.files.addEventListener('click', () => {
+  // The files show in the chat, not over the terminal.
+  const away = view !== 'chat';
+  if (away) setView('chat');
   if (filesOpen) {
+    if (away) return;
     closeFiles();
     return;
   }
@@ -3053,9 +3430,9 @@ function askExternal(href) {
 }
 // A click, Enter on the focused link, Ctrl+click and a middle click (auxclick)
 // all reach the dialog; the link has no address of its own to open.
-// The member list's links to another instance's page (peerLinks) too.
+// The links to another instance's page (outLink, #termaway) too.
 for (const type of ['click', 'auxclick']) {
-  for (const where of [el.list, el.members]) {
+  for (const where of [el.list, el.members, el.termaway]) {
     where.addEventListener(type, (e) => {
       const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
       if (!a) return;

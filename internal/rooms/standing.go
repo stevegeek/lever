@@ -351,6 +351,10 @@ func (s *StandingSet) Joins(instance, agent string) bool {
 	return slices.Contains(s.joins[instance], agent)
 }
 
+// Spawned reports whether agent is a live, unsealed spawned agent, not the
+// manager or a config worker.
+func (s *StandingSet) Spawned(agent string) bool { return slices.Contains(s.spawned, agent) }
+
 // Self is the instance that owns every standing room.
 func (s *StandingSet) Self() string { return s.self }
 

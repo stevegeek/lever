@@ -487,8 +487,9 @@ the joining instance to fill in. A `join` block is refused on a hub, which has n
 
 - The broker matches a pattern against its own spawn records at every check, never against anything
   another instance or the chat server says. An agent spawned later takes part with no config change or
-  restart: its `remote` room is on the other instance's page within about two minutes. A suspended or
-  stopped agent stays in.
+  restart: its `remote` room is on the other instance's page within about two minutes (longer when many
+  rooms change at once: a pass fetches at most 64 records of one owner). A suspended or stopped agent
+  stays in.
 - A destroyed agent is out at once: its `remote` room is no longer offered, its spans in the record
   close, and a message queued for it fails. A later agent never takes over its place in a room or reads
   its history, even under the same name.
@@ -500,11 +501,16 @@ the joining instance to fill in. A `join` block is refused on a hub, which has n
   agents still alive then match nothing, `"*"` included, until the template is back. Command runs and
   sealed agents are never matched.
 - A spawned agent gets a `remote` room only while this instance has fewer than 32 live ones with that
-  other instance, fewer than 128 for spawned agents in all, and fewer than 384 deleted rooms kept (30
-  days each). Past that it is still spawned, with no such room; a later spawn or destroy, or a restart,
-  tries again. A chat server that is down, or a hub key not known yet, does not stop a spawn either.
-- `lever doctor`'s `chat` row lists what each pattern matches now. A pattern that matches nothing is
-  information, not a fault.
+  other instance, fewer than 128 for spawned agents in all, and fewer than 512 deleted rooms, kept (30
+  days each) or still to come: a spawned agent's live `remote` room and every retired one count. Past
+  a bound the agent is still spawned, with no such room, and its own post there is refused with the
+  bound named; a live room is never taken away. A later spawn or destroy, the removal of an expired
+  deleted room, or a restart tries again. The 128 are first come, first served, not shared out between
+  the instances: with five or more joins that match many agents, one can be left with none. A chat
+  server that is down, or a hub key not known yet, does not stop a spawn either.
+- `lever doctor`'s `chat` row lists what each pattern matches now, with the agents that have no `remote`
+  room, the bound that holds each back, and when the next deleted room is freed; the audit log names
+  each such room once. A pattern that matches nothing is information, not a fault.
 
 The broker reads the room list of each pinned owner once a minute and takes part in a room only when
 all of these hold, checked again at every read:
@@ -519,8 +525,10 @@ all of these hold, checked again at every read:
 - `join.max_rooms` is not exceeded, counting by room id.
 
 A room that stops passing is left at once, with an audit line; each join is audited too. At most 64
-live rooms of one owner are kept, by id (a room this instance has left takes no place). A joined room's agents read it from the time this instance
-first saw them listed in it, never earlier, and an agent is told nothing when a room is joined.
+live rooms of one owner are kept, by id. A room this instance has left takes no place among them; at most
+512 of those are read, and past that the owner's later rooms are refused (`left cap`). A joined room's
+agents read it from the time this instance first saw them listed in it, never earlier, and an agent is
+told nothing when a room is joined.
 **The name agents see** is `hub-`, the owner's first 16 id digits and the room id's hex; the name the
 owner gave the room reaches pages only.
 
@@ -539,8 +547,8 @@ record brings it back.
 owner a pass, and 30 s per owner. A refused record is not fetched again until it changes. An owner
 whose list or a fetch failed is read again after 2 minutes, doubling to 32, and its rooms are kept
 meanwhile (still checked for the 72 hour age). `lever doctor`'s `chat` row shows, per owner, the rooms
-listed, joined and shown, the refusals by reason, the fetch budget, and what each pattern of
-`join.agents` matches.
+listed, joined and shown, the refusals by reason (`span before spawn`: the record lists an earlier agent
+of that name), the fetch budget, and what each pattern of `join.agents` matches.
 
 ### Operators of another instance
 

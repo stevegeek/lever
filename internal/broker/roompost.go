@@ -399,6 +399,10 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// its record put here when the server lacks it. Before the post's
 		// time is taken, so the row is never before the record's cut.
 		if err := b.recRooms.ensure(b.background(), room, sender); err != nil {
+			var bound *remoteBoundError
+			if errors.As(err, &bound) {
+				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "this room cannot be made now: the bound of "+bound.Bound+" is reached")
+			}
 			b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: the room's record: "+err.Error())
 			if errors.Is(err, errRecordBudget) {
 				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record waits for the chat server's record writes of this hour; send again later")

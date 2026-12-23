@@ -473,6 +473,12 @@ func patternDetail(p broker.JoinPatternMatch) string {
 	}
 	if p.NoRoom > 0 {
 		s += fmt.Sprintf(", %d with no room with that instance yet", p.NoRoom)
+		for _, b := range slices.Sorted(maps.Keys(p.Bounds)) {
+			s += fmt.Sprintf("; %d at the bound of %s", p.Bounds[b], termsafe.Sanitize(boundedField(b)))
+		}
+		if p.NextFree != "" {
+			s += "; the next deleted room is freed after " + termsafe.Sanitize(boundedField(p.NextFree))
+		}
 	}
 	return s
 }

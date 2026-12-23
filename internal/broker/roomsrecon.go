@@ -108,6 +108,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 			r.forget(id)
 			r.audit(what, id, dropped)
 		},
+		Bounded: func(now map[string]string) { r.setBounded(now, true) },
 	})
 	if err != nil {
 		r.fail("", err)
@@ -216,7 +217,8 @@ func (r *recordRooms) hasRows(ctx context.Context, id string) (bool, bool) {
 // repair puts each local record the server lacks or holds at a lower rev
 // (syncOwn: signed again first when the server would refuse it for its
 // age), removes own tombstones past their keep once the server lists no
-// record of the id, reports a server record ahead of the local file
+// record of the id (the records loop then reconciles: a remote/ room may
+// have waited for the space), reports a server record ahead of the local file
 // (errServerAhead) without writing, and reports each room the server
 // holds with no local file (orphans).
 func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []roomFailure {
@@ -257,6 +259,10 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 				r.mu.Lock()
 				delete(r.tombs, id)
 				r.mu.Unlock()
+				select {
+				case r.wake <- struct{}{}:
+				default:
+				}
 			}
 			r.forget(id)
 			r.serverUnknown(id)
@@ -415,7 +421,7 @@ func (b *Broker) runRecords() {
 			if len(r.reconcilePass(ctx, false)) > 0 && !pending {
 				pending, retryAt = true, b.now().Add(backoff)
 			}
-		case <-r.pinWake:
+		case <-r.wake:
 			t.Stop()
 			reconcile(ctx)
 			if repaired = repaired && b.chatOn() == nil; !repaired {

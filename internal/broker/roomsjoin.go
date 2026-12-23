@@ -65,6 +65,10 @@ const (
 	// maxShownPerOwner those shown to people.
 	maxJoinedPerOwner = 64
 	maxShownPerOwner  = 32
+	// maxLeftPerOwner bounds the rooms of one owner this instance has left
+	// that a pass reads (each keeps its joined file): more than an owner
+	// that keeps its own bounds has (maxRetiredRooms, maxRoomsOnPage).
+	maxLeftPerOwner = 512
 	// maxJoinListPages bounds the list pages read of one owner.
 	maxJoinListPages = 4
 	// joinedTombstoneKeep is how long a tombstone, or any floor no list
@@ -218,12 +222,17 @@ type JoinedOwner struct {
 // JoinPatternMatch is one pattern of a join.agents ("*", template:<name>)
 // and the agents it matches now: their count, the first
 // maxPatternAgents names, and how many have no remote/ room with the
-// instance yet (not written, or past the bounds of roomset.go).
+// instance yet: Bounds counts those held back by a bound of roomset.go, by
+// its words, and NextFree is when the next deleted room frees its place
+// (RFC 3339), set with boundDeleted.
 type JoinPatternMatch struct {
 	Entry  string   `json:"entry"`
 	Count  int      `json:"count"`
 	Agents []string `json:"agents,omitempty"`
 	NoRoom int      `json:"no_room,omitempty"`
+
+	Bounds   map[string]int `json:"bounds,omitempty"`
+	NextFree string         `json:"next_free,omitempty"`
 }
 
 // maxPatternAgents bounds the names of one JoinPatternMatch.
@@ -423,7 +432,7 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			}
 			st.Refused[why]++
 		}
-		live, joinedN, shownN, fetches, troubled := 0, 0, 0, 0, false
+		live, left, joinedN, shownN, fetches, troubled := 0, 0, 0, 0, 0, false
 		// kept counts a room whose last decision stands this pass, within
 		// the caps: past them it is not kept.
 		kept := func(id string) {
@@ -445,15 +454,27 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			}
 		}
 		for _, t := range triples {
+			// Before the caps: a listed room keeps its file, whose first-seen
+			// times keep a later agent out of an earlier one's span.
+			listed[t.ID] = true
 			if live >= maxJoinedPerOwner {
 				refuse("cap")
 				continue
 			}
-			listed[t.ID] = true
+			if left >= maxLeftPerOwner {
+				refuse("left cap")
+				continue
+			}
 			floor, floorRaw, first, err := readJoined(dir, t.ID)
 			if err != nil {
 				refuse("file")
 				continue
+			}
+			// Counted from the file, so one that no longer verifies (its
+			// owner re-signs no room all others left) counts too.
+			wasLeft := floor != nil && r.leftRoom(floor)
+			if wasLeft {
+				left++
 			}
 			var rec *identity.Record
 			var raw []byte
@@ -503,7 +524,14 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			}
 			// A room this instance has left (a destroyed agent's remote/
 			// room, kept for its owner) takes no place of a live one.
-			if self, ok := rec.Entry(r.cfg.Self); ok && self.Open() && !rec.Deleted {
+			isLeft := r.leftRoom(rec)
+			switch {
+			case isLeft && !wasLeft:
+				left++
+			case !isLeft && wasLeft:
+				left--
+			}
+			if !isLeft && !rec.Deleted {
 				live++
 			}
 			before := maps.Clone(first)
@@ -529,6 +557,14 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 				note(ids.KindUser, self.People)
 			}
 			maps.DeleteFunc(first, func(k string, _ time.Time) bool { return !held[k] })
+			if floor == nil && isLeft && len(held) == 0 {
+				// It never listed a party of this instance: nothing is read
+				// from it, so no file; not fetched again until it changes.
+				left--
+				refuse("not a member")
+				r.rememberFailure(t, "not a member", 0)
+				continue
+			}
 			// The floor is on disk before the record is used; a file that
 			// would not change is not written again.
 			if floor == nil || !bytes.Equal(raw, floorRaw) || !maps.EqualFunc(first, before, time.Time.Equal) {
@@ -614,29 +650,49 @@ func (r *recordRooms) setJoined(next *joinedSnap) {
 	}
 }
 
+// leftRoom reports whether rec is a live room with no open entry of this
+// instance.
+func (r *recordRooms) leftRoom(rec *identity.Record) bool {
+	self, ok := rec.Entry(r.cfg.Self)
+	return !rec.Deleted && !(ok && self.Open())
+}
+
+// whyEarlierSpan is takesPart's reason for a spawned agent whose name an
+// earlier agent had.
+const whyEarlierSpan = "span before spawn"
+
 // takesPart reports whether the join of owner lists agent now and, for a
 // spawned agent, whether this instance first saw its open span in rec after
-// it was spawned: a span of an earlier agent of that name is not its own.
-func (r *recordRooms) takesPart(rec *identity.Record, owner string, first map[string]time.Time, agent string) bool {
-	if s := r.set(); s == nil || !s.Joins(owner, agent) {
-		return false
+// it was spawned: a span of an earlier agent of that name is not its own
+// (whyEarlierSpan). The standing set alone says which agents are spawned.
+func (r *recordRooms) takesPart(rec *identity.Record, owner string, first map[string]time.Time, agent string) (ok bool, why string) {
+	s := r.set()
+	if s == nil || !s.Joins(owner, agent) {
+		return false, ""
 	}
-	ar, spawned := r.b.workers.record(agent)
-	if !spawned {
-		return true
+	if !s.Spawned(agent) {
+		return true, ""
+	}
+	ar, found := r.b.workers.record(agent)
+	if !found {
+		return false, "" // destroyed since the set was built
 	}
 	p := ids.Party{Kind: ids.KindAgent, Instance: r.cfg.Self, Name: agent}
 	for _, sp := range rec.PartySpans(p) {
 		if sp.Open() {
-			return !first[spanKey(p, sp.Since)].Before(ar.CreatedAt)
+			if first[spanKey(p, sp.Since)].Before(ar.CreatedAt) {
+				return false, whyEarlierSpan
+			}
+			return true, ""
 		}
 	}
-	return false
+	return false, ""
 }
 
 // joinRule decides one verified record of owner at now, whose own spans
-// were first seen at first: this instance's agents that take part, its logins it is shown to, and why agents do not
-// take part ("" when they do or the owner has no join).
+// were first seen at first: this instance's agents that take part, its
+// logins it is shown to, and why agents, or one of them, do not take part
+// ("" when they do or the owner has no join).
 func (r *recordRooms) joinRule(rec *identity.Record, owner string, first map[string]time.Time, now time.Time) (agents, logins []string, why string) {
 	switch {
 	case rec.Deleted:
@@ -674,11 +730,16 @@ func (r *recordRooms) joinRule(rec *identity.Record, owner string, first map[str
 		}
 	}
 	for _, a := range self.Agents {
-		if a.Open() && !slices.Contains(agents, a.Name) && r.takesPart(rec, owner, first, a.Name) {
+		if !a.Open() || slices.Contains(agents, a.Name) {
+			continue
+		}
+		if ok, no := r.takesPart(rec, owner, first, a.Name); ok {
 			agents = append(agents, a.Name)
+		} else if no != "" {
+			why = no
 		}
 	}
-	return agents, logins, ""
+	return agents, logins, why
 }
 
 // joinedRoomOf is the room of the key as the last pass decided it, while
@@ -693,7 +754,10 @@ func (r *recordRooms) joinedRoomOf(key string) *joinedRoom {
 	if jr == nil || jr.rec.Deleted || r.b.now().Sub(jr.rec.Time) > identity.RecordMaxAge {
 		return nil
 	}
-	left := func(a string) bool { return !r.takesPart(jr.rec, jr.owner, jr.first, a) }
+	left := func(a string) bool {
+		ok, _ := r.takesPart(jr.rec, jr.owner, jr.first, a)
+		return !ok
+	}
 	if !slices.ContainsFunc(jr.agents, left) {
 		return jr
 	}
@@ -779,6 +843,9 @@ func (r *recordRooms) patterns(owner string) []JoinPatternMatch {
 	if s == nil {
 		return nil
 	}
+	r.mu.Lock()
+	bounded := r.bounded
+	r.mu.Unlock()
 	var out []JoinPatternMatch
 	j := r.joins[owner]
 	for _, e := range j.Agents {
@@ -788,9 +855,20 @@ func (r *recordRooms) patterns(owner string) []JoinPatternMatch {
 		all := s.JoinMatches(e)
 		m := JoinPatternMatch{Entry: e, Count: len(all), Agents: all[:min(len(all), maxPatternAgents)]}
 		for _, a := range all {
-			rec, err := r.record(ids.Room(r.cfg.Self, ids.RemoteSlot(a, owner)))
-			if len(j.Operators) > 0 && (err != nil || rec == nil || rec.Deleted) {
-				m.NoRoom++
+			id := ids.Room(r.cfg.Self, ids.RemoteSlot(a, owner))
+			rec, err := r.record(id)
+			if len(j.Operators) == 0 || err == nil && rec != nil && !rec.Deleted {
+				continue
+			}
+			m.NoRoom++
+			if b := bounded[id]; b != "" {
+				if m.Bounds == nil {
+					m.Bounds = map[string]int{}
+				}
+				m.Bounds[b]++
+				if n, next := r.nextFreed(); b == boundDeleted && n > 0 {
+					m.NextFree = next.Format(time.RFC3339)
+				}
 			}
 		}
 		out = append(out, m)

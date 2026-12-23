@@ -476,6 +476,7 @@ func TestChatInstancesJoin(t *testing.T) {
 		{templates(""), "review-*", "not a declared worker"},
 		{templates(""), "review-aaaaaa", "not a declared worker"},
 		{templates(", messaging: none"), "template:review", "are in no room"},
+		{"templates:\n" + gateTmpl, "template:gate", "are in no room"},
 	} {
 		if err := loadWith(tc.tail, tc.agents); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("agents [%s]: %v (want %q)", tc.agents, err, tc.want)

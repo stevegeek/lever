@@ -153,7 +153,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   Whoever may spawn from the template, the manager included, so decides which agents the other
   instance's operators reach. Matching reads this broker's spawn records only: nothing another instance, the
   chat server or an agent says adds an agent. Sealed agents and command runs never match, no contact is
-  brought in, and a destroyed agent is out at once.
+  brought in, and a destroyed agent is out at once. It works the other way too: every agent matched,
+  however little you trust it, may post to the people of `join.operators` on the other instance's page.
 - **Operators of another instance.** A login of another instance is this instance's operator only when
   its pin's `join.operators` lists it, the message is class current, and the room is one that instance
   owns and this one joined, or this instance's `remote` room with it. Its rate is 30 messages and 64

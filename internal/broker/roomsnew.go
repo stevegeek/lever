@@ -82,9 +82,9 @@ type recordRooms struct {
 	// other instances (fingerprint pins resolved as they are seen,
 	// pins.go) and pin history.
 	pins *pinSet
-	// pinWake is signalled when a fingerprint pin resolves: the records
-	// loop reconciles then (runRecords).
-	pinWake chan struct{}
+	// wake is signalled when a fingerprint pin resolves or an own tombstone
+	// is removed: the records loop reconciles then (runRecords).
+	wake chan struct{}
 	// joins is chat.instances[].join by pinned instance.
 	joins map[string]JoinPolicy
 	// joined is the rooms of other owners this instance reads, as the
@@ -120,6 +120,11 @@ type recordRooms struct {
 	failed map[string]error
 	// putLocks orders the puts of each own id (syncOwn).
 	putLocks map[string]*sync.Mutex
+	// bounded is the remote/ rooms of spawned agents not made, each with its
+	// bound, as the last reconcile or post found them (never changed in
+	// place); boundSaid those audited (setBounded).
+	bounded   map[string]string
+	boundSaid map[boundedRoom]bool
 	// tombs is the own tombstones by id, with their times: kept by wrote
 	// and rescan, counted against maxTombstonesForNew.
 	tombs map[string]time.Time
@@ -260,13 +265,13 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 		}
 	}
 	pins := newPinSet(trust, cr.Pins, cr.Fingerprints, cr.PinNames, cr.SavePins, b.now)
-	pinWake := make(chan struct{}, 1)
+	wake := make(chan struct{}, 1)
 	pins.note = func(inst, fp string) {
 		b.audit("rooms", "broker", "allow", "chat pins: the key of instance "+inst+" matches its pinned fingerprint; pinned", "fingerprint", fp)
 		// The records that name it (its remote/ rooms, a key that rotated)
 		// are written at once, not at the next retry.
 		select {
-		case pinWake <- struct{}{}:
+		case wake <- struct{}{}:
 		default:
 		}
 	}
@@ -274,7 +279,7 @@ func (b *Broker) newRecordRooms(c rooms.Config, cr *ChatRecords) (*recordRooms, 
 	if pins.startErr != nil {
 		b.audit("rooms", "broker", "error", "chat pins: "+identity.PinsFile+" not written at the start: "+pins.startErr.Error())
 	}
-	r := &recordRooms{b: b, policy: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins, pinWake: pinWake,
+	r := &recordRooms{b: b, policy: t, cfg: sc, hub: hub, rs: newRoomSet(nil, recs), srv: cr.Server, pins: pins, wake: wake,
 		joins: maps.Clone(cr.Joins), own: map[string]ownInfo{},
 		cache: map[string]*identity.Record{}, synced: map[string]serverRec{}, failed: map[string]error{},
 		putLocks: map[string]*sync.Mutex{}, tombs: map[string]time.Time{}, notOrphan: map[string]uint64{}, orphanAt: map[string]uint64{}}
@@ -880,6 +885,11 @@ func (r *recordRooms) ensure(ctx context.Context, key string, sender rooms.Party
 		r.serverHas(id, srv, true)
 	}
 	rec, _, what, dropped, err := r.rs.syncRecord(r.write(srv), id, r.wrote)
+	var bound *remoteBoundError
+	if errors.As(err, &bound) {
+		r.setBounded(map[string]string{bound.ID: bound.Bound}, false)
+		return err // no failure of the room: a reconcile makes it later
+	}
 	if err != nil {
 		r.forget(id)
 		r.fail(id, err)
@@ -940,6 +950,38 @@ func (r *recordRooms) audit(what, id string, dropped []string) {
 		r.b.audit("rooms", "broker", "allow", "chat records: "+id+": dropped "+d+" (its rows are hidden from now on)")
 	}
 }
+
+// setBounded takes the remote/ rooms found past a bound: all of them (a
+// reconcile), or one more (a post). Each is audited once per bound until a
+// reconcile finds it past none.
+func (r *recordRooms) setBounded(now map[string]string, all bool) {
+	var lines []string
+	r.mu.Lock()
+	next, said := map[string]string{}, map[boundedRoom]bool{}
+	if !all {
+		maps.Copy(next, r.bounded)
+	}
+	maps.Copy(next, now)
+	for k := range r.boundSaid {
+		if next[k.id] != "" {
+			said[k] = true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(next)) {
+		if k := (boundedRoom{id, next[id]}); !said[k] {
+			said[k] = true
+			lines = append(lines, (&remoteBoundError{ID: id, Bound: next[id]}).Error())
+		}
+	}
+	r.bounded, r.boundSaid = next, said
+	r.mu.Unlock()
+	for _, l := range lines {
+		r.b.audit("rooms", "broker", "deny", l)
+	}
+}
+
+// boundedRoom is a remote/ room not made and the bound that held it back.
+type boundedRoom struct{ id, bound string }
 
 // systemOK reports whether a system line may go into the standing room
 // key now: only where a live record exists that allows one (4.3); it never

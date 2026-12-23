@@ -2,7 +2,8 @@
 // (TestChatReconnectInChromium runs it; test support only, not embedded): a
 // send that is lost says Reconnecting, takes more text meanwhile, and goes
 // by itself under its key when the network is back; after 3 minutes the page
-// offers Retry; a laptop that slept sends on waking; two tabs with one
+// offers Retry; a laptop that slept sends on waking,
+// or asks first after more than 10 minutes; two tabs with one
 // record store the message once; the state is one status line. The page is
 // lever's own, served by the real gate with its real policy; the API is
 // scripted here, and the page's clock is moved by the test.
@@ -160,18 +161,26 @@ for (const [name, viewport] of [['desktop', { width: 1200, height: 800 }], ['pho
   await page.context().close();
 }
 
-// The lid closed for hours: the timers stood still, and fire once on waking.
-{
+// The lid closed: the timers stood still, and fire once on waking. After a
+// few minutes the message goes by itself; after hours it waits for Retry.
+for (const [slept, text, goes] of [['00:08:00', 'back soon', true], ['08:00:00', 'good night', false]]) {
   const page = await open({ width: 1200, height: 800 });
   away = true;
-  await send(page, 'good night');
+  await send(page, text);
   await until(async () => (await line(page)) === WAITING);
-  await page.clock.fastForward('08:00:00');
+  await page.clock.fastForward(slept);
   await sleep(100);
-  check('waking without a network yet, it goes on trying', (await line(page)) === WAITING, await line(page));
+  const said = await line(page);
+  check(`asleep ${slept}, no network yet: ${goes ? 'it goes on trying' : 'it asks first'}`, goes ? said === WAITING : said.startsWith('Not sent by itself after more than 10 minutes.'), said);
   away = false;
-  await pass(page, 10000, async () => (await line(page)) === '');
-  check('a laptop that slept sends on waking', (await until(() => mine('good night') === 1)) && (await until(async () => (await line(page)) === '')), await line(page));
+  if (goes) {
+    await pass(page, 10000, async () => (await line(page)) === '');
+  } else {
+    await pass(page, 10000);
+    check('after hours nothing goes by itself, and the text is kept', mine(text) === 0 && (await box(page)) === text, posts);
+    await page.click('#retry');
+  }
+  check(`asleep ${slept}: ${goes ? 'it sends on waking' : 'Retry sends it'}, once`, (await until(async () => (await line(page)) === '')) && mine(text) === 1, await line(page));
   await page.context().close();
 }
 

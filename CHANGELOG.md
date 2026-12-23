@@ -7,10 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.9] - 2026-12-23
+
 ### Upgrade
 
-- **Rebuild the agent image**: the jail ABI is now 39 (`chat_send` takes `reply_to`). Until then an agent
-  answers by name, as the line above each message from another instance tells it to.
+- **Jail ABI 39: rebuild the agent images once** (`make lever-image`, then any image built on it), then
+  restart each instance (`lever stop && lever up`) and each hub (`lever hub serve`). `lever doctor` fails
+  the version row until then, and an agent has no `reply_to`: it answers by name, as the line above each
+  message from another instance tells it to.
+- **Upgrade a hub and the instances it serves together.** The chat protocol (2) is the same and there is no
+  state to move: with an older one on either side messages still work, but no agent status shows. From a
+  version earlier than 2.0.0-alpha.8, follow its Upgrade list first.
 - **The skills changed**, so each agent starts a new conversation at its next reset or restart.
 
 ### Added
@@ -20,7 +27,6 @@ version bump moves the block under the new version heading.
   Everyone in the room can still read it.
 - **A person of another instance can be mentioned**, as `@name` or `@name@instance`. The page shows them
   a message that names them as said to them, and notifies them.
-
 - **The page shows what each agent is doing**, of another instance too: working, idle, asleep, stopped, or
   unreachable with when its instance was last heard from. It shows in the members list, in the room's
   header, above the message box ("planner and tester are working") and under your newest message: who has
@@ -36,8 +42,8 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
-- A hub, or an instance with its own chat server, reads its rooms again from the start when the chat server's store was replaced; it
-  kept its old place and could miss new messages.
+- A hub, or an instance with its own chat server, reads its rooms again from the start
+  when the chat server's store was replaced; it kept its old place and could miss new messages.
 - On a phone, a tap on a name in the chat page's `@` list puts it in the message.
 - An agent of another instance no longer carries, in the room list the page reads, the state of an agent here
   with the same name.

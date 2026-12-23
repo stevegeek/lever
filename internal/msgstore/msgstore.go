@@ -1214,10 +1214,11 @@ func (s *Store) SummaryWhere(room, reader string, keep func(Message) bool) (Summ
 	if err != nil {
 		return Summary{}, err
 	}
-	var sum Summary
+	sum := Summary{Read: rs.marks[reader].id}
 	// A mark that was never set, or is before every message left, is -1: all
 	// of the others' messages count. Read is the newest message left that the
-	// mark covers: the marked one may have been rotated out.
+	// mark covers (the marked one may have been rotated out), or the marked one
+	// when none is left.
 	mark := rs.markAt(reader)
 	if mark >= 0 {
 		sum.Read = rs.msgs[mark].ID

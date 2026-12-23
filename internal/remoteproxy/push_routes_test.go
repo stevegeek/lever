@@ -373,7 +373,7 @@ func (failingBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 // A body that cannot be read (a dropped connection, a bad chunked body) is a
 // bad request, not a too-large one.
-func TestPushSubscribeReadErrorIsBadBody(t *testing.T) {
+func TestPushSubscribeReadErrorIsBadRequest(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, p := pushConfig(t, hub, &fakeSender{}, nil)
 	h := newTestHandler(cfg)
@@ -384,8 +384,8 @@ func TestPushSubscribeReadErrorIsBadBody(t *testing.T) {
 	}
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, req)
-	if rw.Code != http.StatusBadRequest || !strings.Contains(rw.Body.String(), `"error":"bad-body"`) {
-		t.Fatalf("got %d %s, want 400 bad-body", rw.Code, rw.Body.String())
+	if rw.Code != http.StatusBadRequest || !strings.Contains(rw.Body.String(), `"error":"bad-request"`) {
+		t.Fatalf("got %d %s, want 400 bad-request", rw.Code, rw.Body.String())
 	}
 	if len(p.store.Logins()) != 0 {
 		t.Fatal("a refused request stored a subscription")

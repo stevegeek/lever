@@ -154,7 +154,7 @@ func TestValidateHubStructural(t *testing.T) {
 		"room_contacts":  {func(a *App) { a.Remote.RoomContacts = []string{"x"} }, "remote.room_contacts is not available"},
 		"labels_file":    {func(a *App) { a.Remote.LabelsFile = "l" }, "remote.labels_file is not available"},
 		"agent_messages": {func(a *App) { a.Remote.AgentMessages.Enabled = true }, "remote.agent_messages is not available"},
-		"push":           {func(a *App) { a.Remote.Push.Enabled = true }, "remote.push is not available"},
+		"push subject":   {func(a *App) { a.Remote.Push.Enabled = true }, "push.subject"},
 		"files":          {func(a *App) { a.Remote.Files.Enabled = true }, "remote.files is not available"},
 		"voice":          {func(a *App) { a.Remote.Voice.Enabled = true }, "remote.voice is not available"},
 		"wildcard":       {func(a *App) { a.Remote.AllowWildcardBind = true }, "remote.allow_wildcard_bind is not available"},
@@ -189,7 +189,9 @@ func TestHubRemoteRules(t *testing.T) {
 	for name, tc := range map[string]struct{ remote, want string }{
 		"remote off":  {"remote:\n  enabled: false\n", "needs remote.enabled: true"},
 		"no remote":   {"", "needs remote.enabled: true"},
-		"push":        {hubRemote + "  push: {enabled: true}\n", `"remote.push" (line`},
+		"no subject":  {hubRemote + "  push: {enabled: true}\n", "push.subject"},
+		"bad subject": {hubRemote + "  push: {enabled: true, subject: op@example.com}\n", "push.subject"},
+		"test hosts":  {hubRemote + "  push: {test_hosts: [\"127.0.0.1:9447\"]}\n", "push.test_hosts is set but push is off"},
 		"files":       {hubRemote + "  files: {enabled: true}\n", `"remote.files" (line`},
 		"wildcard":    {hubRemote + "  bind: 0.0.0.0\n  allow_wildcard_bind: true\n", `"remote.allow_wildcard_bind" (line`},
 		"private ip":  {hubRemote + "  bind: 10.1.2.3\n", "must be a loopback address"},
@@ -199,6 +201,14 @@ func TestHubRemoteRules(t *testing.T) {
 		if _, err := LoadHubAware(writeHub(t, "hub: {}\n", "", tc.remote)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v (want %q)", name, err, tc.want)
 		}
+	}
+	// Push is an instance's block, off unless enabled.
+	app, err := LoadHubAware(writeHub(t, "hub: {}\n", "", hubRemote+"  push: {enabled: true, subject: \"mailto:op@example.com\"}\n"))
+	if err != nil || !app.PushOn() {
+		t.Fatalf("push: %v", err)
+	}
+	if app, err = LoadHubAware(writeHub(t, "hub: {}\n", "", hubRemote)); err != nil || app.PushOn() {
+		t.Fatalf("push on by default (%v)", err)
 	}
 	// A pin of a member instance is kept.
 	p := writeHub(t, "hub: {}\n", "", hubRemote)

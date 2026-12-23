@@ -85,7 +85,7 @@ func TestRevokedLoginGetsNoPush(t *testing.T) {
 	e.g.cfg.LoginCurrent = rev.current
 	e.p.store.Add(chatOp, sub("a"))
 	rev.revoke(chatOp)
-	e.p.notify(context.Background(), chatOp, "w1")
+	e.p.notify(context.Background(), chatOp, "w1", false)
 	if n := len(e.fs.all()); n != 0 {
 		t.Fatalf("%d pushes sent to a revoked login", n)
 	}

@@ -39,7 +39,11 @@ the chat server runs as its child process):
   in force the listeners outlive a restart; without it, each start gets new listeners.
 - **The chat page**: one TCP listener on `127.0.0.1:<remote.port>` (default 8445), for the
   authenticating front. The address is loopback in code, whatever the config says. The page has no
-  agents of its own: every agent, terminal, file, voice, push, spawn and lifecycle route answers 404.
+  agents of its own: every agent, terminal, file, voice, spawn and lifecycle route answers 404. The
+  notification routes answer 404 unless `remote.push` is on.
+- **With `remote.push`, outgoing connections** to the push services of the browsers
+  ([Notifications](#notifications)). Without it the hub connects out to nothing but, with a central
+  `chat.server`, that server.
 
 There is no backend, no jail or admin listener, no `/llm` proxy, no capability or tool surface, no
 tool supervisor, no usage meter, and no CA or broker key.
@@ -97,7 +101,7 @@ remote:
   hub's label for it on its page), an optional `url` (its own page, below) and an optional `quota`
   ([quotas](/chat-server/#on-the-hub)). This list is the only way in: there are no connection requests.
 - **`remote`** must be enabled. Only `enabled`, `port`, `base_url`, `allowed_users`,
-  `identity_header` and `bind` are allowed; every other key (`files`, `voice`, `push`,
+  `identity_header`, `bind` and `push` are allowed; every other key (`files`, `voice`,
   `room_contacts`, `labels_file`, `agent_messages`, `allow_wildcard_bind`, `trust_forwarded_host`) is
   refused. `bind` must be a loopback address. Every `allowed_users` entry is an operator login, with an
   optional `handle`: a hub has no agents, so it has no contacts.
@@ -169,6 +173,33 @@ its page offers the terminal, files, activity and lifecycle buttons as usual.
 
 `lever doctor` adds a `peer addresses` row that lists the addresses and the pins with none.
 
+### Notifications
+
+`remote.push` works as on an instance, off by default ([Notifications](/remote-access/#notifications)
+has the rules, and what the push services learn):
+
+```yaml
+remote:
+  push:
+    enabled: true
+    subject: mailto:you@example.com
+```
+
+Restart the service after a change. A hub's page tells a login about messages in its rooms; there is
+no "waiting for you" notification, since a hub has no agents. Most rooms on a hub belong to another
+instance, and such a room notifies once before the login first opens it.
+
+A person who uses both the hub's page and an instance's page has a login on each, and each page notifies
+for its own. In a room the person is in under both logins, a device with both turned on gets two. Turn
+notifications on, on each device, on the page you use for that room, normally the hub's.
+
+The notification store holds at most 1 MiB: enough for five logins that each follow about 500 rooms, and
+for many more with fewer. When it is full, turning on another device is refused.
+
+To turn push off, set `enabled: false`, remove `.lever-state/push/` and restart the service: `lever hub
+serve` refuses the directory while push is off. Every device must then turn notifications on again if
+you turn push back on.
+
 ## The state directory
 
 `.lever-state/` beside `lever.yaml`, 0700, the hub's user's:
@@ -184,6 +215,7 @@ its page offers the terminal, files, activity and lifecycle buttons as usual.
 | `identity/`, `instance-id.json` | The hub's identity (key 0600), its `retired.json` and `pins.json`, and with `chat.serve` the server key in `identity/server/`; the id of this directory. |
 | `chat-records/` | The records of the rooms made on the page, and of other owners' rooms it reads. |
 | `chat-operator-seen.json`, `chat-server-used` | The operator record; the chat server last used. |
+| `push/` | With `remote.push` only, 0700: the push key (`vapid.key`), the devices (`subscriptions.json`) and the last send result (`status.json`), each 0600. |
 | `chat/`, `chat.sock`, `chat.sock.lock` | With `chat.serve`: the chat server's store, format file, log and state; its socket and the socket's lock. |
 
 Anything else in it is refused at start, with the entry named. Back it up as a whole: the store holds
@@ -257,7 +289,14 @@ WantedBy=multi-user.target
 the config and the cards stay as root wrote them. The chat server child runs in the same unit, under
 the same user, with its own sandbox inside it. `MemoryMax` covers both processes; the hub alone was
 measured at about 33 MiB, the child was not: watch the journal for a kill at the limit, and raise it
-for a busy hub.
+for a busy hub. If the journal shows a kill after you turn push on, raise it too: lever's tests send to a
+push service with no TLS, so its cost is not in that number. Read `VmHWM` in the hub's
+`/proc/<pid>/status` once after a real notification.
+
+`remote.push` needs no change to the unit: it already allows `AF_INET` and `AF_INET6`, the DNS settings
+and CA certificates are readable, and `push/` is under `ReadWritePaths`. An egress firewall must let the
+hub's user look up names and reach `fcm.googleapis.com`, `*.push.apple.com`,
+`updates.push.services.mozilla.com` and `*.notify.windows.com` on port 443.
 
 ### First start
 
@@ -329,7 +368,8 @@ config is yours or root's, not writable by others), `hub state` (the state direc
 yours, the identity key 0600, nothing a hub does not write, not root), `chat state` (the chat state's
 format, or the refusal of an earlier pre-release's), `hub` (the process runs and its operator socket is
 0600), `remote access` (the page loads through the listener with the first login), `remote exposure` (a
-loopback listener; it fails on anything else), `chat server` (with `chat.serve`: the listener and the
+loopback listener; it fails on anything else), `push` (off, or on with its key, the devices per login and
+the last send result), `chat server` (with `chat.serve`: the listener and the
 instances served), `peer addresses` (when a pin has a `url`), `chat sandbox`, `chat server child`, `chat keys` and `chat` (the broker has chat on,
 and what it dropped). `lever remote status` shows the process, the listener and the front command.
 
@@ -391,7 +431,15 @@ everything else in its state directory away.
 - **The chat server child is sandboxed** apart from the hub: it holds the server key and the store,
   not the hub's identity key. On a host without Landlock its file access is not confined (the seccomp
   filter, on Linux amd64 and arm64, still refuses new sockets and processes), so a fault in it reaches
-  every file the hub's user can reach, the hub's identity key included ([the sandbox](/chat-server/#the-sandbox-of-the-chat-server-child)).
+  every file the hub's user can reach, the hub's identity key and the push key and devices included ([the sandbox](/chat-server/#the-sandbox-of-the-chat-server-child)).
+- **With `remote.push` the hub connects out**, only to the four push services, on 443, at public
+  addresses; a device's address is checked when it subscribes and again at each send. A push carries a
+  room id, encrypted for the device. An instance that floods its rooms gets at most 10 notifications a day
+  to a login from rooms the login has not opened, and a login at most 6 a minute in all. Whoever takes
+  `push/` can make the devices in it show "New message", also with the name of a room or agent the login
+  can see, but no text of their own: remove `vapid.key` and restart,
+  and every device turns notifications on again. A local process that reaches the page's port can add
+  or push out a login's devices, as it can do everything else that login can.
 - **What a hub refuses** is in its config (every key that could start, mount, feed or give a credential
   to an agent) and in its code (no jail, admin or `/llm` listener, no runtime, no tool supervisor), so
   "nothing agent-controlled runs on this host" holds of the process itself.

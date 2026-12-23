@@ -241,6 +241,9 @@ func TestClientUsesNoProxy(t *testing.T) {
 	if tr.DialContext == nil || c.CheckRedirect == nil {
 		t.Fatal("the push client lost its guarded dialer or its redirect refusal")
 	}
+	if tr.MaxConnsPerHost != 8 {
+		t.Fatalf("%d connections to one push service, want at most 8", tr.MaxConnsPerHost)
+	}
 }
 
 // TestDialerGivesEachAddressItsOwnBudget: a first address that never

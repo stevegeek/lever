@@ -214,7 +214,7 @@ func pushTestHosts(app *config.App, env string) (webpush.TestHosts, error) {
 	return fromEnv, nil
 }
 
-// remotePush builds the Web Push service, or nil when off. A malformed
+// remotePush builds the Web Push service of a proxy or a hub, or nil when off. A malformed
 // LEVER_PUSH_TEST_HOSTS stops the serve; a fault in the push files keeps the
 // proxy serving with push off, and says so.
 func remotePush(app *config.App, st state.State, auditFn func(remoteproxy.AuditLine), warn io.Writer) (*remoteproxy.Push, error) {
@@ -231,7 +231,7 @@ func remotePush(app *config.App, st state.State, auditFn func(remoteproxy.AuditL
 		return nil, err
 	}
 	if len(test) > 0 {
-		fmt.Fprintf(warn, "lever: warning: %s=%s: TEST ONLY — this proxy may push over plain http to those loopback addresses\n",
+		fmt.Fprintf(warn, "lever: warning: %s=%s: TEST ONLY — this process may push over plain http to those loopback addresses\n",
 			webpush.TestHostsEnv, os.Getenv(webpush.TestHostsEnv))
 	}
 	p, err := remoteproxy.NewPush(remoteproxy.PushOptions{Dir: st.PushDir(), Subject: app.Remote.Push.Subject,
@@ -240,6 +240,9 @@ func remotePush(app *config.App, st state.State, auditFn func(remoteproxy.AuditL
 		fix := ""
 		if errors.Is(err, webpush.ErrBadKey) || errors.Is(err, remoteproxy.ErrBadPushStore) {
 			fix = "; remove that file and restart the proxy"
+			if app.IsHub() {
+				fix = "; remove that file and restart the hub's service"
+			}
 		}
 		fmt.Fprintf(warn, "lever: warning: remote.push: %v: push stays off%s (see `lever doctor`)\n", err, fix)
 		return nil, nil

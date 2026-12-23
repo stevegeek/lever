@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/webpush"
 )
@@ -87,4 +88,26 @@ func TestCheckPush(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 	})
+}
+
+// On a hub the row names the hub and its service, never the proxy or a
+// command a hub refuses.
+func TestCheckPushOnAHub(t *testing.T) {
+	app, st := pushApp(t)
+	app.Hub = &config.Hub{}
+	none := checkPush(app, st)
+	remotePush(app, st, nil, &bytes.Buffer{})
+	on := checkPush(app, st)
+	os.WriteFile(filepath.Join(st.PushDir(), "vapid.key"), nil, 0o600)
+	broken := checkPush(app, st)
+	app.Remote.Push.TestHosts = []string{"127.0.0.1:9447"}
+	test := checkPush(app, st)
+	if !none.ok || !on.ok || broken.ok || test.ok || !strings.Contains(on.detail, "the hub connects out to") {
+		t.Fatalf("none %+v\non %+v\nbroken %+v\ntest %+v", none, on, broken, test)
+	}
+	for _, r := range []checkResult{none, on, broken, test} {
+		if s := r.detail + r.fix; strings.Contains(s, "proxy") || strings.Contains(s, "lever apply") {
+			t.Errorf("%+v", r)
+		}
+	}
 }

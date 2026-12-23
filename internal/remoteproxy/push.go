@@ -75,10 +75,14 @@ type Push struct {
 	writes       *loginRate // subscribe and unsubscribe, per login
 
 	mu   sync.Mutex
-	last map[string]time.Time // login\x00agent → last push (push_trigger.go)
+	last map[string]time.Time   // login\x00agent → last push (push_trigger.go)
+	sent map[string][]time.Time // login → its message pushes of the last minute
 	// foreign is, per login, the rooms of another owner its last room list
-	// held (push_watch.go): no push for one until the login opened it.
+	// held (push_watch.go): one push for each until the login opened it.
 	foreign map[string]map[string]bool
+
+	opens chan openedRoom // rooms opened on the page, for Run to store
+	sends chan struct{}   // maxSends requests under way
 
 	// stopping closes when Run stops; outstanding sends get shutdownGrace more.
 	stopping chan struct{}
@@ -106,7 +110,8 @@ func NewPush(o PushOptions) (*Push, error) {
 		send = &webpush.Sender{Key: key, Subject: o.Subject, Test: o.TestHosts, Client: webpush.NewClient(o.TestHosts)}
 	}
 	p := &Push{store: store, send: send, pub: pub, dir: o.Dir, test: o.TestHosts, audit: o.Audit, now: time.Now,
-		kicks: make(chan struct{}, 1), last: map[string]time.Time{}, stopping: make(chan struct{}), writes: newLoginRate(pushWritesPerMinute, time.Minute),
+		kicks: make(chan struct{}, 1), last: map[string]time.Time{}, sent: map[string][]time.Time{},
+		opens: make(chan openedRoom, openedQueue), sends: make(chan struct{}, maxSends), stopping: make(chan struct{}), writes: newLoginRate(pushWritesPerMinute, time.Minute),
 		backoffMin: time.Second, backoffMax: 5 * time.Minute, debounce: 2 * time.Second,
 		shutdownGrace: 5 * time.Second}
 	_ = WritePushStatus(o.Dir, PushStatus{At: p.now().UTC(), Result: "started", TestHosts: len(o.TestHosts) > 0})

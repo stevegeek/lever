@@ -182,6 +182,45 @@ func TestJoinedFeedAfterRestart(t *testing.T) {
 	}
 }
 
+// The page hears of a row the first look at a room finds, when it is
+// recent: a new room's first message comes before that look. An old one is
+// not news.
+func TestFirstLookAnnouncesRecentRows(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16})
+	ctx := context.Background()
+	joint := x.create(t, "joint")
+	x.post(t, opLogin, joint, "hello", "k0")
+	id := x.row(t, joint, "hello").ID
+	heard := func(at time.Time) (out []ChatEvent) {
+		a := x.start()
+		a.b.clock = func() time.Time { return at }
+		events, cancel := a.b.chatEvents.subscribe()
+		a.b.recRooms.joinPass(ctx)
+		a.b.roomsFeedPass(ctx)
+		a.b.roomsFeedPass(ctx)
+		settle(a.b)
+		cancel()
+		a.b.shared.mu.Lock()
+		_, looked := a.b.shared.cursor[joint]
+		a.b.shared.mu.Unlock()
+		if !looked {
+			t.Fatal("the feed never looked at the room")
+		}
+		for e := range events {
+			if e.Kind == "message" && e.ID == id {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	if got := heard(time.Now()); len(got) != 1 || got[0].Room != joint || got[0].FromKind != "remote" {
+		t.Fatalf("a recent row: %+v", got)
+	}
+	if got := heard(time.Now().Add(sharedMaxSkew + time.Minute)); len(got) != 0 {
+		t.Fatalf("an old row: %+v", got)
+	}
+}
+
 // stopWorker marks A's worker stopped in its fake fleet.
 func stopWorker(f *chatFixture) {
 	f.fleet.mu.Lock()

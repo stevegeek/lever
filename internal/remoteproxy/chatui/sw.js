@@ -2,7 +2,8 @@
 // and keeps no cache, so the page's requests never pass through it and it
 // cannot serve a stale page. A push carries only {"v":1,"room":"<id>"} for
 // a message in a room, or {"v":1,"agent":"<name>","kind":"waiting"} when an
-// agent waits at its prompt. A name is shown only if this login's own room
+// agent waits at its prompt; "new":true marks a room this login never opened,
+// whose name another instance chose: it is not shown. A name is shown only if this login's own room
 // list (or agent list) holds that room (or lets it message that agent).
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -20,7 +21,7 @@ function parsePush(data) {
   const ok = !!v && v.v === 1;
   const room = ok && typeof v.room === 'string' && ROOM.test(v.room) ? v.room : '';
   const agent = ok && !room && typeof v.agent === 'string' && NAME.test(v.agent) ? v.agent : '';
-  return { room, agent, waiting: ok && !!agent && v.kind === 'waiting' };
+  return { room, unopened: v !== null && v.new === true, agent, waiting: ok && !!agent && v.kind === 'waiting' };
 }
 
 async function getList(path) {
@@ -60,7 +61,7 @@ self.addEventListener('push', (event) => {
     let title = 'New message';
     let data = {};
     if (p.room) {
-      title = await roomTitle(p.room);
+      title = p.unopened ? 'New message in a room you have not opened' : await roomTitle(p.room);
       data = { room: p.room };
     } else if (p.waiting) {
       const agent = (await listed(p.agent)) ? p.agent : '';

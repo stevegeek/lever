@@ -1290,8 +1290,8 @@ on a real device yet (Linux Chrome, iPhone).
 
 - **What a login sees.** "New message from <agent>" for a room of two, "New message in <room>"
   for a named room, or "New message". A tap opens that room. No message text leaves the host, not
-  even encrypted: a message push carries only `{"v":1,"room":"<room id>"}`, encrypted for the
-  device (Web Push, VAPID and aes128gcm, on the Go standard library).
+  even encrypted: a message push carries only `{"v":1,"room":"<room id>"}` (and `"new":true` for a
+  room the login has not opened), encrypted for the device (Web Push, VAPID and aes128gcm, on the Go standard library).
 - **Waiting agents.** An operator login also gets "<agent> is waiting for you" when one of the
   spawned agents it may message starts waiting at its prompt: the push carries
   `{"v":1,"agent":"<name>","kind":"waiting"}` and nothing more. Contacts never get one. Waiting is
@@ -1313,16 +1313,28 @@ on a real device yet (Linux Chrome, iPhone).
   room it only reads), and only for a message that mentions its handle, or an agent's post to the
   whole room. No notification for the login's own messages, Lever's own lines or imported history,
   none while the room is open and read, and at most one per room a minute (a later message in that
-  minute gets one more when the minute ends).
-- **Rooms of other instances.** A room another instance owns pushes only after the login opened it on
-  this page (the read route, which needs a user action); the chat server's read mark does not count.
+  minute gets one more when the minute ends). Over all its rooms a login gets at most 6 of these a
+  minute; the rest wait for the next minute, the room that waited longest first. There is no way to
+  mute one room.
+- **Rooms of other instances.** A room another instance owns pushes once, by the rules above, before
+  the login opened it on this page, then nothing until it does (the read route, which needs a user
+  action; the chat server's read mark does not count). The notification then says "New message in a room
+  you have not opened", since another instance chose the names in it. Each other instance has 10 such pushes to a login
+  in 24 hours, and deleting a room and making it again gives no more. Within those 10, a room that left
+  the list and came back, or the oldest past 512 rooms, may push once more. After a restart or a reconnect,
+  messages already in an unopened room do not push.
   A message marked unverified (its sender's key is not pinned here) and a past message (a key rotated
   away, or an old pin) never push and never count as unread.
+- **On a hub.** A [hub](/hub/#notifications) pushes for its page's rooms with the same rules. It has no
+  agents, so no "waiting for you". A person with a login on the hub and one on an instance is two logins:
+  in a room both are in, a device with both pages' notifications on gets two. Turn them on, on each
+  device, on the page you use for that room, normally the hub's.
 - **How it works.** The proxy's one event stream from the broker drives it: a message in a room of
   a login with a device makes the proxy read that room as the login from the broker and decide. After the proxy reconnects to the broker, or restarts, it catches up (a message older
   than one hour is not notified); a check the broker or the disk fails is tried again, up to five
   times over about 31 seconds (1, 2, 4, 8 and 16 s); then it stops, with a `push-failed` audit line
-  (reason `retries`), until the next event checks again. A push goes to a login's devices at once;
+  (reason `retries`), until the next event checks again. A push goes to a login's devices at once, with
+  at most 8 requests under way for all logins together;
   on a proxy shutdown a send still under way gets five more seconds.
 - **What the push services learn.** Google, Apple, Mozilla or Microsoft see when a push goes to
   a device, never what it says. That timing tells them when your agents write to that login.
@@ -1342,7 +1354,8 @@ on a real device yet (Linux Chrome, iPhone).
 - **State.** `.lever-state/push/` (0700): `vapid.key` (the signing key), `subscriptions.json`
   and `status.json` (the last send result), each 0600. `subscriptions.json` is at most 1 MiB: a
   change that would make it larger is refused, and each login keeps push marks for its 512 most
-  recent rooms. A file that another user can read keeps
+  recent rooms, 512 rooms of other instances (opened, or pushed once), and the times of the pushes from
+  unopened rooms for up to 64 instances. A file that another user can read keeps
   push off, and `lever doctor` names it. Each write is synced to disk before it replaces the
   file; an empty or damaged `vapid.key` or `subscriptions.json` (an older power loss) also keeps
   push off, and the start warning and `lever doctor` name the file: stop the proxy, remove it,

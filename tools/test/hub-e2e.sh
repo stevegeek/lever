@@ -19,8 +19,13 @@
 # server; in a room with agents of two instances a plain @agent reaches the
 # one agent of that name, and a name of both is refused; a room the member owns with the hub's login is shown on the hub's
 # page and takes the login's post; the server refuses a member's record with
-# another key for the hub or at an equal rev with other content; the hub
-# adds two TCP listeners (page and chat), on loopback, and no admin
+# another key for the hub or at an equal rev with other content; with
+# remote.push, to the fake push service tools/test/pushrecv: hub serve refuses
+# one test-host key without the other, a device subscribes and another address
+# is refused, an agent's post pushes the room id and no text, a read or a
+# refused post pushes nothing, a room the member owns pushes once until the
+# login opens it, a device answered 410 goes, and a push service that is down
+# holds up no post; the hub adds two TCP listeners (page and chat), on loopback, and no admin
 # directory; the hub's peak resident memory under 200 messages with 3 event
 # streams open (VmHWM, printed; over 64 MiB fails); the chat child killed
 # with the member connected is started again on the same listener and key,
@@ -34,7 +39,7 @@
 # tombstone and no messages.
 #
 # Needs: Linux (/proc), Go, python3, curl, ss, flock. Takes a few minutes.
-# Env: LEVER and SHAREDPOST (binaries to use; default: built into the work
+# Env: LEVER, SHAREDPOST and PUSHRECV (binaries to use; default: built into the work
 # directory), KEEP=1 (leave the work directory).
 set -uo pipefail
 
@@ -78,14 +83,18 @@ trap cleanup EXIT
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 USED=" "
 pick() { local p; while :; do p=$((21000 + RANDOM % 8000)); port_busy $p || [[ "$USED" == *" $p "* ]] || break; done; USED="$USED$p "; echo $p; }
-CP=$(pick); RP=$(pick)
+CP=$(pick); RP=$(pick); PP=$(pick)
+# The test push host in the hub's environment (LEVER_PUSH_TEST_HOSTS); "" is
+# unset.
+PUSH_AT=""
 
 say "binaries"
 mkdir -p "$WORK/bin"
-if [ -z "${LEVER:-}" ] || [ -z "${SHAREDPOST:-}" ]; then
-	(cd "$REPO_ROOT" && CGO_ENABLED=0 GOMEMLIMIT=2GiB go build -p 2 -o "$WORK/bin/" ./cmd/lever ./tools/test/sharedpost) || { bad "building lever and sharedpost"; exit 1; }
+if [ -z "${LEVER:-}" ] || [ -z "${SHAREDPOST:-}" ] || [ -z "${PUSHRECV:-}" ]; then
+	(cd "$REPO_ROOT" && CGO_ENABLED=0 GOMEMLIMIT=2GiB go build -p 2 -o "$WORK/bin/" ./cmd/lever ./tools/test/sharedpost ./tools/test/pushrecv) || { bad "building lever, sharedpost and pushrecv"; exit 1; }
 	LEVER="$WORK/bin/lever"
 	SHAREDPOST="$WORK/bin/sharedpost"
+	PUSHRECV="$WORK/bin/pushrecv"
 fi
 "$LEVER" version | head -1 | sed 's/^/      | /'
 # Stubs that record any call: a hub must reach neither.
@@ -153,8 +162,9 @@ hubconf "$HUB"
 
 # hub_start: lever hub serve in the background (HUBPID); hub_stop: SIGTERM,
 # and its exit code in HUBRC.
+hub_env() { [ -z "$PUSH_AT" ] || export LEVER_PUSH_TEST_HOSTS="$PUSH_AT"; }
 hub_start() {
-	(cd / && exec "$LEVER" hub serve "$HUB/lever.yaml") >> "$WORK/hub.log" 2>&1 &
+	(cd / && hub_env && exec "$LEVER" hub serve "$HUB/lever.yaml") >> "$WORK/hub.log" 2>&1 &
 	HUBPID=$!
 }
 hub_stop() {
@@ -165,7 +175,7 @@ hub_stop() {
 	HUBPID=""
 }
 # hub_once [timeout]: one hub serve in the foreground (OUT, RC).
-hub_once() { OUT=$(cd / && timeout "${1:-30}" "$LEVER" hub serve "$HUB/lever.yaml" 2>&1); RC=$?; }
+hub_once() { OUT=$(cd / && hub_env && timeout "${1:-30}" "$LEVER" hub serve "$HUB/lever.yaml" 2>&1); RC=$?; }
 # child_pid: the hub's chat server, the child it supervises
 # (lever broker chat --instance <id>); "" when there is none.
 child_pid() { [ -n "$HUBPID" ] && pgrep -P "$HUBPID" -f 'broker chat --instance' | head -1; }
@@ -174,6 +184,16 @@ say "the hub starts: its identity, its chat.instances entry and its chat server 
 # The TCP listeners on this host before the hub starts: the hub sets itself
 # not dumpable, so ss cannot name its process; what it adds is compared.
 listeners() { ss -Hltn 2>/dev/null | awk '{print $4}' | sort -u; }
+# pushrecv_start: the fake push service, on one address for the whole run, so
+# it is not counted as the hub's. "gone" is a device it answers 410.
+pushrecv_start() {
+	mkdir -p "$WORK/push"
+	"$PUSHRECV" -listen "127.0.0.1:$PP" -ids alice,bob,gone -gone gone -out "$WORK/push" >> "$WORK/pushrecv.log" 2>&1 &
+	RECVPID=$!
+	PIDS+=("$RECVPID")
+}
+pushrecv_start
+checkx "the fake push service listens" 'waitfor 10 port_busy "$PP"'
 listeners > "$WORK/listen.before"
 hub_start
 opsock_up() { [ -S "$HST/operator.sock" ]; }
@@ -222,7 +242,9 @@ done
 checkx "no agent route: POST wake is 404" '[ "$(code alice@example.com POST /lever/api/agents/x/wake -H "Content-Type: application/json" -d "{}")" = 404 ]'
 
 say "lever doctor on the hub, with no limactl or podman"
-chat_up() { (cd "$HUB" && "$LEVER" doctor 2>&1) | grep -q "^✓ chat —"; }
+# doctor_row <grep pattern>: a row of lever doctor, whatever its exit code.
+doctor_row() { local out; out=$(cd "$HUB" && "$LEVER" doctor 2>&1); grep -q "$1" <<< "$out"; }
+chat_up() { doctor_row "^✓ chat —"; }
 checkx "the hub's chat is up (doctor's chat row passes)" 'waitfor 60 chat_up'
 (cd "$HUB" && "$LEVER" doctor > "$WORK/doctor.txt" 2>&1); drc=$?
 sed 's/^/      | /' "$WORK/doctor.txt" | cut -c1-220
@@ -367,6 +389,115 @@ N3="hub-e2e-full-$$"
 c=$(post alice@example.com "$NRID" "@planner@lab $N3" k-n3); to=$(rowto "$N3"); show "$c $to"
 checkx "@planner@lab is addressed to the member's planner alone" '[ "$c" = 201 ] && [ "$to" = "agent:$ID_M/planner" ]'
 
+say "notifications: one test-host key without the other stops hub serve"
+# pushconf [test hosts]: the hub's lever.yaml with remote.push on.
+pushconf() { hubconf "$HUB" "  push:
+    enabled: true
+    subject: mailto:op@example.com
+${1:+    test_hosts: [\"$1\"]}"; }
+checkx "with push off the worker and the key are 404" '[ "$(code alice@example.com GET /lever/sw.js)" = 404 ] && [ "$(code alice@example.com GET /lever/api/push/key)" = 404 ]'
+hub_stop
+pushconf "127.0.0.1:$PP"
+hub_once 20
+show "$OUT"
+checkx "test_hosts in lever.yaml alone: non-zero" '[ "$RC" != 0 ] && [ "$RC" != 124 ] && [[ "$OUT" == *"TEST ONLY"* ]]'
+pushconf
+PUSH_AT="127.0.0.1:$PP"
+hub_once 20
+checkx "the environment variable alone: non-zero" '[ "$RC" != 0 ] && [ "$RC" != 124 ] && [[ "$OUT" == *"TEST ONLY"* ]]'
+pushconf "127.0.0.1:$PP"
+hub_start
+checkx "with both the hub serves" 'waitfor 30 page_up && waitfor 60 chat_up'
+checkx "and lever doctor fails its push row, TEST ONLY" 'doctor_row "^✗ push —.*TEST ONLY"'
+checkx "the worker and the key are served" '[ "$(code alice@example.com GET /lever/sw.js)" = 200 ] && [ "$(H alice@example.com GET /lever/api/push/key | jf "len(d[\"key\"])")" = 87 ]'
+checkx "push/ is 0700, its key 0600 ($(stat -c %s "$HST/push/vapid.key" 2>/dev/null) bytes)" '[ "$(stat -c %a "$HST/push")" = 700 ] && [ "$(stat -c %a "$HST/push/vapid.key")" = 600 ]'
+CPID=$(child_pid)
+checkx "the chat child has no push test variable it could read" '[ -n "$CPID" ] && ! tr "\0" "\n" 2>/dev/null < "/proc/$CPID/environ" | grep -q LEVER_PUSH'
+
+say "a device subscribes; another address does not"
+# subscribe <login> <id> [curl args]: the subscription pushrecv made for id.
+subscribe() { local l=$1 id=$2; shift 2; code "$l" POST /lever/api/push/subscriptions -H "Content-Type: application/json" --data-binary "@$WORK/push/sub-$id.json" "$@"; }
+# subat <endpoint>: alice's subscription with another endpoint.
+subat() {
+	python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["endpoint"] = sys.argv[2]; json.dump(d, open(sys.argv[3], "w"))' \
+		"$WORK/push/sub-alice.json" "$1" "$WORK/push/sub-other.json"
+	subscribe alice@example.com other
+}
+checkx "from another origin: 403" '[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Host: $SERVE_HOST" -H "Origin: https://evil.example.com" -H "Tailscale-User-Login: alice@example.com" -H "Content-Type: application/json" --data-binary "@$WORK/push/sub-alice.json" "http://127.0.0.1:$RP/lever/api/push/subscriptions")" = 403 ]'
+checkx "another loopback port: 400" '[ "$(subat "http://127.0.0.1:$RP/push/alice")" = 400 ]'
+checkx "a host that is no push service: 400" '[ "$(subat "https://example.com/")" = 400 ]'
+checkx "alice's device: 201" '[ "$(subscribe alice@example.com alice)" = 201 ]'
+checkx "bob's, one the push service no longer knows: 201" '[ "$(subscribe bob@example.com gone)" = 201 ]'
+checkx "the subscriptions are 0600 ($(stat -c %s "$HST/push/subscriptions.json" 2>/dev/null) bytes)" '[ "$(stat -c %a "$HST/push/subscriptions.json")" = 600 ]'
+# pstore <expression over s, the login's entry> <login>
+pstore() { python3 -c 'import json, sys
+s = json.load(open(sys.argv[1]))["logins"].get(sys.argv[3], {})
+sys.exit(0 if eval(sys.argv[2], {}, {"s": s}) else 1)' "$HST/push/subscriptions.json" "$1" "$2"; }
+baseline() { pstore "'$RID' in s.get('seen', {}) and '$MRID' in s.get('seen', {})" alice@example.com && pstore "'$RID' in s.get('seen', {})" bob@example.com; }
+checkx "the first pass marks the rooms as seen" 'waitfor 90 baseline'
+# pushes <id> [room]: how many pushes id's device got, for room.
+pushes() { python3 -c 'import json, os, sys
+n = 0
+if os.path.exists(sys.argv[1]):
+    for line in open(sys.argv[1]):
+        d = json.loads(line)
+        n += d["id"] == sys.argv[2] and d["vapid"] == "ok" and (sys.argv[3] == "" or d["payload"] in (json.dumps({"v": 1, "room": sys.argv[3], **x}, separators=(",", ":")) for x in ({}, {"new": True})))
+print(n)' "$WORK/push/received.jsonl" "$1" "${2:-}"; }
+checkx "and pushes nothing for what was there" '[ "$(pushes alice)" = 0 ]'
+
+# push_state: what a failed check needs: the payloads received, the audit's
+# push lines and the rooms' marks (ids and times, no key and no endpoint).
+push_state() {
+	local lines_py='import json, os, sys
+for line in open(sys.argv[1]) if os.path.exists(sys.argv[1]) else []:
+    d = json.loads(line)
+    if d.get("method") == "PUSH" or "payload" in d:
+        print({k: d[k] for k in d if k in ("time", "at", "ts_login", "id", "path", "decision", "status", "reason", "payload")})'
+	{ python3 -c "$lines_py" "$HST/remote-audit.jsonl"; python3 -c "$lines_py" "$WORK/push/received.jsonl"
+	python3 -c 'import json, sys
+for l, e in json.load(open(sys.argv[1]))["logins"].items():
+    print(l, len(e.get("subs") or []), {k: e.get(k) for k in ("seen", "opened", "knocked", "knocks")})' "$HST/push/subscriptions.json"; } 2>&1 | tail -n 40 | sed 's/^/      | /'
+}
+say "an agent's post pushes the room id, and nothing else"
+agent_post() { [[ "$(sp -room "$1" -from-agent planner -text "$2")" == posted* ]]; }
+# read_room <room>: alice reads all of it, as the page does.
+read_room() {
+	local id
+	id=$(hist "$1" | jf 'd["messages"][-1]["id"]')
+	[ "$(code alice@example.com POST "/lever/api/rooms/$1/read" -H "Content-Type: application/json" -d "{\"id\": \"$id\"}")" = 204 ]
+}
+N1="hub-e2e-push-$$"
+checkx "the member's agent posts in the hub's room and in its own" 'agent_post "$RID" "$N1 one" && agent_post "$MRID" "$N1 two"'
+one_each() { [ "$(pushes alice "$RID")" = 1 ] && [ "$(pushes alice "$MRID")" = 1 ]; }
+checkx "alice's device gets one push for each, the room id only (the member's room is not opened)" 'waitfor 30 one_each'
+[ "$fail" = 0 ] || push_state
+dev_gone() { [ "$(pushes gone)" = 1 ] && pstore "not s.get('subs')" bob@example.com; }
+checkx "the device answered 410 is removed" 'waitfor 30 dev_gone'
+checkx "both agents post again, and alice reads the hub's room" 'agent_post "$RID" "$N1 three" && agent_post "$MRID" "$N1 four" && read_room "$RID"'
+out=$(sp -room "$RID" -from-agent planner -signer stranger -text "$N1 forged"); show "$out"
+checkx "the server refuses a forged post" '[[ "$out" == *"does not verify"* ]]'
+sleep 70 # past the one push a minute of a room
+checkx "a read message, a refused post and a second post in the unopened room push nothing" '[ "$(pushes alice)" = 2 ]'
+[ "$fail" = 0 ] || push_state
+checkx "the push of the unopened room says so, the other does not" 'grep -F "$MRID" "$WORK/push/received.jsonl" | grep -q "new.*true" && ! grep -F "$RID" "$WORK/push/received.jsonl" | grep -q "new.*true"'
+checkx "alice opens the member's room" 'read_room "$MRID"'
+opened() { pstore "'$MRID' in s.get('opened', [])" alice@example.com; }
+checkx "which is recorded" 'waitfor 10 opened'
+checkx "and the next post there pushes" 'agent_post "$MRID" "$N1 five" && waitfor 30 "[ \"\$(pushes alice \"$MRID\")\" = 2 ]"'
+checkx "no message text, login or name reached the push service" '! grep -qE "$N1|example.com|planner|DECRYPT" "$WORK/push/received.jsonl"'
+
+say "a push service that is down holds up nothing"
+kill "$RECVPID" 2>/dev/null; wait "$RECVPID" 2>/dev/null
+checkx "the member's agent posts" 'agent_post "$RID" "$N1 six"'
+push_failed() { grep -q "\"push-failed\"" "$HST/remote-audit.jsonl"; }
+c=$(code bob@example.com POST "/lever/api/rooms/$RID/messages" -m 2 -H "Content-Type: application/json" -d "{\"text\": \"$N1 seven\", \"key\": \"k-push-7\"}")
+checkx "a page post is answered within 2 s ($c)" '[ "$c" = 200 ] || [ "$c" = 201 ]'
+checkx "the failed push is in the audit" 'waitfor 30 push_failed'
+checkx "with no endpoint path" '! grep -q "$PP/push/" "$HST/remote-audit.jsonl"'
+pushrecv_start
+checkx "the push service is back, and each login has a device for the load below" \
+	'waitfor 10 port_busy "$PP" && [ "$(subscribe alice@example.com alice)" = 201 ] && [ "$(subscribe bob@example.com bob)" = 201 ]'
+
 say "two TCP listeners on loopback, no admin directory, no agent state"
 lst=$(listeners | comm -13 "$WORK/listen.before" -)
 show "$lst"
@@ -381,7 +512,7 @@ checkx "no ca.key, broker.key, runtime/, usage-ledger/, message-queue/, tools/ o
 	'(for f in ca.key broker.key runtime usage-ledger message-queue tools directive.sock; do [ ! -e "$HST/$f" ] || exit 1; done)'
 checkx "the pid file names this process" '[ "$(cat "$HST/broker.pid" 2>/dev/null | tr -dc 0-9)" = "$HUBPID" ]'
 
-say "footprint: 200 messages in 3 rooms with 3 event streams open"
+say "footprint: 200 messages in 3 rooms with 3 event streams and a device for each login"
 R2=$(J alice@example.com POST /lever/api/rooms "$(roombody e2e-two bob@example.com)" | head -1 | jf 'd.get("id", "")')
 R3=$(J bob@example.com POST /lever/api/rooms "$(roombody e2e-three alice@example.com)" | head -1 | jf 'd.get("id", "")')
 checkx "two more rooms" '[ -n "$R2" ] && [ -n "$R3" ]'
@@ -410,6 +541,8 @@ checkx "all 200 posts are taken" '[ "$posted" = 200 ]'
 for r in "${ROOMS[@]}"; do hist "$r" > /dev/null; hist "$r" bob@example.com > /dev/null; done
 sleep 6
 checkx "every event stream got an event for each message" '(for i in 1 2 3; do [ "$(grep -c "^event: " "$WORK/events$i.txt")" -ge 200 ] || exit 1; done)'
+PA=$(pushes alice) PB=$(pushes bob)
+checkx "each login's device got pushes ($PA, $PB)" '[ "$PA" -gt 2 ] && [ "$PB" -gt 0 ]'
 HWM=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p' "/proc/$HUBPID/status")
 RSS=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\) kB/\1/p' "/proc/$HUBPID/status")
 FDS=$(ls "/proc/$HUBPID/fd" 2>/dev/null | wc -l)
@@ -472,6 +605,26 @@ checkx "it exits ($HUBRC) and removes its socket and pid file" '[ ! -e "$HST/ope
 child_gone() { [ -z "$CPID" ] || ! kill -0 "$CPID" 2>/dev/null; }
 checkx "the chat child ($CPID) is gone with it" 'waitfor 10 child_gone'
 checkx "nothing listens on its ports" '! port_busy "$RP" && ! port_busy "$CP"'
+
+say "push off again: its files must go first"
+hubconf "$HUB"
+PUSH_AT=""
+hub_once 20
+show "$OUT"
+checkx "hub serve refuses push/" '[ "$RC" != 0 ] && [ "$RC" != 124 ] && [[ "$OUT" == *"/push is not something a hub keeps"* ]]'
+rm -rf "$HST/push"
+
+say "the page's port taken: hub serve exits"
+python3 -c 'import socket, sys, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(); time.sleep(90)' "$RP" &
+HOLDPID=$!
+PIDS+=("$HOLDPID")
+waitfor 10 port_busy "$RP"
+hub_once 60
+show "$OUT"
+checkx "non-zero, and it does not hang ($RC)" '[ "$RC" != 0 ] && [ "$RC" != 124 ]'
+kill "$HOLDPID" 2>/dev/null; wait "$HOLDPID" 2>/dev/null
 
 say "chat off: a held identity lock makes hub serve exit non-zero"
 flock -o "$HST/identity/lock" sleep 60 &

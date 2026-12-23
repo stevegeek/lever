@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/webpush"
 )
 
@@ -24,6 +26,13 @@ import (
 const (
 	pushEvery   = 60 * time.Second
 	pushCatchUp = time.Hour
+	// pushesPerMinute bounds a login's message pushes over all its rooms in
+	// pushEvery; a room over it is checked again when the minute allows.
+	pushesPerMinute = 6
+	// maxSends is how many push requests the process has under way at once.
+	maxSends = 8
+	// openedQueue is how many opened marks wait for Run to store them.
+	openedQueue = 64
 	// pushSummaryWait bounds one room list or page read.
 	pushSummaryWait = 15 * time.Second
 	// pushPage is how many of a room's newest messages a check reads.
@@ -77,21 +86,30 @@ func (p *Push) setForeign(login string, rooms map[string]bool) {
 	_ = p.store.KeepOpened(login, rooms)
 }
 
+type openedRoom struct{ login, room string }
+
 // opened records that login's read route succeeded in room: a room of
-// another owner, or any room while no list has said which those are.
+// another owner, or any room while no list has said which those are. It
+// runs in the request, so it never touches the store, whose writes sync the
+// disk: Run stores the mark. A full queue drops it, and the next read of the
+// room sets it.
 func (p *Push) opened(login, room string) {
 	p.mu.Lock()
 	foreign, known := p.foreign[login]
 	p.mu.Unlock()
 	if !known || foreign[room] {
-		_ = p.store.SetOpened(login, room)
+		select {
+		case p.opens <- openedRoom{login, room}:
+		default:
+		}
 	}
 }
 
 // unopened reports a room of another owner that login has not opened on
-// this page: no push for such a room until the login opened
-// it, so a pinned owner cannot push to a person's devices by listing the
-// login. The opened mark is the proxy's own (PushStore.Opened), never the
+// this page. Such a room pushes once (a knock) and is then silent until the
+// login opens it, and an owner has maxKnocks of those a day, so a pinned
+// owner cannot flood a person's devices by listing the login in rooms. The
+// opened mark is the proxy's own (PushStore.Opened), never the
 // chat server's read mark, which that server or the owner could set.
 func (p *Push) unopened(login, room string) bool {
 	p.mu.Lock()
@@ -128,9 +146,9 @@ var errCheck = errors.New("push check: no decision")
 // catchUp (a new subscription, or the broker stream back) a room never seen
 // only sets the mark, and a message older than pushCatchUp only moves it; so
 // does any message of a room of another owner the login has not opened. A
-// page with nothing for the login, or nothing unread, moves the mark
-// without a push. schedule asks for a later check (the trailing push); nil:
-// none.
+// page with nothing for the login, or nothing unread, or of an unopened room
+// with no knock left, moves the mark without a push. schedule asks for a
+// later check (the trailing push); nil: none.
 func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage, catchUp bool, schedule func(room string, after time.Duration)) error {
 	mark, had := p.store.Mark(login, room)
 	if last != nil && had && !newerRow(last.Time, last.ID, mark.At, mark.ID) {
@@ -158,7 +176,8 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 		return nil
 	}
 	next := PushMark{ID: newest.ID, At: newest.Time}
-	if catchUp && (!had || p.now().Sub(newest.Time) > pushCatchUp) || p.unopened(login, room) {
+	unopened := p.unopened(login, room)
+	if catchUp && (!had || unopened || p.now().Sub(newest.Time) > pushCatchUp) {
 		_ = p.store.SetMark(login, room, next)
 		return nil
 	}
@@ -181,11 +200,12 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 			break
 		}
 	}
-	if page.Unread <= 0 || hit == nil {
+	owner, _ := ids.RoomOwner(room)
+	if page.Unread <= 0 || hit == nil || unopened && !p.store.MayKnock(login, owner, room, p.now()) {
 		_ = p.store.SetMark(login, room, next)
 		return nil
 	}
-	wait, release := p.takeSlot(login, room)
+	wait, release := p.takeRoomSlot(login, room)
 	if wait > 0 {
 		// The trailing push: checked again once the slot is free.
 		if schedule != nil {
@@ -193,12 +213,22 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 		}
 		return nil
 	}
-	if err := p.store.SetMark(login, room, next); err != nil {
+	push := true
+	if unopened {
+		push, err = p.store.Knock(login, owner, room, next, p.now())
+	} else {
+		err = p.store.SetMark(login, room, next)
+	}
+	if err != nil {
 		// Nothing went out: the retry may push at once. The mark is not
 		// stored, so the retry decides the same message again, not a second.
 		release()
 		p.record(login, room, "", DecisionPushFailed, 0, "store")
 		return errCheck
+	}
+	if !push {
+		release()
+		return nil
 	}
 	if hit.FromKind == "agent" && agentNameRE.MatchString(hit.From) {
 		// That agent's "waiting" push would say the same again.
@@ -206,41 +236,71 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 	}
 	// The mark is stored: the sends must outlive the check. notify bounds
 	// them itself.
-	p.notify(context.WithoutCancel(ctx), login, room)
+	p.notify(context.WithoutCancel(ctx), login, room, unopened)
 	return nil
 }
 
-// release gives back a spent slot when no push went out.
+// takeSlot spends the one push a minute of (login, agent): wait is 0, or
+// how long until the next one.
 func (p *Push) takeSlot(login, agent string) (wait time.Duration, release func()) {
-	k := login + "\x00" + agent
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := p.now()
-	prev, had := p.last[k]
-	if had && now.Sub(prev) < pushEvery {
+	return p.takeSlotLocked(login, agent, p.now())
+}
+
+// takeSlotLocked is takeSlot with p.mu held; release gives the slot back
+// when no push went out.
+func (p *Push) takeSlotLocked(login, agent string, now time.Time) (wait time.Duration, release func()) {
+	maps.DeleteFunc(p.last, func(_ string, t time.Time) bool { return now.Sub(t) >= pushEvery })
+	k := login + "\x00" + agent
+	if prev, had := p.last[k]; had {
 		return pushEvery - now.Sub(prev), func() {}
 	}
 	p.last[k] = now
 	return 0, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if !p.last[k].Equal(now) {
-			return // spent again since
-		}
-		if had {
-			p.last[k] = prev
-		} else {
+		if p.last[k].Equal(now) { // else spent again since
 			delete(p.last, k)
 		}
 	}
 }
 
+// takeRoomSlot is takeSlot for a message in room, which also spends one of
+// login's pushesPerMinute.
+func (p *Push) takeRoomSlot(login, room string) (wait time.Duration, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	sent := slices.DeleteFunc(p.sent[login], func(t time.Time) bool { return now.Sub(t) >= pushEvery })
+	p.sent[login] = sent
+	if len(sent) >= pushesPerMinute {
+		return pushEvery - now.Sub(sent[0]), func() {}
+	}
+	wait, freeRoom := p.takeSlotLocked(login, room, now)
+	if wait > 0 {
+		return wait, freeRoom
+	}
+	p.sent[login] = append(sent, now)
+	return 0, func() {
+		freeRoom()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if i := slices.Index(p.sent[login], now); i >= 0 {
+			p.sent[login] = slices.Delete(p.sent[login], i, i+1)
+		}
+	}
+}
+
 // notify sends the content-free push for a message in room: its id only.
-func (p *Push) notify(ctx context.Context, login, room string) {
+// unopened says the login never opened it: the device then shows no name,
+// which another instance chose.
+func (p *Push) notify(ctx context.Context, login, room string, unopened bool) {
 	payload, _ := json.Marshal(struct {
 		V    int    `json:"v"`
 		Room string `json:"room"`
-	}{1, room})
+		New  bool   `json:"new,omitempty"`
+	}{1, room, unopened})
 	p.sendAll(ctx, login, room, payload)
 }
 
@@ -256,8 +316,8 @@ func (p *Push) notifyKind(ctx context.Context, login, agent, kind string) {
 }
 
 // sendAll sends payload to every subscription of login at once, each bounded
-// by SendTimeout, so a slow push service holds the login's checks for one
-// send time. After Run stops the sends get shutdownGrace more. key (a room
+// by SendTimeout, with at most maxSends under way in the process: a slow
+// push service holds the pushes, never the page or the events. After Run stops the sends get shutdownGrace more. key (a room
 // id or an agent's name) names the push in the audit.
 func (p *Push) sendAll(ctx context.Context, login, key string, payload []byte) {
 	if p.g != nil && !p.g.loginCurrent(login) {
@@ -278,11 +338,15 @@ func (p *Push) sendAll(ctx context.Context, login, key string, payload []byte) {
 		}
 	}()
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, maxSubsPerLogin)
+	defer wg.Wait()
 	for _, sub := range p.store.Subs(login) {
-		sem <- struct{}{}
+		select {
+		case p.sends <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		wg.Go(func() {
-			defer func() { <-sem }()
+			defer func() { <-p.sends }()
 			sctx, cancel := context.WithTimeout(ctx, webpush.SendTimeout)
 			status, err := p.send.Send(sctx, sub.Subscription, payload)
 			cancel()
@@ -299,7 +363,6 @@ func (p *Push) sendAll(ctx context.Context, login, key string, payload []byte) {
 			}
 		})
 	}
-	wg.Wait()
 }
 
 func sendFault(err error) string {

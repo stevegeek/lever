@@ -164,7 +164,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 			t.Errorf("chat CSP contains %q: %s", bad, csp)
 		}
 	}
-	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/;", "style-src mac.ts.net/lever/;",
+	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js;", "style-src mac.ts.net/lever/;",
 		"img-src mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 		"require-trusted-types-for 'script'", "trusted-types 'none'"} {
 		if !strings.Contains(csp, need) {
@@ -174,12 +174,12 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 	if strings.Contains(csp, "worker-src") {
 		t.Errorf("push off: the CSP names a worker source: %s", csp)
 	}
-	if want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/; connect-src 'self'; " +
+	if want := "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
 		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"; csp != want {
 		t.Errorf("chat CSP\n got %s\nwant %s", csp, want)
 	}
-	if got := chatCSPFor("127.0.0.1:8445", "", false); !strings.Contains(got, "script-src 127.0.0.1:8445/lever/;") {
+	if got := chatCSPFor("127.0.0.1:8445", "", false); !strings.Contains(got, "script-src 127.0.0.1:8445/lever/agentpanel.js 127.0.0.1:8445/lever/base.js 127.0.0.1:8445/lever/chat.js ") {
 		t.Errorf("an address with a port must be nameable: %s", got)
 	}
 	// An IPv6 literal cannot be written into CSP, and an unparsable source

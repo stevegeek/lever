@@ -794,6 +794,53 @@ func TestVerifyMissesDoNotStarveGenuineMessages(t *testing.T) {
 	}
 }
 
+// Past the miss budget a verify reads no file and writes one audit line a
+// minute: a record only another broker wrote answers rate limited, never
+// none, and one that is used up is refused from memory.
+func TestVerifyMissesPastTheBudgetAreCheap(t *testing.T) {
+	f := verifyBroker(t)
+	used := f.plantSend(t, "manager", "worker:scratch", "used up", time.Now())
+	f.verify(t, "manager", wire.MessageVerifyRequest{Ref: used})
+	f.b.chatUses.mu.Lock()
+	f.b.chatUses.used["manager\x00lever:"+used] = time.Now().Add(-chatRepeatGrace - time.Minute)
+	f.b.chatUses.mu.Unlock()
+	miss := func() wire.MessageVerifyResponse {
+		ref, _ := sentledger.NewID()
+		resp, _ := f.verify(t, "manager", wire.MessageVerifyRequest{Ref: ref})
+		return resp
+	}
+	for range verifyMissLimit {
+		miss()
+	}
+	before := strings.Count(f.audit.String(), "op=verify")
+	for range 50 {
+		if r := miss(); r.Reason != reasonRateLimited {
+			t.Fatalf("past the budget: %+v", r)
+		}
+	}
+	if n := strings.Count(f.audit.String(), "op=verify") - before; before < verifyMissLimit || n != 1 {
+		t.Fatalf("%d audit lines, then %d past the budget, want 1", before, n)
+	}
+	other, err := sentledger.Open(f.sent, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := sentledger.NewID()
+	if err := other.Begin(sentledger.Sent{ID: id, Recipient: "manager", Kind: "worker:scratch", Body: "theirs", Before: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw := f.verify(t, "manager", wire.MessageVerifyRequest{Ref: id})
+	wantResult(t, "another broker's record", resp, raw, wire.VerifyUnavailable, reasonRateLimited)
+	// The record of uses is not read either: unreadable, it would answer
+	// use_record.
+	f.b.chatUses.path = filepath.Join(f.sent, "missing", "u.jsonl")
+	if err := os.WriteFile(filepath.Join(f.sent, "missing"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = f.verify(t, "manager", wire.MessageVerifyRequest{Ref: used})
+	wantResult(t, "used up", resp, raw, wire.VerifyUnavailable, reasonRateLimited)
+}
+
 // TestVerifyBadBody: a body that is not JSON is none/bad_request (a retry
 // with the same input cannot succeed).
 func TestVerifyBadBody(t *testing.T) {

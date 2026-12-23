@@ -284,9 +284,12 @@ func (g *gate) serveVoice(w http.ResponseWriter, r *http.Request, line *AuditLin
 		buf.Grow(int(r.ContentLength))
 	}
 	_, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, limit))
-	// The deadline is for the upload, not the GPU wait. net/http lifts it at EOF;
-	// lifting it here also covers a body cut short.
-	_ = rc.SetReadDeadline(time.Time{})
+	// The deadline is for the upload, not the GPU wait: net/http lifts it at
+	// EOF. A body that stalled or is too long keeps it, or net/http would wait
+	// for the rest of it, without end, before it answers.
+	if err == nil {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
 	switch {
 	case tooLarge(err):
 		g.refuseVoice(w, r, line, http.StatusRequestEntityTooLarge, "too-long")

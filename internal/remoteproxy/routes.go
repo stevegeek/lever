@@ -123,6 +123,9 @@ type route struct {
 	rule    writeRule
 	// maxBody overrides defaultWriteBody for a ruleJSON row.
 	maxBody int64
+	// chatRead marks a read the broker answers from the rooms: the login's
+	// chat read limits apply (limits.go).
+	chatRead bool
 	// on, when set, says whether the feature behind the row is on; off, the
 	// row is a 404.
 	on func(g *gate, login string) bool
@@ -203,8 +206,8 @@ func routeRows() []route {
 		{method: "GET", pattern: chatEventsPath, act: ActChat, serve: func(g *gate, c *call) {
 			g.serveEvents(c.w, c.r, c.line, c.viewer(g))
 		}},
-		{method: "GET", pattern: "/lever/api/rooms", act: ActChat, serve: (*gate).serveRooms},
-		{method: "GET", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, serve: (*gate).serveRoomHistory},
+		{method: "GET", pattern: "/lever/api/rooms", act: ActChat, chatRead: true, serve: (*gate).serveRooms},
+		{method: "GET", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, chatRead: true, serve: (*gate).serveRoomHistory},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, rule: ruleJSON, maxBody: chatPostLimit, serve: (*gate).serveRoomPost},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/read", act: ActChat, rule: ruleJSON, serve: (*gate).serveRoomRead},
 
@@ -477,7 +480,12 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 		g.answerPlain(w, r, line, DecisionDenyWrite, status, word)
 		return
 	}
-	row.serve(g, &call{w: w, r: r, line: line, login: login, params: params})
+	c := &call{w: w, r: r, line: line, login: login, params: params}
+	done, ok := g.limitRow(c, row)
+	defer done()
+	if ok {
+		row.serve(g, c)
+	}
 }
 
 // checkWrite applies a row's write rule: the status and a fixed word for a

@@ -770,7 +770,7 @@ func TestTwoStoresRotate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines += strings.Count(string(b), "\n")
+		lines += strings.Count(string(b), `"k":"msg"`)
 	}
 	for _, s := range []*Store{s1, s2} {
 		ms, _, err := historyOf(s, roomA)

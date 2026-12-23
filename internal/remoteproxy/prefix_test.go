@@ -18,18 +18,17 @@ func etagOfBody(b string) string {
 	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
-// With no prefix every answer has exactly these headers, as before a front
-// could name one: written out, not computed from the code under test.
+// With no prefix every answer has exactly these headers: written out, not computed from the code under test.
 func TestNoPrefixAnswersAreExact(t *testing.T) {
 	const (
-		chatCSP = "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/; connect-src 'self'; " +
+		chatCSP = "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
 			"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 			"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
-		termCSP = "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/ 'unsafe-inline'; " +
+		termCSP = "default-src 'none'; script-src mac.ts.net/lever/base.js mac.ts.net/lever/terminal.js mac.ts.net/lever/vendor/xterm/xterm.js; style-src mac.ts.net/lever/ 'unsafe-inline'; " +
 			"connect-src 'self' wss://mac.ts.net; img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; " +
 			"form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
-		pushCSP = "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/; connect-src 'self'; " +
-			"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; worker-src mac.ts.net/lever/; base-uri 'none'; " +
+		pushCSP = "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
+			"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; worker-src mac.ts.net/lever/sw.js; base-uri 'none'; " +
 			"form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types lever-sw"
 		html, js, text = "text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/plain; charset=utf-8"
 	)
@@ -57,7 +56,8 @@ func TestNoPrefixAnswersAreExact(t *testing.T) {
 		{"no such path", "/lever/nope", chatCSP, text, plain, 404, false, nil},
 	} {
 		want := http.Header{"Content-Security-Policy": {c.csp}, "Content-Type": {c.ctype}, "X-Content-Type-Options": {"nosniff"},
-			"X-Frame-Options": {"DENY"}, "Referrer-Policy": {"no-referrer"}, "Cache-Control": {"no-store"}}
+			"X-Frame-Options": {"DENY"}, "Referrer-Policy": {"no-referrer"}, "Cache-Control": {"no-store"},
+			"Cross-Origin-Resource-Policy": {"same-origin"}}
 		for k, v := range c.more {
 			want.Set(k, v)
 		}
@@ -113,10 +113,10 @@ var badPrefixes = [][]string{
 // Under a prefix each source names <prefix>/lever/ and is as tight as it is
 // without one, the ETag is the prefix's own, and Vary says why.
 func TestPrefixPolicy(t *testing.T) {
-	const lab = "default-src 'none'; script-src mac.ts.net/s/lab/lever/; style-src mac.ts.net/s/lab/lever/; connect-src 'self'; " +
+	const lab = "default-src 'none'; script-src mac.ts.net/s/lab/lever/agentpanel.js mac.ts.net/s/lab/lever/base.js mac.ts.net/s/lab/lever/chat.js mac.ts.net/s/lab/lever/chatcore.js mac.ts.net/s/lab/lever/roomadmin.js; style-src mac.ts.net/s/lab/lever/; connect-src 'self'; " +
 		"img-src mac.ts.net/s/lab/lever/; manifest-src mac.ts.net/s/lab/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
-	const term = "default-src 'none'; script-src mac.ts.net/s/lab/lever/; style-src mac.ts.net/s/lab/lever/ 'unsafe-inline'; " +
+	const term = "default-src 'none'; script-src mac.ts.net/s/lab/lever/base.js mac.ts.net/s/lab/lever/terminal.js mac.ts.net/s/lab/lever/vendor/xterm/xterm.js; style-src mac.ts.net/s/lab/lever/ 'unsafe-inline'; " +
 		"connect-src 'self' wss://mac.ts.net; img-src mac.ts.net/s/lab/lever/; manifest-src mac.ts.net/s/lab/lever/; base-uri 'none'; " +
 		"form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
 	// Push is on, but not under a prefix: the policy names no worker.
@@ -194,7 +194,8 @@ func TestBadPrefixIsRefused(t *testing.T) {
 				t.Fatalf("%.80q %s: %d %q", v, path, rw.Code, rw.Body)
 			}
 			want := http.Header{"Content-Security-Policy": {chatCSPFor(testServeHost, "", false)}, "Content-Type": {"text/plain; charset=utf-8"},
-				"X-Content-Type-Options": {"nosniff"}, "X-Frame-Options": {"DENY"}, "Referrer-Policy": {"no-referrer"}, "Cache-Control": {"no-store"}}
+				"X-Content-Type-Options": {"nosniff"}, "X-Frame-Options": {"DENY"}, "Referrer-Policy": {"no-referrer"}, "Cache-Control": {"no-store"},
+				"Cross-Origin-Resource-Policy": {"same-origin"}}
 			if path == chatAgentsPath {
 				want.Set("Content-Type", "application/json")
 			}

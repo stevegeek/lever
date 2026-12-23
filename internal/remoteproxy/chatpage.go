@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,17 +47,18 @@ const (
 	chatManifestPath = "/lever/manifest.webmanifest"
 )
 
-// chatCSPFor is the page's policy: script, style and manifest only from
-// lever's own /lever/ path, connections only to its own origin, nothing
-// inline, no frame, no form target. The path keeps the policy to the page's
-// own files whatever else the origin ever serves. A serveHost the policy cannot name (cspHost)
+// chatCSPFor is the page's policy: scripts only by the names of the page's
+// own files, style and manifest only from lever's own /lever/ path,
+// connections only to its own origin, nothing inline, no frame, no form
+// target. So no answer of /lever/api/, a download among them, can be loaded
+// as a script, whatever its type. A serveHost the policy cannot name (cspHost)
 // falls back to 'self'. Opened under any name but base_url's host, the page's
 // own files are blocked; those names are not for a browser.
 //
 // prefix is the front's (frontPrefix), "" for none: the page's files are then
 // at <prefix>/lever/ and nowhere else.
 //
-// With push on, worker-src names /lever/ and Trusted Types allows exactly
+// With push on, worker-src names the worker's file and Trusted Types allows exactly
 // lever-sw, whose only output is the literal worker URL, because
 // serviceWorker.register is a script-URL sink.
 func chatCSPFor(serveHost, prefix string, push bool) string {
@@ -66,29 +68,63 @@ func chatCSPFor(serveHost, prefix string, push bool) string {
 	}
 	worker, tt := "", "'none'"
 	if push {
-		worker, tt = "worker-src "+own+"; ", chatSWPolicy
+		worker, tt = "worker-src "+scriptSources(serveHost, prefix, chatSWPath)+"; ", chatSWPolicy
 	}
 	// Trusted Types with no policy allowed makes every markup or script sink
 	// throw: a second guard on the same rule.
-	return "default-src 'none'; script-src " + own + "; style-src " + own + "; connect-src 'self'; " +
+	return "default-src 'none'; script-src " + scriptSources(serveHost, prefix, scriptPaths(chatAssets)...) + "; style-src " + own + "; connect-src 'self'; " +
 		"img-src " + img + "; manifest-src " + own + "; " + worker + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 		"require-trusted-types-for 'script'; trusted-types " + tt
 }
 
 // terminalCSPFor is the terminal document's policy (4.4, and spike S1 in
-// the plan's section 15): the chat page's with push off, and two changes.
+// the plan's section 15): the chat page's with push off, and three changes.
 // style-src adds 'unsafe-inline', because xterm.js draws its colours and
-// cell sizes with style elements and inline styles; script-src is the chat
-// page's, and Trusted Types still allows no policy, so no markup or script
+// cell sizes with style elements and inline styles; script-src names the
+// terminal's scripts and not the chat page's; Trusted Types still allows no policy, so no markup or script
 // sink works. connect-src names wss://<serve host> as well as 'self'.
 func terminalCSPFor(serveHost, prefix string) string {
 	own, img, connect := "'self'", "'self'", "'self'"
 	if cspHost(serveHost) {
 		own, img, connect = serveHost+prefix+chatPrefix, serveHost+prefix+chatPrefix, "'self' wss://"+serveHost
 	}
-	return "default-src 'none'; script-src " + own + "; style-src " + own + " 'unsafe-inline'; connect-src " + connect + "; " +
+	return "default-src 'none'; script-src " + scriptSources(serveHost, prefix, terminalScripts()...) + "; style-src " + own + " 'unsafe-inline'; connect-src " + connect + "; " +
 		"img-src " + img + "; manifest-src " + own + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 		"require-trusted-types-for 'script'; trusted-types 'none'"
+}
+
+// scriptPaths are the scripts among assets, sorted. A script a page loads or
+// imports is served, so a new one is in the policy without another edit.
+func scriptPaths(assets map[string]pageAsset) []string {
+	var out []string
+	for p, a := range assets {
+		if strings.HasPrefix(a.contentType, "text/javascript") {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// terminalScripts are the terminal document's scripts: its own files, and
+// base.js, which it shares with the chat page and imports.
+func terminalScripts() []string {
+	out := append(scriptPaths(terminalAssets), "/lever/base.js")
+	slices.Sort(out)
+	return out
+}
+
+// scriptSources names each path on serveHost, under the front's prefix, as a CSP source: a source with
+// no trailing slash matches that file only.
+func scriptSources(serveHost, prefix string, paths ...string) string {
+	if !cspHost(serveHost) {
+		return "'self'"
+	}
+	var out []string
+	for _, p := range paths {
+		out = append(out, serveHost+prefix+p)
+	}
+	return strings.Join(out, " ")
 }
 
 // chatSWPolicy only turns the literal "/lever/sw.js" into a script URL
@@ -241,10 +277,6 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 		g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
 		return
 	}
-	if _, ok := terminalAssets[p]; ok {
-		// No other site may load the terminal's files.
-		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	}
 	g.serveFile(w, r, line, f, "")
 }
 
@@ -255,7 +287,6 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 func (g *gate) serveTerminal(w http.ResponseWriter, r *http.Request, line *AuditLine) {
 	// A page that opened this one keeps no handle on it.
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	prefix, _ := frontPrefix(r)
 	g.serveFile(w, r, line, g.chat.terminal, terminalCSPFor(g.cfg.ServeHost, prefix))
 }
@@ -301,7 +332,7 @@ func etagMatches(header, etag string) bool {
 // page one that allows nothing. There is no push under a front's prefix, so
 // that policy names no worker. Vary is set only with a prefix.
 func (g *gate) setPolicy(h http.Header, r *http.Request) {
-	csp := "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	csp := inertCSP
 	if g.chat != nil {
 		prefix, _ := frontPrefix(r)
 		csp = chatCSPFor(g.cfg.ServeHost, prefix, g.cfg.Push != nil && prefix == "")
@@ -313,18 +344,14 @@ func (g *gate) setPolicy(h http.Header, r *http.Request) {
 }
 
 // answerChat audits and writes one of the proxy's own answers. Every answer
-// carries the page's CSP (or, with no page, one that allows nothing), so
-// even a 404 text is inert.
+// carries the page's CSP (or, with no page, one that allows nothing) and
+// hardenHeaders' others, so even a 404 text is inert.
 func (g *gate) answerChat(w http.ResponseWriter, line *AuditLine, decision Decision, status int, headers func(), body []byte, r *http.Request) {
 	line.Decision, line.Status = decision, status
 	g.audit(*line)
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	g.setPolicy(h, r)
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Cache-Control", "no-store")
 	if headers != nil {
 		headers()
 	}

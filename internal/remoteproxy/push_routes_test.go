@@ -277,7 +277,7 @@ func TestServiceWorkerServedOnlyWithPush(t *testing.T) {
 func TestChatCSPAllowsTheWorkerFromLeverOnly(t *testing.T) {
 	// Push on: exactly two directives differ from the push-off policy.
 	on, off := chatCSPFor("mac.ts.net", "", true), chatCSPFor("mac.ts.net", "", false)
-	want := strings.Replace(off, "base-uri", "worker-src mac.ts.net/lever/; base-uri", 1)
+	want := strings.Replace(off, "base-uri", "worker-src mac.ts.net/lever/sw.js; base-uri", 1)
 	want = strings.Replace(want, "trusted-types 'none'", "trusted-types lever-sw", 1)
 	if on != want {
 		t.Fatalf("push CSP\n got %s\nwant %s", on, want)

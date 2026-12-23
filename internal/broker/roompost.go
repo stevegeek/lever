@@ -412,6 +412,9 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		return postResult{}, r
 	}
 	id, err := ids.NewMessage(b.chatID.ID())
+	if key != "" {
+		id, err = ids.NewKeyedMessage(b.chatID.ID(), b.fullParty(sender), b.roomID(room), key)
+	}
 	if err != nil {
 		b.audit("chat", sender.String(), "error", "post: "+err.Error())
 		return postResult{}, refusedNoStore
@@ -540,9 +543,9 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 }
 
 // replay answers a key the server says another stored message holds. That
-// message must pass acceptMessage and be the sender's own: the client checks
-// only its room. The same text is a replay and delivers nothing; another
-// text is key-reused.
+// message must pass acceptMessage, be the sender's own and have been posted
+// under that key (its id says so): the client checks only its room. The same
+// text is a replay and delivers nothing; another text is key-reused.
 func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postResult, *refusal) {
 	if sent.Key == "" {
 		// Only a person's post has a key: a key-reused answer to an agent's
@@ -556,6 +559,14 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 		return postResult{}, refusedNoStore
 	}
 	if prev.Text != sent.Text {
+		return postResult{}, refusedReused
+	}
+	if !ids.PostedUnder(prev.ID, sent.From, sent.Room, sent.Key) {
+		// The key is not signed, the id is: a server that puts this key on
+		// an older message with the same text would have the new one taken
+		// for stored. The page then sends under a new key. (A message an
+		// earlier version stored has no key in its id and is answered so.)
+		b.audit("chat", sender.String(), "error", "post: the server answered a reused key with a message that was not posted under it", "id", prev.ID)
 		return postResult{}, refusedReused
 	}
 	lost := b.lostPosts.has(prev.ID)

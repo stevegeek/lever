@@ -21,8 +21,9 @@
 //
 // The files sit in the host state directory, outside every jail mount, and
 // hostledger refuses a file or directory anyone but the host user can write.
-// A room keeps its newest 4 to 8 MiB (the log and one rotation); older
-// messages, marks and delivery results are dropped at rotation.
+// A room keeps 4 to 8 MiB (the log and one rotation). Rotation drops the
+// oldest messages of the instances that hold the most of it (rotate.go), so
+// no instance pushes out another's.
 package msgstore
 
 import (
@@ -67,9 +68,10 @@ const (
 // MaxUnread caps Summary.Unread; the page shows "99+" past it.
 const MaxUnread = 99
 
-// rotateCap is the size at which log.jsonl moves to log.jsonl.1. Reads take
-// both, so a room keeps between one and two caps. A variable so tests can
-// rotate without writing megabytes.
+// rotateCap is the size past which log.jsonl is folded into log.jsonl.1
+// (rotate), and the most that file keeps of messages. Reads take both, so a
+// room holds up to two caps. A variable so tests can rotate without writing
+// megabytes.
 var rotateCap int64 = 4 << 20
 
 const (
@@ -270,9 +272,11 @@ func TextReason(text string, max int) string {
 // line is one record line. K is "msg", "delivery" or "read". Every line
 // names its room, and a line naming another room is skipped on load.
 //
-// Seq is a msg line's sequence number. Top, on every other line, is the
-// room's highest sequence number when the line was written, so the next
-// number survives a rotation that leaves no msg line in either file.
+// Seq is a msg line's sequence number, or on a read line the number of the
+// message Upto names, which places the mark once that message is gone. Top,
+// on every other line, is the room's highest sequence number when the line
+// was written, so the next number survives a rotation that leaves no msg
+// line in either file.
 type line struct {
 	K        string            `json:"k"`
 	Room     string            `json:"room"`
@@ -389,8 +393,54 @@ type roomState struct {
 	msgs   []Message      // log.jsonl.1, then log.jsonl
 	index  map[string]int // id -> position in msgs
 	keys   map[string]int // postKey -> position in msgs
-	marks  map[string]string
-	used   uint64 // the Store's clock when the cache last answered with it
+	marks  map[string]mark
+	names  map[string]string // one copy of each party, kind, tier and state
+	mem    int64             // about what the room takes in memory
+}
+
+// mark is one reader's read mark: the message's id, and its number (0 for
+// a message with none), which places the mark once the message is gone.
+type mark struct {
+	id  string
+	seq uint64
+}
+
+// What a room and a row take in memory beyond their text, for
+// roomState.mem: rounded up from the sizes of the structures and maps
+// (TestCacheCountsMemory).
+const (
+	roomMem  = 2 << 10
+	rowMem   = 360
+	stateMem = 340 // the map of up to 8 states
+)
+
+// name is the room's own copy of s, so the names every row repeats are held
+// once.
+func (rs *roomState) name(s string) string {
+	if s == "" {
+		return ""
+	}
+	n, ok := rs.names[s]
+	if !ok {
+		n = strings.Clone(s)
+		rs.names[n] = n
+		rs.mem += int64(len(n)) + 64
+	}
+	return n
+}
+
+// markAt is the position in msgs of the newest message reader's mark
+// covers, or -1 for none: that of the message it names, or when that is
+// gone, of the newest one left that was written before it.
+func (rs *roomState) markAt(reader string) int {
+	mk := rs.marks[reader]
+	if i, ok := rs.index[mk.id]; ok {
+		return i
+	}
+	if mk.seq == 0 {
+		return -1
+	}
+	return sort.Search(len(rs.msgs), func(i int) bool { return rs.msgs[i].Seq > mk.seq }) - 1
 }
 
 // postKey indexes a posted message's key per sender, so one sender's key
@@ -398,7 +448,8 @@ type roomState struct {
 func postKey(from, key string) string { return from + "\n" + key }
 
 func newRoomState() *roomState {
-	return &roomState{index: map[string]int{}, keys: map[string]int{}, marks: map[string]string{}}
+	return &roomState{index: map[string]int{}, keys: map[string]int{}, marks: map[string]mark{},
+		names: map[string]string{}, mem: roomMem}
 }
 
 // apply adds one parsed line to the room. Anything malformed is skipped,
@@ -447,16 +498,19 @@ func (rs *roomState) apply(room string, l line) {
 		if _, dup := rs.index[l.ID]; dup {
 			return // the first line for an id wins
 		}
-		m := Message{ID: l.ID, Room: room, From: l.From, Seq: l.Seq, Text: l.Text, Time: l.Time.UTC(),
-			Tier: l.Tier, Imported: l.Imported}
+		m := Message{ID: l.ID, Room: rs.name(room), From: rs.name(l.From), Seq: l.Seq, Text: l.Text, Time: l.Time.UTC(),
+			Tier: rs.name(l.Tier), Imported: l.Imported}
 		if l.Imported {
 			m.Sig = l.Sig
 		}
 		if posted {
-			m.Kind, m.To, m.Sig = l.Kind, l.To, l.Sig
+			m.Kind, m.Sig = rs.name(l.Kind), l.Sig
+			for _, p := range l.To {
+				m.To = append(m.To, rs.name(p))
+			}
 			m.States = make(map[string]string, len(l.States))
 			for p, st := range l.States {
-				m.States[p] = st
+				m.States[rs.name(p)] = rs.name(st)
 			}
 		}
 		if !l.Imported && l.Key != "" {
@@ -472,9 +526,11 @@ func (rs *roomState) apply(room string, l line) {
 			}
 			m.Key = l.Key
 			rs.keys[k] = len(rs.msgs)
+			rs.mem += int64(len(k)+len(l.Key)) + 64
 		}
 		rs.index[l.ID] = len(rs.msgs)
 		rs.msgs = append(rs.msgs, m)
+		rs.mem += rowMem + int64(len(m.ID)+len(m.Text)+len(m.Sig)+32*len(m.To)+stateMem*((len(m.States)+7)/8))
 	case "delivery":
 		i, ok := rs.index[l.ID]
 		if !ok {
@@ -486,12 +542,19 @@ func (rs *roomState) apply(room string, l line) {
 		if !isRecipient || !ValidState(l.State) || finalState(cur) || cur == StateQueued && l.State == StatePending {
 			return
 		}
-		rs.msgs[i].States[l.Party] = l.State
+		rs.msgs[i].States[rs.name(l.Party)] = rs.name(l.State)
 	case "read":
 		if !validName(l.By) || !ValidID(l.Upto) {
 			return
 		}
-		rs.marks[l.By] = l.Upto
+		mk := mark{id: l.Upto, seq: l.Seq}
+		if i, ok := rs.index[l.Upto]; ok {
+			mk.seq = rs.msgs[i].Seq
+		}
+		if _, ok := rs.marks[l.By]; !ok {
+			rs.mem += int64(len(l.By)) + 128
+		}
+		rs.marks[l.By] = mk
 	}
 }
 
@@ -504,55 +567,17 @@ type Store struct {
 	now func() time.Time
 
 	mu    sync.Mutex
-	rooms map[string]*roomState // room id -> parsed room, valid while its stamps match
-	clock uint64                // counts cache uses, for eviction
-	limit int                   // the most rooms cached; maxCached when 0
+	cache *Cache // the parsed rooms, each valid while its stamps match
 }
 
-// SetCacheLimit bounds the parsed rooms this store keeps in memory (at
-// least one). A central server keeps a store for each instance and gives
-// each a small limit, so memory follows the number of instances times a
-// few rooms, not their rooms.
-func (s *Store) SetCacheLimit(n int) {
+// ShareCache makes the store keep its parsed rooms in c, which other stores
+// use too, so the memory of all of them has one bound. Call it before the
+// store is used.
+func (s *Store) ShareCache(c *Cache) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.limit = max(n, 1)
-}
-
-// maxCached bounds the parsed rooms a Store keeps in memory. A room holds up
-// to 8 MiB of log, and a central server keeps a store for each instance, so
-// the least recently used room is dropped past it; it is read again from its
-// files when next asked for. A variable so tests can evict.
-var maxCached = 32
-
-// cache keeps rs as room's parsed state and drops the least recently used
-// other room past maxCached. Caller holds s.mu.
-func (s *Store) cache(room string, rs *roomState) {
-	s.touch(rs)
-	s.rooms[room] = rs
-	limit := maxCached
-	if s.limit > 0 {
-		limit = s.limit
-	}
-	for len(s.rooms) > limit {
-		var oldest string
-		var at uint64
-		for k, v := range s.rooms {
-			if k != room && (oldest == "" || v.used < at) {
-				oldest, at = k, v.used
-			}
-		}
-		if oldest == "" {
-			return
-		}
-		delete(s.rooms, oldest)
-	}
-}
-
-// touch marks rs used now. Caller holds s.mu.
-func (s *Store) touch(rs *roomState) {
-	s.clock++
-	rs.used = s.clock
+	s.cache.dropStore(s)
+	s.cache = c
 }
 
 // HasRoom reports whether room has a directory: whether a write made it. A
@@ -608,7 +633,7 @@ func Open(dir string) (*Store, error) {
 	if err := hostledger.CheckDir(dir, label); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, now: time.Now, rooms: map[string]*roomState{}}, nil
+	return &Store{dir: dir, now: time.Now, cache: NewCache(defaultCache)}, nil
 }
 
 // DeleteRoom removes room and every message, mark and state in it. A room
@@ -622,7 +647,7 @@ func (s *Store) DeleteRoom(room string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.rooms, room)
+	s.cache.drop(s, room)
 	if err := hostledger.CheckDir(s.dir, label); err != nil {
 		return err
 	}
@@ -690,7 +715,7 @@ func (s *Store) Prune(keep func(room string) bool) (removed, unread int, err err
 		}
 		removed++
 	}
-	clear(s.rooms)
+	s.cache.dropStore(s)
 	return removed, unread, nil
 }
 
@@ -729,7 +754,7 @@ func (s *Store) view(room string) (*roomState, error) {
 	}
 	d := s.roomDir(room)
 	if _, err := os.Lstat(d); errors.Is(err, fs.ErrNotExist) {
-		delete(s.rooms, room)
+		s.cache.drop(s, room)
 		return newRoomState(), nil
 	} else if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
@@ -741,8 +766,7 @@ func (s *Store) view(room string) (*roomState, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rs := s.rooms[room]; rs != nil && rs.stamps == st {
-		s.touch(rs)
+	if rs := s.cache.get(s, room); rs != nil && rs.stamps == st {
 		return rs, nil
 	}
 	unlock, err := lockRoom(d)
@@ -756,7 +780,7 @@ func (s *Store) view(room string) (*roomState, error) {
 // reload parses the room's files into the cache. Caller holds s.mu and the
 // room's lock, so no appender rotates between the reads.
 func (s *Store) reload(room, d string) (*roomState, error) {
-	delete(s.rooms, room)
+	s.cache.drop(s, room)
 	st, err := statFiles(d)
 	if err != nil {
 		return nil, err
@@ -769,12 +793,14 @@ func (s *Store) reload(room, d string) (*roomState, error) {
 			return nil, fmt.Errorf("%s: %s holds logs but no room file", label, d)
 		}
 		rs.stamps = st
-		s.cache(room, rs)
+		s.cache.put(s, room, rs)
 		return rs, nil
 	}
 	if err := checkRoomFile(d, room); err != nil {
 		return nil, err
 	}
+	// A parsed room takes up to about twice its files (TestCacheCountsMemory).
+	release := s.cache.reserve(s, 2*(st[1].size+st[2].size))
 	for _, name := range []string{rotatedFile, logFile} {
 		err := hostledger.ReadFile(filepath.Join(d, name), label, func(raw []byte) {
 			var l line
@@ -784,11 +810,13 @@ func (s *Store) reload(room, d string) (*roomState, error) {
 			rs.apply(room, l)
 		})
 		if err != nil {
+			release()
 			return nil, err
 		}
 	}
+	release()
 	rs.stamps = st
-	s.cache(room, rs)
+	s.cache.put(s, room, rs)
 	return rs, nil
 }
 
@@ -889,13 +917,11 @@ func (s *Store) write(room string, create bool, fn func(rs *roomState, d string)
 			return err
 		}
 	}
-	rs := s.rooms[room]
+	rs := s.cache.get(s, room)
 	if rs == nil || rs.stamps != st {
 		if rs, err = s.reload(room, d); err != nil {
 			return err
 		}
-	} else {
-		s.touch(rs)
 	}
 	l, err := fn(rs, d)
 	if err != nil {
@@ -911,33 +937,43 @@ func (s *Store) write(room string, create bool, fn func(rs *roomState, d string)
 
 // appendLine appends l to the room's log and brings the cache up to date:
 // in place when the log grew by exactly this line (one more byte when the
-// append first ended a torn line), otherwise by a reload. Caller holds s.mu
-// and the room's lock.
+// append first ended a torn line), otherwise by a reload. A log past its cap
+// is rotated first. Caller holds s.mu and the room's lock.
 func (s *Store) appendLine(room, d string, rs *roomState, l line) error {
 	raw, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
 	prev := rs.stamps[2]
+	if prev.size > rotateCap {
+		err := s.rotate(room, d, rs)
+		s.cache.drop(s, room)
+		if err != nil {
+			return err
+		}
+		rs = nil // the files changed: read again below, with this one freed
+	}
 	// No File.Lock: the caller already holds the room's lock, and a second
 	// flock on another descriptor of the same file would wait on itself.
-	f := &hostledger.File{Path: filepath.Join(d, logFile), Label: label, Cap: rotateCap}
+	// It never rotates here: rotate has.
+	f := &hostledger.File{Path: filepath.Join(d, logFile), Label: label, Cap: math.MaxInt64}
 	if err := f.Append(l); err != nil {
-		delete(s.rooms, room)
+		s.cache.drop(s, room)
 		return err
 	}
 	st, err := statFiles(d)
 	if err != nil {
-		delete(s.rooms, room)
+		s.cache.drop(s, room)
 		return err
 	}
 	cur := st[2]
 	grown := cur.size - prev.size
-	if prev.ok && cur.ok && cur.ino == prev.ino &&
+	if rs != nil && prev.ok && cur.ok && cur.ino == prev.ino &&
 		st[0] == rs.stamps[0] && st[1] == rs.stamps[1] &&
 		(grown == int64(len(raw))+1 || grown == int64(len(raw))+2) {
 		rs.apply(room, l)
 		rs.stamps = st
+		s.cache.put(s, room, rs)
 		return nil
 	}
 	if _, err := s.reload(room, d); err != nil {
@@ -1148,16 +1184,14 @@ func (s *Store) MarkRead(room, reader, id string) error {
 		if !ok {
 			return nil, fmt.Errorf("%w: the room holds no message %s", ErrInvalid, id)
 		}
-		if cur, ok := rs.index[rs.marks[reader]]; ok {
-			if i < cur {
-				return nil, fmt.Errorf("%w: the read mark cannot move back", ErrInvalid)
-			}
-			if i == cur {
-				return nil, nil
-			}
+		if i < rs.markAt(reader) {
+			return nil, fmt.Errorf("%w: the read mark cannot move back", ErrInvalid)
+		}
+		if rs.marks[reader].id == id || rs.msgs[i].Seq <= rs.marks[reader].seq {
+			return nil, nil // the marked message may be gone: its number stays
 		}
 		t := s.now().UTC()
-		return &line{K: "read", Room: room, By: reader, Upto: id, Top: rs.top, Time: &t}, nil
+		return &line{K: "read", Room: room, By: reader, Upto: id, Seq: rs.msgs[i].Seq, Top: rs.top, Time: &t}, nil
 	})
 }
 
@@ -1180,12 +1214,13 @@ func (s *Store) SummaryWhere(room, reader string, keep func(Message) bool) (Summ
 	if err != nil {
 		return Summary{}, err
 	}
-	sum := Summary{Read: rs.marks[reader]}
-	// A mark that rotated away (or was never set) is before every message,
-	// so all of the others' messages count.
-	mark := -1
-	if i, ok := rs.index[sum.Read]; ok {
-		mark = i
+	var sum Summary
+	// A mark that was never set, or is before every message left, is -1: all
+	// of the others' messages count. Read is the newest message left that the
+	// mark covers: the marked one may have been rotated out.
+	mark := rs.markAt(reader)
+	if mark >= 0 {
+		sum.Read = rs.msgs[mark].ID
 	}
 	for i, m := range rs.msgs {
 		if m.Imported || keep != nil && !keep(m) {

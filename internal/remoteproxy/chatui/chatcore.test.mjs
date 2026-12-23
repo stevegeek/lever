@@ -846,6 +846,13 @@ test('a remote message from a person shows its login and instance; the operator 
   assert.equal(classify(p({ person: '' })), 'hidden');
   // A login with white space, control or format characters is not shown.
   for (const bad of ['a b@x', 'a\u202eb@x', 'a\nb@x', 'a\u200db@x']) assert.equal(classify(p({ person: bad })), 'hidden', bad);
+  // A long login is cut, so the instance's name stays on the line; a blank
+  // character in one is made visible.
+  const long = 'b'.repeat(240) + '@x.org';
+  assert.equal(fromName(p({ person: long }), null), 'b'.repeat(63) + '\u2026 (acme)');
+  assert.equal(p({ person: long }).person, long);
+  assert.equal(fromName(p({ person: 'b'.repeat(64) }), null), 'b'.repeat(64) + ' (acme)');
+  assert.equal(fromName(p({ person: 'boss\u2800@x.org' }), null), 'boss_@x.org (acme)');
 });
 
 test('externalLink: only http(s) with a host; an international host in its ASCII form; credentials noted', () => {

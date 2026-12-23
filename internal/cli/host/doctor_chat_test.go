@@ -250,6 +250,11 @@ func TestCheckChatLive(t *testing.T) {
 	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, OperatorRecord: &broker.ChatOperatorRecord{Entries: 1}}, nil)); !r.ok || r.fix != "" {
 		t.Fatalf("operator record in use: %+v", r)
 	}
+	feed := map[string]map[string]uint64{"r1": {broker.FeedMissed: 7, "rate": 2}, "r2": {broker.FeedMissed: 1}}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Feed: feed}, nil)); !r.ok ||
+		!strings.Contains(r.detail, "by room: r1: 7, r2: 1") || !strings.Contains(r.detail, "not delivered: rate 2") {
+		t.Fatalf("missed messages: %+v", r)
+	}
 	r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Rooms: map[string]uint64{"room:core": 2, "dm:a:b": 1}}, nil))
 	if !r.ok || r.fix == "" || !strings.Contains(r.detail, "3 messages") || !strings.Contains(r.detail, "room:core: 2") {
 		t.Fatalf("drops: %+v", r)

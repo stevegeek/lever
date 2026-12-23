@@ -328,6 +328,7 @@ func NewHandler(cfg Config) http.Handler {
 	g.lifeAgent.n, g.lifeAgent.per = 1, lifeEvery
 	g.lifeLogin.n, g.lifeLogin.per = lifeLoginHour, time.Hour
 	g.newConvs.n, g.newConvs.per = newConvHour, time.Hour
+	g.chatReadRate.n, g.chatReadRate.per = chatReadsMinute, time.Minute
 	if cfg.pageOn() {
 		g.chat = newChatPage(cfg)
 		if cfg.Chat != nil {
@@ -404,6 +405,11 @@ type gate struct {
 	eventsEvery time.Duration
 	// term is the web terminal's tickets and open sockets (terminal.go).
 	term termState
+	// The per-login limits of limits.go; bodyWait overrides requestBodyWait
+	// (tests).
+	writes, chatReads inFlight
+	chatReadRate      slidingLimiter
+	bodyWait          time.Duration
 }
 
 func (g *gate) audit(line AuditLine) {
@@ -415,7 +421,25 @@ func (g *gate) audit(line AuditLine) {
 func (g *gate) deny(w http.ResponseWriter, line *AuditLine, status int, decision Decision, msg string) {
 	line.Decision, line.Status = decision, status
 	g.audit(*line)
-	http.Error(w, msg, status)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, msg+"\n")
+}
+
+// inertCSP is the policy of an answer that is no page of lever's.
+const inertCSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// hardenHeaders sets the headers every answer of the gate starts from, a
+// refusal's included; an answer replaces only what it must (a page's CSP,
+// an asset's Cache-Control).
+func hardenHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", inertCSP)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+	// No other site may load an answer as a script, an image or a frame.
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 }
 
 // denyNavigation is deny answered as a small HTML page (a phone may offer
@@ -423,17 +447,11 @@ func (g *gate) deny(w http.ResponseWriter, line *AuditLine, status int, decision
 func (g *gate) denyNavigation(w http.ResponseWriter, r *http.Request, line *AuditLine, status int, decision Decision, msg string) {
 	line.Decision, line.Status = decision, status
 	g.audit(*line)
-	h := w.Header()
 	prefix, _ := frontPrefix(r)
 	if prefix != "" {
-		h.Set("Vary", prefixHeader)
+		w.Header().Set("Vary", prefixHeader)
 	}
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
 		_, _ = io.WriteString(w, refusalPage(prefix, msg))
@@ -447,6 +465,8 @@ func refusalPage(prefix, msg string) string {
 }
 
 func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	hardenHeaders(w.Header())
+	g.boundBody(w, r)
 	// Decide on the whole login; audit only bounded copies of caller text.
 	login := r.Header.Get(g.cfg.identityHeader())
 	line := AuditLine{Time: time.Now().UTC(), TSLogin: truncateAudit(login), Method: truncateAudit(r.Method), Path: truncateAudit(r.URL.Path)}

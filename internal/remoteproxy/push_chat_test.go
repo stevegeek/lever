@@ -382,7 +382,7 @@ func TestNotifyDeletesGoneAndKeepsFailed(t *testing.T) {
 		}
 		return &webpush.HTTPError{Status: 500}
 	}
-	e.p.notify(context.Background(), chatOp, "w1")
+	e.p.notify(context.Background(), chatOp, "w1", false)
 	subs := e.p.store.Subs(chatOp)
 	if len(subs) != 1 || !strings.HasSuffix(subs[0].Endpoint, "/busy") {
 		t.Fatalf("subs %v", subs)
@@ -407,7 +407,7 @@ func TestNotifySendsConcurrently(t *testing.T) {
 	}
 	e.fs.hook = func(context.Context) { time.Sleep(200 * time.Millisecond) }
 	start := time.Now()
-	e.p.notify(context.Background(), chatOp, "w1")
+	e.p.notify(context.Background(), chatOp, "w1", false)
 	if d := time.Since(start); d > 600*time.Millisecond {
 		t.Fatalf("notify took %v for %d subscriptions: the sends ran one by one", d, maxSubsPerLogin)
 	}
@@ -430,7 +430,7 @@ func TestNotifyShutdownCapsTheSends(t *testing.T) {
 		}
 	}
 	done := make(chan struct{})
-	go func() { e.p.notify(context.Background(), chatOp, "w1"); close(done) }()
+	go func() { e.p.notify(context.Background(), chatOp, "w1", false); close(done) }()
 	<-entered
 	start := time.Now()
 	e.p.stop()

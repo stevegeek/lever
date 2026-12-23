@@ -27,7 +27,8 @@ version bump moves the block under the new version heading.
 ### Changed
 
 - **A room another instance owns notifies once before you open it** (on an instance and a hub), where it
-  was silent before. Each other instance has 10 such notifications to a login in 24 hours.
+  was silent before, without the room's name. Each other instance has 10 such notifications to a login in
+  24 hours.
 - **A login gets at most 6 message notifications a minute** over all its rooms; the rest wait. At most 8
   push requests are under way at once.
 - **A central chat server bounds the parsed rooms it keeps in memory at 32 MiB** for all instances

@@ -413,7 +413,7 @@ n = 0
 if os.path.exists(sys.argv[1]):
     for line in open(sys.argv[1]):
         d = json.loads(line)
-        n += d["id"] == sys.argv[2] and d["vapid"] == "ok" and (sys.argv[3] == "" or d["payload"] == json.dumps({"v": 1, "room": sys.argv[3]}, separators=(",", ":")))
+        n += d["id"] == sys.argv[2] and d["vapid"] == "ok" and (sys.argv[3] == "" or d["payload"] in (json.dumps({"v": 1, "room": sys.argv[3], **x}, separators=(",", ":")) for x in ({}, {"new": True})))
 print(n)' "$WORK/push/received.jsonl" "$1" "${2:-}"; }
 checkx "and pushes nothing for what was there" '[ "$(pushes alice)" = 0 ]'
 
@@ -447,9 +447,11 @@ dev_gone() { [ "$(pushes gone)" = 1 ] && pstore "not s.get('subs')" bob@example.
 checkx "the device answered 410 is removed" 'waitfor 30 dev_gone'
 checkx "both agents post again, and alice reads the hub's room" 'agent_post "$RID" "$N1 three" && agent_post "$MRID" "$N1 four" && read_room "$RID"'
 out=$(sp -room "$RID" -from-agent planner -signer stranger -text "$N1 forged"); show "$out"
+checkx "the server refuses a forged post" '[[ "$out" == *"does not verify"* ]]'
 sleep 70 # past the one push a minute of a room
-checkx "a read message, a forged post and a second post in the unopened room push nothing" '[ "$(pushes alice)" = 2 ]'
+checkx "a read message, a refused post and a second post in the unopened room push nothing" '[ "$(pushes alice)" = 2 ]'
 [ "$fail" = 0 ] || push_state
+checkx "the push of the unopened room says so, the other does not" 'grep -F "$MRID" "$WORK/push/received.jsonl" | grep -q "new.*true" && ! grep -F "$RID" "$WORK/push/received.jsonl" | grep -q "new.*true"'
 checkx "alice opens the member's room" 'read_room "$MRID"'
 opened() { pstore "'$MRID' in s.get('opened', [])" alice@example.com; }
 checkx "which is recorded" 'waitfor 10 opened'

@@ -1285,8 +1285,8 @@ on a real device yet (Linux Chrome, iPhone).
 
 - **What a login sees.** "New message from <agent>" for a room of two, "New message in <room>"
   for a named room, or "New message". A tap opens that room. No message text leaves the host, not
-  even encrypted: a message push carries only `{"v":1,"room":"<room id>"}`, encrypted for the
-  device (Web Push, VAPID and aes128gcm, on the Go standard library).
+  even encrypted: a message push carries only `{"v":1,"room":"<room id>"}` (and `"new":true` for a
+  room the login has not opened), encrypted for the device (Web Push, VAPID and aes128gcm, on the Go standard library).
 - **Waiting agents.** An operator login also gets "<agent> is waiting for you" when one of the
   spawned agents it may message starts waiting at its prompt: the push carries
   `{"v":1,"agent":"<name>","kind":"waiting"}` and nothing more. Contacts never get one. Waiting is
@@ -1313,8 +1313,10 @@ on a real device yet (Linux Chrome, iPhone).
   mute one room.
 - **Rooms of other instances.** A room another instance owns pushes once, by the rules above, before
   the login opened it on this page, then nothing until it does (the read route, which needs a user
-  action; the chat server's read mark does not count). Each other instance has 10 such pushes to a login
-  in 24 hours, and deleting a room and making it again gives no more. After a restart or a reconnect,
+  action; the chat server's read mark does not count). The notification then says "New message in a room
+  you have not opened", since another instance chose the names in it. Each other instance has 10 such pushes to a login
+  in 24 hours, and deleting a room and making it again gives no more. Within those 10, a room that left
+  the list and came back, or the oldest past 512 rooms, may push once more. After a restart or a reconnect,
   messages already in an unopened room do not push.
   A message marked unverified (its sender's key is not pinned here) and a past message (a key rotated
   away, or an old pin) never push and never count as unread.

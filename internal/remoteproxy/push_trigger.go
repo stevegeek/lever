@@ -236,7 +236,7 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 	}
 	// The mark is stored: the sends must outlive the check. notify bounds
 	// them itself.
-	p.notify(context.WithoutCancel(ctx), login, room)
+	p.notify(context.WithoutCancel(ctx), login, room, unopened)
 	return nil
 }
 
@@ -293,11 +293,14 @@ func (p *Push) takeRoomSlot(login, room string) (wait time.Duration, release fun
 }
 
 // notify sends the content-free push for a message in room: its id only.
-func (p *Push) notify(ctx context.Context, login, room string) {
+// unopened says the login never opened it: the device then shows no name,
+// which another instance chose.
+func (p *Push) notify(ctx context.Context, login, room string, unopened bool) {
 	payload, _ := json.Marshal(struct {
 		V    int    `json:"v"`
 		Room string `json:"room"`
-	}{1, room})
+		New  bool   `json:"new,omitempty"`
+	}{1, room, unopened})
 	p.sendAll(ctx, login, room, payload)
 }
 

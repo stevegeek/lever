@@ -184,6 +184,9 @@ A person who uses both the hub's page and an instance's page has a login on each
 for its own. In a room the person is in under both logins, a device with both turned on gets two. Turn
 notifications on, on each device, on the page you use for that room, normally the hub's.
 
+The notification store holds at most 1 MiB: enough for five logins that each follow about 500 rooms, and
+for many more with fewer. When it is full, turning on another device is refused.
+
 To turn push off, set `enabled: false`, remove `.lever-state/push/` and restart the service: `lever hub
 serve` refuses the directory while push is off. Every device must then turn notifications on again if
 you turn push back on.
@@ -423,7 +426,8 @@ everything else in its state directory away.
   addresses; a device's address is checked when it subscribes and again at each send. A push carries a
   room id, encrypted for the device. An instance that floods its rooms gets at most 10 notifications a day
   to a login from rooms the login has not opened, and a login at most 6 a minute in all. Whoever takes
-  `push/` can make the devices in it show "New message" and nothing else: remove `vapid.key` and restart,
+  `push/` can make the devices in it show "New message", also with the name of a room or agent the login
+  can see, but no text of their own: remove `vapid.key` and restart,
   and every device turns notifications on again. A local process that reaches the page's port can add
   or push out a login's devices, as it can do everything else that login can.
 - **What a hub refuses** is in its config (every key that could start, mount, feed or give a credential

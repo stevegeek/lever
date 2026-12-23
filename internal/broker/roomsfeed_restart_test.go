@@ -200,6 +200,12 @@ func TestFirstLookAnnouncesRecentRows(t *testing.T) {
 		a.b.roomsFeedPass(ctx)
 		settle(a.b)
 		cancel()
+		a.b.shared.mu.Lock()
+		_, looked := a.b.shared.cursor[joint]
+		a.b.shared.mu.Unlock()
+		if !looked {
+			t.Fatal("the feed never looked at the room")
+		}
 		for e := range events {
 			if e.Kind == "message" && e.ID == id {
 				out = append(out, e)

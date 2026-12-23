@@ -107,7 +107,7 @@ func TestHubRunPushes(t *testing.T) {
 	e.chat.setPage(chatOp, room, unread(m))
 	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: room, ID: "m2", FromKind: "remote"}
 	eventually(t, "the push", func() bool { return len(e.fs.all()) == 1 })
-	if s := e.fs.all()[0]; !strings.HasSuffix(s, ` {"v":1,"room":"`+room+`"}`) {
+	if s := e.fs.all()[0]; !strings.HasSuffix(s, ` {"v":1,"room":"`+room+`","new":true}`) {
 		t.Fatalf("sent %q", s)
 	}
 	// The read route in the room, and Run's store of the mark.
@@ -117,6 +117,24 @@ func TestHubRunPushes(t *testing.T) {
 	eventually(t, "the opened mark", func() bool { return e.p.store.Opened(chatOp, room) })
 	if len(e.fs.all()) != 1 {
 		t.Fatalf("sent %v", e.fs.all())
+	}
+}
+
+// TestOpenedRoomPushIsNotNew: once opened, a room's push lets the device name it.
+func TestOpenedRoomPushIsNotNew(t *testing.T) {
+	e := newTriggerEnv(t, asHub)
+	room := ownerRoom(7, 1)
+	e.list(room)
+	e.p.store.Add(chatOp, sub("op"))
+	e.p.setForeign(chatOp, map[string]bool{room: true})
+	if err := e.p.store.SetOpened(chatOp, room); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.check(chatOp, room, unread(agentPost("m1", t0)), false); err != nil || len(e.fs.all()) != 1 {
+		t.Fatalf("%v %v", err, e.fs.all())
+	}
+	if s := e.fs.all()[0]; !strings.HasSuffix(s, ` {"v":1,"room":"`+room+`"}`) {
+		t.Fatalf("sent %q", s)
 	}
 }
 
@@ -204,6 +222,9 @@ func TestKnockFailedWriteIsNotSpent(t *testing.T) {
 	e.list(room)
 	e.p.store.Add(chatOp, sub("op"))
 	e.p.setForeign(chatOp, map[string]bool{room: true})
+	if os.Geteuid() == 0 {
+		t.Skip("root writes in any directory")
+	}
 	os.Chmod(e.p.dir, 0o500)
 	t.Cleanup(func() { os.Chmod(e.p.dir, 0o700) })
 	if err := e.check(chatOp, room, unread(agentPost("m1", t0)), false); err == nil || len(e.fs.all()) != 0 {
@@ -304,7 +325,7 @@ func TestSendsAreBoundedInTheProcess(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for _, l := range logins {
-		wg.Go(func() { e.p.notify(context.Background(), l, roomCore) })
+		wg.Go(func() { e.p.notify(context.Background(), l, roomCore, false) })
 	}
 	eventually(t, "a full set of sends", func() bool { return now.Load() == maxSends })
 	time.Sleep(50 * time.Millisecond) // room for one more to start
@@ -324,7 +345,7 @@ func TestReadRouteNeverWaitsForPush(t *testing.T) {
 	stuck := make(chan struct{})
 	e.fs.hook = func(context.Context) { <-stuck }
 	sent := make(chan struct{})
-	go func() { defer close(sent); e.p.notify(context.Background(), chatOp, roomCore) }()
+	go func() { defer close(sent); e.p.notify(context.Background(), chatOp, roomCore, false) }()
 	eventually(t, "a send", func() bool { return len(e.p.sends) == 1 })
 	e.p.store.mu.Lock()
 	done := make(chan int, 1)

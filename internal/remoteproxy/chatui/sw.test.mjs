@@ -56,6 +56,16 @@ test('a room push names a listed room and carries no text', async () => {
   assert.equal(env.shown[0].title, 'New message in core');
 });
 
+test('a room the login never opened is not named', async () => {
+  for (const id of [R1, R2]) {
+    const env = await loadSW();
+    await env.push(`{"v":1,"room":"${id}","new":true}`);
+    assert.equal(env.shown[0].title, 'New message in a room you have not opened');
+    assert.deepEqual(env.shown[0].o.data, { room: id });
+    assert.deepEqual(env.fetches, []);
+  }
+});
+
 test('anything else shows the plain text', async () => {
   for (const raw of [`{"v":1,"room":"${R3}"}`, '{"v":1,"room":"3f2a6c1e-8b4d-4a2f-9c3e-1d2b3c4d5e6f.r11111111111111111111111111111111"}',
     `{"v":2,"room":"${R1}"}`, '{"v":1,"room":"../x"}', '{"v":1,"agent":"w1"}', 'not json', undefined]) {

@@ -11,9 +11,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -366,6 +368,9 @@ func RunChild(ctx context.Context, o ChildOptions) error {
 	cfg := h.Config()
 	cfg.Name, cfg.Description, cfg.Sandbox = o.Name, o.Description, sb.String()
 	cfg.SupervisorPID = os.Getppid()
+	if o.TCP {
+		limitMemory()
+	}
 	srv, err := New(cfg, Listeners{Unix: unixLn, TCP: tcpLn})
 	if err != nil {
 		closeAll()
@@ -373,6 +378,19 @@ func RunChild(ctx context.Context, o ChildOptions) error {
 	}
 	slog.Info("chat server: serving", "sandbox", sb.String(), "central", tcpLn != nil)
 	return srv.Serve(ctx)
+}
+
+// hubMemory is the Go memory limit of a hub's child: hubCache, its indexes
+// and the replies being written, with less garbage kept than by default, so
+// the process stays under 64 MiB while it reads full rooms. It is a target
+// the collector works to, not a cap.
+const hubMemory = 48 << 20
+
+// limitMemory sets hubMemory, unless GOMEMLIMIT set another limit.
+func limitMemory() {
+	if debug.SetMemoryLimit(-1) == math.MaxInt64 {
+		debug.SetMemoryLimit(hubMemory)
+	}
 }
 
 // childFiles takes fds 3, 4 and, with tcp, 5. Each listener must be a

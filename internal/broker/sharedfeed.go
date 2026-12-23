@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -21,8 +22,9 @@ import (
 const (
 	sharedPollEvery = 5 * time.Second
 	sharedPage      = 50
-	// A sender instance may have this many messages and bytes delivered
-	// here in a minute; past it they are dropped and counted.
+	// A sender instance may have this many deliveries and bytes made here in
+	// a minute, a message to n agents counting n times (peerWindow.take);
+	// past it they are dropped and counted.
 	sharedPeerPerMin      = 30
 	sharedPeerBytesPerMin = 64 << 10
 	// sharedDeliverWait bounds one delivery's wait at the agent's pane. It
@@ -38,8 +40,18 @@ const (
 	// delivered: a server that serves an old message again, or a catch-up after
 	// an outage, delivers nothing as if it were new.
 	sharedMaxSkew = 10 * time.Minute
-	// sharedSeenMax bounds the delivered ids kept against a repeat.
-	sharedSeenMax = 4096
+	// sharedSeenKeep is how long an id is kept against a repeat, from when it
+	// was seen: its signed time was then at most sharedMaxSkew ahead, so past
+	// this the message is stale whenever it is served again.
+	sharedSeenKeep = 2 * sharedMaxSkew
+	// sharedSeenMax bounds the ids kept against a repeat. Nothing younger
+	// than sharedSeenKeep is dropped to make room: when the set is full a
+	// message is not delivered. The rates keep one instance to about 30 ids a
+	// minute, and one pinned operator to as many, so a full set takes some
+	// 50 senders at their full rate for 20 minutes.
+	sharedSeenMax = 32768
+	// sharedAnnounceMax bounds the ids the page was told of.
+	sharedAnnounceMax = 4096
 	// sharedPeerLogins is how many different logins one sending instance may
 	// have delivered here in an hour: each is a file of the sent ledger.
 	sharedPeerLogins = 16
@@ -57,6 +69,19 @@ type peerWindow struct {
 	start time.Time
 	n     int
 	bytes int
+}
+
+// take counts one message of size bytes to agents agents here, as that many
+// deliveries of size bytes each, within sharedPeerPerMin and sharedPeerBytesPerMin. A message that passes them on
+// its own is taken by an unused window only, and uses it up: a room with
+// many agents here still gets one message a minute.
+func (w *peerWindow) take(size, agents int) bool {
+	n, bytes := w.n+agents, w.bytes+size*agents
+	if w.n > 0 && (n > sharedPeerPerMin || bytes > sharedPeerBytesPerMin) {
+		return false
+	}
+	w.n, w.bytes = n, bytes
+	return true
 }
 
 // sharedFeed is the state of the feed of rooms with other instances.
@@ -88,7 +113,9 @@ type sharedFeed struct {
 	opSeen operatorSeen
 }
 
-func (f *sharedFeed) drop(room, why string) {
+func (f *sharedFeed) drop(room, why string) { f.dropN(room, why, 1) }
+
+func (f *sharedFeed) dropN(room, why string, n uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.dropped == nil {
@@ -97,33 +124,35 @@ func (f *sharedFeed) drop(room, why string) {
 	if f.dropped[room] == nil {
 		f.dropped[room] = map[string]uint64{}
 	}
-	f.dropped[room][why]++
+	f.dropped[room][why] += n
 }
 
-// firstSight is true the first time id is seen (and records it); the set is
-// bounded, oldest out, and a message older than sharedMaxSkew is refused
-// anyway, so an id that left the set cannot come back.
-func (f *sharedFeed) firstSight(id string, now time.Time) bool {
+// Answers of (*sharedFeed).firstSight.
+const (
+	sightNew    = iota // not seen before; recorded now
+	sightRepeat        // seen before: the message is dropped
+	sightFull          // the set can hold no more: the message is dropped
+)
+
+// firstSight records id as seen, unless it was or the set is full of ids
+// that could still be served again inside the skew.
+func (f *sharedFeed) firstSight(id string, now time.Time) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.seen == nil {
 		f.seen = map[string]time.Time{}
 	}
 	if _, dup := f.seen[id]; dup {
-		return false
+		return sightRepeat
 	}
 	if len(f.seen) >= sharedSeenMax {
-		var oldest string
-		var ot time.Time
-		for k, t := range f.seen {
-			if oldest == "" || t.Before(ot) {
-				oldest, ot = k, t
-			}
+		maps.DeleteFunc(f.seen, func(_ string, t time.Time) bool { return now.Sub(t) > sharedSeenKeep })
+		if len(f.seen) >= sharedSeenMax {
+			return sightFull
 		}
-		delete(f.seen, oldest)
 	}
 	f.seen[id] = now
-	return true
+	return sightNew
 }
 
 // unsee forgets id (firstSight): a row that was not delivered after all.
@@ -133,8 +162,9 @@ func (f *sharedFeed) unsee(id string) {
 	delete(f.seen, id)
 }
 
-// peerOK takes one message of size from instance's budget, or says no.
-func (f *sharedFeed) peerOK(instance string, size int, now time.Time) bool {
+// peerOK takes one message of size to agents agents from instance's budget,
+// or says no.
+func (f *sharedFeed) peerOK(instance string, size, agents int, now time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.peers == nil {
@@ -151,20 +181,15 @@ func (f *sharedFeed) peerOK(instance string, size int, now time.Time) bool {
 		w = &peerWindow{start: now}
 		f.peers[instance] = w
 	}
-	if w.n+1 > sharedPeerPerMin || w.bytes+size > sharedPeerBytesPerMin {
-		return false
-	}
-	w.n++
-	w.bytes += size
-	return true
+	return w.take(size, agents)
 }
 
-// operatorOK takes one message of size from the window of login of
-// instance, a person config counts as its operator: sharedPeerPerMin
-// messages and sharedPeerBytesPerMin bytes a minute of its own, so other
+// operatorOK takes one message of size to agents agents from the window of
+// login of instance, a person config counts as its operator: sharedPeerPerMin
+// deliveries and sharedPeerBytesPerMin bytes a minute of its own, so other
 // people of the same instance cannot use it up. Only pinned pairs reach it,
 // and config bounds them.
-func (f *sharedFeed) operatorOK(instance, login string, size int, now time.Time) bool {
+func (f *sharedFeed) operatorOK(instance, login string, size, agents int, now time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.operators == nil {
@@ -176,15 +201,11 @@ func (f *sharedFeed) operatorOK(instance, login string, size int, now time.Time)
 		w = &peerWindow{start: now}
 		f.operators[k] = w
 	}
-	if w.n+1 > sharedPeerPerMin || w.bytes+size > sharedPeerBytesPerMin {
-		return false
-	}
-	w.n++
-	w.bytes += size
-	return true
+	return w.take(size, agents)
 }
 
-// firstAnnounce is true the first time it is asked of id (bounded, as seen).
+// firstAnnounce is true the first time it is asked of id. The set is
+// bounded, oldest out: an id announced twice only makes a page read again.
 func (f *sharedFeed) firstAnnounce(id string, now time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -194,7 +215,7 @@ func (f *sharedFeed) firstAnnounce(id string, now time.Time) bool {
 	if _, dup := f.announced[id]; dup {
 		return false
 	}
-	if len(f.announced) >= sharedSeenMax {
+	if len(f.announced) >= sharedAnnounceMax {
 		var oldest string
 		var ot time.Time
 		for k, t := range f.announced {
@@ -330,6 +351,24 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	}
 	f.delivered[id]++
 	f.mu.Unlock()
+}
+
+// deliveredBefore reports whether the sent ledger holds a delivery of the
+// message to the agent that the runtime reported done. The seen set dies with
+// the broker and the row's states are the server's word: this record is this
+// broker's own, so a server that serves a row again with its states taken off,
+// after a restart or in a new numbering, does not have it delivered twice.
+func (b *Broker) deliveredBefore(to rooms.Party, msgID string) (bool, error) {
+	cn, _, _, ok := b.identity(to.Name)
+	if !ok {
+		return false, nil
+	}
+	l, err := b.sent.get(b.now())
+	if err != nil {
+		return false, nil // the delivery cannot be recorded either, so it fails
+	}
+	_, found, err := l.ByMessage(cn, msgID)
+	return found, err
 }
 
 // instanceDigits is how an envelope names another instance: the first 16

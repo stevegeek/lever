@@ -324,8 +324,13 @@ func checkPinDigits[T any](key string, entries []T, id func(T) string) error {
 	return nil
 }
 
-// checkPinNames refuses a local label that is not a name (nameRE), or that
-// two entries share.
+// pinDigitsRE is the form that names an instance with no name: the first 16
+// hex digits of its id.
+var pinDigitsRE = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// checkPinNames refuses a local label that is not a name (nameRE), that two
+// entries share, or that reads as the digits of an instance id (which may be
+// another pin's).
 func checkPinNames[T any](key string, entries []T, name func(T) string) error {
 	seen := map[string]bool{}
 	for _, e := range entries {
@@ -335,6 +340,9 @@ func checkPinNames[T any](key string, entries []T, name func(T) string) error {
 		}
 		if !nameRE.MatchString(n) {
 			return fmt.Errorf("config: %s: name %q must match %s", key, n, nameRE)
+		}
+		if pinDigitsRE.MatchString(n) {
+			return fmt.Errorf("config: %s: name %q is 16 hex digits, the form that names an instance by its id; choose another name", key, n)
 		}
 		if seen[n] {
 			return fmt.Errorf("config: %s: two instances are named %q", key, n)

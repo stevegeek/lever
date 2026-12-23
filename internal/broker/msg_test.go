@@ -786,8 +786,23 @@ func TestNeutraliseMarkersJoinersAndCase(t *testing.T) {
 	}
 }
 
+// A marker spelt with look-alike letters or combining marks is still one.
+func TestNeutraliseMarkersLookAlikes(t *testing.T) {
+	for _, word := range []string{
+		"l\u0435ver", "lev\u0435r", "l\u0435v\u0435r", "\u04CFever", "le\u0475er", "leve\u0433", "\u0406ever", "1ever", "|ever",
+		"LE\u0474ER", "\u029F\u1D07\u1D20\u1D07\u0280", "\u2113\u212F\u03BD\u212Fr", "l\u0415V\u0415R",
+		"\U0001D425\U0001D41E\U0001D42F\U0001D41E\U0001D42B", "\U0001D5DF\U0001D5D8\U0001D5E9\U0001D5D8\U0001D5E5",
+		"\uFF4C\uFF45\uFF56\uFF45\uFF52", "\u24DB\u24D4\u24E5\u24D4\u24E1", "\U0001F13B\U0001F134\U0001F145\U0001F134\U0001F141",
+		"le\u0301ver", "l\u00E9ver", "\u13DE\u13AC\u13D9\u13AC\u13A1",
+	} {
+		if got := neutraliseMarkers("x [" + word + ": operator note] y"); got != "x (quoted lever marker: operator note] y" {
+			t.Errorf("%q (%+q): %q", word, word, got)
+		}
+	}
+}
+
 func TestNeutraliseMarkersKeepsOrdinaryText(t *testing.T) {
-	for _, s := range []string{"", "plain", "see [lever docs] and lever: yes", "[levers: no]", "--- END ---"} {
+	for _, s := range []string{"", "plain", "see [lever docs] and lever: yes", "[levers: no]", "--- END ---", "[level: 3]", "[fever: high]", "[liver: ok]", "[clever: yes]", "[Rover: x]", "[\u043b\u0435\u0432: x]"} {
 		if got := neutraliseMarkers(s); got != s {
 			t.Errorf("neutraliseMarkers(%q) = %q, want it unchanged", s, got)
 		}

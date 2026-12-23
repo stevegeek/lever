@@ -277,7 +277,7 @@ func TestServiceWorkerServedOnlyWithPush(t *testing.T) {
 func TestChatCSPAllowsTheWorkerFromLeverOnly(t *testing.T) {
 	// Push on: exactly two directives differ from the push-off policy.
 	on, off := chatCSPFor("mac.ts.net", true), chatCSPFor("mac.ts.net", false)
-	want := strings.Replace(off, "base-uri", "worker-src mac.ts.net/lever/; base-uri", 1)
+	want := strings.Replace(off, "base-uri", "worker-src mac.ts.net/lever/sw.js; base-uri", 1)
 	want = strings.Replace(want, "trusted-types 'none'", "trusted-types lever-sw", 1)
 	if on != want {
 		t.Fatalf("push CSP\n got %s\nwant %s", on, want)
@@ -373,7 +373,7 @@ func (failingBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 // A body that cannot be read (a dropped connection, a bad chunked body) is a
 // bad request, not a too-large one.
-func TestPushSubscribeReadErrorIsBadBody(t *testing.T) {
+func TestPushSubscribeReadErrorIsBadRequest(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, p := pushConfig(t, hub, &fakeSender{}, nil)
 	h := newTestHandler(cfg)
@@ -384,8 +384,8 @@ func TestPushSubscribeReadErrorIsBadBody(t *testing.T) {
 	}
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, req)
-	if rw.Code != http.StatusBadRequest || !strings.Contains(rw.Body.String(), `"error":"bad-body"`) {
-		t.Fatalf("got %d %s, want 400 bad-body", rw.Code, rw.Body.String())
+	if rw.Code != http.StatusBadRequest || !strings.Contains(rw.Body.String(), `"error":"bad-request"`) {
+		t.Fatalf("got %d %s, want 400 bad-request", rw.Code, rw.Body.String())
 	}
 	if len(p.store.Logins()) != 0 {
 		t.Fatal("a refused request stored a subscription")

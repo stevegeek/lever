@@ -392,7 +392,7 @@ everyone, and a front misconfigured once is all it would take.
 Every request the proxy handles — allowed or denied — is appended as one JSON line to
 `.lever-state/remote-audit.jsonl`: timestamp, the identity header's value if present (the
 `ts_login` field, whatever the header), method, path, the decision, a `reason` word on a refusal,
-and the status. The decisions:
+and the status. Each text field is cut at 200 bytes. The decisions:
 
 - the gate: `allow`, `deny-host` (the `Host` header does not match `base_url`), `deny-origin`,
   `deny-user` (not in `allowed_users`), `deny-revoked` ([removed](#removing-a-login)),
@@ -448,6 +448,11 @@ room with an agent `[lever: manager room from …]`, and in a room that holds a 
 <name> (contacts) from …]`. A person is named by handle, or by tier when it has none. The answer
 does not wait for the agent: a long post to a busy agent cannot time the page out. A post sent
 again with the same idempotency key returns the first record and is not delivered twice.
+
+**Requests.** Each login may have 32 writes and 64 reads of rooms and history under way at once, and
+1200 such reads a minute (the page makes at most 80 a minute in each open tab, and 8 when nothing
+happens). Past either the answer is 429 `rate`. A request's body has 30 seconds to arrive; then the
+answer is 408 `timeout`. File uploads and dictation have their own limits.
 
 **Limits.** All are per hour, kept in the broker's memory (a broker restart resets them). A post
 past a limit is refused with 429 and stored nowhere.
@@ -514,7 +519,7 @@ What is not covered:
 - A verified message is not a directive. An action that needs a directive still needs one, and a
   compromised front account or phone can send verified chat.
 - The sent ledger keeps the text of recent messages on the host. Each file rotates at 1 MiB (one
-  old copy kept), and a file untouched for 48 hours is removed when the broker starts.
+  old copy kept), and a file untouched for 48 hours is removed, at the broker's start and then about once an hour.
 - An injected first line that copies a real ref gets back the real message lever sent, and uses it
   up early (the genuine one then answers as a repeat). It cannot get text lever did not send to
   that agent.
@@ -774,8 +779,8 @@ itself.
 How it is built, and its limits:
 
 - **Its own page.** `/lever/terminal/<name>` is a document of its own, with its own script and its
-  own Content-Security-Policy (the chat page's, plus inline styles, which xterm.js needs; scripts
-  still come only from the page's own path, and Trusted Types allow no policy). The chat page's
+  own Content-Security-Policy (the chat page's, plus inline styles, which xterm.js needs; its
+  `script-src` names its own two scripts, and Trusted Types allow no policy). The chat page's
   policy does not change, and xterm.js never runs in the chat page. xterm.js runs with no addon,
   links that do nothing, and title changes and the bell ignored.
 - **Two steps to open.** `POST /lever/api/agents/<name>/terminal` (operators only, the write rule)
@@ -1220,7 +1225,7 @@ on a real device yet (Linux Chrome, iPhone).
 - **The service worker.** `/lever/sw.js` (scope `/lever/`) handles `push` and
   `notificationclick` only: no fetch handler and no cache, so it never stands between the page
   and its requests. The page registers it only when a login turns notifications on. With push on,
-  the page's CSP gains `worker-src` for `/lever/` and allows one Trusted Types policy,
+  the page's CSP gains `worker-src` for `/lever/sw.js` and allows one Trusted Types policy,
   `lever-sw`, whose only output is the worker's URL (`serviceWorker.register` is a script-URL
   sink); with push off the CSP is the same as without push.
 - **Egress.** The host process connects out to the push services: `fcm.googleapis.com`,
@@ -1230,7 +1235,9 @@ on a real device yet (Linux Chrome, iPhone).
   follows a redirect, uses no HTTP proxy, and connects only to public addresses (never a
   private, loopback, link-local or tailnet `100.64.0.0/10` address, whatever DNS answers).
 - **State.** `.lever-state/push/` (0700): `vapid.key` (the signing key), `subscriptions.json`
-  and `status.json` (the last send result), each 0600. A file that another user can read keeps
+  and `status.json` (the last send result), each 0600. `subscriptions.json` is at most 1 MiB: a
+  change that would make it larger is refused, and each login keeps push marks for its 512 most
+  recent rooms. A file that another user can read keeps
   push off, and `lever doctor` names it. Each write is synced to disk before it replaces the
   file; an empty or damaged `vapid.key` or `subscriptions.json` (an older power loss) also keeps
   push off, and the start warning and `lever doctor` name the file: stop the proxy, remove it,

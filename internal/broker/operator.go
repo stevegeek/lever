@@ -223,14 +223,16 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 	b.resumeRecord(ctx, w, spec, phase, actor)
 }
 
-// boundedLogin keeps a caller-supplied login to one short, safe audit token.
+// boundedLogin keeps a caller-supplied login to one short, safe token for an
+// audit line or an envelope: no space, control character or character that
+// draws as nothing.
 func boundedLogin(s string) string {
 	s = strings.ToValidUTF8(s, "_")
 	if len(s) > 120 {
 		s = strings.ToValidUTF8(s[:120], "_")
 	}
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || invisibleRune(r) {
 			return '_'
 		}
 		return r

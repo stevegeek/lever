@@ -95,17 +95,19 @@ func TestPageAssetsNameNoOutsideURL(t *testing.T) {
 }
 
 func TestTerminalCSP(t *testing.T) {
-	want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/ 'unsafe-inline'; connect-src 'self' wss://mac.ts.net; " +
+	want := "default-src 'none'; script-src mac.ts.net/lever/terminal.js mac.ts.net/lever/vendor/xterm/xterm.js; style-src mac.ts.net/lever/ 'unsafe-inline'; connect-src 'self' wss://mac.ts.net; " +
 		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
 	if got := terminalCSPFor("mac.ts.net"); got != want {
 		t.Errorf("terminal CSP\n got %s\nwant %s", got, want)
 	}
-	// It differs from the chat page's only in style-src and connect-src:
-	// script-src is never widened.
+	// It differs from the chat page's only in style-src, connect-src and the
+	// names of its own scripts.
 	chat := chatCSPFor("mac.ts.net", false)
-	if strings.Replace(strings.Replace(want, " 'unsafe-inline'", "", 1), " wss://mac.ts.net", "", 1) != chat {
-		t.Errorf("the terminal's policy differs from the chat page's beyond style-src and connect-src:\n%s\n%s", want, chat)
+	_, chatRest, _ := strings.Cut(chat, "; style-src")
+	_, rest, _ := strings.Cut(want, "; style-src")
+	if strings.Replace(strings.Replace(rest, " 'unsafe-inline'", "", 1), " wss://mac.ts.net", "", 1) != chatRest {
+		t.Errorf("the terminal's policy differs from the chat page's beyond its scripts, style-src and connect-src:\n%s\n%s", want, chat)
 	}
 	for _, odd := range []string{"", "[::1]:8445", "a;script-src *", "*.ts.net"} {
 		got := terminalCSPFor(odd)

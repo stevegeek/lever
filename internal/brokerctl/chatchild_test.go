@@ -325,7 +325,7 @@ func TestServeHubChatServe(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if err := CheckHubState(st, true, os.Geteuid()); err != nil {
+			if err := CheckHubState(st, true, false, os.Geteuid()); err != nil {
 				return err
 			}
 			return done
@@ -340,7 +340,7 @@ func TestServeHubChatServe(t *testing.T) {
 	if fi, err := os.Stat(identity.Path(identity.ServerDir(identity.Dir(st.Dir)))); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("server key file %v %v", fi, err)
 	}
-	if err := CheckHubState(st, true, os.Geteuid()); err != nil {
+	if err := CheckHubState(st, true, false, os.Geteuid()); err != nil {
 		t.Fatalf("after a run: %v", err)
 	}
 }

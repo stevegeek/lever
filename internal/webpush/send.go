@@ -21,7 +21,10 @@ const (
 	// MaxBody is the most a push body may be (RFC 8030 §7.2 asks services
 	// to take 4096 bytes).
 	MaxBody = 4096
-	ttl     = "3600"
+	// maxConnsPerHost bounds the connections to one push service, a slow
+	// one's included.
+	maxConnsPerHost = 8
+	ttl             = "3600"
 )
 
 // ErrAddress: the push host resolved to no public address.
@@ -145,7 +148,7 @@ func (d *dialer) DialContext(ctx context.Context, network, addr string) (net.Con
 
 // NewClient is the push client: the guarded dialer, no proxy (an HTTP_PROXY
 // would make the dial check judge the proxy, not the push service), no
-// redirects, SendTimeout.
+// redirects, SendTimeout, at most maxConnsPerHost connections to one host.
 func NewClient(test TestHosts) *http.Client {
 	d := &dialer{
 		lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -157,7 +160,7 @@ func NewClient(test TestHosts) *http.Client {
 	return &http.Client{
 		Timeout: SendTimeout,
 		Transport: &http.Transport{Proxy: nil, DialContext: d.DialContext, ForceAttemptHTTP2: true,
-			TLSHandshakeTimeout: SendTimeout, ResponseHeaderTimeout: SendTimeout, MaxIdleConns: 8, IdleConnTimeout: 90 * time.Second},
+			TLSHandshakeTimeout: SendTimeout, ResponseHeaderTimeout: SendTimeout, MaxIdleConns: 8, MaxConnsPerHost: maxConnsPerHost, IdleConnTimeout: 90 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

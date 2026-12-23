@@ -30,13 +30,13 @@ func hubConfig(t *testing.T) Config {
 
 // TestHubRouteTable pins a hub's rows: the page, its assets and manifest,
 // the (empty) agent list, the events, the rooms rows and the rooms-admin
-// rows. No row names an agent; no files, voice, push, spawn, wake, info,
-// live, terminal or lifecycle row is left.
+// rows, and push with its service worker. No row names an agent; no files,
+// voice, spawn, wake, info, live, terminal or lifecycle row is left.
 func TestHubRouteTable(t *testing.T) {
 	var got []string
 	for _, r := range newRouteTable(true).rows {
 		got = append(got, r.method+" "+r.pattern)
-		if r.act != ActPage && r.act != ActChat && r.act != ActRoomEdit {
+		if r.act != ActPage && r.act != ActChat && r.act != ActRoomEdit && r.act != ActPush {
 			t.Errorf("hub row %s %s has action %s", r.method, r.pattern, r.act)
 		}
 		if strings.Contains(r.pattern, "{agent}") || strings.Contains(r.pattern, "{name}") {
@@ -58,6 +58,10 @@ func TestHubRouteTable(t *testing.T) {
 		"POST /lever/api/rooms/{room}/members/remove",
 		"POST /lever/api/rooms/{room}/name",
 		"DELETE /lever/api/rooms/{room}",
+		"GET " + chatSWPath,
+		"GET " + pushKeyPath,
+		"POST " + pushSubsPath,
+		"DELETE " + pushSubsPath,
 	}
 	for p := range chatAssets {
 		want = append(want, "GET "+p)
@@ -70,16 +74,15 @@ func TestHubRouteTable(t *testing.T) {
 }
 
 // TestHubDropsEveryOtherRow: every row a hub drops is a 404 (or a 405 where
-// a kept row shares its path) for the hub's operator, even with Files,
-// Voice and Push set.
+// a kept row shares its path) for the hub's operator, even with Files and
+// Voice set.
 func TestHubDropsEveryOtherRow(t *testing.T) {
 	cfg := hubConfig(t)
 	cfg.Files = &FilesConfig{}
 	cfg.Voice = &VoiceConfig{}
-	cfg.Push = &Push{}
 	g := newTestHandler(cfg).(*gate)
 	if g.files != nil || g.voice != nil || g.speak != nil || g.push != nil {
-		t.Fatal("a hub's page turned files, voice or push on")
+		t.Fatal("a hub's page turned files or voice on, or push with no Push")
 	}
 	hub := newRouteTable(true)
 	n := 0

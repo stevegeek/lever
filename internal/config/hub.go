@@ -350,7 +350,7 @@ func (a *App) checkHubHostPaths(rawCard string, rawServe, rawPins []string) erro
 var hubAppKeys = []string{"Name", "Description", "Hub", "Chat", "Remote"}
 
 // hubRemoteKeys are the remote fields a hub may set.
-var hubRemoteKeys = []string{"Enabled", "Port", "BaseURL", "AllowedUsers", "IdentityHeader", "Bind"}
+var hubRemoteKeys = []string{"Enabled", "Port", "BaseURL", "AllowedUsers", "IdentityHeader", "Bind", "Push"}
 
 // validateHub is Validate for a hub, an allowlist: name, description, a
 // central chat server and remote access to the chat page. Any other field,

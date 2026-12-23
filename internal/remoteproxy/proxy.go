@@ -93,8 +93,8 @@ type Config struct {
 	ChatAgent string
 	// Hub is the hub's name (config hub:, hub.go); "" is not a hub. It turns
 	// the page on with no manager and no agent: the route table drops every
-	// agent, lifecycle, terminal, files, voice, push and spawn row, and
-	// Files, Voice and Push are not used. A hub sets no ChatAgent.
+	// agent, lifecycle, terminal, files, voice and spawn row, and Files and
+	// Voice are not used. A hub sets no ChatAgent.
 	Hub string
 	// ChatCentral is the central chat server's host when chat is kept on
 	// one ("" for local chat). The page shows it to operators: that server
@@ -168,7 +168,7 @@ type Config struct {
 	// (speak.go). Nil: the routes are a 404.
 	Voice *VoiceConfig
 	// Push is the Web Push service (push.go); the caller runs Push.Run. Needs
-	// ChatAgent.
+	// ChatAgent or Hub.
 	Push *Push
 	// RoomAdmin is the broker's page room routes, and Spawner its template
 	// list and spawn (plan 4.8); nil: those routes answer 503.
@@ -335,6 +335,10 @@ func NewHandler(cfg Config) http.Handler {
 			g.events = newChatEvents()
 			g.events.listRooms = g.roomIDs
 		}
+		if cfg.Push != nil {
+			g.push = cfg.Push
+			cfg.Push.attach(g)
+		}
 	}
 	if cfg.ChatAgent != "" && cfg.Hub == "" {
 		if cfg.Files != nil {
@@ -345,10 +349,6 @@ func NewHandler(cfg Config) http.Handler {
 			if cfg.Voice.Speech != nil {
 				g.speak = newSpeakState(*cfg.Voice.Speech)
 			}
-		}
-		if cfg.Push != nil {
-			g.push = cfg.Push
-			cfg.Push.attach(g)
 		}
 	}
 	return g
@@ -383,7 +383,7 @@ type gate struct {
 	routes *routeTable
 	chat   *chatPage   // nil unless Config.ChatAgent or Hub is set
 	events *chatEvents // nil unless Config.Chat and ChatAgent or Hub are set
-	push   *Push       // nil unless Config.Push and ChatAgent are set, and no Hub
+	push   *Push       // nil unless Config.Push and ChatAgent or Hub are set
 	files  *filesState // nil unless Config.Files and ChatAgent are set, and no Hub
 	voice  *voiceState // nil unless Config.Voice and ChatAgent are set, and no Hub
 	speak  *speakState // nil unless Config.Voice.Speech is set too

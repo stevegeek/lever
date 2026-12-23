@@ -19,8 +19,17 @@ version bump moves the block under the new version heading.
   `X-Forwarded-Prefix`; a front that cannot (`tailscale serve --set-path`) is not supported there. With no
   such header the pages' policies and caching are unchanged. Notifications need an address without a prefix.
 
+- **Notifications on a hub.** `remote.push` is allowed on a hub, off by default, with an instance's rules:
+  a login's devices get a notification for a mention or an agent's post in its rooms on the hub's page. The
+  hub then connects out to the browsers' push services on 443 and keeps `push/` in its state directory;
+  `lever doctor` has a `push` row there. To turn it off again, remove `push/` too.
+
 ### Changed
 
+- **A room another instance owns notifies once before you open it** (on an instance and a hub), where it
+  was silent before. Each other instance has 10 such notifications to a login in 24 hours.
+- **A login gets at most 6 message notifications a minute** over all its rooms; the rest wait. At most 8
+  push requests are under way at once.
 - **A central chat server bounds the parsed rooms it keeps in memory at 32 MiB** for all instances
   together, not one room for each instance: two busy rooms of one owner no longer evict each other. A
   local chat server keeps up to 128 MiB.
@@ -45,6 +54,10 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **`lever hub serve` exits when the page's port is taken**; it hung.
+- **The first message of a new room of another instance, and one that arrives in the seconds after the
+  broker starts, reach an open page and notify**; the page heard of them only with the next message.
+- Marking a room as read on the chat page no longer waits for the notification store's disk write.
 - **`message_verify`: made-up refs no longer cause disk reads and audit lines without end** (T2092). Past 60
   refs a minute that match nothing, a call is answered from memory, and one audit line is written a minute.
   A real message still verifies.

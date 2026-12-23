@@ -43,13 +43,31 @@ type pushLogin struct {
 	Seen map[string]PushMark `json:"seen,omitempty"`
 	// Opened is the rooms of another owner the login opened on this page
 	// (its read route succeeded there), oldest first: no push for such a
-	// room before. Kept here, not taken from the chat server's
-	// read mark, which that server or the room's owner could set.
+	// room before but one (Knocked). Kept here, not taken from the chat
+	// server's read mark, which that server or the room's owner could set.
 	Opened []string `json:"opened,omitempty"`
+	// Knocked is the rooms of another owner that pushed once and are not
+	// opened yet, oldest first: silent until the login opens them.
+	Knocked []string `json:"knocked,omitempty"`
+	// Knocks is when each owner instance spent its knocks, in Unix seconds.
+	// It outlives the rooms, so deleting a room and making it again gives
+	// no new knock.
+	Knocks map[string][]int64 `json:"knocks,omitempty"`
 }
 
-// maxOpened bounds a login's opened rooms; the oldest goes first.
-const maxOpened = 512
+const (
+	// maxOpened bounds a login's opened and knocked rooms together; the
+	// oldest knocked room goes first, then the oldest opened one.
+	maxOpened = 512
+	// maxKnocks is how many unopened rooms of one owner may push to a login
+	// in knockWindow.
+	maxKnocks   = 10
+	knockWindow = 24 * time.Hour
+	// maxKnockOwners bounds the owners counted for a login (config pins at
+	// most 64 instances): one more gets no knock, as dropping another's
+	// count would give that one its knocks back.
+	maxKnockOwners = 64
+)
 
 // maxSeen bounds a login's push marks, one for each room; the one of the
 // oldest message goes first. A room with no mark is read again, and never
@@ -272,52 +290,126 @@ func (s *PushStore) SetOpened(login, room string) error {
 	}
 	return s.update(func(f *pushFile) error {
 		e := entry(f, login)
+		e.Knocked = slices.DeleteFunc(e.Knocked, func(r string) bool { return r == room })
 		e.Opened = append(e.Opened, room)
-		if len(e.Opened) > maxOpened {
-			e.Opened = slices.Clone(e.Opened[len(e.Opened)-maxOpened:])
-		}
+		e.trimOpened()
 		return nil
 	})
 }
 
-// KeepOpened forgets each opened room of login that keep does not hold (a
-// room of another owner no longer listed); nothing is written when none
-// goes.
+func (e *pushLogin) trimOpened() {
+	if n := len(e.Opened) + len(e.Knocked) - maxOpened; n > 0 {
+		k := min(n, len(e.Knocked))
+		e.Knocked, e.Opened = e.Knocked[k:], e.Opened[n-k:]
+	}
+}
+
+// mayKnock reports whether room, which the login has not opened, may push:
+// it has not knocked, and owner has a knock left.
+func (e *pushLogin) mayKnock(owner, room string, now time.Time) bool {
+	if owner == "" || slices.Contains(e.Knocked, room) {
+		return false
+	}
+	owners, spent := 0, 0
+	for o, ts := range e.Knocks {
+		n := 0
+		for _, t := range ts {
+			if knockCounts(t, now) {
+				n++
+			}
+		}
+		if o == owner {
+			spent = n
+		} else if n > 0 {
+			owners++
+		}
+	}
+	return spent < maxKnocks && owners < maxKnockOwners
+}
+
+func knockCounts(t int64, now time.Time) bool { return now.Sub(time.Unix(t, 0)) < knockWindow }
+
+// MayKnock is what Knock would answer, with nothing written.
+func (s *PushStore) MayKnock(login, owner, room string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.f.Logins[login]
+	if e == nil {
+		e = &pushLogin{}
+	}
+	return e.mayKnock(owner, room, now)
+}
+
+// Knock spends one of owner's knocks on login for room and sets the room's
+// mark, in one write. False: no knock was left, and only the mark is set.
+func (s *PushStore) Knock(login, owner, room string, m PushMark, now time.Time) (ok bool, err error) {
+	err = s.update(func(f *pushFile) error {
+		e := entry(f, login)
+		e.setMark(room, m)
+		if ok = e.mayKnock(owner, room, now); !ok {
+			return nil
+		}
+		if e.Knocks == nil {
+			e.Knocks = map[string][]int64{}
+		}
+		for o, ts := range e.Knocks {
+			if ts = slices.DeleteFunc(ts, func(t int64) bool { return !knockCounts(t, now) }); len(ts) == 0 {
+				delete(e.Knocks, o)
+			} else {
+				e.Knocks[o] = ts
+			}
+		}
+		e.Knocks[owner] = append(e.Knocks[owner], now.Unix())
+		e.Knocked = append(e.Knocked, room)
+		e.trimOpened()
+		return nil
+	})
+	return ok && err == nil, err
+}
+
+// KeepOpened forgets each opened or knocked room of login that keep does
+// not hold (a room of another owner no longer listed); nothing is written
+// when none goes. The owners' knock counts stay.
 func (s *PushStore) KeepOpened(login string, keep map[string]bool) error {
+	unlisted := func(r string) bool { return !keep[r] }
 	s.mu.Lock()
 	e := s.f.Logins[login]
-	gone := e != nil && slices.ContainsFunc(e.Opened, func(r string) bool { return !keep[r] })
+	gone := e != nil && (slices.ContainsFunc(e.Opened, unlisted) || slices.ContainsFunc(e.Knocked, unlisted))
 	s.mu.Unlock()
 	if !gone {
 		return nil
 	}
 	return s.update(func(f *pushFile) error {
 		e := entry(f, login)
-		e.Opened = slices.DeleteFunc(e.Opened, func(r string) bool { return !keep[r] })
+		e.Opened = slices.DeleteFunc(e.Opened, unlisted)
+		e.Knocked = slices.DeleteFunc(e.Knocked, unlisted)
 		return nil
 	})
 }
 
 func (s *PushStore) SetMark(login, agent string, m PushMark) error {
 	return s.update(func(f *pushFile) error {
-		e := entry(f, login)
-		if e.Seen == nil {
-			e.Seen = map[string]PushMark{}
-		}
-		if _, had := e.Seen[agent]; !had {
-			for len(e.Seen) >= maxSeen {
-				oldest := ""
-				for k, s := range e.Seen {
-					if o := e.Seen[oldest]; oldest == "" || s.At.Before(o.At) || s.At.Equal(o.At) && k < oldest {
-						oldest = k
-					}
-				}
-				delete(e.Seen, oldest)
-			}
-		}
-		e.Seen[agent] = PushMark{ID: m.ID, At: m.At.UTC()}
+		entry(f, login).setMark(agent, m)
 		return nil
 	})
+}
+
+func (e *pushLogin) setMark(agent string, m PushMark) {
+	if e.Seen == nil {
+		e.Seen = map[string]PushMark{}
+	}
+	if _, had := e.Seen[agent]; !had {
+		for len(e.Seen) >= maxSeen {
+			oldest := ""
+			for k, s := range e.Seen {
+				if o := e.Seen[oldest]; oldest == "" || s.At.Before(o.At) || s.At.Equal(o.At) && k < oldest {
+					oldest = k
+				}
+			}
+			delete(e.Seen, oldest)
+		}
+	}
+	e.Seen[agent] = PushMark{ID: m.ID, At: m.At.UTC()}
 }
 
 // PushStatus is the proxy's last push outcome, for `lever doctor` (another

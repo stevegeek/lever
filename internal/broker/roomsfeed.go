@@ -329,7 +329,8 @@ func (b *Broker) feedBound(fr feedRoom, rec *identity.Record, q rooms.Party) tim
 // names. Whatever fails is counted, never delivered.
 //
 // catchup is a row of the first look at the room (pollRecordRoom): it is
-// not announced to the page; an agent for which the row already holds a
+// announced to the page only within sharedMaxSkew (a room's first message
+// comes before the first look at the room); an agent for which the row already holds a
 // state other than pending is left; and a row to an agent from before its
 // read bound gets the expired state and is never delivered.
 func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Message, catchup bool) {
@@ -357,7 +358,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		return
 	}
 	// A person may read it on the page: the page hears of it once.
-	if !catchup && f.firstAnnounce(m.ID, now) {
+	if (!catchup || now.Sub(m.Time) <= sharedMaxSkew) && f.firstAnnounce(m.ID, now) {
 		b.publishChat(ChatEvent{Kind: "message", Room: fr.id, ID: m.ID, FromKind: "remote"})
 	}
 	switch {

@@ -41,13 +41,16 @@ type triggerEnv struct {
 
 // newTriggerEnv: operator op@x and contact c@x (agents [w1], see [w2]), with
 // the fake broker chat.
-func newTriggerEnv(t *testing.T) *triggerEnv {
+func newTriggerEnv(t *testing.T, mods ...func(*Config)) *triggerEnv {
 	t.Helper()
 	page := newPageHub(t)
 	e := &triggerEnv{fs: &fakeSender{}, chat: newFakeChat(), lines: &lockedLines{}, now: t0}
 	cfg, p := pushConfig(t, page, e.fs, e.lines)
 	cfg.Chat = e.chat
 	cfg.Handles = map[string]string{chatOp: "op", "c@x": "client"}
+	for _, m := range mods {
+		m(&cfg)
+	}
 	e.g = newTestHandler(cfg).(*gate)
 	e.p = p
 	p.now = func() time.Time { return e.now }
@@ -60,6 +63,15 @@ func (e *triggerEnv) check(login, room string, page ChatPage, catchUp bool) erro
 	return e.p.check(context.Background(), login, room, nil, catchUp, func(r string, after time.Duration) {
 		e.sched = append(e.sched, fmt.Sprintf("%s %s", r, after))
 	})
+}
+
+// open is login's read route in room, with Run's store of the mark.
+func (e *triggerEnv) open(login, room string) {
+	e.p.opened(login, room)
+	for len(e.p.opens) > 0 {
+		o := <-e.p.opens
+		e.p.store.SetOpened(o.login, o.room)
+	}
 }
 
 // agentPost is w1's post to the whole room.
@@ -90,21 +102,28 @@ func TestCheckPushesANewMessageWithoutText(t *testing.T) {
 	}
 }
 
-// Who a message pushes for (plan 3.4): a mention of the login's handle, by
-// anyone but itself, or an agent's post to the whole room. Never a post
-// addressed to others, a person's post to the whole room, a system line or
-// an imported row.
-// A room of another owner pushes nothing until the login opened it (a read
-// mark): a pinned owner cannot push to a person's devices by listing the
-// login. The mark still moves, so nothing pushes later for
+// A room of another owner pushes once before the login opened it, then
+// nothing until it does. The mark still moves, so nothing pushes later for
 // what came before.
-func TestCheckNoPushForAnUnopenedForeignRoom(t *testing.T) {
+func TestCheckOnePushForAnUnopenedForeignRoom(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
 	e.p.store.SetMark(chatOp, roomCore, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
 	e.p.setForeign(chatOp, map[string]bool{roomCore: true})
-	if err := e.check(chatOp, roomCore, unread(agentPost("m1", t0)), false); err != nil || len(e.fs.all()) != 0 {
-		t.Fatalf("pushed for an unopened room of another owner: %v %v", err, e.fs.all())
+	// What pushes nothing anywhere spends no knock.
+	quiet := []ChatMessage{agentPost("a1", t0.Add(-9*time.Second)), agentPost("a2", t0.Add(-8*time.Second)), agentPost("a3", t0.Add(-7*time.Second))}
+	quiet[0].Unverified, quiet[1].Past, quiet[2].To = true, true, []string{"w2"}
+	for _, m := range quiet {
+		if err := e.check(chatOp, roomCore, unread(m), false); err != nil || len(e.fs.all()) != 0 {
+			t.Fatalf("%s pushed: %v %v", m.ID, err, e.fs.all())
+		}
+	}
+	if err := e.check(chatOp, roomCore, unread(agentPost("m0a", t0.Add(-time.Second))), false); err != nil || len(e.fs.all()) != 1 {
+		t.Fatalf("no knock: %v %v", err, e.fs.all())
+	}
+	e.now = t0.Add(2 * time.Minute) // past the room's slot
+	if err := e.check(chatOp, roomCore, unread(agentPost("m1", t0)), false); err != nil || len(e.fs.all()) != 1 || len(e.sched) != 0 {
+		t.Fatalf("a second push for an unopened room: %v %v %v", err, e.fs.all(), e.sched)
 	}
 	if m, _ := e.p.store.Mark(chatOp, roomCore); m.ID != "m1" {
 		t.Fatalf("mark %+v", m)
@@ -113,26 +132,30 @@ func TestCheckNoPushForAnUnopenedForeignRoom(t *testing.T) {
 	// or the owner could set it.
 	page := unread(agentPost("m2", t0.Add(time.Second)))
 	page.Read = "m1"
-	if err := e.check(chatOp, roomCore, page, false); err != nil || len(e.fs.all()) != 0 {
+	if err := e.check(chatOp, roomCore, page, false); err != nil || len(e.fs.all()) != 1 {
 		t.Fatalf("pushed on the server's read mark: %v %v", err, e.fs.all())
 	}
 	// The login's own read route on this page does.
-	e.p.opened(chatOp, roomCore)
+	e.open(chatOp, roomCore)
 	if !e.p.store.Opened(chatOp, roomCore) {
 		t.Fatal("the opened mark is not stored")
 	}
-	if err := e.check(chatOp, roomCore, unread(agentPost("m3", t0.Add(2*time.Second))), false); err != nil || len(e.fs.all()) != 1 {
+	if err := e.check(chatOp, roomCore, unread(agentPost("m3", t0.Add(2*time.Second))), false); err != nil || len(e.fs.all()) != 2 {
 		t.Fatalf("no push once opened: %v %v", err, e.fs.all())
 	}
 	// A room no longer listed forgets it; a room not of another owner is
 	// never recorded.
 	e.p.setForeign(chatOp, map[string]bool{})
-	e.p.opened(chatOp, roomCore)
+	e.open(chatOp, roomCore)
 	if e.p.store.Opened(chatOp, roomCore) {
 		t.Fatal("an opened mark outlived its listing, or a room of this instance was recorded")
 	}
 }
 
+// Who a message pushes for: a mention of the login's handle, by anyone but
+// itself, or an agent's post to the whole room. Never a post addressed to
+// others, a person's post to the whole room, a system line or an imported
+// row.
 func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 	at := t0
 	msg := func(fromKind, from string, to []string, mod func(*ChatMessage)) ChatMessage {
@@ -533,9 +556,9 @@ type runEnv struct {
 
 // startRun runs the push and the chat events, after before, once the
 // first catch-up of every subscribed login has set its marks.
-func startRun(t *testing.T, before func(e *runEnv)) *runEnv {
+func startRun(t *testing.T, before func(e *runEnv), mods ...func(*Config)) *runEnv {
 	t.Helper()
-	e := &runEnv{triggerEnv: newTriggerEnv(t)}
+	e := &runEnv{triggerEnv: newTriggerEnv(t, mods...)}
 	e.now = time.Now()
 	e.p.backoffMin, e.p.backoffMax, e.p.debounce = 10*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond
 	e.g.events.backoffMin, e.g.events.backoffMax = 10*time.Millisecond, 20*time.Millisecond

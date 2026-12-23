@@ -134,20 +134,71 @@ func TestHubRemoteConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := hubRemoteConfig(app, state.ForConfig(dir), nil)
-	if c.Hub != "hub" || c.ChatAgent != "" || c.Chat == nil || c.RoomAdmin == nil || c.LoginCurrent == nil {
+	c := hubRemoteConfig(app, state.ForConfig(dir), nil, &remoteproxy.Push{})
+	if c.Hub != "hub" || c.Push == nil || c.Spawned != nil || c.ChatAgent != "" || c.Chat == nil || c.RoomAdmin == nil || c.LoginCurrent == nil {
 		t.Fatalf("config %+v", c)
 	}
 	// Every field of the proxy's config is read here, so one added to
 	// remoteproxy.Config later (an agent source, a trust switch) fails this
 	// test when a hub sets it, until it is listed as a hub's.
 	hubFields := []string{"ServeHost", "ListenPort", "AllowedUsers", "LoginCurrent", "IdentityHeader", "BindHost", "Audit",
-		"Chat", "Operators", "Handles", "ChatCentral", "RoomAdmin", "Hub"}
+		"Chat", "Operators", "Handles", "ChatCentral", "RoomAdmin", "Hub", "Push"}
 	v := reflect.ValueOf(c)
 	for i := range v.NumField() {
 		if f := v.Type().Field(i); !v.Field(i).IsZero() && !slices.Contains(hubFields, f.Name) {
 			t.Errorf("a hub's proxy sets %s", f.Name)
 		}
+	}
+}
+
+// A malformed or unpaired push test host stops hub serve; a fault in the
+// push files does not: the hub goes on (here until chat fails) with push off
+// and says how to fix it.
+func TestHubServePush(t *testing.T) {
+	on := "  push:\n    enabled: true\n    subject: mailto:op@example.com\n"
+	serve := func(t *testing.T, extra string, setup func(st state.State)) (string, error) {
+		t.Helper()
+		dir := writeNoJailHub(t, extra)
+		st := state.ForConfig(dir)
+		iid, err := st.EnsureInstanceID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := identity.Lock(identity.Dir(st.Dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Unlock() // held: chat is off, so serve returns
+		if _, err := identity.Create(held, iid); err != nil {
+			t.Fatal(err)
+		}
+		if setup != nil {
+			setup(st)
+		}
+		return runRoot(t, "hub", "serve", filepath.Join(dir, config.CanonicalName))
+	}
+	if _, err := serve(t, on+"    test_hosts: [\"127.0.0.1:9447\"]\n", nil); err == nil || !strings.Contains(err.Error(), "TEST ONLY") {
+		t.Fatalf("test_hosts with no environment variable: %v", err)
+	}
+	var push string
+	if _, err := serve(t, on, func(st state.State) { push = st.PushDir() }); err == nil || !strings.Contains(err.Error(), "chat is off") {
+		t.Fatalf("push on: %v", err)
+	}
+	for p, want := range map[string]os.FileMode{push: 0o700, filepath.Join(push, "vapid.key"): 0o600} {
+		if fi, err := os.Lstat(p); err != nil || fi.Mode().Perm() != want {
+			t.Fatalf("%s: %v %v, want %v", p, fi, err, want)
+		}
+	}
+	out, err := serve(t, on, func(st state.State) {
+		if err := os.Mkdir(st.PushDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(st.PushDir(), "vapid.key"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "chat is off") || !strings.Contains(out, "push stays off") || !strings.Contains(out, "restart the hub's service") {
+		t.Fatalf("a broken key: %v\n%s", err, out)
 	}
 }
 

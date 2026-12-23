@@ -101,7 +101,7 @@ func runHub(ctx context.Context, cmd *cobra.Command, app *config.App, st state.S
 		return errors.New("hub serve: refusing to run as root: run the hub as its own user (for example User= in its unit)")
 	}
 	defer syscall.Umask(syscall.Umask(0o077))
-	if err := brokerctl.CheckHubState(st, app.ServesChat(), hubEUID()); err != nil {
+	if err := brokerctl.CheckHubState(st, app.ServesChat(), app.PushOn(), hubEUID()); err != nil {
 		return err
 	}
 	if err := brokerctl.CheckChatState(app, st); err != nil {
@@ -132,16 +132,30 @@ func runHub(ctx context.Context, cmd *cobra.Command, app *config.App, st state.S
 		return err
 	}
 	defer auditCloser.Close()
-	handler := remoteproxy.NewHandler(hubRemoteConfig(app, st, auditFn))
+	push, err := remotePush(app, st, auditFn, cmd.ErrOrStderr())
+	if err != nil {
+		return err
+	}
+	handler := remoteproxy.NewHandler(hubRemoteConfig(app, st, auditFn, push))
 	cmd.Printf("hub %q: chat page on %s (identity header %s), operator socket %s\n",
 		app.Name, app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader(), st.OperatorSock())
 	return brokerctl.ServeHub(ctx, app, st, cli.VersionString(), func(ctx context.Context) error {
-		eventsDone := make(chan struct{})
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		pushDone, eventsDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(pushDone)
+			if push != nil {
+				push.Run(ctx)
+			}
+		}()
 		go func() {
 			defer close(eventsDone)
 			remoteproxy.RunChatEvents(ctx, handler)
 		}()
 		err := remoteproxy.Serve(ctx, hubServeConfig(app, st, handler))
+		cancel()
+		<-pushDone
 		<-eventsDone
 		return err
 	})
@@ -162,9 +176,9 @@ func hubServeConfig(app *config.App, st state.State, h http.Handler) remoteproxy
 }
 
 // hubRemoteConfig is the proxy of a hub: the gate, the rooms through the
-// operator socket, the page rooms, and no agent, files, voice, push,
-// spawn, terminal or lifecycle source.
-func hubRemoteConfig(app *config.App, st state.State, auditFn func(remoteproxy.AuditLine)) remoteproxy.Config {
+// operator socket, the page rooms, push (nil: off), and no agent, files,
+// voice, spawn, terminal or lifecycle source.
+func hubRemoteConfig(app *config.App, st state.State, auditFn func(remoteproxy.AuditLine), push *remoteproxy.Push) remoteproxy.Config {
 	return remoteproxy.Config{
 		ServeHost:      remoteServeHost(app.Remote.BaseURL),
 		ListenPort:     app.EffectiveRemotePort(),
@@ -179,6 +193,7 @@ func hubRemoteConfig(app *config.App, st state.State, auditFn func(remoteproxy.A
 		ChatCentral:    remoteChatCentral(app),
 		Peers:          remotePeers(app),
 		RoomAdmin:      remoteRoomAdmin(remoteAdmin(app, st)),
+		Push:           push,
 		Hub:            app.Name,
 	}
 }

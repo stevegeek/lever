@@ -619,10 +619,17 @@ func labelFault(err error) string {
 	return "cannot be read: " + firstLine(err.Error())
 }
 
-// checkPush reports remote.push. The proxy writes push/status.json at start and
+// checkPush reports remote.push. The proxy, or the hub, writes push/status.json at start and
 // after each send, so the row shows the last outcome.
 func checkPush(app *config.App, st state.State) checkResult {
 	const name = "push"
+	// Who pushes, and what starts it again.
+	proxy, stop, start := "proxy", "stop the proxy", "run `lever apply`"
+	restart := start
+	if app.IsHub() {
+		proxy, stop, start = "hub", "stop the hub's service", "start it again"
+		restart = hubRestartFix
+	}
 	if !app.PushOn() {
 		return checkResult{name, true, "off (no service worker, no push routes)", ""}
 	}
@@ -630,22 +637,22 @@ func checkPush(app *config.App, st state.State) checkResult {
 		return checkResult{name, false, "on, but " + what + ": push stays off (agents could read its key)", fix}
 	}
 	if th := app.Remote.Push.TestHosts; len(th) > 0 {
-		return checkResult{name, false, "on, with remote.push.test_hosts set (" + strings.Join(th, ",") + "): TEST ONLY, the proxy may push over plain http to loopback",
-			"remove remote.push.test_hosts, stop the proxy, unset " + webpush.TestHostsEnv + ", and run `lever apply`"}
+		return checkResult{name, false, "on, with remote.push.test_hosts set (" + strings.Join(th, ",") + "): TEST ONLY, the " + proxy + " may push over plain http to loopback",
+			"remove remote.push.test_hosts, " + stop + ", unset " + webpush.TestHostsEnv + ", and " + start}
 	}
 	dir := st.PushDir()
 	sum := remoteproxy.ReadPushSummary(dir)
 	switch {
 	case errors.Is(sum.KeyErr, fs.ErrNotExist):
-		return warnResult(name, "on, but no key yet: the remote proxy creates "+stateRel(st, dir)+"/vapid.key when it starts", "run `lever apply`")
+		return warnResult(name, "on, but no key yet: the "+proxy+" creates "+stateRel(st, dir)+"/vapid.key when it starts", restart)
 	case errors.Is(sum.KeyErr, webpush.ErrBadKey):
 		return checkResult{name, false, "on, but " + sum.KeyErr.Error() + " (empty after a power loss?); push is off",
-			"stop the proxy, remove " + filepath.Join(dir, "vapid.key") + ", and run `lever apply`: the proxy creates a new key, and every device must turn notifications on again"}
+			stop + ", remove " + filepath.Join(dir, "vapid.key") + ", and " + start + ": the " + proxy + " creates a new key, and every device must turn notifications on again"}
 	case sum.KeyErr != nil:
 		return checkResult{name, false, "on, but the push key is unusable: " + sum.KeyErr.Error() + "; push is off", "chmod 600 " + filepath.Join(dir, "vapid.key") + " (or remove it: every device must then turn notifications on again)"}
 	case errors.Is(sum.StoreErr, remoteproxy.ErrBadPushStore):
 		return checkResult{name, false, "on, but " + sum.StoreErr.Error() + " (empty after a power loss?); push is off",
-			"stop the proxy, remove " + filepath.Join(dir, "subscriptions.json") + ", and run `lever apply`: a device that turned notifications on sends its subscription again when its page loads"}
+			stop + ", remove " + filepath.Join(dir, "subscriptions.json") + ", and " + start + ": a device that turned notifications on sends its subscription again when its page loads"}
 	case sum.StoreErr != nil:
 		return checkResult{name, false, "on, but the subscription store is unusable: " + sum.StoreErr.Error() + "; push is off", "chmod 600 " + filepath.Join(dir, "subscriptions.json") + " (or remove it)"}
 	}
@@ -659,16 +666,16 @@ func checkPush(app *config.App, st state.State) checkResult {
 		last = fmt.Sprintf("%s %s (%s)", sum.Last.Result, sum.Last.Host, sum.Last.At.Local().Format("2006-01-02 15:04"))
 	}
 	detail := fmt.Sprintf("on (subject %s): key present (0600); %d subscription(s)%s; last send: %s; "+
-		"the proxy connects out to fcm.googleapis.com, *.push.apple.com, updates.push.services.mozilla.com and *.notify.windows.com on 443",
+		"the %s connects out to fcm.googleapis.com, *.push.apple.com, updates.push.services.mozilla.com and *.notify.windows.com on 443",
 		app.Remote.Push.Subject, total, func() string {
 			if len(per) == 0 {
 				return ""
 			}
 			return " (" + strings.Join(per, ", ") + ")"
-		}(), last)
+		}(), last, proxy)
 	if sum.Last != nil && sum.Last.TestHosts {
-		return checkResult{name, false, detail + "; the running proxy pushes to test hosts (TEST ONLY)",
-			"stop the proxy, unset " + webpush.TestHostsEnv + ", and run `lever apply`"}
+		return checkResult{name, false, detail + "; the running " + proxy + " pushes to test hosts (TEST ONLY)",
+			stop + ", unset " + webpush.TestHostsEnv + ", and " + start}
 	}
 	if sum.Last != nil && sum.Last.Result == "failed" {
 		return warnResult(name, detail, "see "+stateRel(st, st.RemoteAudit())+" (decision push-failed)")

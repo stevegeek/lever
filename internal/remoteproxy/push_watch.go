@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,16 @@ func (p *Push) Run(ctx context.Context) {
 	if p.g.cfg.Spawned != nil {
 		wg.Go(func() { p.watchWaiting(ctx) })
 	}
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case o := <-p.opens:
+				_ = p.store.SetOpened(o.login, o.room)
+			}
+		}
+	})
 	var events <-chan ChatEvent
 	if p.g.events != nil {
 		ch, cancel := p.g.events.subscribeAll()
@@ -107,6 +118,10 @@ type pushScheduler struct {
 	// members are the rooms the login is a member of, and listed every
 	// room it may read, by its last room list; nil: not read yet.
 	members, listed map[string]bool
+	// held is since when each room waits for a slot (runDue only): the
+	// longest wait is checked first, so busy rooms cannot keep another's
+	// push back for good.
+	held map[string]time.Time
 }
 
 // event is a message in room: a check of the room for a member; for a
@@ -130,7 +145,7 @@ const maxCheckRetries = 5
 
 func newPushScheduler(ctx context.Context, p *Push, login string) *pushScheduler {
 	return &pushScheduler{ctx: ctx, p: p, login: login, due: map[string]time.Time{}, catch: map[string]bool{},
-		tries: map[string]int{}, wake: make(chan struct{}, 1)}
+		tries: map[string]int{}, held: map[string]time.Time{}, wake: make(chan struct{}, 1)}
 }
 
 func (q *pushScheduler) retry(key string, catchUp bool) {
@@ -250,12 +265,31 @@ func (q *pushScheduler) runDue() {
 		}
 		delete(keys, "")
 	}
-	for _, room := range slices.Sorted(maps.Keys(keys)) {
+	order := slices.SortedFunc(maps.Keys(keys), func(a, b string) int {
+		ta, tb := q.held[a], q.held[b]
+		switch {
+		case ta.Equal(tb):
+			return strings.Compare(a, b)
+		case ta.IsZero():
+			return 1
+		case tb.IsZero():
+			return -1
+		}
+		return ta.Compare(tb)
+	})
+	for _, room := range order {
 		if q.ctx.Err() != nil {
 			return
 		}
 		c := catch[""] || catch[room]
-		switch err := q.p.check(q.ctx, q.login, room, lasts[room], c, func(r string, after time.Duration) { q.add(r, after, false) }); {
+		since, held := q.held[room], false
+		delete(q.held, room)
+		switch err := q.p.check(q.ctx, q.login, room, lasts[room], c, func(r string, after time.Duration) { q.add(r, after, false); held = true }); {
+		case held:
+			if q.held[room] = since; since.IsZero() {
+				q.held[room] = now
+			}
+			q.done(room)
 		case err == nil:
 			q.done(room)
 		case errors.Is(err, errCheck) && q.ctx.Err() == nil:

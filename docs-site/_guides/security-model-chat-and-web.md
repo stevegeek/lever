@@ -212,7 +212,8 @@ keeps the instance local.
 - **A hub with no jail** (`hub: {}`, [`lever hub serve`](/hub/)) is a broker, a page and, with
   `chat.serve`, the chat server child, with no backend, jail or admin listener, `/llm` proxy, tool
   supervisor, CA or broker key. Its config allows only `name`, `description`, `hub`, `chat` and
-  `remote` (a structural check, so a key added later is refused too), no contact and no remote extra;
+  `remote` (a structural check, so a key added later is refused too), no contact and no remote extra
+  but notifications (`remote.push`, off by default, 12.8);
   the header-trust keys are refused on every hub; its page listener is loopback in config and again in
   code. Every jail command refuses its directory.
 
@@ -326,6 +327,14 @@ keeps the instance local.
   manager has no Stop; its runs refuse when `lever.yaml` is not the config the broker runs, take
   its lifecycle lock, and go through the same host path as `lever up`. Nothing on the page runs
   `lever stop` or destroys an agent.
+- **Notifications** (`remote.push`, on an instance or a hub). The process connects out to four push
+  services only, on 443, at public addresses it resolves itself, with no proxy and no redirect, so a
+  subscription cannot name an internal address; the check runs at subscribe and at every send. A push
+  carries a room id or an agent's name, encrypted for the device, never text; the push services learn the timing. The
+  key and the devices are 0600 in `push/`: who takes them can show a notification with a fixed title. A
+  hostile instance's rooms push to a login 10 times a day before the login opens them, and a login gets
+  at most 6 message pushes a minute, so an instance whose rooms it opened can fill that but not hold another
+  room's push back for good.
 - **Rooms from the page.** Each change (make, add, remove, rename, delete) is one new revision of the
   room's record, written to a 0600 host file by a new file and a rename before it is put on the server.
   Names are unique, and `lever.yaml` wins a name. A page room's id is random, and a deleted room's
@@ -380,7 +389,7 @@ keeps the instance local.
 - **Retired public keys and pin history are kept**, so their messages stay readable as past; `--forget`
   removes them.
 - **The chat server child without Landlock** (old kernels, macOS) is not confined, and a fault in it
-  reaches what its user can reach, the instance key included.
+  reaches what its user can reach, the instance key and the push key and devices (`push/`) included.
 - **A forged login header on a hub, and a compromised hub**: see 12.6. A hub's loopback listener is
   reachable by every local user and process of its host; the guide's nftables rule limits it, and
   neither that rule nor the guide's unit is run by lever's tests.

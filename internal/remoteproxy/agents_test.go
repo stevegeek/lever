@@ -155,10 +155,7 @@ func TestAgentsListOperatorOrderAndLinks(t *testing.T) {
 func TestAgentsListHidesWhatALoginMayNotSee(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub) // contact c@x: agents [w1]; see [w2]; hidden w3; manager boss
-	g := newTestHandler(cfg).(*gate)
-	rw := httptest.NewRecorder()
-	line := AuditLine{}
-	g.serveAgents(rw, proxyRequest("GET", chatAgentsPath, nil), &line, g.viewerFor(context.Background(), "c@x"))
+	rw := chatDo(newTestHandler(cfg), "c@x", "GET", chatAgentsPath)
 	if rw.Code != 200 || rw.Header().Get("Cache-Control") != "no-store" || rw.Header().Get("Content-Security-Policy") != "sandbox" {
 		t.Fatalf("%d %v", rw.Code, rw.Header())
 	}

@@ -400,7 +400,7 @@ func TestJoinPatternBoundOverAllInstances(t *testing.T) {
 // Spawn churn, each agent with rows in its room, stops at the bound that
 // counts the rooms still to be deleted: when every one is a tombstone,
 // rooms are still made on the page.
-func TestJoinPatternChurnLeavesPageRoomsSpace(t *testing.T) {
+func TestJoinPatternChurnLeavesSpace(t *testing.T) {
 	f := newSfx(t)
 	own := map[string]*identity.Record{}
 	apply := func(set *rooms.StandingSet, at time.Time) {

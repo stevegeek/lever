@@ -310,15 +310,21 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// (foreignMentions). A person who confirmed the whole room gets it
 		// whatever the refused name was.
 		var r *refusal
+		var confirmed string
 		if foreign, names, first, r = b.foreignMentions(room, sender, text, names, first); r != nil {
 			if r.word != ReasonChatUnknownMention || !opt.wholeRoom || sender.Kind != rooms.KindUser {
 				return postResult{}, r
 			}
-			first = r.name
+			// Nobody is named then: a member the text also names gets it as
+			// one of the room.
+			confirmed, names, first = r.name, nil, ""
 		}
 		var ok bool
 		if a, ok = b.roomq().Address(sender, room, names, first); !ok {
 			return postResult{}, refusedNoRoom
+		}
+		if confirmed != "" {
+			a.Unresolved = []string{confirmed}
 		}
 		if a.UnknownFirst != "" && !(opt.wholeRoom && sender.Kind == rooms.KindUser) {
 			note := "no member of this room is called " + boundedLogin(a.UnknownFirst) + "; mention a member, or escape the @"

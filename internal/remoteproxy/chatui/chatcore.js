@@ -255,6 +255,10 @@ export function contactMark(room) {
 // first 16 digits of its id.
 const fullHandle = (m) => `${m.name}@${NAME.test(m.instanceName) ? m.instanceName : m.instance.replaceAll('-', '').slice(0, 16)}`;
 
+// LONG_FORM_ONLY are the words for a person here or for everyone, which
+// never name another instance's agent alone (the server's longFormOnly).
+const LONG_FORM_ONLY = new Set(['all', 'channel', 'contact', 'everyone', 'here', 'lever', 'operator', 'room', 'you']);
+
 // handles are the names a message here may mention: every member's but the
 // reader's own, people without a handle left out. An agent of another
 // instance has its plain name when no other member has it, else its full
@@ -264,7 +268,7 @@ export function roomHandles(room, roster) {
   const members = room.members.filter((m) => !isMe(m, roster));
   const plain = (m) => (m.kind === 'user' ? m.handle : m.name);
   for (const m of members) {
-    const shared = m.kind === 'remote' && members.some((o) => o !== m && plain(o) === m.name);
+    const shared = m.kind === 'remote' && (LONG_FORM_ONLY.has(m.name) || members.some((o) => o !== m && plain(o) === m.name));
     const h = shared ? fullHandle(m) : plain(m);
     if (h && !out.includes(h)) out.push(h);
   }

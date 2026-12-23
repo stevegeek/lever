@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/mention"
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -21,13 +22,26 @@ import (
 // instance chooses its agents' names, so if a shared name were refused, or
 // went to both, it could block or capture the mentions of a manager or a
 // person here by naming an agent the same. A plain name two other instances
-// share is refused with the forms that work.
+// share is refused with the forms that work, and a word that means someone
+// or everyone here (longFormOnly) never names one.
 
 // recordNotHere is the refusal's note while a room's record is not known.
 const recordNotHere = "the room's members are not known now (its record is not here); send again in a moment"
 
 // maxMentionHandles bounds the names a refusal lists.
 const maxMentionHandles = 128
+
+// longFormOnly reports whether a plain name never names an agent of another
+// instance: a word for a person here or for everyone in the room, which an
+// instance could otherwise take by naming an agent so. The page's
+// LONG_FORM_ONLY is the same list.
+func longFormOnly(name string) bool {
+	switch strings.ToLower(name) {
+	case "all", "channel", "everyone", "here", "room":
+		return true
+	}
+	return config.IsReservedHandle(name)
+}
 
 // foreignAgent is an agent of another instance in a room.
 type foreignAgent struct{ inst, name string }
@@ -47,8 +61,10 @@ func foreignAgents(others map[string][]string) []foreignAgent {
 // foreignMentions resolves the other instances' agents text names in room
 // to their parties. rest and restFirst are names and first (mention.Names)
 // without the ones it resolved: what the room's own members are looked up
-// by. The record is read only for a name no member of this instance has; a
-// room whose record is not known then refuses (503). A refusal leaves rest
+// by. The record is read only for a name no member of this instance has. When
+// it is not known, a room another instance owns then refuses (503); one of
+// this instance's own refuses only a name in full or at the start, and any
+// other name is text, as in a room with no other instance. A refusal leaves rest
 // and restFirst as they came.
 func (b *Broker) foreignMentions(room string, sender rooms.Party, text string, names []string, first string) (parties, rest []string, restFirst string, _ *refusal) {
 	if b.recRooms == nil {
@@ -58,7 +74,7 @@ func (b *Broker) foreignMentions(room string, sender rooms.Party, text string, n
 	for _, h := range b.roomHandles(room, sender) {
 		local[strings.ToLower(h)] = true
 	}
-	isLocal := func(n string) bool { return local[strings.ToLower(n)] }
+	isLocal := func(n string) bool { return local[strings.ToLower(n)] || longFormOnly(n) }
 	named := mention.Qualified(text)
 	if len(named) == 0 && !slices.ContainsFunc(names, func(n string) bool { return !isLocal(n) }) {
 		return nil, names, first, nil
@@ -66,6 +82,9 @@ func (b *Broker) foreignMentions(room string, sender rooms.Party, text string, n
 	id := b.roomID(room)
 	unknown := refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, recordNotHere)
 	rec, err := b.recRooms.record(id)
+	if err != nil && !isJoinedKey(room) && len(named) == 0 && (first == "" || isLocal(first)) {
+		return nil, names, first, nil
+	}
 	if err != nil || rec == nil && isJoinedKey(room) {
 		return nil, names, first, unknown
 	}
@@ -148,7 +167,7 @@ func (b *Broker) mentionHandles(room string, sender rooms.Party) []string {
 		}
 		for _, a := range agents {
 			h := a.name
-			if n[h] > 1 {
+			if n[h] > 1 || longFormOnly(h) {
 				h += "@" + b.instanceLabel(a.inst)
 			}
 			out = append(out, h)

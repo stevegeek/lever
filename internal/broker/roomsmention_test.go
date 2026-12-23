@@ -183,6 +183,24 @@ func TestPlainMentionFromAHub(t *testing.T) {
 	}
 }
 
+// A confirmed whole-room post reaches every agent also when the name that
+// was refused is the sender's own handle and the text names a member too.
+func TestConfirmedWholeRoomOfTheSendersOwnName(t *testing.T) {
+	x := newMentionFx(t)
+	room := x.room(t, "joint", []string{"worker", "op"}, []string{"bot", "op"})
+	text := "@bot look, @op is taken twice"
+	if code, _, no := x.post(t, opLogin, room, text, "k1", false); code != http.StatusBadRequest || no.Name != "op" {
+		t.Fatalf("not refused: %d %+v", code, no)
+	}
+	if code, _, no := x.post(t, opLogin, room, text, "k1", true); code != http.StatusCreated {
+		t.Fatalf("confirmed: %d %+v", code, no)
+	}
+	want := sorted(agentP(x.a.ID(), "worker").String(), agentP(x.a.ID(), "op").String(), agentP(x.z.ID(), "bot").String(), agentP(x.z.ID(), "op").String())
+	if got := x.to(t, room, text); !slices.Equal(got, want) {
+		t.Fatalf("reaches %v, want %v", got, want)
+	}
+}
+
 // An agent's post by the same rule. Another instance chooses its agents'
 // names: one named as a local agent neither takes that agent's mentions nor
 // has them refused.
@@ -228,7 +246,7 @@ func TestPlainMentionFromAnAgent(t *testing.T) {
 
 // While a room's record cannot be read, a text that names only members of
 // this instance is resolved as before; one with a name only the record can
-// decide is refused for now.
+// decide is refused for now, when it is in full or at the start.
 func TestPlainMentionWithoutTheRecord(t *testing.T) {
 	b := newMentionFx(t).af.b
 	r := b.recRooms
@@ -243,7 +261,7 @@ func TestPlainMentionWithoutTheRecord(t *testing.T) {
 	r.mu.Unlock()
 	for text, status := range map[string]int{
 		"hello": 0, "@scratch hello": 0, "hi @scratch": 0,
-		"@bot hello": http.StatusServiceUnavailable, "hi @scratch and @bot": http.StatusServiceUnavailable,
+		"@bot hello": http.StatusServiceUnavailable, "hi @scratch and @bot": 0, "the @property of it": 0,
 		"@bot@far hello": http.StatusServiceUnavailable,
 	} {
 		names, first := mention.Names(text)
@@ -255,5 +273,33 @@ func TestPlainMentionWithoutTheRecord(t *testing.T) {
 		if got != status || len(parties) != 0 || !slices.Equal(rest, names) || restFirst != first {
 			t.Errorf("%q: %d %v %v %q", text, got, parties, rest, restFirst)
 		}
+	}
+}
+
+// A word for a person or for everyone here names no agent of another
+// instance, which chooses its agents' names; the answer's note names an
+// addressee of another instance.
+func TestPlainMentionOfAWordForSomeoneHere(t *testing.T) {
+	x := newMentionFx(t)
+	room := x.room(t, "joint", []string{"worker", "scratch"}, []string{"bot", "operator", "all"})
+	for _, text := range []string{"@operator please approve", "@Operator please", "@all look"} {
+		res := chatSendAs(t, x.af.b, "worker", room, text)
+		if res.OK || res.Reason != ReasonChatUnknownMention || !slices.Contains(res.Handles, "operator@far") || slices.Contains(res.Handles, "operator") {
+			t.Errorf("%q: %+v", text, res)
+		}
+	}
+	for text, note := range map[string]string{
+		"@operator@far please": "addressed to operator@far, of another instance",
+		"@bot please":          "addressed to bot@far, of another instance",
+		"@scratch please":      "",
+		"hello all":            "",
+	} {
+		if res := chatSendAs(t, x.af.b, "worker", room, text); !res.OK || res.Note != note {
+			t.Errorf("%q: %+v, want the note %q", text, res, note)
+		}
+		settle(x.af.b)
+	}
+	if got, want := x.to(t, room, "@operator@far please"), []string{agentP(x.z.ID(), "operator").String()}; !slices.Equal(got, want) {
+		t.Errorf("the long form reaches %v", got)
 	}
 }

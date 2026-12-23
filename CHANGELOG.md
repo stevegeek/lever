@@ -12,6 +12,8 @@ version bump moves the block under the new version heading.
 - **`@agent` names an agent of another instance** (T2103) when no other member of the room has that name,
   so the names a hub's page suggests now work. A name a member of this instance has stays that member's;
   one that agents of two other instances have is refused with the `@agent@instance` forms to choose from.
+  Words such as `operator` and `all` never name one, and `chat_send`'s `note` names an addressee of another
+  instance.
   The page suggests the form that works, completes `@agent@instance`, and shows both as mentions. The
   skills changed, so each agent starts a new conversation at its next reset or restart.
 

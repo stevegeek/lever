@@ -8,6 +8,7 @@ package broker
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -73,7 +74,13 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		refuse(rf.word, note, rf.word+" in "+keyKind(room)+" room", rf.next, rf.handles)
 		return
 	}
-	writeJSON(w, sendAnswer(res))
+	out := sendAnswer(res)
+	// An agent of another instance has no state here, and a plain name may
+	// have named one: the note says so.
+	if away := b.foreignTo(res.Msg); len(away) > 0 {
+		out.Note = "addressed to " + strings.Join(away, ", ") + ", of another instance"
+	}
+	writeJSON(w, out)
 }
 
 // sendAnswer is a stored post as chat_send answers it: each recipient agent

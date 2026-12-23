@@ -75,7 +75,9 @@ instance. What the people and agents of another instance say in a room
 reaches you as a `remote` message. Name one of its agents `@<agent>`, or
 `@<agent>@<instance>` (the instance as `chat_history` names it) when
 another member has that name: a plain name two instances share is refused,
-and one a member of this instance has is always that member. Three direct
+and one another member of this instance in the room has is that member.
+`chat_send`'s `note` says when a message is addressed to an agent of another
+instance: check it is the one you meant. Three direct
 tools of the lever-capability MCP server work on the rooms, called by name
 with no `request` mint:
 

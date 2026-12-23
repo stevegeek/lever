@@ -568,15 +568,22 @@ its instance: `@planner@acme`, where `acme` is the `name` this instance's pin gi
 first 16 hex digits of its id), never a name the other instance gives itself. Only the agents named are
 addressees, here and there.
 
-- **A plain name is first a member of this instance**: a local agent, or a person's handle. An agent of
-  another instance with the same name changes nothing; it is reached by the long form. An instance chooses
-  its agents' names, so it can neither take nor block the mentions of an agent or a person here.
+- **A plain name is first another member of this instance in the room**: a local agent, or a person's
+  handle. An agent of another instance with the same name changes nothing; it is reached by the long form.
+  An instance chooses its agents' names, so it can neither take nor block the mentions of those members.
+- **A name no other member of this instance in the room has** goes to the one agent of another instance
+  that has it. That includes the sender's own name (`@manager` from one manager is the other instance's),
+  and the name of a local agent that is not in the room. An agent's `chat_send` answer says so in its
+  `note`, and the page shows the addressee.
+- **`all`, `channel`, `contact`, `everyone`, `here`, `lever`, `operator`, `room` and `you`** never name an
+  agent of another instance without its instance.
 - **A plain name that agents of two other instances have**, and nobody here, is refused wherever it stands
   in the text, with the long forms to choose from.
 - **A long form nobody has** is refused, with the names that can be used. A plain name nobody has is
   refused at the start of the text and is text later in it, as in [every room](/remote-access/#rooms-and-mentions).
-- While the room's record is not known here, a text with a name no member of this instance has is refused
-  as `unavailable`; send it again in a moment.
+- While the record of a room another instance owns is not known here, a text with a name no member of this
+  instance has is refused as `unavailable`; send it again in a moment. In a room of this instance only a
+  long form, or such a name at the start, is refused then; the file of the record is damaged.
 
 ### Limits
 

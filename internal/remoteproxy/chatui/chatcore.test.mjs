@@ -319,6 +319,8 @@ test('agents of other instances: the plain name when nobody else has it, else th
     remote('boss', A, 'lab'), remote('alice', A, 'lab'), remote('coder', A, 'lab'), remote('dev', A, 'lab'), remote('dev', B, ''), remote('w', B, 'Not a name')] });
   assert.deepEqual(roomHandles(r, roster), ['boss', 'alice', 'boss@lab', 'alice@lab', 'coder', 'dev@lab', 'dev@3333333333334333', 'w']);
   assert.deepEqual(fullHandles(r), ['boss@lab', 'alice@lab', 'coder@lab', 'dev@lab', 'dev@3333333333334333', 'w@3333333333334333']);
+  const words = room({ members: [ME, remote('operator', A, 'lab'), remote('all', A, 'lab'), remote('bot', A, 'lab')] });
+  assert.deepEqual(roomHandles(words, roster), ['operator@lab', 'all@lab', 'bot'], 'a word for someone here never names one alone');
   // The long form completes from the second "@" on.
   assert.deepEqual(completeAt('ask @coder@', 11), { start: 4, prefix: 'coder@' });
   assert.deepEqual(completeAt('@coder@la', 9), { start: 0, prefix: 'coder@la' });

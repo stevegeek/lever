@@ -7,21 +7,75 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **The chat page reconnects by itself.** When the server does not answer (no network, a 502, 503 or
+  504, a host that slept), the page says "Reconnecting…", tries again for about 3 minutes (honouring
+  `Retry-After`) and sends the kept message once under its first key; then it shows "Couldn't reach the
+  session" with a Retry button. A message more than 10 minutes old waits for Retry. A 401 from a front
+  reads as "sign-in is needed again".
+- **The web pages work under a front's path prefix** (`https://<host>/s/<name>/`): chat, terminal, files,
+  voice and the stable links, with no new key. The front must strip the prefix and send it in
+  `X-Forwarded-Prefix`; a front that cannot (`tailscale serve --set-path`) is not supported there. With no
+  such header the pages' policies and caching are unchanged. Notifications need an address without a prefix.
+
 ### Changed
 
 - **`@agent` names an agent of another instance** (T2103) when no other member of the room has that name,
   so the names a hub's page suggests now work. A name a member of this instance has stays that member's;
   one that agents of two other instances have is refused with the `@agent@instance` forms to choose from.
   Words such as `operator` and `all` never name one, and `chat_send`'s `note` names an addressee of another
-  instance.
-  The page suggests the form that works, completes `@agent@instance`, and shows both as mentions. The
-  skills changed, so each agent starts a new conversation at its next reset or restart.
+  instance. The page suggests the form that works, completes `@agent@instance`, and shows both as mentions.
+  The skills changed, so each agent starts a new conversation at its next reset or restart.
+- **A central chat server bounds the parsed rooms it keeps in memory at 32 MiB** for all instances
+  together, not one room for each instance: two busy rooms of one owner no longer evict each other. A
+  local chat server keeps up to 128 MiB.
+- **A message of another instance counts once for each agent it goes to** against its sender's 30 messages
+  and 64 KiB a minute (T2094). A message over the rate on its own is delivered when nothing else of its
+  sender was in that minute.
+- **A pin's `name` of exactly 16 hex digits fails the load** (T2094): it reads as the digits of an instance
+  id. Choose another name.
+- **The sent ledger removes files untouched for 48 hours about once an hour** (T2092), not only when the
+  broker starts.
+- **`lever doctor`'s `chat` row counts the messages missed, by room** (T2091): numbers skipped because the
+  messages left the chat server before this instance read them, or were held back.
+- **The chat page cuts another instance's login at 64 characters** in a message's line (T2094).
+- **Web front limits.** A request's body has 30 seconds to arrive (408 `timeout`), and each login has at
+  most 32 writes and 64 room and history reads at once, and 1200 such reads a minute (429 `rate`).
+- **Web front headers.** Every answer, a refusal included, carries the hardening headers and
+  `Cross-Origin-Resource-Policy: same-origin`; `script-src` and `worker-src` name the page's script files
+  instead of all of `/lever/`.
+- The chat page draws a room of two or a room of agents from the room's open members, not from its kind.
+- The web proxy answers a repeated or malformed `X-Forwarded-Prefix` with `400` (audit `deny-prefix`), and
+  `remote.identity_header` may not be that header.
 
 ### Fixed
 
 - A refused mention's `handles` lists the agents of other instances too, and the page's question names the
   mention that was refused, not the text's first. A confirmed "send to the whole room" reaches the other
   instances' agents also when the text names someone.
+- **`message_verify`: made-up refs no longer cause disk reads and audit lines without end** (T2092). Past 60
+  refs a minute that match nothing, a call is answered from memory, and one audit line is written a minute.
+  A real message still verifies.
+- **The operator record is appended to, one synced line a message** (T2092), not written whole each time.
+- **A chat server can no longer have an information message delivered twice** after a broker restart or a new
+  numbering of the room, or by a flood of newer messages (T2094).
+- **A chat server can no longer pass an older message with the same text off as a new post's stored copy**
+  (T2094): a message id carries a hash of its key. A post stored by an earlier version and resent after the
+  upgrade is answered `key-reused` once; press Send again.
+- **Look-alike letters and combining marks in a typed `[lever:` marker are caught**, and a blank braille or
+  Hangul filler character in another instance's login shows as `_` (T2094).
+- A dictation clip whose upload stalled held its connection open after its deadline.
+- Every text field of a `remote-audit.jsonl` line is cut at 200 bytes.
+- The push store refuses a change that would make it larger than the 1 MiB the next start accepts, and
+  keeps at most 512 push marks for each login.
+- A hub's `lever.yaml` is checked on the open file that is read, not by its name afterwards.
+
+### Security
+
+- **A member can no longer push the others' messages out of a shared room by volume.** Rotation shares
+  the room's space between the instances that posted: one that holds no more than an equal share keeps
+  every message, and a flood pushes out its own.
 
 ## [2.0.0-alpha.7] - 2026-12-22
 

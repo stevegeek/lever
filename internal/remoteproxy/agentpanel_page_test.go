@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,6 +28,14 @@ func TestRoomAdminInChromium(t *testing.T) { runPageInChromium(t, "roomadmin.bro
 // TestChatLinksInChromium runs chatui/links.browser.mjs: an address in a
 // message opens only through the "leaves Lever" dialog.
 func TestChatLinksInChromium(t *testing.T) { runPageInChromium(t, "links.browser.mjs") }
+
+// TestChatReconnectInChromium runs chatui/reconnect.browser.mjs: the chat
+// page loses its server, reconnects and sends a kept message once.
+func TestChatReconnectInChromium(t *testing.T) { runPageInChromium(t, "reconnect.browser.mjs") }
+
+// TestPagesUnderAPrefixInChromium runs chatui/prefix.browser.mjs: the chat
+// and terminal pages behind a front that serves lever under a path prefix.
+func TestPagesUnderAPrefixInChromium(t *testing.T) { runPageInChromium(t, "prefix.browser.mjs") }
 
 func runPageInChromium(t *testing.T, script string) {
 	nodePath := os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
@@ -58,6 +67,23 @@ func runPageInChromium(t *testing.T, script string) {
 	gate := newTestHandler(cfg)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Tailscale-User-Login", chatOp)
+		// A front that strips any prefix, checks nothing about it and sends
+		// it, but for two prefixes it is set up badly for: /s/bare sends no
+		// header and /s/wrong another prefix.
+		prefix := strings.TrimSuffix(r.URL.Path, "/")
+		if i := strings.Index(r.URL.Path, "/lever/"); i >= 0 {
+			prefix = r.URL.Path[:i]
+		}
+		if prefix != "" {
+			r.URL.Path, r.URL.RawPath = strings.TrimPrefix(r.URL.Path, prefix), ""
+			r.Header.Set(prefixHeader, prefix)
+		}
+		switch prefix {
+		case "/s/bare":
+			r.Header.Del(prefixHeader)
+		case "/s/wrong":
+			r.Header.Set(prefixHeader, "/s/one")
+		}
 		gate.ServeHTTP(w, r)
 	}))
 	srv.Listener.Close()

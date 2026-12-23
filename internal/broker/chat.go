@@ -239,6 +239,16 @@ func (u *chatUses) take(caller, id string, recorded, now time.Time) (time.Time, 
 	return got[0].at, got[0].fresh, nil
 }
 
+// late reports from memory alone that caller used id longer than
+// chatRepeatGrace ago: another verify of it is refused whatever the file
+// says.
+func (u *chatUses) late(caller, id string, now time.Time) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	at, ok := u.used[useKey(caller, id)]
+	return ok && now.Sub(at) > chatRepeatGrace
+}
+
 // takeAll is all or nothing: it checks every id before it writes one append,
 // so a failure never leaves a match used without its text reaching the agent.
 func (u *chatUses) takeAll(caller string, want []useWant, now time.Time) ([]useGot, error) {

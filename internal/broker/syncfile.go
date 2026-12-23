@@ -1,6 +1,10 @@
 package broker
 
-import "os"
+import (
+	"os"
+
+	"github.com/stevegeek/lever/internal/hostledger"
+)
 
 // The file helpers the operator record (sharedseen.go) writes with.
 
@@ -10,6 +14,24 @@ func cmpErr(a, b error) error {
 		return a
 	}
 	return b
+}
+
+// appendBookLine appends line to the file at path, which must exist, and
+// syncs it.
+func appendBookLine(path, line string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|hostledger.ONoFollow, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(line); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // writeBookFile replaces path with data: a new 0600 file in dir, synced,

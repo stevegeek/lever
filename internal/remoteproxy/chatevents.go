@@ -375,11 +375,7 @@ func (g *gate) serveEvents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	_ = rc.SetWriteDeadline(time.Time{})
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
-	h.Set("Content-Security-Policy", g.chat.csp)
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Cache-Control", "no-store")
+	g.setPolicy(h, r)
 	h.Set("X-Accel-Buffering", "no")
 	line.Decision, line.Status = DecisionChat, http.StatusOK
 	g.audit(*line)

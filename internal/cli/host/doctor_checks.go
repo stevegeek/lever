@@ -414,8 +414,9 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 }
 
 // joinedDetail is the rooms of other owners the last join pass saw, per
-// pinned owner, and the feed's rows of other instances not delivered, by
-// why (classes unverified and past are page-only).
+// pinned owner, the feed's rows of other instances not delivered, by why
+// (classes unverified and past are page-only), and the messages it never
+// saw, by room.
 func joinedDetail(resp broker.ChatDroppedResponse) string {
 	var parts []string
 	for _, o := range resp.Joined {
@@ -436,8 +437,13 @@ func joinedDetail(resp broker.ChatDroppedResponse) string {
 		parts = append(parts, s)
 	}
 	byWhy := map[string]uint64{}
-	for _, m := range resp.Feed {
+	missed := map[string]uint64{}
+	for room, m := range resp.Feed {
 		for w, n := range m {
+			if w == broker.FeedMissed {
+				missed[room] = n
+				continue
+			}
 			byWhy[w] += n
 		}
 	}
@@ -447,6 +453,17 @@ func joinedDetail(resp broker.ChatDroppedResponse) string {
 			why = append(why, fmt.Sprintf("%s %d", termsafe.Sanitize(boundedField(w)), byWhy[w]))
 		}
 		parts = append(parts, "rows of other instances not delivered: "+strings.Join(why, ", "))
+	}
+	if len(missed) > 0 {
+		var by []string
+		for _, room := range slices.Sorted(maps.Keys(missed)) {
+			if len(by) == 10 {
+				by = append(by, fmt.Sprintf("and %d more rooms", len(missed)-len(by)))
+				break
+			}
+			by = append(by, fmt.Sprintf("%s: %d", termsafe.Sanitize(boundedField(room)), missed[room]))
+		}
+		parts = append(parts, "messages missed (gone from the chat server before this instance read them, or held back by it), by room: "+strings.Join(by, ", "))
 	}
 	if len(parts) == 0 {
 		return ""

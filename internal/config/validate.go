@@ -1054,7 +1054,7 @@ var refusedIdentityHeaders = []string{
 	"Tailscale-User-Name", "Tailscale-User-Profile-Pic",
 	"Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie",
 	"Host", "Origin", "Referer", "Forwarded", "Via",
-	"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Real-Ip",
+	"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Prefix", "X-Real-Ip",
 	"Connection", "Keep-Alive", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
 	"Content-Length", "Content-Type", "User-Agent",
 	"X-Api-Key", "X-Goog-Iap-Jwt-Assertion",

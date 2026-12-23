@@ -20,6 +20,7 @@
 // list, checked against the name rule and encoded. A test in the proxy
 // package enforces this.
 
+import { under } from './base.js';
 import { NAME, api, chipText, oneLine, postJSON, shown, str } from './chatcore.js';
 
 export const VERBS = ['start', 'suspend', 'restart', 'stop', 'new-conversation'];
@@ -69,7 +70,7 @@ export function agentPath(name, rest) {
 
 // terminalPath is the terminal document of a checked agent name, else ''.
 export function terminalPath(name) {
-  return NAME.test(str(name)) ? `/lever/terminal/${encodeURIComponent(name)}` : '';
+  return NAME.test(str(name)) ? under(`/lever/terminal/${encodeURIComponent(name)}`) : '';
 }
 
 // The live stream (GET /lever/api/agents/<name>/live), read with fetch so a
@@ -820,7 +821,7 @@ function start() {
     if (!el.text.textContent) showLiveNote(`Connecting to ${me.name}…`);
     let res;
     try {
-      res = await fetch(agentPath(me.name, 'live'), { credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: ctl.signal, headers: { Accept: 'text/event-stream' } });
+      res = await fetch(under(agentPath(me.name, 'live')), { credentials: 'same-origin', redirect: 'manual', cache: 'no-store', signal: ctl.signal, headers: { Accept: 'text/event-stream' } });
     } catch {
       if (live === me) {
         live = null;

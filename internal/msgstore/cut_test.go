@@ -17,7 +17,7 @@ func TestDeleteBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	smallCap(t, 4*fi.Size()) // the rows lie in both files
+	smallCap(t, 4*fi.Size()+64) // the rows lie in both files
 	if err := s.SetState(pRoom, msgID(1), pA, StateDelivered); err != nil {
 		t.Fatal(err)
 	}

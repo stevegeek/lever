@@ -81,7 +81,7 @@ remote:
 
 - **Only `name`, `description`, `hub`, `chat` and `remote`.** Any other top-level key fails the load,
   naming it and its line (`manager:`, `backend:`, `tree:`, `workers:`, `broker:` and every key added
-  later). `hub:` takes no settings: write `hub: {}`; `hub:` with no value, `hub: true` or a key under it
+  later). The file itself may not be a symbolic link. `hub:` takes no settings: write `hub: {}`; `hub:` with no value, `hub: true` or a key under it
   fails.
 - **`chat`** sets exactly one of `serve` (this hub runs the central chat server) and a central
   `server` (url, card, fingerprint: the hub's page on another hub's server). With `serve`,

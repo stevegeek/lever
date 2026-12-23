@@ -588,6 +588,35 @@ func TestRoomPostHostileKeyReused(t *testing.T) {
 	}
 }
 
+// The key is not signed: a server that puts a new key on an older message of
+// the same sender and text does not have the new post taken for stored. The
+// true answer still is.
+func TestRoomPostKeyMovedToAnOlderMessage(t *testing.T) {
+	f := chatBroker(t)
+	room := rooms.DirectKey("scratch", opLogin)
+	decodeSend(t, f.post(t, opLogin, room, "yes", "k1"))
+	settle(f.b)
+	sends := len(f.rt.sends())
+	msgs, _, err := f.chat.st.Page(f.id(room), 0, 0, 0)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("%v %v", msgs, err)
+	}
+	held := msgs[0]
+	f.b.chat = keyReusedServer{fakeChat: f.chat, held: held}
+	if out := decodeSend(t, f.post(t, opLogin, room, "yes", "k1")); !out.Replay || out.Message.ID != held.ID {
+		t.Fatalf("a true replay: %+v", out)
+	}
+	held.Key = "k2"
+	f.b.chat = keyReusedServer{fakeChat: f.chat, held: held}
+	if rec := f.post(t, opLogin, room, "yes", "k2"); rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonChatKeyReused {
+		t.Fatalf("a moved key: %d %s", rec.Code, rec.Body)
+	}
+	settle(f.b)
+	if n := len(f.rt.sends()); n != sends {
+		t.Fatalf("delivered: %d sends, want %d", n, sends)
+	}
+}
+
 // Store, then deliver: a post the server does not take delivers nothing and
 // records nothing.
 func TestFailedPostDeliversNothing(t *testing.T) {

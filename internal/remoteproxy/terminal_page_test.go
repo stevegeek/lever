@@ -95,20 +95,22 @@ func TestPageAssetsNameNoOutsideURL(t *testing.T) {
 }
 
 func TestTerminalCSP(t *testing.T) {
-	want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/ 'unsafe-inline'; connect-src 'self' wss://mac.ts.net; " +
+	want := "default-src 'none'; script-src mac.ts.net/lever/base.js mac.ts.net/lever/terminal.js mac.ts.net/lever/vendor/xterm/xterm.js; style-src mac.ts.net/lever/ 'unsafe-inline'; connect-src 'self' wss://mac.ts.net; " +
 		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
-	if got := terminalCSPFor("mac.ts.net"); got != want {
+	if got := terminalCSPFor("mac.ts.net", ""); got != want {
 		t.Errorf("terminal CSP\n got %s\nwant %s", got, want)
 	}
-	// It differs from the chat page's only in style-src and connect-src:
-	// script-src is never widened.
-	chat := chatCSPFor("mac.ts.net", false)
-	if strings.Replace(strings.Replace(want, " 'unsafe-inline'", "", 1), " wss://mac.ts.net", "", 1) != chat {
-		t.Errorf("the terminal's policy differs from the chat page's beyond style-src and connect-src:\n%s\n%s", want, chat)
+	// It differs from the chat page's only in style-src, connect-src and the
+	// names of its own scripts.
+	chat := chatCSPFor("mac.ts.net", "", false)
+	_, chatRest, _ := strings.Cut(chat, "; style-src")
+	_, rest, _ := strings.Cut(want, "; style-src")
+	if strings.Replace(strings.Replace(rest, " 'unsafe-inline'", "", 1), " wss://mac.ts.net", "", 1) != chatRest {
+		t.Errorf("the terminal's policy differs from the chat page's beyond its scripts, style-src and connect-src:\n%s\n%s", want, chat)
 	}
 	for _, odd := range []string{"", "[::1]:8445", "a;script-src *", "*.ts.net"} {
-		got := terminalCSPFor(odd)
+		got := terminalCSPFor(odd, "")
 		if !strings.Contains(got, "script-src 'self';") || !strings.Contains(got, "connect-src 'self';") || (odd != "" && strings.Contains(got, odd)) {
 			t.Errorf("terminalCSPFor(%q) = %s, want the 'self' fallback", odd, got)
 		}
@@ -124,7 +126,7 @@ func TestTerminalDocument(t *testing.T) {
 		if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != "text/html; charset=utf-8" || rw.Body.String() != string(doc) {
 			t.Errorf("%s: %d %q, want the document", agent, rw.Code, rw.Header().Get("Content-Type"))
 		}
-		if got := rw.Header().Get("Content-Security-Policy"); got != terminalCSPFor(testServeHost) {
+		if got := rw.Header().Get("Content-Security-Policy"); got != terminalCSPFor(testServeHost, "") {
 			t.Errorf("%s: CSP %q", agent, got)
 		}
 		for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
@@ -134,7 +136,7 @@ func TestTerminalDocument(t *testing.T) {
 			}
 		}
 		if again := chatDo(h, chatOp, "GET", "/lever/terminal/"+agent, "If-None-Match", rw.Header().Get("ETag")); again.Code != http.StatusNotModified ||
-			again.Header().Get("Content-Security-Policy") != terminalCSPFor(testServeHost) {
+			again.Header().Get("Content-Security-Policy") != terminalCSPFor(testServeHost, "") {
 			t.Errorf("%s: revalidation %d, CSP %q", agent, again.Code, again.Header().Get("Content-Security-Policy"))
 		}
 	}
@@ -190,11 +192,11 @@ func TestTerminalPageHasNoMarkupSink(t *testing.T) {
 		`createPolicy|trustedTypes`:      0,
 		`setAttribute\(`:                 2,
 		`setAttribute\('aria-pressed', `: 1,
-		`setAttribute\('href', '/lever/chat#agent=' \+ agent\)`: 1,
+		`setAttribute\('href', under\('/lever/chat#agent=' \+ agent\)\)`: 1,
 		`\bfetch\(`: 1,
-		`fetch\('/lever/api/agents/' \+ agent \+ '/terminal', `: 1,
+		`fetch\(under\('/lever/api/agents/' \+ agent \+ '/terminal'\), `: 1,
 		`new WebSocket\(`: 1,
-		`new WebSocket\('wss://' \+ location\.host \+ '/lever/api/agents/' \+ agent \+ '/terminal/ws', \[PROTOCOL, ticket\]\)`: 1,
+		`new WebSocket\('wss://' \+ location\.host \+ under\('/lever/api/agents/' \+ agent \+ '/terminal/ws'\), \[PROTOCOL, ticket\]\)`: 1,
 		`\.\s*open\s*\(`:      1, // term.open, xterm.js's
 		`\.input\(`:           1, // the key bar, through xterm.js
 		`\.paste\(`:           1, // a cleaned paste, through xterm.js
@@ -214,9 +216,9 @@ func TestTerminalPageHasNoMarkupSink(t *testing.T) {
 		}
 	}
 	// It loads exactly xterm.js and its own script, its own two styles.
-	for lit, want := range map[string]int{`<script `: 2, `<script src="/lever/vendor/xterm/xterm.js" defer></script>`: 1,
-		`<script type="module" src="/lever/terminal.js"></script>`: 1, `<link rel="stylesheet" `: 2,
-		`<link rel="stylesheet" href="/lever/vendor/xterm/xterm.css">`: 1, `<link rel="stylesheet" href="/lever/terminal.css">`: 1} {
+	for lit, want := range map[string]int{`<script `: 2, `<script src="../vendor/xterm/xterm.js" defer></script>`: 1,
+		`<script type="module" src="../terminal.js"></script>`: 1, `<link rel="stylesheet" `: 2,
+		`<link rel="stylesheet" href="../vendor/xterm/xterm.css">`: 1, `<link rel="stylesheet" href="../terminal.css">`: 1} {
 		if got := strings.Count(string(page), lit); got != want {
 			t.Errorf("terminal.html: %d of %q, want %d", got, lit, want)
 		}

@@ -198,6 +198,11 @@ const Window = 24 * time.Hour
 // text and files of removed workers do not pile up on the host.
 const retention = 2 * Window
 
+// sweepEvery is how often an append also removes the files past retention.
+// Senders of other instances open files here (one per recipient and
+// login), so a broker that runs for weeks must not wait for its next start.
+const sweepEvery = time.Hour
+
 type Sent struct {
 	// ID is the send's id (32 hex), also written on the message's first
 	// line as "ref=<ID>".
@@ -336,10 +341,12 @@ type Ledger struct {
 	index map[string]*Sent            // by id
 	where map[string]string           // id → file name
 	seen  map[string]stamp            // file name → the content the index holds
+	swept time.Time                   // when the files past retention were last removed
 }
 
 // Open creates dir (0700) if needed, refuses an unsafe one, removes files
-// older than retention, and loads the index.
+// older than retention (Begin does again, every sweepEvery), and loads the
+// index.
 func Open(dir string, now time.Time) (*Ledger, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
@@ -349,27 +356,75 @@ func Open(dir string, now time.Time) (*Ledger, error) {
 	}
 	l := &Ledger{dir: dir, files: map[string]*hostledger.File{}, index: map[string]*Sent{},
 		where: map[string]string{}, seen: map[string]stamp{}}
+	_ = l.sweep(now)
 	names, err := l.names("")
 	if err != nil {
 		return nil, err
 	}
 	for _, n := range names {
-		p := filepath.Join(dir, n)
-		fi, err := os.Lstat(p)
-		old := err == nil && now.Sub(fi.ModTime()) > retention
-		if old {
-			if r1, err := os.Lstat(p + ".1"); err != nil || now.Sub(r1.ModTime()) > retention {
-				_ = os.Remove(p + ".1")
-				_ = os.Remove(p)
-				continue
-			}
-		}
 		// A file that cannot be read safely is not fatal here: it has no
 		// stamp, so every lookup for its recipient rereads it and answers
 		// with the error until it is fixed (an append resets it to 0600).
 		_ = l.reload(n)
 	}
 	return l, nil
+}
+
+// sweep removes each file whose last append is older than retention, with
+// its .1 and its index entries. The check that decides is made under the
+// directory lock, so no appender writes between it and the removal. Caller
+// holds l.mu (or is Open).
+func (l *Ledger) sweep(now time.Time) error {
+	names, err := l.names("")
+	if err != nil {
+		return err
+	}
+	l.swept = now
+	old := names[:0]
+	for _, n := range names {
+		if l.expired(n, now) {
+			old = append(old, n)
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	unlock, err := l.lock()
+	if err != nil {
+		return fmt.Errorf("%s: lock: %w", label, err)
+	}
+	defer unlock()
+	gone := map[string]bool{}
+	for _, n := range old {
+		if !l.expired(n, now) {
+			continue
+		}
+		p := filepath.Join(l.dir, n)
+		_ = os.Remove(p + ".1")
+		_ = os.Remove(p)
+		gone[n] = true
+		delete(l.files, n)
+		delete(l.seen, n)
+	}
+	for id, n := range l.where {
+		if gone[n] {
+			delete(l.where, id)
+			delete(l.index, id)
+		}
+	}
+	return nil
+}
+
+// expired reports whether neither name nor its .1 was written to within
+// retention.
+func (l *Ledger) expired(name string, now time.Time) bool {
+	p := filepath.Join(l.dir, name)
+	fi, err := os.Lstat(p)
+	if err != nil || now.Sub(fi.ModTime()) <= retention {
+		return false
+	}
+	r1, err := os.Lstat(p + ".1")
+	return err != nil || now.Sub(r1.ModTime()) > retention
 }
 
 func (l *Ledger) Dir() string { return l.dir }
@@ -426,6 +481,10 @@ func (l *Ledger) Begin(e Sent) error {
 	ln := line{V: 1, Op: opSend, ID: e.ID, Recipient: e.Recipient, Slug: e.Slug, Kind: e.Kind, Body: e.Body, Before: &before, Post: e.Post}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if before.Sub(l.swept) >= sweepEvery {
+		// A sweep that fails never stops the send.
+		_ = l.sweep(before)
+	}
 	if err := l.file(name).Append(ln); err != nil {
 		return err
 	}
@@ -597,6 +656,18 @@ func (l *Ledger) ByRef(recipient, id string) (Sent, bool, error) {
 		return *s, true, nil
 	}
 	return Sent{}, false, nil
+}
+
+// Held is ByRef from the index alone: no file is read, so a send another
+// process recorded and this one has not read yet is a miss. It is for a
+// caller that has spent its lookups.
+func (l *Ledger) Held(recipient, id string) (Sent, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if s := l.index[id]; s != nil && s.Recipient == recipient {
+		return *s, true
+	}
+	return Sent{}, false
 }
 
 // ByMessage returns a send to recipient that delivered the room post

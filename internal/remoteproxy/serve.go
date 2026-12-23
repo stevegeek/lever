@@ -176,6 +176,15 @@ func isLoopbackAddr(ta *net.TCPAddr) bool {
 	return ta != nil && ta.IP.IsLoopback()
 }
 
+// bounded is l with every string cut to maxAuditFieldLen: the last word on
+// the size of a line, whatever a caller, a request or an error put in it.
+func (l AuditLine) bounded() AuditLine {
+	for _, s := range []*string{&l.TSLogin, &l.Method, &l.Path, (*string)(&l.Decision), &l.Reason, &l.Agent, &l.MessageID, &l.Error} {
+		*s = truncateAudit(*s)
+	}
+	return l
+}
+
 // OpenAudit opens path for append (0600) and returns a serialized appender
 // of JSON AuditLines. Failures go to stderr: a broken audit sink must never
 // take down the request it describes.
@@ -186,7 +195,7 @@ func OpenAudit(path string) (func(AuditLine), io.Closer, error) {
 	}
 	var mu sync.Mutex
 	write := func(line AuditLine) {
-		b, err := json.Marshal(line)
+		b, err := json.Marshal(line.bounded())
 		if err != nil {
 			slog.Warn("remote audit line not written", "err", err)
 			return

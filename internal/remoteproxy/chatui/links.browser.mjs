@@ -138,6 +138,7 @@ await popup.close();
 
 // Another instance's agent in a shared room's member list.
 await page.goto(`${base}/lever/chat#room=${JOINT}`);
+await page.reload(); // a change of the hash alone loads nothing
 const peerLinks = () => page.$$eval('#members a.peerlink', (as) => as.map((a) => ({ text: a.textContent, href: a.getAttribute('href'), ext: a.getAttribute('data-ext') })));
 const pl = await until(async () => ((await peerLinks()).length >= 2 ? await peerLinks() : null));
 check('a pinned instance\'s agent has Open and Terminal links to its own page', pl && pl.length === 2 &&

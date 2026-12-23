@@ -18,6 +18,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -212,7 +213,7 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 		}
 	}
 	for name, st := range m.States {
-		if !pageName.MatchString(name) || len(out.States) >= maxPageNames {
+		if !pageMention.MatchString(name) || len(out.States) >= maxPageNames {
 			continue
 		}
 		switch st {
@@ -278,7 +279,11 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 		switch {
 		case m.Instance != "":
 			if inst, name, ok := foreignMember(m); ok {
-				out.Members = append(out.Members, remoteproxy.ChatMember{Kind: "agent", Name: m.Name, Instance: inst, InstanceName: name})
+				cm := remoteproxy.ChatMember{Kind: "agent", Name: m.Name, Instance: inst, InstanceName: name}
+				if chatserver.ValidAgentState(m.State) || m.State == broker.StateUnreachable {
+					cm.State, cm.Seen = m.State, m.Seen
+				}
+				out.Members = append(out.Members, cm)
 			}
 		case m.Kind == "agent" && pageName.MatchString(m.Name):
 			out.Members = append(out.Members, remoteproxy.ChatMember{Kind: "agent", Name: m.Name})
@@ -464,7 +469,7 @@ func (c *chatClient) Events(ctx context.Context, each func(remoteproxy.ChatEvent
 			continue
 		}
 		switch ev.Kind {
-		case remoteproxy.ChatEventMessage, remoteproxy.ChatEventDelivery, remoteproxy.ChatEventRead:
+		case remoteproxy.ChatEventMessage, remoteproxy.ChatEventDelivery, remoteproxy.ChatEventRead, remoteproxy.ChatEventState:
 		default:
 			continue // a ping, or a kind this proxy does not know
 		}

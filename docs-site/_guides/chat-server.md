@@ -653,11 +653,31 @@ addressees, here and there.
   agent of another instance without its instance.
 - **A plain name that agents of two other instances have**, and nobody here, is refused wherever it stands
   in the text, with the long forms to choose from.
+- **A person of another instance** is named the same way: `@alice`, or `@alice@acme`. The name is the part
+  of their login before the `@`, with `-` for each `.`, `_` and `+`, whatever handle their own instance gives them. A name an agent has is the
+  agent's, and a person whose login gives no name, or the same one as another member of their instance, has
+  none. A post that names only people is delivered to no agent. An agent that answers with `reply_to`
+  needs no name: the answer is addressed to the sender either way.
 - **A long form nobody has** is refused, with the names that can be used. A plain name nobody has is
   refused at the start of the text and is text later in it, as in [every room](/remote-access/#rooms-and-mentions).
 - While the record of a room another instance owns is not known here, a text with a name no member of this
   instance has is refused as `unavailable`; send it again in a moment. In a room of this instance only a
   long form, or such a name at the start, is refused then; the file of the record is damaged.
+
+### What each agent is doing
+
+Every 5 seconds, and within about 2 seconds of a change of an agent's activity, each instance tells the chat server one word
+for each of its agents in a room with other instances: `working` (a turn runs), `idle`, `asleep`
+(suspended) or `stopped`. The server passes it on to the other member instances of a room that agent is in,
+by the room's record, keeps it in memory for a minute, and refuses any other word: what an agent does never
+leaves its instance. An instance the server has not heard from for a minute reads as `unreachable`, with when it
+was last heard from.
+
+The page shows the word in the members list, counts them in a group room's header, names the agents at work
+above the message box, and says under your newest message who has it, who answered, and who will not get
+it. **Working** says that the agent is busy, not that it is answering this room. The words are what the
+other instance and the server say; no access rule reads them. With an older hub or instance no state
+shows.
 
 ### Limits
 

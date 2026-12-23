@@ -229,6 +229,9 @@ type postOpts struct {
 	interrupt bool
 	// limit is the text limit, msgstore.MaxText when 0.
 	limit int
+	// reply is the sender of the message this one answers (replyTo): an
+	// addressee, whether or not the text names it.
+	reply *ids.Party
 }
 
 // postResult is a stored post: the message in its local form, each
@@ -295,7 +298,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		return postResult{}, refuseChat(http.StatusBadRequest, word, "the text is refused: "+word)
 	}
 	var a rooms.Addressing
-	var foreign []string // the other instances' agents the text names, as full parties
+	var foreign []string // the other instances' agents and people it is addressed to, as full parties
 	if opt.to != nil {
 		if !b.roomq().May(*opt.to, rooms.Post, room) {
 			return postResult{}, refusedNoRoom
@@ -335,8 +338,23 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			r.handles = b.mentionHandles(room, sender)
 			return postResult{}, r
 		}
+		if opt.reply != nil {
+			if full := opt.reply.String(); opt.reply.Instance != b.chatID.ID() {
+				if !slices.Contains(foreign, full) {
+					foreign = append(foreign, full)
+				}
+			} else if p, ok := b.ownParty(*opt.reply); ok && !slices.Contains(a.To, p) {
+				if len(a.To) == 0 {
+					a.Deliver = nil
+				}
+				a.To = append(a.To, p)
+				if p.Kind == rooms.KindAgent {
+					a.Deliver = append(a.Deliver, p)
+				}
+			}
+		}
 		if len(foreign) > 0 && len(a.To) == 0 && a.UnknownFirst == "" {
-			a.Deliver = nil // naming only other instances' agents is no whole-room post
+			a.Deliver = nil // naming only parties of other instances is no whole-room post
 		}
 	}
 	// A post to the whole room: nobody named, or a person confirmed it.
@@ -454,7 +472,9 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 		for _, s := range recipients {
 			m.To = append(m.To, s)
-			m.States[s] = msgstore.StatePending
+			if p, ok := ids.ParseParty(s); ok && p.Kind == ids.KindAgent {
+				m.States[s] = msgstore.StatePending // a person has no delivery
+			}
 		}
 		m.Sig = b.chatID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
 			Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
@@ -494,8 +514,12 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		local.To = append(local.To, q.String())
 	}
 	for _, s := range m.To[len(a.To):] {
-		if p, ok := ids.ParseParty(s); ok {
+		if p, ok := ids.ParseParty(s); !ok {
+			continue
+		} else if p.Kind == ids.KindAgent {
 			local.To = append(local.To, sentledger.RemoteKind(p.Instance, p.Name))
+		} else if k := sentledger.RemotePersonKind(p.Instance, p.Name, false); k != "" {
+			local.To = append(local.To, k)
 		}
 	}
 	b.publishChat(ChatEvent{Kind: "message", Room: m.Room, ID: m.ID, FromKind: string(sender.Kind)})
@@ -529,6 +553,11 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	res.Msg.States = map[string]string{}
 	for slug, st := range res.States {
 		res.Msg.States[rooms.Agent(slug).String()] = st
+	}
+	for s, st := range m.States {
+		if p, ok := ids.ParseParty(s); ok && p.Instance != b.chatID.ID() {
+			res.Msg.States[sentledger.RemoteKind(p.Instance, p.Name)] = st // pending: its broker moves it
+		}
 	}
 	return res, nil
 }
@@ -1291,7 +1320,7 @@ func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
 // ChatEvent is one line of the events stream: a hint that a room changed.
 // It carries ids and the sender's local party, never text.
 type ChatEvent struct {
-	Kind     string `json:"kind"` // message | delivery | read
+	Kind     string `json:"kind"` // message | delivery | read | state (an agent's state changed)
 	Room     string `json:"room"` // the room id
 	ID       string `json:"id,omitempty"`
 	FromKind string `json:"from_kind,omitempty"` // agent | user | system: who wrote the message or moved the mark

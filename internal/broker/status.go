@@ -240,6 +240,8 @@ func (b *Broker) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 		b.audit("status", caller, "error", "storing activity "+next+": "+err.Error())
 		http.Error(w, "status not recorded", http.StatusInternalServerError)
 		return
+	} else {
+		b.agentReported(name)
 	}
 	if logged {
 		b.audit("status", caller, "allow", "report "+rep.Status)

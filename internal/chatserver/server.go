@@ -134,6 +134,8 @@ type Server struct {
 	cache *msgstore.Cache
 	card  json.RawMessage
 	now   func() time.Time
+	// started is when the server was made (StatesAnswer.Up).
+	started time.Time
 	// refused is the keys TLS handshakes refused; equalRev the records
 	// refused for an equal rev with other content (GET /v1/status).
 	refused  *refusedKeys
@@ -188,7 +190,7 @@ func New(cfg Config, ls Listeners) (*Server, error) {
 	if name == "" {
 		name = "chat server"
 	}
-	s := &Server{cfg: cfg, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now,
+	s := &Server{cfg: cfg, started: time.Now(), tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now,
 		refused: &refusedKeys{}, root: root,
 		card: json.RawMessage(cfg.Server.Card(identity.KindServer, name, cfg.Description).Marshal())}
 	sup := identity.Pin{ID: cfg.Local, Key: cfg.SupervisorKey}
@@ -487,6 +489,7 @@ func (s *Server) tenantOf(w http.ResponseWriter, r *http.Request) (Caller, *tena
 		refuse(w, http.StatusUnauthorized, WordUnauthenticated, "")
 		return Caller{}, nil, false
 	}
+	t.presence.heard(s.now())
 	return who, t, true
 }
 
@@ -501,6 +504,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/rooms/{room}/messages", s.history)
 	mux.HandleFunc("POST /v1/rooms/{room}/marks", s.mark)
 	mux.HandleFunc("POST /v1/summary", s.summary)
+	mux.HandleFunc("POST /v1/states", s.states)
 	mux.HandleFunc("GET /v1/rooms", s.listRooms)
 	mux.HandleFunc("GET /v1/rooms/{room}", s.getRecord)
 	mux.HandleFunc("PUT /v1/rooms/{room}", s.putRecord)

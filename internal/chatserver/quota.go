@@ -54,6 +54,7 @@ type tenant struct {
 	quota    *Quota
 	recs     *recordSet // nil for a store that holds no records
 	guests   *guestBook
+	presence presence
 
 	// write is the lock of every room of the owner: a record write and a
 	// post, a mark or a guest count run under it, so none races another.

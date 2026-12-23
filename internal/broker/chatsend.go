@@ -62,7 +62,19 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	if b.roomq().HoldsContact(room) {
 		limit = min(b.agentMsgs.MaxChars, msgstore.MaxText)
 	}
-	res, rf := b.postRoom(r.Context(), p, room, req.Text, "", postOpts{limit: limit})
+	opts, text := postOpts{limit: limit}, req.Text
+	if req.ReplyTo != "" {
+		to, name, note, word := b.replyTo(caller, room, req.ReplyTo)
+		if word != "" {
+			refuse(word, note, "reply_to: "+note, time.Time{}, nil)
+			return
+		}
+		opts.reply = to
+		if name {
+			text = b.replyText(room, p, *to, text, limit)
+		}
+	}
+	res, rf := b.postRoom(r.Context(), p, room, text, "", opts)
 	if rf != nil {
 		note := rf.note
 		switch rf.word {
@@ -75,7 +87,7 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := sendAnswer(res)
-	// An agent of another instance has no state here, and a plain name may
+	// A party of another instance has no state here, and a plain name may
 	// have named one: the note says so.
 	if away := b.foreignTo(res.Msg); len(away) > 0 {
 		out.Note = "addressed to " + strings.Join(away, ", ") + ", of another instance"

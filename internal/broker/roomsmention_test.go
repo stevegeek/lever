@@ -23,7 +23,7 @@ type mentionFx struct {
 	hub, a, z *identity.Identity
 	hb        *Broker
 	af        *chatFixture
-	ch        *chatclient.Client
+	ch, zc    *chatclient.Client // the hub's and Z's
 }
 
 func newMentionFx(t *testing.T) mentionFx {
@@ -37,14 +37,18 @@ func newMentionFx(t *testing.T) mentionFx {
 		c.Chat.Records.Joins = map[string]JoinPolicy{hub.ID(): {Agents: []string{"worker", "scratch"}, Operators: []string{opLogin}, MaxRooms: 16}}
 	})
 	halt()
-	return mentionFx{hub: hub, a: a, z: z, hb: hb, af: af, ch: ch}
+	return mentionFx{hub: hub, a: a, z: z, hb: hb, af: af, ch: ch, zc: cls[1]}
 }
 
 // room is a room of the hub's with these agents of A and of Z, joined by A.
 func (x mentionFx) room(t *testing.T, name string, ofA, ofZ []string) string {
 	t.Helper()
+	shared := []RoomInstance{{Instance: x.a.ID(), Agents: ofA}}
+	if len(ofZ) > 0 {
+		shared = append(shared, RoomInstance{Instance: x.z.ID(), Agents: ofZ})
+	}
 	raw, _ := json.Marshal(RoomCreateRequest{Login: opLogin, Name: name, People: []string{op2Login},
-		Shared: []RoomInstance{{Instance: x.a.ID(), Agents: ofA}, {Instance: x.z.ID(), Agents: ofZ}}})
+		Shared: shared})
 	rec := callOperator(t, x.hb, http.MethodPost, PathOperatorRoomsCreate, string(raw))
 	var cr ChatRoom
 	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &cr) != nil {

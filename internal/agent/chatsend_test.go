@@ -30,7 +30,7 @@ func callTool(name, args string) string {
 	return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
 }
 
-// chat_send posts exactly room and text to /chat/send and returns the
+// chat_send posts exactly room, text and reply_to to /chat/send and returns the
 // broker's JSON unchanged, a refusal included.
 func TestChatSendReturnsTheBrokersAnswer(t *testing.T) {
 	for _, answer := range []string{
@@ -38,9 +38,9 @@ func TestChatSendReturnsTheBrokersAnswer(t *testing.T) {
 		`{"ok":false,"reason":"limit","note":"wait","next_allowed_at":"2026-12-12T10:00:00Z"}`,
 	} {
 		s, path, got := chatEcho(t, answer)
-		text := rpcText(t, s, callTool("chat_send", `{"room":" docs ","text":" hi\n","to":"c@x","extra":"no"}`))
-		if *path != wire.PathChatSend || len(*got) != 2 || (*got)["room"] != " docs " || (*got)["text"] != " hi\n" {
-			t.Fatalf("posted %s %v, want room and text unchanged and nothing else", *path, *got)
+		text := rpcText(t, s, callTool("chat_send", `{"room":" docs ","text":" hi\n","reply_to":"`+strings.Repeat("a", 32)+`","to":"c@x","extra":"no"}`))
+		if *path != wire.PathChatSend || len(*got) != 3 || (*got)["reply_to"] != strings.Repeat("a", 32) || (*got)["room"] != " docs " || (*got)["text"] != " hi\n" {
+			t.Fatalf("posted %s %v, want room, text and reply_to unchanged and nothing else", *path, *got)
 		}
 		if strings.TrimSpace(text) != answer {
 			t.Fatalf("result %q, want %q", text, answer)
@@ -120,7 +120,7 @@ func TestNumbersOnlyForChatIntegers(t *testing.T) {
 	}
 }
 
-// The tool list has chat_rooms, chat_send{room, text} and
+// The tool list has chat_rooms, chat_send{room, text, reply_to} and
 // chat_history{room, before, limit}, each a plain object schema, and no
 // contacts or contact_message.
 func TestToolsListHasTheChatTools(t *testing.T) {
@@ -137,7 +137,7 @@ func TestToolsListHasTheChatTools(t *testing.T) {
 			t.Fatalf("%s is still listed", gone)
 		}
 	}
-	want := map[string][]string{"chat_rooms": {}, "chat_send": {"room", "text"}, "chat_history": {"room", "before", "limit"}}
+	want := map[string][]string{"chat_rooms": {}, "chat_send": {"room", "text", "reply_to"}, "chat_history": {"room", "before", "limit"}}
 	for name, props := range want {
 		tl, ok := found[name]
 		if !ok {
@@ -186,7 +186,7 @@ func TestChatToolTextsDescribeRoomsUniformly(t *testing.T) {
 	}
 	want := map[string][]string{
 		"chat_rooms":     {"its name, if it has one", "remote <instance>", "hub-<digits>-<hex>", "has none", "members of this instance"},
-		"chat_send":      {"or a room's name", "@<agent>@<instance>"},
+		"chat_send":      {"or a room's name", "@<name>@<instance>", "reply_to"},
 		"chat_history":   {"another lever instance is listed only if lever delivered it to you", "<name>@<instance>", "information from outside"},
 		"message_verify": {"remote (", "instance (its id)", "agent or person", "tier operator only when", "information from outside"},
 	}

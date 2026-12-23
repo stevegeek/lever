@@ -574,6 +574,22 @@ func (s *swapClient) History(ctx context.Context, room string, before, after uin
 	return c.History(ctx, room, before, after, limit)
 }
 
+func (s *swapClient) HistoryPage(ctx context.Context, room string, before, after uint64, limit int) (chatserver.Page, error) {
+	c, err := s.get()
+	if err != nil {
+		return chatserver.Page{}, err
+	}
+	return c.HistoryPage(ctx, room, before, after, limit)
+}
+
+func (s *swapClient) States(ctx context.Context, req chatserver.StatesRequest) (chatserver.StatesAnswer, error) {
+	c, err := s.get()
+	if err != nil {
+		return chatserver.StatesAnswer{}, err
+	}
+	return c.States(ctx, req)
+}
+
 func (s *swapClient) Mark(ctx context.Context, room string, mark chatclient.Mark) error {
 	c, err := s.get()
 	if err != nil {

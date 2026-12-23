@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -53,10 +54,10 @@ import (
 )
 
 type opts struct {
-	stateDir, url, cardPath, room, from, toInst, toAgent, signer, text, verifyCard string
-	cardOut, owner, name, agents, withCard, withKeyCard, withPeople, withAgents    string
-	rev                                                                            uint64
-	initID, read, record, rooms, putRoom, del                                      bool
+	stateDir, url, cardPath, room, from, toInst, toAgent, toUser, states, signer, text, verifyCard string
+	cardOut, owner, name, agents, withCard, withKeyCard, withPeople, withAgents                    string
+	rev                                                                                            uint64
+	initID, read, record, rooms, putRoom, del                                                      bool
 }
 
 func main() {
@@ -68,6 +69,8 @@ func main() {
 	flag.StringVar(&o.from, "from-agent", "", "the agent the message is from (an agent of the posting instance)")
 	flag.StringVar(&o.toInst, "to-instance", "", "the addressed instance's id")
 	flag.StringVar(&o.toAgent, "to-agent", "", "the addressed agent; none is a whole-room post with no addressee")
+	flag.StringVar(&o.toUser, "to-user", "", "the addressed person of -to-instance, by login, instead of an agent")
+	flag.StringVar(&o.states, "states", "", "report agent=state,... for this instance and print what the server says of -room")
 	flag.StringVar(&o.signer, "signer", "own", "own: the instance's key; stranger: a key that is not its")
 	flag.StringVar(&o.text, "text", "", "the text")
 	flag.BoolVar(&o.initID, "init", false, "make the identity if needed and print its id and fingerprint")
@@ -135,6 +138,8 @@ func run(o opts) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	switch {
+	case o.states != "":
+		return states(ctx, cl, o)
 	case o.read:
 		return read(ctx, cl, o)
 	case o.record:
@@ -165,6 +170,20 @@ func readCard(path string) (identity.Card, error) {
 		return identity.Card{}, err
 	}
 	return identity.ParseCard(raw)
+}
+
+// states reports the agents' states of o.states and prints the answer.
+func states(ctx context.Context, cl *chatclient.Client, o opts) error {
+	req := chatserver.StatesRequest{Agents: map[string]string{}, Rooms: []string{o.room}}
+	for _, kv := range strings.Split(o.states, ",") {
+		a, st, _ := strings.Cut(kv, "=")
+		req.Agents[a] = st
+	}
+	ans, err := cl.States(ctx, req)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(ans)
 }
 
 func read(ctx context.Context, cl *chatclient.Client, o opts) error {
@@ -312,6 +331,9 @@ func post(ctx context.Context, cl *chatclient.Client, own *identity.Identity, o 
 	if o.toAgent != "" {
 		to := "agent:" + ids.Agent(o.toInst, o.toAgent)
 		m.To, m.States = []string{to}, map[string]string{to: msgstore.StatePending}
+	}
+	if o.toUser != "" {
+		m.To = []string{"user:" + ids.Person(o.toInst, o.toUser)} // a person has no delivery state
 	}
 	m.Sig = sig.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
 	seq, err := cl.Post(ctx, m)

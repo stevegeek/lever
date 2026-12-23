@@ -613,10 +613,11 @@ func (r *recordRooms) recordRecipients(id string) ([]string, bool) {
 }
 
 // recordForeign resolves the mentions @agent@instance of a post in the
-// room id to the agents' parties (an unlisted @x@y is refused).
+// room id, and @person@instance (foreignPeople), to their parties (an
+// unlisted @x@y is refused).
 // The instance is named by the local name this instance's config gives
 // its pin, or by its id's digits (instanceDigits): never by a word of the
-// other instance or the server. The agent must have an open span in the
+// other instance or the server. The agent or person must have an open span in the
 // room's record.
 func (r *recordRooms) recordForeign(id string, named []mention.Foreign) (parties []string, refusal string, known bool) {
 	others, ok := r.recordOthers(id)
@@ -629,10 +630,17 @@ func (r *recordRooms) recordForeign(id string, named []mention.Foreign) (parties
 			options = append(options, boundedLogin(a)+"@"+boundedLogin(r.pins.name(inst)))
 		}
 	}
+	var people []foreignPerson
+	if rec, err := r.record(id); err == nil && rec != nil {
+		people = r.foreignPeople(rec)
+	}
+	for _, p := range people {
+		options = append(options, p.handle+"@"+boundedLogin(r.pins.name(p.inst)))
+	}
 	slices.Sort(options)
 	list := func() string {
 		if len(options) == 0 {
-			return "no other member instance has an agent here"
+			return "no other member instance has an agent or a person here"
 		}
 		if len(options) > 12 {
 			options = append(options[:12], "...")
@@ -654,11 +662,14 @@ func (r *recordRooms) recordForeign(id string, named []mention.Foreign) (parties
 			return nil, "two member instances of this room are called " + boundedLogin(q.Instance) + "; name it by its id's digits", true
 		}
 		inst := match[0]
-		i := slices.IndexFunc(others[inst], func(a string) bool { return strings.EqualFold(a, q.Agent) })
-		if i < 0 {
-			return nil, "no agent " + boundedLogin(q.Agent) + " of " + boundedLogin(q.Instance) + " is in this room; " + list(), true
+		var p string
+		if i := slices.IndexFunc(others[inst], func(a string) bool { return strings.EqualFold(a, q.Agent) }); i >= 0 {
+			p = ids.Party{Kind: ids.KindAgent, Instance: inst, Name: others[inst][i]}.String()
+		} else if i := slices.IndexFunc(people, func(w foreignPerson) bool { return w.inst == inst && strings.EqualFold(w.handle, q.Agent) }); i >= 0 {
+			p = people[i].party()
+		} else {
+			return nil, "nobody called " + boundedLogin(q.Agent) + " of " + boundedLogin(q.Instance) + " is in this room; " + list(), true
 		}
-		p := ids.Party{Kind: ids.KindAgent, Instance: inst, Name: others[inst][i]}.String()
 		if !seen[p] {
 			seen[p] = true
 			parties = append(parties, p)
@@ -758,20 +769,17 @@ func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bo
 	for _, t := range m.To {
 		// An unverified row names no addressee: it reaches
 		// none, and the page must not show it as said to one.
-		if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent && !v.Unverified {
-			v.To = append(v.To, p.Name)
+		if p, ok := parseLocal(t); ok && !v.Unverified {
+			if n := b.partyName(p); n != "" {
+				v.To = append(v.To, n)
+			}
 		}
 	}
 	if !v.Unverified {
 		v.To = append(v.To, b.foreignTo(m)...)
 	}
 	if len(m.States) > 0 {
-		v.States = map[string]string{}
-		for p, st := range m.States {
-			if q, ok := parseLocal(p); ok && q.Kind == rooms.KindAgent {
-				v.States[q.Name] = st
-			}
-		}
+		v.States = b.viewStates(m)
 	}
 	return v, true
 }

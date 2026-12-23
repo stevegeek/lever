@@ -628,6 +628,8 @@ type Broker struct {
 	started sync.Once
 	// term is the web terminal's sessions and keyboards (terminal.go).
 	term *terminals
+	// agentWords is the other instances' agents' states (agentstates.go).
+	agentWords agentStates
 }
 
 // Start starts the background work of the chat: the sweep of old pending
@@ -643,6 +645,8 @@ func (b *Broker) Start() {
 		if b.recRooms != nil {
 			b.recJob.Add(1)
 			go b.runRecords()
+			b.recJob.Add(1)
+			go b.runAgentStates()
 			if len(b.recRooms.pins.all()) > 0 {
 				// The rooms of the instances this one pins (roomsjoin.go)
 				// and the feed of every room with another member instance
@@ -765,6 +769,7 @@ func New(c Config) *Broker {
 		central: c.Chat.Central, operatorSeenPath: c.Chat.OperatorSeenPath,
 		sweepStop:   make(chan struct{}),
 		recStop:     make(chan struct{}),
+		agentWords:  agentStates{nudge: make(chan struct{}, 1)},
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},

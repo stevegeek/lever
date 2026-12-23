@@ -401,6 +401,9 @@ type ChatRoomsResponse struct {
 type ChatSendRequest struct {
 	Room string `json:"room"`
 	Text string `json:"text"`
+	// ReplyTo is the ref of the message this one answers, or empty: the
+	// broker addresses the answer to that message's sender.
+	ReplyTo string `json:"reply_to,omitempty"`
 }
 
 // ChatSendResponse answers PathChatSend, always with HTTP 200. OK: the
@@ -409,8 +412,8 @@ type ChatSendRequest struct {
 // (kept until it runs), FailedFor (it will not get it) and SkippedFor (a
 // contact's rule: not running, or its session not fresh). Unresolved holds
 // the mentions that named no member. Refused: Reason is one fixed word
-// (not-allowed, unknown_mention, limit, rate, too-long, empty, bad-text,
-// unavailable), with NextAllowedAt on a limit that time will lift.
+// (not-allowed, unknown_mention, bad-ref, limit, rate, too-long, empty,
+// bad-text, unavailable), with NextAllowedAt on a limit that time will lift.
 type ChatSendResponse struct {
 	OK            bool     `json:"ok"`
 	ID            string   `json:"id,omitempty"`

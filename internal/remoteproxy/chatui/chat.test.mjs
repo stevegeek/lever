@@ -773,7 +773,7 @@ test('the list failing after a good read: rows stay, chips read unknown, retry; 
     assert.equal(env.els.conn.textContent, '');
   }
   assert.equal(env.reloads, 0);
-  assert.deepEqual(env.roomRows(), ['boss |  |  | [running]', 'w1 |  |  | [running]']);
+  assert.deepEqual(env.roomRows(), ['boss |  |  | [working]', 'w1 |  |  | [running]']);
   assert.equal(env.els.text.disabled, false);
   assert.equal(env.els.listnote.hidden, true);
 });
@@ -1154,13 +1154,13 @@ test('opening a chat marks it read and the badge drops on the next list', async 
   }), { store: { 'lever-chat-open': roomOf('boss') } });
   const marks = () => env.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/read'));
   assert.equal(marks().length, 0, 'nothing is marked read before the user acts');
-  assert.equal(env.roomRows()[0], 'boss | 2 |  | [running]');
+  assert.equal(env.roomRows()[0], 'boss | 2 |  | [working]');
   await env.act();
   assert.equal(marks().length, 1);
   assert.equal(marks()[0].path, `/lever/api/rooms/${roomOf('boss')}/read`);
   assert.deepEqual(marks()[0].body, { id: 'm002' });
   await env.poll();
-  assert.equal(env.roomRows()[0], 'boss |  |  | [running]');
+  assert.equal(env.roomRows()[0], 'boss |  |  | [working]');
   assert.equal(marks().length, 1, 'the same newest message is not marked twice');
 });
 
@@ -1282,7 +1282,7 @@ test('an open chat that left the list goes back to the list', async () => {
   hub.parts.agents = () => roster([BOSS()]);
   await env.poll();
   assert.equal(env.document.body.classList.contains('chatting'), false);
-  assert.deepEqual(env.roomRows(), ['boss |  |  | [running]']);
+  assert.deepEqual(env.roomRows(), ['boss |  |  | [working]']);
   // A stored id the list does not have opens nothing.
   const gone = await load(hubWith(), { store: { 'lever-chat-open': roomOf('nope') } });
   assert.equal(gone.document.body.classList.contains('chatting'), false);
@@ -2934,7 +2934,7 @@ test('rooms: the login\'s rooms, then the rooms an operator reads but is not in'
   const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core({ unread: 3, last: msg(7, { from: 'w1', text: 'line one\nline two', to: ['op'] }) }), other]) }));
   assert.deepEqual(env.roomRows(), [
     '# core | 3 | w1: line one line two |',
-    'boss |  |  | [running]',
+    'boss |  |  | [working]',
     'w1 |  |  | [running]',
   ]);
   assert.equal(env.els.others.hidden, false);
@@ -2959,7 +2959,8 @@ test('a room of more: its name, members, the delivery rule, and the contact mark
   const env = await load(hubWith({ rooms: withCore(defaultAgents) }), { store: { 'lever-chat-open': CORE } });
   assert.equal(env.els.room.textContent, '# core');
   assert.equal(env.document.title, '# core');
-  assert.equal(env.els.memberline.textContent, '2 agents · with alice (contact)');
+  assert.equal(env.els.memberline.textContent, '1 working · 1 asleep');
+  assert.equal(env.els.nowline.textContent, 'boss is working');
   assert.equal(env.els.tohint.textContent, 'Goes to all 2 agents. Type @ to pick one.');
   env.els.text.value = '@w1 hi';
   env.els.text.dispatch('input');
@@ -3117,7 +3118,7 @@ test('an unknown first name: the page asks, and on yes sends to the whole room u
   assert.equal(posts[1].wholeRoom, true);
   assert.equal(posts[1].key, posts[0].key, 'the refusal stored nothing; the same key is safe');
   assert.equal(env.els.text.value, '');
-  assert.match(said(env)[0], /^msg mine: You .* \/ @ci-fixr restart the deploy \/ w1: waits until it runs$/);
+  assert.match(said(env)[0], /^msg mine: You .* \/ @ci-fixr restart the deploy \/ boss is working\. w1 gets it on the next run\. $/);
   // On no: nothing more is posted, the draft stays, and the key is done with.
   env.confirmAnswers.push(false);
   await type(env, '@ci-fixr hold on');
@@ -3149,11 +3150,11 @@ test('a name that is no member, after the start, is sent as text, and the page s
 });
 
 test('delivery marks: each recipient that did not get it now, by name in a room of more', async () => {
+  const states = { boss: 'delivered', w1: 'queued', w2: 'skipped', w3: 'failed', w4: 'expired', w5: 'pending', '<x>': 'failed', w6: 'odd' };
   const env = await load(hubWith({ rooms: withCore(defaultAgents), history: () => ({ status: 200, body: { messages: [
-    msg(1, { ...MINE, states: { boss: 'delivered', w1: 'queued', w2: 'skipped', w3: 'failed', w4: 'expired', w5: 'pending', '<x>': 'failed', w6: 'odd' } }),
-    msg(2, { states: { w1: 'failed' } })] } }) }), { store: { 'lever-chat-open': CORE } });
-  const row = env.els.list.children[0];
-  assert.deepEqual(row.children.slice(2).map((c) => `${c.className}: ${c.textContent}`), [
+    msg(1, { ...MINE, states }), msg(2, { ...MINE, states }), msg(3, { states: { w1: 'failed' } })] } }) }), { store: { 'lever-chat-open': CORE } });
+  const under = (i) => env.els.list.children[i].children.slice(2).map((c) => `${c.className}: ${c.textContent}`);
+  assert.deepEqual(under(0), [
     'fail late: w1: waits until it runs',
     'fail: w2: not delivered: not running with a fresh session',
     'fail: w3: not delivered',
@@ -3161,7 +3162,10 @@ test('delivery marks: each recipient that did not get it now, by name in a room 
     'fail late: w5: delivery not confirmed',
     'again: Send again',
   ]);
-  assert.equal(env.els.list.children[1].children.length, 2, 'an agent\'s message carries no marks');
+  // The newest one has a line for every agent in place of the marks.
+  assert.deepEqual(under(1), ['again: Send again',
+    'receipts: boss answered. w1 gets it on the next run. w2 did not get it. w3 did not get it. w4 did not get it in time. w5 has not confirmed it. ']);
+  assert.equal(env.els.list.children[2].children.length, 2, 'an agent\'s message carries no marks');
   // In a room of two the agent is not named.
   const two = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { ...MINE, states: { boss: 'queued' } })] } }) }));
   assert.match(two.rows()[0], / \/ msg 1 \/ waits until it runs$/);

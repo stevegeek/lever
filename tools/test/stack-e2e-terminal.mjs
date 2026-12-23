@@ -257,8 +257,11 @@ try {
   const vP = await pp.evaluate(() => window.__violations);
   check('no policy violation (desktop, second browser, phone)', vA.length === 0 && vB.length === 0 && vP.length === 0, { vA, vB, vP });
   await P.close();
-  // ---- the chat page: the live panel, and Stop asks first ----
+  // ---- the chat page: the Terminal tab's live panel, and Stop asks first ----
   const C = await open(cfg.logins.b, { viewport: { width: 1440, height: 900 } }, `/lever/chat#room=${cfg.workerRoom}`);
+  check('chat page: the chat opens with no live panel', await until(() => C.page.isVisible('#tabterm'), 30000) && await C.page.isHidden('#live'));
+  await C.page.click('#tabterm');
+  check('chat page: the Terminal tab shows it in place of the chat', await until(() => C.page.isVisible('#livetext'), 15000) && await C.page.isHidden('#composer'));
   check('chat page: the live panel shows worker', await until(async () => (await C.page.inputValue('#liveagent').catch(() => '')) === 'worker', 30000),
     await C.page.inputValue('#liveagent').catch(() => ''));
   check('chat page: it shows the pane as text', await until(async () => ((await C.page.textContent('#livetext')) || '').trim() !== '', 30000));

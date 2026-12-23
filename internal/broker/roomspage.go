@@ -387,7 +387,12 @@ func (r *recordRooms) otherMembers(key string) []ChatMember {
 		label := r.pins.name(m.Instance)
 		for _, a := range m.Agents {
 			if a.Open() {
-				out = append(out, ChatMember{Kind: string(rooms.KindAgent), Name: a.Name, Instance: m.Instance, InstanceName: label})
+				cm := ChatMember{Kind: string(rooms.KindAgent), Name: a.Name, Instance: m.Instance, InstanceName: label}
+				var seen time.Time
+				if cm.State, seen = r.b.peerState(m.Instance, a.Name); !seen.IsZero() {
+					cm.Seen = &seen
+				}
+				out = append(out, cm)
 			}
 		}
 	}

@@ -5,6 +5,8 @@
 // here too, so there is one copy of each: api, postJSON, shown, str, NAME
 // and REQUEST_MS.
 
+import { under } from './base.js';
+
 // MAX_MESSAGE is the cap on one message, counted in characters, not UTF-16
 // units.
 export const MAX_MESSAGE = 16000;
@@ -24,7 +26,8 @@ export const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // Longer than the proxy's 30 s wait for the broker, so its answer comes first.
 export const REQUEST_MS = 60000;
 
-// api never throws. It answers {ok, status, body, retryAfter, redirect}:
+// api requests path, a /lever/ path, under the page's own prefix (base.js).
+// It never throws. It answers {ok, status, body, retryAfter, redirect}:
 // body is the answer's JSON, else its text; a network fault or no answer in
 // time is status 0 with a sentence for body. A redirect is never followed:
 // a front that wants a new sign-in answers with one, which followed would
@@ -33,7 +36,7 @@ export async function api(path, init, ms = REQUEST_MS) {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), ms);
   try {
-    const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
+    const res = await fetch(under(path), { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
     if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
       return { ok: false, status: 0, redirect: true, retryAfter: '', body: 'sign-in is needed again: reload the page' };
     }
@@ -57,6 +60,76 @@ export async function api(path, init, ms = REQUEST_MS) {
 export function postJSON(path, body, ms) {
   return api(path, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, ms);
 }
+
+// Reconnecting. The page tries again by itself when the server or a front
+// before it does not answer, for RETRY_WINDOW_MS of wall-clock time.
+export const RETRY_WINDOW_MS = 3 * 60000;
+const RETRY_FIRST_MS = 1000;
+const RETRY_MAX_MS = 30000;
+// A timer this late, or one attempt this long, means the machine or the tab
+// slept (a hidden tab's timers run a minute late at most).
+export const ASLEEP_MS = 90000;
+const ATTEMPT_MAX_MS = 150000;
+
+// connectionState reads an api answer: 'signin' when the front wants a new
+// sign-in, 'lost' when nothing answered or a gateway said the server is away
+// (tried again), '' for any other answer: a 4xx or a 429 is an answer.
+export function connectionState(res) {
+  if (res.redirect || res.status === 401) return 'signin';
+  return !res.status || (res.status >= 502 && res.status <= 504) ? 'lost' : '';
+}
+
+// retryAfterMs is a Retry-After header (seconds or a date) in ms from now,
+// 0 for none.
+export function retryAfterMs(header, now) {
+  const h = str(header).trim();
+  if (/^[0-9]{1,9}$/.test(h)) return Number(h) * 1000;
+  const at = h ? Date.parse(h) : NaN;
+  return Number.isNaN(at) ? 0 : Math.max(0, at - now);
+}
+
+// nextRetry plans the attempt after one that began at began and found no
+// server at now: {since, attempt, at, notBefore}, or null when it is time to
+// give up. prev is the plan that attempt followed (null for the first), wait
+// what Retry-After asked for. All by the wall clock: after a sleep the window
+// starts again, so a laptop that wakes gets its full time to reconnect.
+// random (0 to 1) spreads many tabs out; it never shortens wait.
+export function nextRetry(prev, began, now, wait = 0, random = Math.random()) {
+  const slept = !prev || began - prev.at > ASLEEP_MS || now - began > ATTEMPT_MAX_MS || now < prev.since;
+  const since = slept ? now : prev.since;
+  const attempt = slept ? 1 : prev.attempt + 1;
+  const end = since + RETRY_WINDOW_MS;
+  if (now >= end || now + wait > end) return null;
+  const step = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (attempt - 1));
+  const at = Math.max(now + (step * (1 + random)) / 2, wait ? now + wait + (random * step) / 2 : 0);
+  // The last attempt is at the window's end.
+  return { since, attempt, at: Math.max(Math.min(at, end), now + wait), notBefore: now + wait };
+}
+
+// leftover is what stays in the message box once text was sent from it:
+// what was typed after it. A box that holds something else stays.
+export function leftover(box, text) {
+  const b = box.trimStart();
+  if (b.trimEnd() === text) return '';
+  return b.startsWith(text) && /^\s/.test(b.slice(text.length)) ? b.slice(text.length).trimStart() : box;
+}
+
+// connectionText is the line over the message box: {text, retry}. held: the
+// room's message the page is sending again, {waiting}, or gave up on,
+// {failed, lead, text}, text set when the box no longer holds it. link: the
+// page's own reads, 'waiting', 'failed', 'signin' or ''.
+export function connectionText(held, link) {
+  if (held && held.waiting) return { text: 'Reconnecting… Your message is kept and will be sent.', retry: false };
+  if (held && held.failed) {
+    const what = held.text ? `Not sent: “${oneLine(held.text, 60)}${[...held.text].length > 60 ? '…' : ''}”` : 'Your message is kept.';
+    return { text: `${held.lead || LOST} ${what}`, retry: true };
+  }
+  if (link === 'waiting') return { text: 'Reconnecting…', retry: false };
+  if (link === 'failed') return { text: LOST, retry: true };
+  if (link === 'signin') return { text: 'Sign-in is needed again: reload the page.', retry: false };
+  return { text: '', retry: false };
+}
+const LOST = 'Couldn’t reach the session.';
 
 // shown writes text into node, as text, and hides it when there is none.
 export function shown(node, text) {
@@ -854,6 +927,8 @@ export function errorText(status, body) {
     msg = str(body);
   }
   msg = oneLine(msg, 300);
+  // Lever answers no 401: it is a front's, whose session ended.
+  if (status === 401) return 'sign-in is needed again: reload the page (HTTP 401)';
   // Status 0 is the page's own word for "no answer": nothing to name.
   if (!status) return msg || 'no answer';
   return msg ? `${msg} (HTTP ${status})` : `request failed (HTTP ${status})`;

@@ -103,6 +103,7 @@ func TestChatPageServesItsFiles(t *testing.T) {
 	for path, ctype := range map[string]string{
 		"/lever/chat":                  "text/html; charset=utf-8",
 		"/lever/chat.css":              "text/css; charset=utf-8",
+		"/lever/base.js":               "text/javascript; charset=utf-8",
 		"/lever/chat.js":               "text/javascript; charset=utf-8",
 		"/lever/chatcore.js":           "text/javascript; charset=utf-8",
 		"/lever/agentpanel.js":         "text/javascript; charset=utf-8",
@@ -117,7 +118,7 @@ func TestChatPageServesItsFiles(t *testing.T) {
 		if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != ctype || rw.Body.Len() == 0 {
 			t.Errorf("%s: %d %q (%d bytes), want 200 %s", path, rw.Code, rw.Header().Get("Content-Type"), rw.Body.Len(), ctype)
 		}
-		if got := rw.Header().Get("Content-Security-Policy"); got != chatCSPFor(testServeHost, false) {
+		if got := rw.Header().Get("Content-Security-Policy"); got != chatCSPFor(testServeHost, "", false) {
 			t.Errorf("%s: CSP %q", path, got)
 		}
 		for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
@@ -157,13 +158,13 @@ func TestChatPageServesItsFiles(t *testing.T) {
 // Script and style come from /lever/ only: on this origin 'self' would also
 // admit an agent-written .js the hub serves under /api/.
 func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
-	csp := chatCSPFor("mac.ts.net", false)
+	csp := chatCSPFor("mac.ts.net", "", false)
 	for _, bad := range []string{"unsafe-inline", "unsafe-eval", "*", "data:", "blob:", "http:", "https:", "script-src 'self'", "style-src 'self'"} {
 		if strings.Contains(csp, bad) {
 			t.Errorf("chat CSP contains %q: %s", bad, csp)
 		}
 	}
-	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js;", "style-src mac.ts.net/lever/;",
+	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js;", "style-src mac.ts.net/lever/;",
 		"img-src mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 		"require-trusted-types-for 'script'", "trusted-types 'none'"} {
 		if !strings.Contains(csp, need) {
@@ -173,19 +174,19 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 	if strings.Contains(csp, "worker-src") {
 		t.Errorf("push off: the CSP names a worker source: %s", csp)
 	}
-	if want := "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
+	if want := "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
 		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"; csp != want {
 		t.Errorf("chat CSP\n got %s\nwant %s", csp, want)
 	}
-	if got := chatCSPFor("127.0.0.1:8445", false); !strings.Contains(got, "script-src 127.0.0.1:8445/lever/agentpanel.js 127.0.0.1:8445/lever/chat.js ") {
+	if got := chatCSPFor("127.0.0.1:8445", "", false); !strings.Contains(got, "script-src 127.0.0.1:8445/lever/agentpanel.js 127.0.0.1:8445/lever/base.js 127.0.0.1:8445/lever/chat.js ") {
 		t.Errorf("an address with a port must be nameable: %s", got)
 	}
 	// An IPv6 literal cannot be written into CSP, and an unparsable source
 	// would leave the page with no script.
 	for _, odd := range []string{"", "a b", "a;script-src *", "a,b", "a'b", "a/b", "*", "*.ts.net", "[::1]:8445", "[fd7a::1]", "fd7a::1",
 		"https:", "data:", "a:", ":80", "a:b", "a:80:90", strings.Repeat("a", 256)} {
-		got := chatCSPFor(odd, false)
+		got := chatCSPFor(odd, "", false)
 		if !strings.Contains(got, "script-src 'self';") || !strings.Contains(got, "img-src 'self'; manifest-src 'self';") ||
 			(odd != "" && strings.Contains(got, odd)) {
 			t.Errorf("chatCSPFor(%q) = %s, want the 'self' fallback", odd, got)
@@ -230,7 +231,7 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 		if rw.Code != http.StatusNotFound || rw.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("GET %s: %d (Cache-Control %q), want an uncached 404", p, rw.Code, rw.Header().Get("Cache-Control"))
 		}
-		if rw.Header().Get("Content-Security-Policy") != chatCSPFor(testServeHost, false) || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
+		if rw.Header().Get("Content-Security-Policy") != chatCSPFor(testServeHost, "", false) || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("GET %s: the 404 lacks the page's headers", p)
 		}
 		if head := chatDo(h, chatOp, "HEAD", p); head.Code != http.StatusNotFound || head.Body.Len() != 0 {
@@ -327,13 +328,14 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 // chatSinkRE matches ways an edit could turn text into markup or code. open(
 // is a page-level or window.open call; a method of another object
 // (XMLHttpRequest.open) is not.
-var chatSinkRE = regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new\s+Function|setTimeout\s*\(\s*['"\x60]|setInterval\s*\(\s*['"\x60]|srcdoc|javascript:|createContextualFragment|DOMParser|\.setHTML|parseHTMLUnsafe|import\s*\(|\.src\s*=|\.href\s*=|location\s*(\.href)?\s*=|location\.(assign|replace)|\blocation\s*\[|\bnavigat(e|ion)\b|Object\.assign\(\s*location|Reflect\.set\(\s*location|(?:^|[^.\w$])open\s*\(|\b(?:window|self|globalThis|top|parent|opener|frames)\s*\.\s*open\s*\(|\[\s*['"\x60]open['"\x60]\s*\]|setAttributeNS\(|createElementNS\(|setAttribute\(\s*['"\x60](on|style|src)|\[\s*['"\x60][^\]]*\+`)
+var chatSinkRE = regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new\s+Function|setTimeout\s*\(\s*['"\x60]|setInterval\s*\(\s*['"\x60]|srcdoc|javascript:|createContextualFragment|DOMParser|\.setHTML|parseHTMLUnsafe|import\s*\(|\.src\s*=|\.href\s*=|location\s*(\.href)?\s*=(?:[^=]|$)|location\.(assign|replace)|\blocation\s*\[|\bnavigat(e|ion)\b|Object\.assign\(\s*location|Reflect\.set\(\s*location|(?:^|[^.\w$])open\s*\(|\b(?:window|self|globalThis|top|parent|opener|frames)\s*\.\s*open\s*\(|\[\s*['"\x60]open['"\x60]\s*\]|setAttributeNS\(|createElementNS\(|setAttribute\(\s*['"\x60](on|style|src)|\[\s*['"\x60][^\]]*\+`)
 
 func TestMarkupSinkRuleOpen(t *testing.T) {
 	for src, bad := range map[string]bool{"open('x')": true, "window.open('x')": true, " open (u)": true, "window . open(u)": true, "self.open(u)": true, "globalThis . open(u)": true, "top.open(u)": true, "parent.open(u)": true,
 		"opener.open(u)": true, "frames.open(u)": true, "window['open'](u)": true, "x[ \"open\" ](u)": true, "el.setAttributeNS(n, k, v)": true,
 		"document.createElementNS(ns, 'svg')": true,
-		"location['href'] = u":                true, "navigation.navigate(u)": true, "Object.assign(location, {href: u})": true,
+		"location = u":                        true, "location.href=u": true, "typeof location === 'undefined'": false,
+		"location['href'] = u": true, "navigation.navigate(u)": true, "Object.assign(location, {href: u})": true,
 		"Reflect.set(location, 'href', u)": true, "navigator.serviceWorker": false,
 		"xhr.open('POST', p)": false, "$open(u)": false} {
 		if got := chatSinkRE.MatchString(src); got != bad {
@@ -345,7 +347,7 @@ func TestMarkupSinkRuleOpen(t *testing.T) {
 // The page shows agent text on the operator's origin, so its script may only
 // ever write text.
 func TestChatPageHasNoMarkupSink(t *testing.T) {
-	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/base.js", "chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/sw.js"} {
 		b, err := chatUI.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -466,13 +468,13 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\(`:                 4,
 		`setAttribute\('href', p\)`:      1,
 		`const p = terminalPath\(name\)`: 1,
-		"return NAME\\.test\\(str\\(name\\)\\) \\? `/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}` : '';": 1,
+		"return NAME\\.test\\(str\\(name\\)\\) \\? under\\(`/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}`\\) : '';": 1,
 		`dispatchEvent\(`: 2,
 		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`: 1,
 		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:       1,
 		`\bfetch\(`: 1,
-		`fetch\(agentPath\(me\.name, 'live'\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
-		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                   0,
+		`fetch\(under\(agentPath\(me\.name, 'live'\)\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
+		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                            0,
 		`https?:|//[a-z]`:           0,
 		`createPolicy|trustedTypes`: 0,
 		// The one style it sets is the live panel's width, a clamped number
@@ -536,9 +538,9 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	}
 	for re, want := range map[string]int{
 		`\bfetch\(`: 1,
-		`fetch\(path, \{ credentials: 'same-origin', redirect: 'manual'`:    1,
-		`createElement\(|createTextNode\(|setAttribute\(|dispatchEvent\(`:   0,
-		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`: 0,
+		`fetch\(under\(path\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
+		`createElement\(|createTextNode\(|setAttribute\(|dispatchEvent\(`:         0,
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`:       0,
 		`https?:|//[a-z]`: 0,
 		// PEER_ORIGIN, the shape of a pinned instance's page address
 		// (config's url, from the agent list's peers): checked, never
@@ -635,7 +637,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "agentpanel.js,apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sw.js," +
+	want := "agentpanel.js,apple-touch-icon.png,base.js,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sw.js," +
 		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)
@@ -703,7 +705,7 @@ func TestChatManifest(t *testing.T) {
 	// The manifest link sends credentials: a cookie-authenticating front
 	// would otherwise refuse the fetch and the page could not install.
 	page := chatDo(h, chatOp, "GET", chatPagePath).Body.String()
-	for _, link := range []string{`<link rel="manifest" href="` + chatManifestPath + `" crossorigin="use-credentials">`, `<link rel="apple-touch-icon" href="/lever/apple-touch-icon.png">`} {
+	for _, link := range []string{`<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">`, `<link rel="apple-touch-icon" href="apple-touch-icon.png">`} {
 		if !strings.Contains(page, link) {
 			t.Errorf("chat.html lacks %s", link)
 		}
@@ -715,7 +717,7 @@ func TestChatManifest(t *testing.T) {
 
 func TestChatManifestShortName(t *testing.T) {
 	for in, want := range map[string]string{"assistant": "assistant", "a-very-long-instance-name": "a-very-long-", "ééééééééééééé": "éééééééééééé"} {
-		if got := chatManifestFor(in).ShortName; got != want {
+		if got := chatManifestFor(in, "").ShortName; got != want {
 			t.Errorf("short name for %q = %q, want %q", in, got, want)
 		}
 	}

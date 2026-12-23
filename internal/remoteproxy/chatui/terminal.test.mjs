@@ -821,3 +821,12 @@ test('a socket that never opens after a paused long session does not reset the p
   env.ws().end('', 1006);
   assert.match(env.text('note'), /Trying again in 4 s/, 'a socket that never opened is not a long session');
 });
+
+test('under a front\'s path prefix the ticket, the socket and the way back stay under it', async () => {
+  const env = await load({ path: '/s/one/lever/terminal/w1' });
+  assert.equal(env.fetches[0].url, '/s/one/lever/api/agents/w1/terminal');
+  assert.equal(env.ws().url, 'wss://mac.ts.net/s/one/lever/api/agents/w1/terminal/ws');
+  assert.equal(env.els.back.attrs.href, '/s/one/lever/chat#agent=w1');
+  const bad = await load({ path: '//evil.test/lever/terminal/w1' });
+  assert.equal(bad.fetches.length, 0);
+});

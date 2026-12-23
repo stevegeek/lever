@@ -269,11 +269,12 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 		notFound()
 		return
 	}
+	prefix, _ := frontPrefix(r)
 	if view == "chat" {
-		// A fixed prefix and a checked name: nothing else of the request goes
-		// into Location.
+		// A fixed path, the front's checked prefix and a checked name:
+		// nothing else of the request goes into Location.
 		g.answerChat(w, line, DecisionAllow, http.StatusSeeOther, func() {
-			w.Header().Set("Location", chatPagePath+"#agent="+name)
+			w.Header().Set("Location", prefix+chatPagePath+"#agent="+name)
 		}, nil, r)
 		return
 	}
@@ -282,9 +283,9 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 		return
 	}
 	if g.cfg.Terminal != nil {
-		// The terminal document; a fixed prefix and a checked name.
+		// The terminal document, likewise.
 		g.answerChat(w, line, DecisionAllow, http.StatusSeeOther, func() {
-			w.Header().Set("Location", terminalPrefix+name)
+			w.Header().Set("Location", prefix+terminalPrefix+name)
 		}, nil, r)
 		return
 	}
@@ -293,16 +294,17 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 		"Agent "+name+" has no web terminal. On the host, run: lever attach "+name)
 }
 
-// goPage is a small page with no script. Every text is escaped.
+// goPage is a small page with no script, always at /lever/go/<name>/<view>
+// (its links are relative). Every text is escaped.
 func (g *gate) goPage(w http.ResponseWriter, r *http.Request, line *AuditLine, status int, title, msg string) {
 	var b strings.Builder
 	// No inline style: the chat page's CSP refuses it; the stylesheet is the
 	// chat page's own.
 	b.WriteString(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`)
-	b.WriteString(`<link rel="stylesheet" href="/lever/chat.css">`)
+	b.WriteString(`<link rel="stylesheet" href="../../chat.css">`)
 	b.WriteString(`<title>` + html.EscapeString(title) + `</title></head><body><main class="go">`)
 	b.WriteString(`<h1>` + html.EscapeString(title) + `</h1><p>` + html.EscapeString(msg) + `</p>`)
-	b.WriteString(`<p><a href="` + chatPagePath + `">Chat</a></p></main></body></html>`)
+	b.WriteString(`<p><a href="../../chat">Chat</a></p></main></body></html>`)
 	g.answerChat(w, line, DecisionAllow, status, func() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}, []byte(b.String()), r)

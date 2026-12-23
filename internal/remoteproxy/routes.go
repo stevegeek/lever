@@ -155,6 +155,7 @@ type pageAsset struct{ name, contentType string }
 var chatAssets = map[string]pageAsset{
 	chatPagePath:                   {"chatui/chat.html", "text/html; charset=utf-8"},
 	"/lever/chat.css":              {"chatui/chat.css", "text/css; charset=utf-8"},
+	"/lever/base.js":               {"chatui/base.js", "text/javascript; charset=utf-8"},
 	"/lever/chat.js":               {"chatui/chat.js", "text/javascript; charset=utf-8"},
 	"/lever/chatcore.js":           {"chatui/chatcore.js", "text/javascript; charset=utf-8"},
 	"/lever/agentpanel.js":         {"chatui/agentpanel.js", "text/javascript; charset=utf-8"},
@@ -423,8 +424,10 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 			g.answerPlain(w, r, line, DecisionDenyWrite, http.StatusMethodNotAllowed, "method")
 			return
 		}
-		// A fixed target: nothing of the request goes into Location.
-		g.answerPlainWith(w, r, line, DecisionAllow, http.StatusFound, func() { w.Header().Set("Location", chatPagePath) }, "")
+		// A fixed target: nothing of the request goes into Location but the
+		// front's checked prefix.
+		prefix, _ := frontPrefix(r)
+		g.answerPlainWith(w, r, line, DecisionAllow, http.StatusFound, func() { w.Header().Set("Location", prefix+chatPagePath) }, "")
 		return
 	}
 	if !strings.HasPrefix(p, chatPrefix) {

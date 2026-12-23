@@ -40,7 +40,10 @@ body {
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   overflow: hidden;
 }
-[hidden] { display: none !important; }
+[hidden]:not(.app) { display: none !important; }
+/* The document shows .unloaded and hides .app until this file loads: at an
+   address the policy does not name, nothing of the page loads. */
+.unloaded { display: none; }
 .app { display: flex; flex-direction: column; height: 100%; }
 header {
   display: flex;

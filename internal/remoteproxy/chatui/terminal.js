@@ -56,6 +56,8 @@
 // keyboard); the page's Watch only mirrors it. Everything the server sends is
 // written as text or into xterm.js; no markup is built from it.
 
+import { pageAt, under } from './base.js';
+
 export const PROTOCOL = 'lever-term.v1';
 // An input frame is at most 4 KiB (4.4's limits); a WebSocket message from
 // the browser at most 8 KiB.
@@ -86,11 +88,11 @@ const ticketRE = /^[A-Za-z0-9_-]{16,128}$/;
 const maxHandle = 64;
 const maxWatchers = 16;
 
-// agentFromPath reads the agent from /lever/terminal/{agent}, or '' when
-// the path holds none.
+// agentFromPath reads the agent from <prefix>/lever/terminal/{agent}, or ''
+// when the path holds none.
 export function agentFromPath(path) {
-  const m = /^\/lever\/terminal\/([^/]+)$/.exec(String(path));
-  return m && agentRE.test(m[1]) ? m[1] : '';
+  const at = pageAt(path);
+  return at && agentRE.test(at.agent) ? at.agent : '';
 }
 
 // size checks one of the server's two integers: 1 to 500.
@@ -199,7 +201,7 @@ function start() {
   el.title.textContent = 'Terminal · ' + agent;
   el.agent.textContent = agent;
   el.attach.textContent = 'lever attach ' + agent;
-  el.back.setAttribute('href', '/lever/chat#agent=' + agent);
+  el.back.setAttribute('href', under('/lever/chat#agent=' + agent));
 
   // 4.4's settings: links do nothing, no window reports (the default), no
   // proposed API, 1,000 lines, the system's monospace, no addon. Title
@@ -497,7 +499,7 @@ function start() {
     const limit = new AbortController();
     const wait = setTimeout(() => limit.abort(), ticketWait);
     try {
-      r = await fetch('/lever/api/agents/' + agent + '/terminal', {
+      r = await fetch(under('/lever/api/agents/' + agent + '/terminal'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
@@ -543,7 +545,7 @@ function start() {
     setSize(size(body.cols), size(body.rows));
     let sock;
     try {
-      sock = new WebSocket('wss://' + location.host + '/lever/api/agents/' + agent + '/terminal/ws', [PROTOCOL, ticket]);
+      sock = new WebSocket('wss://' + location.host + under('/lever/api/agents/' + agent + '/terminal/ws'), [PROTOCOL, ticket]);
     } catch {
       retry('The terminal did not open.');
       return;

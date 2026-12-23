@@ -284,10 +284,11 @@ func TestScriptSourcesAreThePagesScripts(t *testing.T) {
 	importRE := regexp.MustCompile(`(?m)(?:^|\s)(?:import|export)\s[^;'"]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]|^import\s*['"]([^'"]+)['"]`)
 	for doc, tc := range map[string]struct {
 		csp    string
+		dir    string
 		assets map[string]pageAsset
 	}{
-		"chatui/chat.html":     {chatCSPFor("mac.ts.net", true), chatAssets},
-		"chatui/terminal.html": {terminalCSPFor("mac.ts.net"), terminalAssets},
+		"chatui/chat.html":     {chatCSPFor("mac.ts.net", "", true), "/lever", chatAssets},
+		"chatui/terminal.html": {terminalCSPFor("mac.ts.net", ""), "/lever/terminal", terminalAssets},
 	} {
 		b, err := chatUI.ReadFile(doc)
 		if err != nil {
@@ -295,7 +296,7 @@ func TestScriptSourcesAreThePagesScripts(t *testing.T) {
 		}
 		var todo, want []string
 		for _, m := range srcRE.FindAllSubmatch(b, -1) {
-			todo = append(todo, string(m[1]))
+			todo = append(todo, filepath.Join(tc.dir, string(m[1]))) // relative to the document
 		}
 		for len(todo) > 0 {
 			p := todo[0]
@@ -305,6 +306,9 @@ func TestScriptSourcesAreThePagesScripts(t *testing.T) {
 			}
 			want = append(want, "mac.ts.net"+p)
 			a, ok := tc.assets[p]
+			if p == "/lever/base.js" {
+				a, ok = chatAssets[p] // shared by both documents
+			}
 			if !ok {
 				t.Fatalf("%s loads %s, which is no asset of it", doc, p)
 			}
@@ -327,7 +331,7 @@ func TestScriptSourcesAreThePagesScripts(t *testing.T) {
 			t.Errorf("%s: script-src %s\nthe page loads %s", doc, got, strings.Join(want, " "))
 		}
 	}
-	if csp := chatCSPFor("mac.ts.net", true); !strings.Contains(csp, "worker-src mac.ts.net/lever/sw.js;") {
+	if csp := chatCSPFor("mac.ts.net", "", true); !strings.Contains(csp, "worker-src mac.ts.net/lever/sw.js;") {
 		t.Errorf("worker-src: %s", csp)
 	}
 }

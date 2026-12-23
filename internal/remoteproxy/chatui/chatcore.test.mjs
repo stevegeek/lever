@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ASLEEP_MS,
+  RETRY_WINDOW_MS,
+  connectionState,
+  connectionText,
+  leftover,
+  nextRetry,
+  retryAfterMs,
   MAX_MESSAGE,
   SPEECH_FIRST,
   pickServerVoice,
@@ -414,9 +421,9 @@ test('sendErrorText: fixed words, else the answer as text', () => {
 });
 
 test('errorText prefers the hub message and bounds it', () => {
-  // The hub's two real error shapes: an API error, and the session 401.
+  // The hub's error shapes; a 401 is always a front's.
   assert.equal(errorText(400, { error: { code: 'validation', message: 'too long' } }), 'too long (HTTP 400)');
-  assert.equal(errorText(401, { error: 'authentication required' }), 'authentication required (HTTP 401)');
+  assert.equal(errorText(401, { error: 'authentication required' }), 'sign-in is needed again: reload the page (HTTP 401)');
   assert.equal(errorText(403, { message: 'refused' }), 'refused (HTTP 403)');
   assert.equal(errorText(502, 'bad gateway\n'), 'bad gateway (HTTP 502)');
   assert.equal(errorText(500, null), 'request failed (HTTP 500)');
@@ -1014,4 +1021,73 @@ test('peerFor names the pinned instance an address is on', () => {
   assert.equal(peerFor('http://lab.example.com/x', roster), null);
   assert.equal(peerFor('not a url', roster), null);
   assert.equal(peerFor('https://lab.example.com/', null), null);
+});
+
+test('connectionState: only no answer and a gateway\'s 502, 503, 504 are a lost connection', () => {
+  for (const status of [0, 502, 503, 504]) assert.equal(connectionState({ status }), 'lost', String(status));
+  for (const status of [200, 201, 400, 403, 404, 409, 429, 500, 505]) assert.equal(connectionState({ status }), '', String(status));
+  assert.equal(connectionState({ status: 0, redirect: true }), 'signin');
+  assert.equal(connectionState({ status: 401 }), 'signin');
+});
+
+test('retryAfterMs reads seconds and dates, and nothing else', () => {
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  assert.equal(retryAfterMs('20', now), 20000);
+  assert.equal(retryAfterMs('Thu, 01 Jan 2026 00:00:30 GMT', now), 30000);
+  assert.equal(retryAfterMs('Thu, 01 Jan 2025 00:00:30 GMT', now), 0);
+  for (const h of ['', 'soon', '-5', undefined, null, 7]) assert.equal(retryAfterMs(h, now), 0, String(h));
+});
+
+test('nextRetry backs off with jitter and stops 3 minutes after the first loss', () => {
+  for (const random of [0, 0.5, 1]) {
+    let now = 1e12;
+    let plan = null;
+    const steps = [];
+    for (;;) {
+      const next = nextRetry(plan, now, now, 0, random);
+      if (!next) break;
+      steps.push(next.at - now);
+      plan = next;
+      now = next.at;
+    }
+    assert.equal(now, 1e12 + RETRY_WINDOW_MS, 'the last attempt is at the end');
+    assert.ok(steps.length >= 8 && steps.length <= 16, String(steps.length));
+    assert.ok(Math.max(...steps) <= 30000);
+    assert.ok(steps[1] > steps[0] && steps[2] > steps[1]);
+  }
+  assert.notEqual(nextRetry(null, 0, 0, 0, 0).at, nextRetry(null, 0, 0, 0, 1).at, 'many tabs spread out');
+});
+
+test('nextRetry never goes before a Retry-After, and gives up on one past the window', () => {
+  const plan = nextRetry(null, 0, 0, 20000, 0);
+  assert.equal(plan.notBefore, 20000);
+  assert.ok(plan.at >= 20000);
+  assert.ok(nextRetry(null, 0, 0, RETRY_WINDOW_MS, 1).at === RETRY_WINDOW_MS);
+  assert.equal(nextRetry(null, 0, 0, RETRY_WINDOW_MS + 1), null);
+});
+
+test('nextRetry goes by the wall clock: a sleep starts the window again, a slow timer does not', () => {
+  const plan = { since: 0, attempt: 5, at: 170000, notBefore: 0 };
+  assert.equal(nextRetry(plan, 185000, 185000), null, 'late, but awake');
+  const woke = 170000 + ASLEEP_MS + 1;
+  assert.deepEqual([nextRetry(plan, woke, woke).since, nextRetry(plan, woke, woke).attempt], [woke, 1]);
+  assert.equal(nextRetry(plan, 170000, 9e6).since, 9e6, 'slept during the attempt');
+  assert.equal(nextRetry({ ...plan, since: 5000, at: 6000 }, 1000, 1000).since, 1000, 'the clock was set back');
+});
+
+test('leftover keeps what was typed after the sent text', () => {
+  assert.equal(leftover('  hello ', 'hello'), '');
+  assert.equal(leftover('hello\nmore ', 'hello'), 'more ');
+  assert.equal(leftover('hello, more', 'hello'), 'hello, more', 'an edit, not an addition');
+  assert.equal(leftover('other', 'hello'), 'other');
+  assert.equal(leftover('', 'hello'), '');
+});
+
+test('connectionText: the room\'s message before the page\'s own reads; another party\'s text on one line', () => {
+  assert.deepEqual(connectionText(null, ''), { text: '', retry: false });
+  assert.deepEqual(connectionText({ waiting: true }, 'failed'), { text: 'Reconnecting… Your message is kept and will be sent.', retry: false });
+  assert.deepEqual(connectionText({ failed: true, lead: '', text: '' }, 'waiting'), { text: 'Couldn’t reach the session. Your message is kept.', retry: true });
+  assert.equal(connectionText({ failed: true, lead: '', text: `a\nb${'x'.repeat(80)}` }, '').text, `Couldn’t reach the session. Not sent: “a b${'x'.repeat(57)}…”`);
+  assert.deepEqual(connectionText(null, 'waiting'), { text: 'Reconnecting…', retry: false });
+  assert.equal(connectionText(null, 'signin').retry, false);
 });

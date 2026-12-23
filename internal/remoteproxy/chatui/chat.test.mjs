@@ -279,7 +279,7 @@ test('send: a 401 is not posted again: the draft and its key stay', async () => 
   env.els.composer.dispatch('submit');
   await tick(10);
   assert.equal(sends(env).length, 1);
-  assert.match(env.els.error.textContent, /^Not sent: authentication required \(HTTP 401\)$/);
+  assert.match(env.els.error.textContent, /^Not sent: sign-in is needed again: reload the page \(HTTP 401\)$/);
   assert.equal(env.els.text.value, 'again');
 });
 
@@ -444,13 +444,13 @@ test('send: only a stored message counts as sent', async () => {
   }
 });
 
-test('send: the same text sent again after a network fault keeps its key', async () => {
+test('send: the same text sent again after a server fault keeps its key', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'once only');
   env.els.composer.dispatch('submit');
   await tick(10);
-  assert.equal(env.els.error.textContent, 'Not stored (cannot reach the server). Your message is kept: press Send to try again.');
+  assert.equal(env.els.error.textContent, 'Not stored (boom (HTTP 500)). Your message is kept: press Send to try again.');
   env.els.composer.dispatch('submit');
   await tick(10);
   const posts = sends(env);
@@ -470,7 +470,7 @@ test('send: the same text sent again after a network fault keeps its key', async
 
 test('send: changed text after a failed send is a new message', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'first wording');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -501,12 +501,12 @@ test('send: a failed send reads the agent state again', async () => {
 test('send: the list cannot be read: nothing is posted, the draft stays', async () => {
   const hub = hubWith();
   const env = await loadChat(hub);
-  hub.parts.agents = () => ({ status: 502, body: 'cannot resolve your hub user\n' });
+  hub.parts.agents = () => ({ status: 500, body: 'cannot list the agents\n' });
   await type(env, 'hold on');
   env.els.composer.dispatch('submit');
   await tick(10);
   assert.equal(sends(env).length, 0);
-  assert.equal(env.els.error.textContent, 'Not sent: cannot resolve your hub user (HTTP 502)');
+  assert.equal(env.els.error.textContent, 'Not sent: cannot list the agents (HTTP 500)');
   assert.equal(env.els.text.value, 'hold on');
   assert.equal(env.els.send.disabled, false);
 });
@@ -647,7 +647,7 @@ function storingHub(lose) {
       const known = stored.find((m) => m.key === body.key);
       if (known) return { status: 200, body: own({ id: known.id, text: body.text }) };
       stored.push({ key: body.key, id: `s${stored.length + 1}`, text: body.text });
-      if (lose(posts)) return { down: true };
+      if (lose(posts)) return { status: 500, body: 'boom' };
       return { status: 201, body: own({ id: `s${stored.length}`, text: body.text, time: new Date(1.8e12 + stored.length).toISOString() }) };
     },
     history: () => ({ status: 200, body: { messages: stored.map((m, i) => msg(i, { id: m.id, text: m.text, ...MINE })).reverse() } }),
@@ -711,8 +711,7 @@ test('a request that never answers is given up on, and the page goes on', async 
   await tick(5);
   assert.equal(env.els.send.disabled, true);
   await env.runTimers(Infinity);
-  assert.equal(env.els.send.disabled, false);
-  assert.equal(env.els.error.textContent, 'Not sent: no answer in time');
+  assert.match(env.els.conn.textContent, /^Reconnecting/, 'no answer in time is a lost connection');
   assert.equal(env.els.text.value, 'hello');
   // A hung "Load earlier" gives the button back too.
   hub.parts.agents = defaultAgents;
@@ -747,24 +746,30 @@ test('a redirect on a read is never taken for an answer', async () => {
   }
 });
 
-test('the list failing after a good read: rows stay, chips read unknown, inputs off, retry', async () => {
+test('the list failing after a good read: rows stay, chips read unknown, retry; the box stays on while it reconnects', async () => {
   const hub = hubWith({ history: () => ({ status: 200, body: { messages: [msg(1)] } }) });
   const env = await loadChat(hub);
-  for (const [part, fail] of [['agents', () => ({ status: 502, body: 'x' })], ['agents', () => ({ down: true })], ['agents', () => ({ redirect: true })],
-    ['agents', () => ({ status: 200, body: 'null' })], ['rooms', () => ({ status: 502, body: 'x' })], ['rooms', () => ({ status: 200, body: { rooms: 7 } })]]) {
+  for (const [part, fail, lost] of [['agents', () => ({ status: 502, body: 'x' }), true], ['agents', () => ({ down: true }), true], ['agents', () => ({ redirect: true })],
+    ['agents', () => ({ status: 200, body: 'null' })], ['rooms', () => ({ status: 502, body: 'x' }), true], ['rooms', () => ({ status: 200, body: { rooms: 7 } })]]) {
     const was = hub.parts[part];
     hub.parts[part] = fail;
     await env.poll();
     assert.deepEqual(env.roomRows(), ['boss |  |  | [unknown] boss, you', 'w1 |  |  | [unknown] w1, you'], part);
-    assert.equal(env.els.text.disabled, true);
-    assert.equal(env.els.send.disabled, true);
-    assert.equal(env.els.note.textContent, 'state unknown – retrying');
-    assert.match(env.els.listnote.textContent, /^The room list cannot be read: .*\. Trying again\.$/);
+    if (lost) {
+      assert.equal(env.els.text.disabled, false, 'text can be typed while the page reconnects');
+      assert.equal(env.els.conn.textContent, 'Reconnecting…');
+      assert.equal(env.els.listnote.textContent, 'Reconnecting…');
+    } else {
+      assert.match(env.els.listnote.textContent, /^The room list cannot be read: .*\. Trying again\.$/);
+      assert.equal(env.els.conn.textContent, fail().redirect ? 'Sign-in is needed again: reload the page.' : '');
+      assert.equal(env.els.text.disabled, !fail().redirect);
+    }
     assert.equal(env.rows().length, 1, 'the room stays');
     hub.parts[part] = was;
+    await env.poll();
+    assert.equal(env.els.conn.textContent, '');
   }
   assert.equal(env.reloads, 0);
-  await env.poll();
   assert.deepEqual(env.roomRows(), ['boss |  |  | [running] boss, you', 'w1 |  |  | [running] w1, you']);
   assert.equal(env.els.text.disabled, false);
   assert.equal(env.els.listnote.hidden, true);
@@ -774,10 +779,8 @@ const UNCLEAR = /^Not stored \(.*\)\. Your message is kept: press Send to try ag
 
 test('send: a fault keeps the draft and its key; a refusal says not sent', async () => {
   for (const [answer, want] of [
-    [{ down: true }, UNCLEAR],
-    [{ status: 502, body: 'bad gateway\n' }, UNCLEAR],
-    [{ status: 503, body: { error: 'unavailable' } }, /^Not stored \(the chat is unavailable right now\)\./],
-    [{ status: 504, body: '' }, UNCLEAR],
+    [{ status: 500, body: 'boom' }, UNCLEAR],
+    [{ status: 505, body: '' }, UNCLEAR],
     [{ redirect: true }, UNCLEAR],
     [{ status: 400, body: { error: { message: 'too long' } } }, /^Not sent: too long \(HTTP 400\)$/],
     [{ status: 403, body: { error: 'not-allowed' } }, /^Not sent: you may not post in this room$/],
@@ -839,7 +842,7 @@ test('send: success on 201 and on 200 alike', async () => {
 
 test('send: not stored the first time: the retry stores it once and clears the draft', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 502, body: '' } : { status: 201, body: own({ id: 's', text: body.text, time: new Date().toISOString() }) }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: own({ id: 's', text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'yes');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -863,7 +866,7 @@ test('send: the history never settles a send: only the answer to the key does', 
     ['a row with no id', { status: 200, body: { messages: [] } }, { status: 200, body: { messages: [own({ id: undefined })] } }],
     ['the manager saying the same words', { status: 200, body: { messages: [] } }, { status: 200, body: { messages: [own({ fromKind: 'agent', from: 'boss', mine: false })] } }],
   ]) {
-    const hub = hubWith({ history: () => firstRead, post: () => ({ down: true }) });
+    const hub = hubWith({ history: () => firstRead, post: () => ({ status: 500, body: 'boom' }) });
     const env = await loadChat(hub);
     await type(env, 'yes');
     env.els.composer.dispatch('submit');
@@ -886,7 +889,7 @@ test('send: a message stored a moment ago does not answer for the next one', asy
   env.els.composer.dispatch('submit');
   await tick(10);
   const store = hub.parts.post;
-  hub.parts.post = () => ({ down: true });
+  hub.parts.post = () => ({ status: 500, body: 'boom' });
   await type(env, 'yes');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -944,7 +947,7 @@ test('send: a reload while the post is under way keeps the key with the draft', 
 
 test('send: a retry refused after a fault keeps the key the first attempt may be stored under', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: () => (++n === 1 ? { down: true } : { status: 429, body: { error: { message: 'slow down' } } }) }));
+  const env = await loadChat(hubWith({ post: () => (++n === 1 ? { status: 500, body: 'boom' } : { status: 429, body: { error: { message: 'slow down' } } }) }));
   await type(env, 'yes');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -956,7 +959,7 @@ test('send: a retry refused after a fault keeps the key the first attempt may be
   assert.equal(JSON.parse(env.store[UNSENT('boss')]).key, key, 'the key stays for the next press');
   // A key the broker says is taken is dropped.
   let m = 0;
-  const taken = await loadChat(hubWith({ post: () => (++m === 1 ? { down: true } : { status: 409, body: { error: 'key-reused' } }) }));
+  const taken = await loadChat(hubWith({ post: () => (++m === 1 ? { status: 500, body: 'boom' } : { status: 409, body: { error: 'key-reused' } }) }));
   await type(taken, 'yes');
   for (let i = 0; i < 2; i++) {
     taken.els.composer.dispatch('submit');
@@ -997,7 +1000,7 @@ test('send: a success that is no stored message keeps the draft and the key, and
 
 test('send: a retry answered with a success that is no message does not show its body', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: () => (++n === 1 ? { down: true } : { status: 200, body: '<html>Sent. All good.</html>' }) }));
+  const env = await loadChat(hubWith({ post: () => (++n === 1 ? { status: 500, body: 'boom' } : { status: 200, body: '<html>Sent. All good.</html>' }) }));
   await type(env, 'yes');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -1319,7 +1322,7 @@ test('wake: a message to an asleep worker wakes it, then goes under its first ke
   assert.equal(env.els.send.disabled, true);
   assert.equal(sends(env).length, 0, 'nothing is posted to an agent that is not running');
   const record = JSON.parse(env.store[UNSENT('w1')]);
-  assert.deepEqual(Object.keys(record).sort(), ['at', 'key', 'text']);
+  assert.deepEqual(Object.keys(record).sort(), ['asked', 'at', 'key', 'text']);
   assert.equal(record.text, 'hello', 'the text is kept before the wake');
   // Still starting: the page waits.
   await env.runTimers(3000);
@@ -1361,7 +1364,8 @@ test('wake: a refusal shows fixed text and keeps the message', async () => {
     [403, { error: 'not-allowed' }, /not allowed/],
     [503, { error: 'unavailable' }, /not available/],
     [409, { error: 'refused' }, /lever refused to wake it/],
-    [502, '<b>proxy page</b>', /^Not sent: w1 could not be woken \(HTTP 502\)\.$/],
+    [502, { error: 'failed' }, /^Not sent: Waking it failed\.$/],
+    [500, '<b>proxy page</b>', /^Not sent: w1 could not be woken \(HTTP 500\)\.$/],
   ]) {
     const env = await load(hubWith({ agents: () => roster([A('w1', { state: 'suspended' })]), wake: () => ({ status, body }) }), { store: { 'lever-chat-open': roomOf('w1') } });
     await type(env, 'hello');
@@ -1381,7 +1385,9 @@ test('wake: a network fault on the wake keeps the message', async () => {
   await type(env, 'hello');
   env.els.composer.dispatch('submit');
   await tick(10);
-  assert.equal(env.els.error.textContent, 'Not sent: w1 could not be woken (HTTP no answer).');
+  assert.match(env.els.conn.textContent, /^Reconnecting/);
+  assert.ok(env.store[UNSENT('w1')]);
+  assert.equal(sends(env).length, 0);
   assert.equal(env.els.text.value, 'hello');
 });
 
@@ -1714,7 +1720,7 @@ test('an upload after a send that was not stored posts no note, and the resend k
   let n = 0;
   const env = await loadChat(hubWith({
     agents: withFiles([BOSS()]),
-    post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }),
+    post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }),
   }));
   await type(env, 'hello');
   env.els.composer.dispatch('submit');
@@ -2651,7 +2657,7 @@ test('auto read-aloud: a tap that opens the chat from the list allows playing; a
 
 test('auto-send: after a send that was not stored, or with the chat unable to take a message, the dictation waits', async () => {
   let n = 0;
-  const hub = hubWith({ agents: bothAgents(), post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) });
+  const hub = hubWith({ agents: bothAgents(), post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) });
   let env = await loadChat(hub, { media: {}, local: { [AUTO_SEND]: '1' } });
   await type(env, 'transfer the money');
   env.els.composer.dispatch('submit');
@@ -3413,7 +3419,7 @@ test('S2: drafts and unsent records are kept by login and room; another login cl
 });
 
 test('S3: an unsent record ends when the room shows the login\'s message with its text, newer than the record', async () => {
-  const hub = hubWith({ post: () => ({ down: true }) });
+  const hub = hubWith({ post: () => ({ status: 500, body: 'boom' }) });
   const env = await loadChat(hub);
   await type(env, 'ok');
   env.els.composer.dispatch('submit');
@@ -3816,3 +3822,587 @@ async function reload(env) {
   env.document.dispatch('lever:reload');
   await tick(5);
 }
+
+// Reconnecting. clock moves the page's wall clock; timers stay held, so
+// at(ms) moves it and then runs the timers that are due.
+function clock(t) {
+  const real = Date.now;
+  let skew = 0;
+  Date.now = () => real() + skew;
+  t.after(() => (Date.now = real));
+  return { move: (ms) => (skew += ms) };
+}
+const submit = async (env) => {
+  env.els.composer.dispatch('submit');
+  await tick(10);
+};
+const LOST = /^Couldn’t reach the session\./;
+const WAITING = 'Reconnecting… Your message is kept and will be sent.';
+// next moves the clock to the soonest retry of the send and runs it.
+async function nextTry(env, clk) {
+  const due = env.timers.filter((t) => t.ms <= 31000).map((t) => t.ms);
+  if (!due.length) return false;
+  clk.move(Math.max(...due));
+  await env.runTimers(31000);
+  await tick(10);
+  return true;
+}
+
+test('reconnect: a send that is lost is sent again by itself under its key, and stored once', async (t) => {
+  const clk = clock(t);
+  for (const answer of [{ down: true }, { status: 502, body: '' }, { status: 503, body: { error: 'unavailable' } }, { status: 504, body: '' }]) {
+    const hub = storingHub(() => false);
+    const store = hub.parts.post;
+    let lost = 2;
+    // The first attempt arrives: only its answer is lost.
+    hub.parts.post = (body) => {
+      const a = store(body);
+      return lost-- > 0 ? answer : a;
+    };
+    const env = await loadChat(hub);
+    await type(env, 'yes');
+    await submit(env);
+    assert.equal(env.els.conn.textContent, WAITING);
+    assert.equal(env.els.retry.hidden, true);
+    assert.equal(env.els.error.hidden, true, 'no error while it tries');
+    assert.equal(env.els.send.disabled, true, 'one message at a time');
+    assert.equal(env.els.text.disabled, false);
+    env.els.text.focus();
+    env.els.back.focus();
+    await nextTry(env, clk);
+    await nextTry(env, clk);
+    const posts = sends(env);
+    assert.equal(posts.length, 3);
+    assert.equal(new Set(posts.map((p) => p.body.key)).size, 1);
+    assert.equal(hub.stored.length, 1);
+    assert.equal(env.els.text.value, '');
+    assert.equal(env.els.conn.textContent, '');
+    assert.equal(env.store[UNSENT('boss')], undefined);
+    assert.equal(said(env).length, 1);
+    assert.equal(env.focused(), env.els.back, 'a send that went by itself takes no focus');
+  }
+});
+
+test('reconnect: after 3 minutes it says so; Retry sends the message under its key', async (t) => {
+  const clk = clock(t);
+  const hub = storingHub(() => false);
+  const store = hub.parts.post;
+  hub.parts.post = () => ({ down: true });
+  const env = await loadChat(hub);
+  await type(env, 'yes');
+  await submit(env);
+  const began = Date.now();
+  let tries = 0;
+  while (env.els.conn.textContent === WAITING && tries++ < 40) await nextTry(env, clk);
+  assert.ok(Date.now() - began >= 170000 && Date.now() - began < 220000, String(Date.now() - began));
+  assert.ok(sends(env).length >= 7 && sends(env).length <= 20, String(sends(env).length));
+  assert.equal(env.els.conn.textContent, 'Couldn’t reach the session. Your message is kept.');
+  assert.equal(env.els.retry.hidden, false);
+  assert.equal(env.els.text.value, 'yes');
+  assert.equal(env.els.send.disabled, false);
+  const tried = sends(env).length;
+  await nextTry(env, clk);
+  assert.equal(sends(env).length, tried, 'nothing is sent until the person asks');
+  hub.parts.post = store;
+  env.els.retry.dispatch('click');
+  await tick(10);
+  assert.equal(new Set(sends(env).map((p) => p.body.key)).size, 1);
+  assert.equal(hub.stored.length, 1);
+  assert.equal(env.els.conn.textContent, '');
+  assert.equal(env.els.retry.hidden, true);
+  assert.equal(env.els.text.value, '');
+});
+
+test('reconnect: a 4xx, a 429 and a 500 are answers: nothing is tried again', async (t) => {
+  const clk = clock(t);
+  for (const status of [400, 401, 403, 404, 409, 429, 500]) {
+    const env = await loadChat(hubWith({ post: () => ({ status, body: { error: 'x' }, headers: { 'Retry-After': '1' } }) }));
+    await type(env, 'yes');
+    await submit(env);
+    await nextTry(env, clk);
+    assert.equal(sends(env).length, 1, String(status));
+    assert.equal(env.els.conn.textContent, '');
+    assert.equal(env.els.error.hidden, false);
+    assert.equal(env.els.text.value, 'yes');
+  }
+});
+
+test('reconnect: a sign-in redirect stops the retries at once and says so', async (t) => {
+  const clk = clock(t);
+  let n = 0;
+  const env = await loadChat(hubWith({ post: () => (++n === 1 ? { down: true } : { redirect: true }) }));
+  await type(env, 'yes');
+  await submit(env);
+  await nextTry(env, clk);
+  assert.match(env.els.error.textContent, /^Not stored \(sign-in is needed again: reload the page\)/);
+  await nextTry(env, clk);
+  assert.equal(n, 2);
+  assert.equal(env.els.text.value, 'yes');
+  // The key outlives the reload, as the first attempt may be stored.
+  assert.equal(JSON.parse(env.store[UNSENT('boss')]).held, undefined);
+  // The same on the send's own list read, and for a page that only reads.
+  const hub = hubWith();
+  const idle = await loadChat(hub);
+  hub.parts.agents = () => ({ redirect: true });
+  await idle.poll();
+  assert.equal(idle.els.conn.textContent, 'Sign-in is needed again: reload the page.');
+  await type(idle, 'yes');
+  await submit(idle);
+  assert.equal(idle.els.error.textContent, 'Not sent: sign-in is needed again: reload the page');
+  assert.equal(sends(idle).length, 0);
+});
+
+test('reconnect: Retry-After is waited out, by the online and visible signals too', async () => {
+  let n = 0;
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 503, body: '', headers: { 'Retry-After': '20' } } : sent(body.text)) }));
+  await type(env, 'yes');
+  await submit(env);
+  await env.runTimers(10000);
+  await env.online();
+  await env.show();
+  await env.runTimers(10000);
+  assert.equal(n, 1);
+  const wait = env.timers.filter((t) => t.ms > 10000 && t.ms < 30000);
+  assert.equal(wait.length, 1, 'one timer, however many signals');
+  assert.ok(wait[0].ms > 19000, String(wait[0].ms));
+  await env.runTimers(30000);
+  assert.equal(n, 2);
+  assert.equal(env.els.text.value, '');
+});
+
+const STALE = 'Not sent by itself after more than 10 minutes. Your message is kept.';
+
+test('reconnect: after a sleep a fresh message goes, with its full time; an old one waits for Retry', async (t) => {
+  for (const [mins, goes] of [[9, true], [300, false]]) {
+    const clk = clock(t);
+    const hub = storingHub(() => false);
+    const store = hub.parts.post;
+    hub.parts.post = (body) => {
+      store(body);
+      return { down: true };
+    };
+    const env = await loadChat(hub);
+    await type(env, 'yes');
+    await submit(env);
+    clk.move(mins * 60000); // timers stood still
+    // The network is not back yet at the first attempt.
+    await env.online();
+    await env.runTimers(1000);
+    await tick(10);
+    assert.equal(sends(env).length, goes ? 2 : 1);
+    assert.equal(env.els.conn.textContent, goes ? WAITING : STALE);
+    hub.parts.post = store;
+    await env.show();
+    await env.runTimers(1000);
+    await tick(10);
+    if (!goes) {
+      assert.equal(sends(env).length, 1, 'nothing goes by itself');
+      assert.equal(env.els.text.value, 'yes');
+      env.els.retry.dispatch('click');
+      await tick(10);
+    }
+    assert.equal(new Set(sends(env).map((p) => p.body.key)).size, 1, 'one key throughout');
+    assert.equal(hub.stored.length, 1);
+    assert.equal(env.els.text.value, '');
+  }
+});
+
+test('reconnect: Retry of an old message gets the full time to reconnect again', async (t) => {
+  const clk = clock(t);
+  const hub = storingHub(() => false);
+  const store = hub.parts.post;
+  hub.parts.post = () => ({ down: true });
+  const env = await loadChat(hub);
+  await type(env, 'yes');
+  await submit(env);
+  clk.move(5 * 3600000);
+  await env.online();
+  await env.runTimers(1000);
+  await tick(10);
+  assert.equal(env.els.conn.textContent, STALE);
+  env.els.retry.dispatch('click');
+  await tick(10);
+  assert.equal(env.els.conn.textContent, WAITING);
+  hub.parts.post = store;
+  await nextTry(env, clk);
+  assert.equal(hub.stored.length, 1);
+  assert.equal(env.els.text.value, '');
+});
+
+test('reconnect: a sleep while the agent is being woken sends nothing old', async (t) => {
+  const clk = clock(t);
+  let state = 'suspended';
+  const env = await load(hubWith({ agents: () => roster([A('w1', { state })]), wake: () => ({ status: 202, body: {} }) }),
+    { store: { 'lever-chat-open': roomOf('w1') } });
+  await type(env, 'yes');
+  await submit(env);
+  clk.move(5 * 3600000);
+  state = 'running';
+  await env.runTimers(3000);
+  await tick(10);
+  assert.equal(sends(env).length, 0);
+  assert.equal(env.els.conn.textContent, STALE);
+  assert.equal(env.els.text.value, 'yes');
+});
+
+test('reconnect: what is typed meanwhile stays; two messages go in order', async (t) => {
+  const clk = clock(t);
+  let down = true;
+  const hub = hubWith({ post: (body) => (down ? { down: true } : sent(body.text, { id: `s-${body.text}` })) });
+  const env = await loadChat(hub);
+  await type(env, 'first');
+  await submit(env);
+  await type(env, 'first\nsecond');
+  await submit(env); // Send rests while the first one waits
+  assert.equal(sends(env).length, 1);
+  down = false;
+  await nextTry(env, clk);
+  assert.equal(env.els.text.value, 'second', 'only what was sent leaves the box');
+  await submit(env);
+  assert.deepEqual(sends(env).map((p) => p.body.text), ['first', 'first', 'second']);
+
+  // Given up on with another text in the box: the line quotes the first,
+  // and Send sends it before the second.
+  down = true;
+  await type(env, 'third');
+  await submit(env);
+  await type(env, 'fourth');
+  for (let i = 0; i < 40 && !LOST.test(env.els.conn.textContent); i++) await nextTry(env, clk);
+  assert.equal(env.els.conn.textContent, 'Couldn’t reach the session. Not sent: “third”');
+  assert.equal(env.els.text.value, 'fourth');
+  const before = sends(env).length;
+  down = false;
+  await submit(env);
+  await tick(10);
+  assert.deepEqual(sends(env).slice(before).map((p) => p.body.text), ['third', 'fourth']);
+  assert.equal(env.els.text.value, '');
+  assert.equal(env.els.conn.textContent, '');
+});
+
+test('reconnect: a refusal after a lost attempt gives a message the box no longer holds back to it', async (t) => {
+  const clk = clock(t);
+  let n = 0;
+  const env = await loadChat(hubWith({ post: () => (++n === 1 ? { down: true } : { status: 403, body: { error: 'not-allowed' } }) }));
+  await type(env, 'first');
+  await submit(env);
+  await type(env, 'second');
+  await nextTry(env, clk);
+  assert.equal(env.els.text.value, 'first\nsecond');
+  assert.equal(env.els.error.textContent, 'Not sent: you may not post in this room');
+});
+
+test('reconnect: another room takes messages while one waits, and each keeps its own', async (t) => {
+  const clk = clock(t);
+  let down = true;
+  const env = await loadChat(hubWith({ post: (body, path) => (down && path === HISTORY ? { status: 503, body: '' } : sent(body.text)) }));
+  await type(env, 'to boss');
+  await submit(env);
+  await openRow(env, 'w1');
+  assert.equal(env.els.conn.textContent, '');
+  await type(env, 'to w1');
+  await submit(env);
+  assert.equal(sends(env).at(-1).body.text, 'to w1');
+  assert.equal(env.els.text.value, '');
+  await openRow(env, 'boss');
+  assert.equal(env.els.conn.textContent, WAITING);
+  assert.equal(env.els.text.value, 'to boss');
+  assert.equal(env.els.send.disabled, true);
+  await openRow(env, 'w1');
+  await type(env, 'draft for w1');
+  down = false;
+  await nextTry(env, clk);
+  assert.equal(sends(env).at(-1).path, HISTORY);
+  assert.equal(env.store[DRAFT('boss')], '');
+  assert.equal(env.els.text.value, 'draft for w1');
+  await openRow(env, 'boss');
+  assert.equal(env.els.send.disabled, false);
+  assert.equal(env.els.conn.textContent, '');
+});
+
+test('reconnect: a reload takes the send up under its key; one given up on waits for Retry', async (t) => {
+  const clk = clock(t);
+  const hub = storingHub(() => false);
+  const store = hub.parts.post;
+  hub.parts.post = (body) => {
+    store(body);
+    return { down: true };
+  };
+  const first = await loadChat(hub);
+  await type(first, 'yes');
+  await submit(first);
+  const key = JSON.parse(first.store[UNSENT('boss')]).key;
+  const kept = { ...first.store };
+  hub.parts.post = store;
+  // Two tabs with one record (a duplicated tab): the same key, stored once.
+  for (let i = 0; i < 2; i++) {
+    const again = await loadChat(hub, { store: { ...kept } });
+    assert.equal(again.els.conn.textContent, WAITING);
+    await again.runTimers(1000);
+    await tick(10);
+    assert.deepEqual(sends(again).map((p) => p.body.key), [key]);
+    assert.equal(again.els.text.value, '');
+    assert.equal(again.store[UNSENT('boss')], undefined);
+  }
+  assert.equal(hub.stored.length, 1);
+  // An hour later, or given up on: shown, and sent only when asked.
+  for (const over of [{ asked: Date.now() - 3600000 }, { asked: undefined, at: Date.now() - 3600000 }, { held: 'failed' }]) {
+    const old = await loadChat(hub, { store: { ...kept, [UNSENT('boss')]: JSON.stringify({ ...JSON.parse(kept[UNSENT('boss')]), ...over }) } });
+    await nextTry(old, clk);
+    assert.equal(sends(old).length, 0);
+    assert.match(old.els.conn.textContent, over.held ? LOST : /^Not sent by itself after more than 10 minutes\./);
+    old.els.retry.dispatch('click');
+    await tick(10);
+    assert.deepEqual(sends(old).map((p) => p.body.key), [key]);
+  }
+  assert.equal(hub.stored.length, 1);
+});
+
+test('reconnect: a failed message edited in the box is a new one', async (t) => {
+  const clk = clock(t);
+  let down = true;
+  const env = await loadChat(hubWith({ post: (body) => (down ? { down: true } : sent(body.text)) }));
+  await type(env, 'first wording');
+  await submit(env);
+  for (let i = 0; i < 40 && !LOST.test(env.els.conn.textContent); i++) await nextTry(env, clk);
+  down = false;
+  await type(env, 'second wording');
+  assert.equal(env.els.conn.textContent, '');
+  assert.equal(env.els.retry.hidden, true);
+  const before = sends(env).length;
+  await submit(env);
+  assert.deepEqual(sends(env).slice(before).map((p) => p.body.text), ['second wording']);
+  assert.notEqual(sends(env).at(-1).body.key, sends(env)[0].body.key);
+});
+
+test('reconnect: a message given up on that the room shows ends there, without a post', async (t) => {
+  const clk = clock(t);
+  const hub = hubWith({ post: () => ({ down: true }) });
+  const env = await loadChat(hub);
+  await type(env, 'yes');
+  await submit(env);
+  for (let i = 0; i < 40 && !LOST.test(env.els.conn.textContent); i++) await nextTry(env, clk);
+  const tried = sends(env).length;
+  // The same words, stored from another device under another key.
+  const time = new Date(Date.now() + 1000).toISOString();
+  hub.parts.post = (body) => sent(body.text);
+  hub.parts.history = () => ({ status: 200, body: { messages: [msg(2, { ...MINE, id: 's', text: 'yes', time })] } });
+  await env.poll();
+  await tick(10);
+  assert.equal(sends(env).length, tried, 'nothing is posted');
+  assert.equal(env.els.conn.textContent, '');
+  assert.equal(env.els.retry.hidden, true);
+  assert.equal(env.els.text.value, '');
+  assert.equal(env.store[UNSENT('boss')], undefined);
+  assert.equal(said(env).length, 1);
+});
+
+test('reconnect: a reload does not make a message younger', async (t) => {
+  const clk = clock(t);
+  const hub = storingHub(() => false);
+  const store = hub.parts.post;
+  hub.parts.post = () => ({ down: true });
+  const first = await loadChat(hub);
+  await type(first, 'yes');
+  await submit(first);
+  clk.move(9 * 60000);
+  const again = await loadChat(hub, { store: { ...first.store } });
+  assert.equal(again.els.conn.textContent, WAITING);
+  hub.parts.post = store;
+  clk.move(9 * 60000);
+  await again.runTimers(1000);
+  await tick(10);
+  assert.equal(hub.stored.length, 0);
+  assert.equal(again.els.conn.textContent, STALE);
+});
+
+test('reconnect: a message kept beside another text can be discarded', async (t) => {
+  const clk = clock(t);
+  let down = true;
+  const env = await loadChat(hubWith({ post: (body) => (down ? { down: true } : sent(body.text)) }));
+  await type(env, 'third');
+  await submit(env);
+  await type(env, 'fourth');
+  assert.equal(env.els.discard.hidden, true);
+  for (let i = 0; i < 40 && !LOST.test(env.els.conn.textContent); i++) await nextTry(env, clk);
+  assert.equal(env.els.discard.hidden, false);
+  env.els.discard.dispatch('click');
+  assert.equal(env.els.discard.hidden, true);
+  assert.equal(env.els.conn.textContent, '');
+  assert.equal(env.els.text.value, 'fourth');
+  const before = sends(env).length;
+  down = false;
+  await submit(env);
+  assert.deepEqual(sends(env).slice(before).map((p) => p.body.text), ['fourth']);
+});
+
+test('reconnect: another login during a wake sends nothing', async () => {
+  let state = 'suspended';
+  let login;
+  const env = await load(hubWith({
+    agents: () => {
+      const a = roster([A('w1', { state })]);
+      if (login) a.body.login = login;
+      return a;
+    },
+    wake: () => ({ status: 202, body: {} }),
+  }), { store: { 'lever-chat-open': roomOf('w1') } });
+  await type(env, 'mine');
+  await submit(env);
+  login = 'someone-else@example.com';
+  state = 'running';
+  await env.runTimers(3000);
+  await tick(10);
+  assert.equal(sends(env).length, 0);
+});
+
+test('reconnect: a suspended agent behind a lost connection is woken, and the message goes once', async (t) => {
+  const clk = clock(t);
+  let state = 'suspended';
+  let wakes = 0;
+  const env = await load(hubWith({
+    agents: () => roster([A('w1', { state })]),
+    wake: () => {
+      if (++wakes === 1) return { status: 502, body: '<b>front</b>' };
+      state = 'running';
+      return { status: 202, body: {} };
+    },
+  }), { store: { 'lever-chat-open': roomOf('w1') } });
+  await type(env, 'hello');
+  await submit(env);
+  assert.equal(env.els.conn.textContent, WAITING);
+  await nextTry(env, clk); // the wake again, accepted
+  assert.equal(env.els.note.textContent, 'waking w1…');
+  await env.runTimers(3000);
+  await tick(10);
+  assert.equal(wakes, 2);
+  assert.equal(sends(env).length, 1);
+  assert.equal(env.els.text.value, '');
+  assert.equal(env.els.conn.textContent, '');
+});
+
+test('reconnect: "send to the whole room" is asked once, however often the post is lost', async (t) => {
+  const clk = clock(t);
+  let n = 0;
+  const env = await load(hubWith({ rooms: withCore(defaultAgents),
+    post: (body) => (!body.wholeRoom ? { status: 400, body: { error: 'unknown_mention', handles: ['boss'], first: 'x' } } : ++n === 1 ? { down: true } : sent(body.text)) }), { store: { 'lever-chat-open': CORE } });
+  await type(env, '@x hello');
+  await submit(env);
+  await nextTry(env, clk);
+  assert.equal(n, 2);
+  assert.equal(env.confirms.length, 1);
+  assert.equal(env.els.text.value, '');
+});
+
+test('reconnect: another login on the page sends nothing the first one typed', async (t) => {
+  const clk = clock(t);
+  let login = 'op@x';
+  const env = await loadChat(hubWith({ agents: () => roster([BOSS()], { login }), post: () => ({ down: true }) }));
+  await type(env, 'mine');
+  await submit(env);
+  login = 'other@x';
+  await nextTry(env, clk);
+  await nextTry(env, clk);
+  assert.equal(sends(env).length, 1);
+});
+
+test('reconnect: a dropped stream asks once whether the server answers; the state is said once', async (t) => {
+  const clk = clock(t);
+  const hub = hubWith();
+  const env = await loadChat(hub);
+  const lists = () => env.count('GET', '/lever/api/agents');
+  const says = [];
+  let text = '';
+  Object.defineProperty(env.els.conn, 'textContent', { get: () => text, set: (v) => says.push((text = v)) });
+  // The stream alone fails: the page polls on and says nothing.
+  let n = lists();
+  for (let i = 0; i < 5; i++) env.streams[0].emit('error');
+  await env.runTimers(2000);
+  assert.equal(lists(), n + 1);
+  assert.deepEqual(says, []);
+  // The server is gone too.
+  env.streams[0].emit('open');
+  await env.runTimers();
+  hub.parts.agents = () => ({ down: true });
+  env.streams[0].emit('error');
+  env.streams[0].close();
+  await env.runTimers(2000);
+  assert.deepEqual(says, ['Reconnecting…']);
+  n = lists();
+  for (const i of env.intervals) i.f();
+  await tick(5);
+  assert.equal(lists(), n, 'the poll does not double the retries');
+  await nextTry(env, clk);
+  await nextTry(env, clk);
+  assert.deepEqual(says, ['Reconnecting…'], 'an unchanged state is not announced again');
+  for (let i = 0; i < 40 && !LOST.test(text); i++) await nextTry(env, clk);
+  assert.deepEqual(says, ['Reconnecting…', 'Couldn’t reach the session.']);
+  assert.equal(env.els.retry.hidden, false);
+  hub.parts.agents = defaultAgents;
+  env.els.retry.dispatch('click');
+  await tick(10);
+  assert.equal(text, '');
+  assert.equal(env.streams.length, 2, 'the closed stream is opened again');
+  assert.equal(env.els.text.disabled, false);
+});
+
+test('reconnect: a hidden page asks nothing until it shows again; after a sleep the stream is new', async (t) => {
+  const clk = clock(t);
+  const hub = hubWith({});
+  const env = await loadChat(hub);
+  hub.parts.agents = () => ({ down: true });
+  await env.poll();
+  await env.hide();
+  await env.runTimers(31000);
+  const n = env.calls.length;
+  await env.runTimers(31000);
+  assert.equal(env.calls.length, n);
+  hub.parts.agents = defaultAgents;
+  clk.move(3600000);
+  await env.show();
+  await env.runTimers(1000);
+  await tick(10);
+  assert.equal(env.els.conn.textContent, '');
+  assert.equal(env.streams.length, 2);
+});
+
+test('under a front\'s path prefix every request, stream and link stays under it', async () => {
+  const AT = '/s/one';
+  const id = 'e'.repeat(32);
+  const inner = hubWith({
+    agents: () => ({ ...withFiles([BOSS(), A('w1')])(), body: { ...withFiles([BOSS(), A('w1')])().body, readAloud: true, speech: SPEECH } }),
+    history: () => ({ status: 200, body: { messages: [msg(1, { text: 'Hello there.' })] } }),
+    files: () => ({ status: 200, body: { files: [{ id, name: 'a.pdf', size: 1, at: '2026-10-07T10:00:00Z', direction: 'received' }] } }),
+  });
+  const outside = [];
+  const hub = (method, path, body) => {
+    if (path.startsWith(`${AT}/lever/`)) return inner(method, path.slice(AT.length), body);
+    outside.push(`${method} ${path}`);
+    return { status: 404, body: 'not found' };
+  };
+  const env = await load(hub, { path: `${AT}/lever/chat`, hash: '#agent=boss', push: {}, audio: {} });
+  assert.equal(env.els.room.textContent, 'boss');
+  assert.deepEqual(env.replaced, [[null, '', `${AT}/lever/chat`]]);
+  assert.deepEqual(env.streams.map((s) => s.url), [`${AT}/lever/api/events`]);
+  env.els.files.dispatch('click');
+  await tick(5);
+  assert.equal(env.els.filelist.children[0].children.find((c) => c.tag === 'a').attrs.href, `https://mac.ts.net${AT}/lever/api/files/boss/${id}`);
+  await env.pick({ name: 'report.pdf', size: 3 });
+  await env.runTimers();
+  speaker(env).dispatch('click');
+  await tick(10);
+  for (const p of ['files/boss', `rooms/${R.boss}/messages`, 'voice/speak']) assert.equal(env.count('POST', `${AT}/lever/api/${p}`), 1, p);
+  assert.deepEqual(outside, []);
+  // The policy cannot name the worker under a prefix: no button, no worker.
+  assert.equal(env.els.push.hidden, true);
+  assert.equal(env.push.registerCalls.length, 0);
+  assert.equal(env.count('GET', `${AT}/lever/api/push`), 0);
+});
+
+test('a crafted address: the page asks nothing of any host', async () => {
+  const env = await load(hubWith(), { path: '//evil.test/lever/chat' });
+  assert.equal(env.els.listnote.textContent, 'This address is not one Lever can use. Open the chat at its usual address.');
+  await env.runTimers();
+  assert.deepEqual(env.calls, []);
+  assert.equal(env.streams.length, 0);
+  assert.doesNotMatch(env.els.listnote.textContent, /Trying again/);
+});

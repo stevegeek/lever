@@ -124,7 +124,7 @@ there by mistake.
 
 ## Adding a contact on the page
 
-An operator adds a contact to a room made on the page with **Add to room** (see [rooms made on the
+An operator adds a contact to a room made on the page under **Members**, **Manage room** (see [rooms made on the
 page](/remote-access/#rooms-made-on-the-page)). Only contacts on `room_contacts` are offered, and the
 broker refuses any other (`contact-not-allowed`). Adding a contact, or adding an agent to a room
 that holds one, asks first and names who gains what: "alice (contact) will be able to message every

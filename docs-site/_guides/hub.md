@@ -155,9 +155,11 @@ that works ([the rule](/chat-server/#rooms-with-other-instances)).
 
 Give a pinned instance a `url` (`chat.serve.instances[].url`, or `chat.instances[].url` with a central
 `server`): the `https://<host>[:<port>]` its own chat page is served on, with no path. In a room's
-member list, an operator then sees, beside each agent of that instance, two links: **Open on**
-followed by the instance's name (its id's first 16 hex digits when the pin has no `name`), to
-`<url>/lever/go/<agent>/chat`, and **Terminal**, to `<url>/lever/go/<agent>/terminal`. A click
+**Members**, an operator then finds **Open page** beside that instance's name, to `<url>/lever/chat`, and
+under each of its agents (click the agent) **Terminal**, to `<url>/lever/go/<agent>/terminal`, and
+**Open on** followed by the instance's name (its id's first 16 hex digits when the pin has no `name`), to
+`<url>/lever/go/<agent>/chat`. When you have a chat with that agent alone on this page, **Chat** opens it
+instead, and its Terminal tab holds the same link to the terminal. A click on a link
 opens the "This link leaves Lever" dialog, which names the address and the instance; its Open goes
 to a new tab with no opener and no referrer. You sign in there with your login on that instance, and
 its page offers the terminal, files, activity and lifecycle buttons as usual.

@@ -139,14 +139,18 @@ await popup.close();
 // Another instance's agent in a shared room's member list.
 await page.goto(`${base}/lever/chat#room=${JOINT}`);
 await page.reload(); // a change of the hash alone loads nothing
-const peerLinks = () => page.$$eval('#members a.peerlink', (as) => as.map((a) => ({ text: a.textContent, href: a.getAttribute('href'), ext: a.getAttribute('data-ext') })));
+await page.click('#members .mrow:has-text("w9")').catch(() => {});
+const peerLinks = () => page.$$eval('#members .macts a.peerlink', (as) => as.map((a) => ({ text: a.textContent, href: a.getAttribute('href'), ext: a.getAttribute('data-ext') })));
 const pl = await until(async () => ((await peerLinks()).length >= 2 ? await peerLinks() : null));
 check('a pinned instance\'s agent has Open and Terminal links to its own page', pl && pl.length === 2 &&
   pl[0].ext === `${PEER}/lever/go/w9/chat` && pl[1].ext === `${PEER}/lever/go/w9/terminal` && pl.every((l) => l.href === '#'), pl);
+const pinned = await page.$$eval('#members .mrow', (rs) => rs.findIndex((r) => r.textContent.includes('w9')));
+await page.click('#members button.mrow:not([aria-expanded="true"]) >> nth=-1');
 check('an unpinned instance\'s agent has a note, no link', (await page.$$eval('#members .peernote', (n) => n.map((x) => x.textContent))).join() === 'no address configured for this instance');
+await page.click(`#members .mrow >> nth=${pinned}`);
 check('the instance\'s own name is text, never a link', (await page.$$eval('#members b', (b) => b.length)) === 0);
 const before = external.length;
-await page.click('#members a.peerlink >> nth=1', { button: 'middle' });
+await page.click('#members .macts a.peerlink >> nth=1', { button: 'middle' });
 check('a middle click on a peer link opens the dialog, not a tab', (await until(() => page.evaluate(() => document.getElementById('extlink').open))) && ctx.pages().length === 1);
 check('it names the terminal link and whose page it is', (await page.textContent('#extaddr')) === `${PEER}/lever/go/w9/terminal` &&
   (await page.textContent('#extnote')).includes('the page of lab'), await page.textContent('#extnote'));

@@ -92,6 +92,12 @@ const box = (page, sel) => page.evaluate((s) => {
 // ---- desktop ----
 {
   const { ctx, page, srv } = await open({ viewport: { width: 1440, height: 900 } });
+  check('the chat has the page to itself at first', await until(() => page.isVisible('#tabterm')) && (await page.isHidden('#live')) && srv.live === 0);
+  await page.click('#tabterm');
+  check('the Terminal tab shows the output in place of the chat', await until(() => page.isVisible('#livetext')) && (await page.isHidden('#scroll')) && (await page.isHidden('#composer')));
+  if (shots) await page.screenshot({ path: shots + '/terminal-tab.png' });
+  await page.click('#livetoggle');
+  check('and beside it when asked', await until(() => page.isVisible('#scroll')) && (await page.isVisible('#live')));
   check('the panel shows the room\'s agent', await until(async () => (await page.inputValue('#liveagent').catch(() => '')) === 'w1'), await page.inputValue('#liveagent').catch(() => ''));
   check('the pane text shows, as text', await until(async () => (await page.textContent('#livetext')) === paneText), await page.textContent('#livetext'));
   check('no markup came from the pane', (await page.evaluate(() => document.querySelectorAll('#livetext *').length)) === 0);
@@ -109,7 +115,7 @@ const box = (page, sel) => page.evaluate((s) => {
   await page.keyboard.press('Escape');
   check('Escape closes it', await until(() => page.evaluate(() => !document.getElementById('agentinfo').open)));
   // The room header's agent button opens it too.
-  await page.click('#roomslot .agentchip');
+  await page.click('#about');
   check('the header button opens it', await until(() => page.evaluate(() => document.getElementById('agentinfo').open)));
   await page.click('#infoclose');
   // A button: asked, then sent as a same-origin JSON write.
@@ -131,13 +137,12 @@ const box = (page, sel) => page.evaluate((s) => {
 // ---- phone ----
 {
   const { ctx, page, srv } = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
-  check('phone: the bar shows, closed', await until(() => page.isVisible('#livetoggle')) && (await page.isHidden('#livebody')));
-  check('phone: closed, it reads nothing', srv.live === 0, srv.live);
-  const bar = await box(page, '#live');
-  const composer = await box(page, '#composer');
-  check('phone: the bar sits above the message box', bar.bottom <= composer.y + 1 && bar.w >= 380, { bar, composer });
-  await page.tap('#livetoggle');
-  check('phone: it opens and reads the pane', await until(async () => (await page.isVisible('#livetext')) && (await page.textContent('#livetext')) === paneText));
+  check('phone: the chat first, no output', await until(() => page.isVisible('#tabterm')) && (await page.isHidden('#live')));
+  check('phone: it reads nothing', srv.live === 0, srv.live);
+  await page.tap('#tabterm');
+  check('phone: the tab reads the pane', await until(async () => (await page.isVisible('#livetext')) && (await page.textContent('#livetext')) === paneText));
+  const live = await box(page, '#live');
+  check('phone: over the whole chat', live.w >= 388 && live.bottom >= 840 && (await page.isHidden('#composer')), live);
   // The panel's buttons are in Details on a phone; Details stays.
   check('phone: no buttons in the panel, Details shown', (await page.isHidden('#live .acts')) && (await page.isVisible('#liveabout')));
   const doc = await page.evaluate(() => document.documentElement.scrollWidth);

@@ -382,29 +382,41 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        23,
+		`createElement\(`:        27,
 		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
-		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
+		`createElement\('li'\)`:  5, // a room row, a member, a group of members, a completion, a file
 		`createElement\('a'\)`:   3, // the file download, a message's web address, and a member's link to its own instance's page (peerLinks; both extlink: the href is only "#", the address is data-ext, opened through the "leaves Lever" dialog)
-		// A room row's button, a speaker, a message's Send again (its
-		// text back in the message box; nothing is sent).
-		`createElement\('button'\)`: 3,
-		`createElement\('option'\)`: 1,
-		`createElement\('ul'\)`:     0,
-		`createElement\('span'\)`:   3, // the dots and their fixed spoken words; span() for list text
+		// A room row's button, a member's Chat, Terminal or Details, a
+		// speaker, a message's Send again (its text back in the message
+		// box; nothing is sent).
+		`createElement\('button'\)`:                         4,
+		`createElement\('h3'\)`:                             1, // a group of members: its instance's name, set as text
+		`createElement\(acts\.length \? 'button' : 'div'\)`: 1, // a member's row
+		`createElement\('option'\)`:                         1,
+		`createElement\('ul'\)`:                             0,
+		`createElement\('span'\)`:                           3, // the dots and their fixed spoken words; span() for list text
 		// A message's code, block or mention chip, each set with setText.
 		`createElement\(p\.kind === 'block' \? 'pre' : p\.kind === 'code' \? 'code' : 'span'\)`: 1,
 		`createTextNode\(`: 3,
 		// The mic's name; aria-hidden on dots; data-agent on a member, an
 		// agent message's sender and a room of two's title (each a checked
-		// name); aria-current on the open room; aria-pressed on All and To
-		// me; a completion's role and aria-selected; the message box's
+		// name); aria-current on the open room; aria-pressed on Only
+		// messages to me; a completion's role and aria-selected; the message box's
 		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
 		// on a panel's button; role button and tabindex 0 on an operator's
-		// member chip and sender (agentHook, the keyboard's way to the info).
-		`setAttribute\(`:                                                           24, // + a peer link's href "#" and data-ext
+		// sender (agentHook, the keyboard's way to the info); data-ini, a
+		// writer's initials (at most two ASCII letters or digits); the tabs'
+		// fixed roles, states and ids; data-key, which the page only compares.
+		`setAttribute\(`:                                                           36, // + a peer link's href "#" and data-ext
 		`setAttribute\('data-ext', p\.text\)`:                                      1,  // the address as written, read back by askExternal, which checks it with externalLink
-		`setAttribute\('data-ext', link\)`:                                         1,  // a peer link: chatcore.js peerLink's address, from config's url and a checked agent name
+		`setAttribute\('data-ext', address\)`:                                      1,  // outLink's address, from its three calls below
+		`outLink\(`:                                                                4,  // the function, and:
+		`outLink\('Open page', page, `:                                             1,  // chatcore.js peerPage, from config's url
+		"outLink\\(`Open on \\$\\{p\\.label\\}`, p\\.chat\\)":                      1,  // chatcore.js peerLink, from config's url and a checked agent name
+		`outLink\('Terminal', p\.terminal, `:                                       1,
+		`setAttribute\('data-ext', p\.terminal\)`:                                  1, // the Terminal tab of another instance's agent, the same peerLink
+		`setAttribute\('data-ini', initials\(`:                                     2,
+		`setAttribute\('data-agent', c\.agent\)`:                                   1,
 		`setAttribute\('data-agent', m\.name\)`:                                    1,
 		`setAttribute\('data-agent', agent\)`:                                      1,
 		`setAttribute\('role', 'button'\)`:                                         1,
@@ -446,32 +458,32 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		}
 	}
 	// agentpanel.js, the operator's agent tools, counted the same way:
-	// list text in span, button, option, dt and dd, set as text; one text
-	// node (a header button's name); href only on lever's terminal route,
-	// from terminalPath (a checked, encoded agent name); fetches only via
-	// its api helper and its live stream reader; one event, asking chat.js
-	// for the lists again and one for them to be read again; no other
-	// origin.
+	// list text in option, dt and dd, set as text; href only on lever's
+	// terminal route, from terminalPath (a checked, encoded agent name);
+	// fetches only via its api helper and its live stream reader; one event
+	// asking chat.js for the lists again, one for them to be read again and
+	// one for the Chat tab; no other origin.
 	panel, err := chatUI.ReadFile("chatui/agentpanel.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:           6,
-		`createElement\('span'\)`:   2,
-		`createElement\('button'\)`: 1,
+		`createElement\(`:           3,
+		`createElement\('span'\)`:   0,
+		`createElement\('button'\)`: 0,
 		`createElement\('option'\)`: 1,
 		`createElement\('dt'\)`:     1,
 		`createElement\('dd'\)`:     1,
-		`createTextNode\(`:          1,
-		// href from terminalPath; aria-expanded, aria-hidden, aria-label.
-		`setAttribute\(`:                 4,
+		`createTextNode\(`:          0,
+		// href from terminalPath; the live panel's role and label, fixed words.
+		`setAttribute\(`:                 2,
 		`setAttribute\('href', p\)`:      1,
 		`const p = terminalPath\(name\)`: 1,
 		"return NAME\\.test\\(str\\(name\\)\\) \\? under\\(`/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}`\\) : '';": 1,
-		`dispatchEvent\(`: 2,
-		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`: 1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:       1,
+		`dispatchEvent\(`: 3,
+		`document\.dispatchEvent\(new CustomEvent\('lever:view', \{ detail: \{ view: 'chat' \} \}\)\)`: 1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`:                           1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:                                 1,
 		`\bfetch\(`: 1,
 		`fetch\(under\(agentPath\(me\.name, 'live'\)\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
 		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                            0,
@@ -667,14 +679,14 @@ func TestChatManifest(t *testing.T) {
 		t.Fatalf("manifest is not JSON: %v\n%s", err, rw.Body)
 	}
 	if m.Name != "boss · lever" || m.ShortName != "boss" || m.ID != "/lever/chat" || m.StartURL != "/lever/chat" ||
-		m.Scope != "/lever/" || m.Display != "standalone" || m.BackgroundColor != "#f6f6f4" || m.ThemeColor != "#ffffff" {
+		m.Scope != "/lever/" || m.Display != "standalone" || m.BackgroundColor != "#12383b" || m.ThemeColor != "#12383b" {
 		t.Errorf("manifest %+v", m)
 	}
 	css, err := chatUI.ReadFile("chatui/chat.css")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, token := range []string{"--bg: " + m.BackgroundColor + ";", "--panel: " + m.ThemeColor + ";"} {
+	for _, token := range []string{"--side: " + m.BackgroundColor + ";", "--side: " + m.ThemeColor + ";"} {
 		if !strings.Contains(string(css), token) {
 			t.Errorf("chat.css has no %q", token)
 		}

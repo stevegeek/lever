@@ -41,6 +41,8 @@ import {
   roomHandles,
   fullHandles,
   placeholder,
+  pairPlace,
+  toHint,
   preview,
   segments,
   toMark,
@@ -272,8 +274,23 @@ test('room names: a room of more by name, a room of two by its agent, another\'s
   assert.equal(twoAgent(room()), '');
   const mgr = room({ shape: 'agents', name: 'manager room', canPost: false, members: [{ kind: 'agent', name: 'boss', state: 'running' }, { kind: 'agent', name: 'w1', state: 'running' }] });
   assert.equal(roomTitle(mgr, roster), 'boss · w1');
-  assert.equal(placeholder(room(), roster), 'Message # core · no @ = every agent, @name = only that agent');
-  assert.equal(placeholder(dm, roster), 'Message');
+  assert.equal(placeholder(room(), roster), 'Message # core');
+  assert.equal(placeholder(dm, roster), 'Message w1');
+});
+
+test('toHint: an @ is said first in a room with other people, and another instance\'s agent never reads as one here', () => {
+  const reader = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
+  const who = { login: 'op@x', handle: 'op', tier: 'operator', agents: [] };
+  const one = { shape: 'group', name: 'lunch', canPost: true, members: [{ kind: 'agent', name: 'boss' }, reader, { kind: 'user', handle: 'alice', tier: 'contact' }] };
+  assert.equal(toHint(one, who, 'hello'), 'Goes to boss.');
+  assert.match(toHint(one, who, '@alice lunch?'), /^With @name, only the agents you name get it/);
+  const pair = (instanceName) => ({ shape: 'group', name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', canPost: true,
+    members: [{ kind: 'user', handle: 'op', tier: 'operator', login: 'op@x', me: true }, { kind: 'remote', name: 'boss', instance: 'i', instanceName }] });
+  for (const [given, said] of [['lab', 'lab'], ['', 'another instance']]) {
+    assert.equal(pairPlace(pair(given), who), said);
+    assert.equal(toHint(pair(given), who, ''), `Goes to boss on ${said}. No other agent gets it.`);
+    assert.equal(placeholder(pair(given), who), `Message boss on ${said}`);
+  }
 });
 
 test('members: "you", agents by name, people by handle or tier, contacts marked', () => {

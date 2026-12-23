@@ -1,34 +1,35 @@
 /* The terminal document (terminal.html). Colours follow chat.css. */
 :root {
-  --bg: #f6f6f4;
+  --bg: #f3f7f6;
   --panel: #ffffff;
-  --text: #1c1c1a;
-  --muted: #6b6b66;
-  --line: #deded8;
-  --accent: #1f4fd8;
+  --text: #142224;
+  --muted: #566769;
+  --line: #d5dfde;
+  --accent: #0b6e69;
   --accent-text: #ffffff;
   --ok: #1b7f3b;
   --bad: #b3261e;
   --typing: #b07400;
-  --banner: #eef2fd;
-  --banner-line: #cfdaf7;
-  --banner-text: #1c3a8f;
-  --screen: #141413;
+  --banner: #d9efec;
+  --banner-line: #a9d3ce;
+  --banner-text: #0e3331;
+  --screen: #0e1819;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #131312;
-    --panel: #1e1e1c;
-    --text: #ecece8;
-    --muted: #9a9a93;
-    --line: #33332f;
-    --accent: #3d6df0;
-    --ok: #6fcf8e;
+    --bg: #142022;
+    --panel: #1b2a2c;
+    --text: #e9f1f0;
+    --muted: #a3b5b4;
+    --line: #34484a;
+    --accent: #5fc7bf;
+    --accent-text: #062422;
+    --ok: #6fdc95;
     --bad: #f2867f;
     --typing: #f2c46f;
-    --banner: #1b2440;
-    --banner-line: #2b3a63;
-    --banner-text: #c9d6ff;
+    --banner: #1f4b4b;
+    --banner-line: #34686a;
+    --banner-text: #eafaf8;
   }
 }
 * { box-sizing: border-box; }

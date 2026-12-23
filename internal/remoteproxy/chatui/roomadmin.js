@@ -297,10 +297,11 @@ function dialog(title, opener) {
   form.addEventListener('submit', (ev) => ev.preventDefault());
   d.addEventListener('close', () => {
     d.remove();
-    // The opener may be gone (the room was deleted, or left): then the
-    // first control under the room list.
-    const back = opener && opener.isConnected !== false ? opener : listBox && listBox.children[0];
-    if (back && typeof back.focus === 'function') back.focus();
+    // The opener may be gone (the room was deleted, or left) or not shown
+    // (it is in the list's + menu, shut by now): then the + button.
+    const shows = (n) => n && n.isConnected !== false && n.offsetParent !== null;
+    const back = shows(opener) ? opener : document.getElementById('newmenu');
+    if (back) back.focus();
   });
   document.body.append(d);
   const close = () => d.close();

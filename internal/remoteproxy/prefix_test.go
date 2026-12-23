@@ -77,7 +77,7 @@ func TestNoPrefixAnswersAreExact(t *testing.T) {
 		}
 	}
 	manifest := `{"name":"boss · lever","short_name":"boss","id":"/lever/chat","start_url":"/lever/chat","scope":"/lever/",` +
-		`"display":"standalone","background_color":"#f6f6f4","theme_color":"#ffffff","icons":[` +
+		`"display":"standalone","background_color":"#12383b","theme_color":"#12383b","icons":[` +
 		`{"src":"/lever/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},` +
 		`{"src":"/lever/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"},` +
 		`{"src":"/lever/icon-maskable-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]}`

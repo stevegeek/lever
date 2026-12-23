@@ -249,7 +249,7 @@ func chatManifestFor(instance, prefix string) chatManifest {
 	return chatManifest{
 		Name: instance + " · lever", ShortName: short,
 		ID: prefix + chatPagePath, StartURL: prefix + chatPagePath, Scope: prefix + chatPrefix, Display: "standalone",
-		BackgroundColor: "#f6f6f4", ThemeColor: "#ffffff",
+		BackgroundColor: "#12383b", ThemeColor: "#12383b",
 		Icons: []chatManifestIcon{
 			icon("icon-192.png", "192x192", "any"),
 			icon("icon-512.png", "512x512", "any"),

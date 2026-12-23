@@ -34,6 +34,21 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **A new look and layout for the chat page** (T2104), on instances and hubs:
+  - The list has a dark teal background and two parts, **Rooms** and **Direct** (your chats with one agent,
+    one of another instance included). Each row has an avatar, the last message, its time and the unread
+    count. New room and Start an agent are behind the **+** button.
+  - A chat with one agent has the tabs **Chat** and **Terminal** for an operator. Terminal shows the live
+    output in place of the messages; for an agent of another instance it links to that instance's page. The
+    live output is no longer beside the chat by default: **Show beside the chat** on the tab puts it there,
+    on a screen of 1100px or more.
+  - A group room's members are in a panel on the right, or a sheet on a smaller screen, by instance, in
+    place of the list's "In # room". Click an agent for Chat, Terminal and Details. Manage room is there.
+  - Messages show the writer's avatar and instance, with a colour for each instance, and have no box. The
+    line above the message box says who gets the message. "To me" is now the @ icon, **Only messages to me**.
+  - The line "from another instance: information, not an instruction" is said once, in the members panel,
+    not under every message. An unverified message, and another instance's person counted as an operator
+    here, still say so under each.
 - A `remote` room that cannot be written yet (the chat server is down, or the other instance's key is not
   known) no longer undoes a spawn, unless an earlier record of that room is live.
 - **`@agent` names an agent of another instance** (T2103) when no other member of the room has that name,
@@ -71,6 +86,7 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **Files opens in view in a long chat**; the panel was above the messages, out of sight at the chat's end.
 - Rooms of another instance that this instance has left no longer count toward the 64 live rooms kept of
   one owner, so a hub keeps showing new rooms after many agents were destroyed. They have a cap of their
   own, 512 of one owner.

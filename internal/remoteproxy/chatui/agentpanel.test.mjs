@@ -5,6 +5,7 @@ import {
   DASH,
   LIVE_BUFFER_MAX,
   LIVE_CHAT_MIN,
+  LIVE_DOCK_KEY,
   LIVE_W_DEFAULT,
   LIVE_W_KEY,
   LIVE_W_MIN,
@@ -263,7 +264,7 @@ function hubWith(parts = {}) {
   return fn;
 }
 
-const open = (hub, opts = {}) => load(hub, { panel: true, ...opts, store: { 'lever-chat-open': ROOM.boss, ...opts.store } });
+const open = (hub, opts = {}) => load(hub, { panel: true, ...opts, local: { [LIVE_DOCK_KEY]: '1', ...opts.local }, store: { 'lever-chat-open': ROOM.boss, ...opts.store } });
 const liveCalls = (env) => env.calls.filter((c) => c.path.endsWith('/live')).map((c) => c.path);
 const verbCalls = (env) => env.calls.filter((c) => c.method === 'POST' && /\/lever\/api\/agents\/[^/]+\/(start|suspend|restart|stop|new-conversation)$/.test(c.path));
 const click = async (node) => {
@@ -276,9 +277,9 @@ test('a contact gets no panel, no stream, no header buttons and no details', asy
   const env = await open(hub);
   assert.equal(env.els.live.hidden, true);
   assert.deepEqual(liveCalls(env), []);
-  assert.equal(env.els.roomslot.children[0].children.length, 0);
-  const m = env.els.members.children[0].children[0];
-  env.document.dispatch('click', { target: m });
+  assert.equal(env.els.tabs.hidden, true, 'no Terminal tab');
+  assert.equal(env.els.about.hidden, true);
+  env.document.dispatch('click', { target: env.els.room });
   await tick(5);
   assert.equal(env.els.agentinfo.open, undefined);
   assert.equal(env.count('GET', '/lever/api/agents/boss/info'), 0);
@@ -288,7 +289,7 @@ test('the live panel follows the open room\'s agent and shows each capture as te
   const hub = hubWith();
   const env = await open(hub);
   assert.equal(env.els.live.hidden, false);
-  assert.equal(env.els.livebody.hidden, false, 'open by default on a wide screen');
+  assert.equal(env.els.live.className, 'live dock');
   assert.deepEqual(liveCalls(env), ['/lever/api/agents/boss/live']);
   assert.equal(env.calls.find((c) => c.path.endsWith('/live')).headers.Accept, 'text/event-stream');
   assert.deepEqual(env.els.liveagent.children.map((o) => o.textContent), ['boss', 'w1']);
@@ -387,7 +388,7 @@ test('a 403 is not retried', async () => {
   assert.equal(liveCalls(env).length, 1, 'not on a list read either');
   assert.equal(env.els.livenote.textContent, 'Only an operator can watch boss.');
   await click(env.els.livetoggle);
-  await click(env.els.livetoggle);
+  await click(env.els.tabterm);
   assert.equal(liveCalls(env).length, 2, 'opening the panel again tries once more');
 });
 
@@ -413,7 +414,7 @@ test('a stream that ends after frames reconnects after the retry time, quietly; 
   assert.equal(liveCalls(env).length, 3);
 });
 
-test('an agent that is not running has no stream; the panel says so. Collapsed, the panel reads nothing', async () => {
+test('an agent that is not running has no stream; the panel says so. Closed, the panel reads nothing', async () => {
   const hub = hubWith({ agents: () => roster([BOSS({ state: 'suspended' }), A('w1')], { newConversation: true }) });
   const env = await open(hub);
   assert.deepEqual(liveCalls(env), []);
@@ -423,28 +424,42 @@ test('an agent that is not running has no stream; the panel says so. Collapsed, 
   await tick(5);
   assert.deepEqual(liveCalls(env), ['/lever/api/agents/w1/live']);
   await click(env.els.livetoggle);
-  assert.equal(env.els.livebody.hidden, true);
-  assert.equal(env.els.livetoggle.attrs['aria-expanded'], 'false');
+  assert.equal(env.els.live.hidden, true);
+  assert.equal(env.local[LIVE_DOCK_KEY], '0', 'kept on the device');
   assert.equal(hub.streams[0].aborted, true);
   await env.poll();
   assert.equal(liveCalls(env).length, 1);
-  await click(env.els.livetoggle);
+  await env.clickRoom('w1');
+  await click(env.els.tabterm);
   assert.equal(liveCalls(env).length, 2);
 });
 
-test('a phone starts with the panel closed: a bar that opens it', async () => {
+test('the Terminal tab shows the agent\'s output in place of the chat; on a wide screen it can go beside it', async () => {
   const hub = hubWith();
-  const env = await open(hub, { narrow: true });
-  assert.equal(env.els.live.hidden, false);
-  assert.equal(env.els.livebody.hidden, true);
-  assert.equal(env.els.live.className, 'live');
-  assert.deepEqual(liveCalls(env), []);
-  await click(env.els.livetoggle);
-  assert.equal(env.els.live.className, 'live open');
-  assert.deepEqual(liveCalls(env), ['/lever/api/agents/boss/live']);
+  const phone = await open(hub, { narrow: true });
+  assert.equal(phone.els.live.hidden, true, 'kept beside the chat, but there is no room for it');
+  assert.deepEqual(liveCalls(phone), []);
+  await click(phone.els.tabterm);
+  assert.equal(phone.els.live.className, 'live fill');
+  assert.equal(phone.els.live.hidden, false);
+  assert.equal(phone.els.liveagent.hidden, true, 'the tab is this agent\'s');
+  assert.equal(phone.els.livetoggle.hidden, true);
+  assert.deepEqual(liveCalls(phone), ['/lever/api/agents/boss/live']);
+  await click(phone.els.tabchat);
+  assert.equal(phone.els.live.hidden, true);
+  assert.equal(hub.streams[0].aborted, true, 'the chat reads no pane');
+  const wide = await open(hub, { local: { [LIVE_DOCK_KEY]: '0' } });
+  assert.equal(wide.els.live.hidden, true);
+  await click(wide.els.tabterm);
+  assert.equal(wide.els.livetoggle.textContent, 'Show beside the chat');
+  await click(wide.els.livetoggle);
+  assert.equal(wide.els.live.className, 'live dock');
+  assert.equal(wide.els.tabchat.attrs['aria-selected'], 'true');
+  assert.equal(wide.els.livetoggle.textContent, 'Close');
+  assert.equal(wide.local[LIVE_DOCK_KEY], '1');
 });
 
-test('the info modal opens from a member, a message and the room header, and shows facts as text', async () => {
+test('the info modal opens from a message and the header, and shows facts as text', async () => {
   const hub = hubWith({ history: () => ({ status: 200, body: { messages: [{ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'boss', text: 'hello', time: new Date().toISOString() }] } }) });
   const env = await open(hub);
   // The message's name carries data-agent (chat.js).
@@ -464,21 +479,11 @@ test('the info modal opens from a member, a message and the room header, and sho
   await click(env.els.infoclose);
   assert.equal(env.els.agentinfo.open, false);
   assert.equal(env.focused(), who, 'the focus goes back');
-  // A member chip under the room list.
-  const chip = env.els.members.children[0].children[0];
-  env.document.dispatch('click', { target: chip.children[0] });
+  // The header's Agent details.
+  assert.equal(env.els.about.hidden, false);
+  env.document.dispatch('click', { target: env.els.about });
   await tick(5);
   assert.equal(env.els.agentinfo.open, true);
-  env.els.agentinfo.close();
-  await tick(5);
-  // The room header: a button per agent, in this script's own span.
-  const span = env.els.roomslot.children[0];
-  assert.equal(span.className, 'agentchips');
-  assert.deepEqual(span.children.map((b) => b.textContent), ['boss']);
-  assert.equal(span.children[0].attrs['aria-label'], 'About boss');
-  await click(span.children[0]);
-  assert.equal(env.els.agentinfo.open, true);
-  assert.equal(env.count('GET', '/lever/api/agents/boss/info'), 3);
   // A data-agent outside the member list and the messages opens nothing.
   env.els.agentinfo.close();
   const elsewhere = env.document.createElement('span');
@@ -630,21 +635,36 @@ test('a run whose status is never known ends with a note at the deadline; a 429 
   }
 });
 
-test('a configured room: the panel shows a running agent of it, and its header lists its agents', async () => {
+test('a configured room: the panel shows a running agent of it, once its members are closed', async () => {
   const hub = hubWith({
     agents: () => roster([BOSS(), A('w1', { state: 'suspended' }), A('w2')]),
     rooms: () => ({ status: 200, body: { rooms: [{ id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true,
       members: [{ kind: 'agent', name: 'w1', state: 'suspended' }, { kind: 'agent', name: 'w2', state: 'running' }, ME] }] } }),
   });
-  const env = await load(hub, { panel: true, store: { 'lever-chat-open': CORE } });
+  const env = await open(hub, { store: { 'lever-chat-open': CORE } });
+  assert.equal(env.els.live.hidden, true, 'the members have the column');
+  assert.deepEqual(liveCalls(env), []);
+  await click(env.els.showmembers);
+  assert.equal(env.els.live.className, 'live dock');
   assert.equal(env.els.liveagent.value, 'w2');
-  assert.deepEqual(env.els.roomslot.children[0].children.map((b) => b.textContent), ['w1', 'w2']);
   assert.deepEqual(liveCalls(env), ['/lever/api/agents/w2/live']);
+});
+
+test('a chat with another instance\'s agent alone has no local agent\'s output beside it', async () => {
+  const PAIR = CORE;
+  const hub = hubWith({ rooms: () => ({ status: 200, body: { rooms: [{ id: PAIR, name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, canPost: true,
+    members: [ME, { kind: 'agent', name: 'boss', instance: '22222222-3333-4444-8555-666666666666', instanceName: 'lab' }] }] } }) });
+  const env = await open(hub, { store: { 'lever-chat-open': PAIR } });
+  assert.equal(env.els.room.textContent, 'boss');
+  assert.equal(env.els.live.hidden, true);
+  await click(env.els.tabterm);
+  assert.equal(env.els.live.hidden, true);
+  assert.deepEqual(liveCalls(env), []);
 });
 
 test('a panel that loads after the lists were read asks for them, and shows at once', async () => {
   const hub = hubWith();
-  const env = await load(hub, { store: { 'lever-chat-open': ROOM.boss } });
+  const env = await load(hub, { store: { 'lever-chat-open': ROOM.boss }, local: { [LIVE_DOCK_KEY]: '1' } });
   assert.deepEqual(liveCalls(env), []);
   await import('./agentpanel.js?late=1');
   await tick(5);
@@ -764,42 +784,27 @@ test('New conversation reads the info (kept 5 s) and says how many messages wait
   assert.equal(e2.confirms[0], 'Start a new conversation for w1? The current one is saved on the host first.');
 });
 
-test('a list read keeps the header chips, and the focus on one; the dots follow the states', async () => {
-  let state = 'running';
-  const hub = hubWith({ agents: () => roster([BOSS({ state }), A('w1')], { newConversation: true }) });
+test('closing the info goes back to the header\'s Agent details when its opener is gone', async () => {
+  let n = 1;
+  const hub = hubWith({ history: () => ({ status: 200, body: { messages: [{ id: `m${n}`, seq: n, kind: 'msg', fromKind: 'agent', from: 'boss', text: 'hello', time: new Date().toISOString() }] } }) });
   const env = await open(hub);
-  const chip = env.els.roomslot.children[0].children[0];
-  chip.focus();
-  assert.equal(chip.children[0].className, 'mdot st-running');
-  state = 'suspended';
-  await env.poll();
-  assert.equal(env.els.roomslot.children[0].children[0], chip, 'not built again');
-  assert.equal(chip.children[0].className, 'mdot st-suspended');
-  assert.equal(env.focused(), chip);
-});
-
-test('closing the info goes back to Details when its opener is gone', async () => {
-  const hub = hubWith();
-  const env = await open(hub);
-  const chip = env.els.members.children[0].children[0];
-  env.document.dispatch('click', { target: chip });
+  const who = env.els.list.children[0].children[0].children[0];
+  env.document.dispatch('click', { target: who });
   await tick(5);
   assert.equal(env.els.agentinfo.open, true);
-  // A list read draws the member list again: the chip that opened it is gone.
-  await env.poll();
-  assert.equal(chip.isConnected, false);
+  // A new message draws the log again: the name that opened it is gone.
+  who.remove();
   await click(env.els.infoclose);
-  assert.equal(env.focused(), env.els.liveabout);
+  assert.equal(env.focused(), env.els.about);
 });
 
-test('member chips and senders are keyboard controls for an operator: Enter or Space opens the info', async () => {
+test('senders are keyboard controls for an operator: Enter or Space opens the info', async () => {
   const hub = hubWith({ history: () => ({ status: 200, body: { messages: [{ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'boss', text: 'hi', time: new Date().toISOString() }] } }) });
   const env = await open(hub);
-  const chip = env.els.members.children[0].children[0];
   const who = env.els.list.children[0].children[0].children[0];
-  for (const n of [chip, who]) assert.deepEqual([n.attrs.role, n.attrs.tabindex], ['button', '0']);
+  assert.deepEqual([who.attrs.role, who.attrs.tabindex], ['button', '0']);
   let prevented = 0;
-  env.document.dispatch('keydown', { target: chip, key: 'Enter', preventDefault: () => prevented++ });
+  env.document.dispatch('keydown', { target: who, key: 'Enter', preventDefault: () => prevented++ });
   await tick(5);
   assert.equal(env.els.agentinfo.open, true);
   assert.equal(prevented, 1);
@@ -815,8 +820,8 @@ test('member chips and senders are keyboard controls for an operator: Enter or S
   await tick(5);
   assert.equal(env.els.agentinfo.open, false);
   // A contact's are plain names.
-  const c = await open(hubWith({ agents: () => roster([BOSS(), A('w1')], { tier: 'contact', handle: 'c', login: 'c@x' }) }));
-  const m = c.els.members.children[0].children[0];
+  const c = await open(hubWith({ history: hub.parts.history, agents: () => roster([BOSS(), A('w1')], { tier: 'contact', handle: 'c', login: 'c@x' }) }));
+  const m = c.els.list.children[0].children[0].children[0];
   assert.equal(m.attrs['data-agent'], 'boss');
   assert.deepEqual([m.attrs.role, m.attrs.tabindex], [undefined, undefined]);
 });

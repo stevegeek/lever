@@ -147,6 +147,14 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   record lists agents `join.agents` names and no contact of this instance, and `join.max_rooms` is not
   exceeded. Checked again at every read of the owner's list (once a minute); a room that stops passing
   is left at once, with an audit line.
+- **Patterns in `join.agents` cover agents that do not exist yet.** `template:<name>` and `"*"` give the
+  logins of `join.operators` an operator's word over every agent spawned later from that template, or over
+  every agent of the instance, with no further choice of yours; with `wake: true` they can start them.
+  Whoever may spawn from the template, the manager included, so decides which agents the other
+  instance's operators reach. Matching reads this broker's spawn records only: nothing another instance, the
+  chat server or an agent says adds an agent. Sealed agents and command runs never match, no contact is
+  brought in, and a destroyed agent is out at once. It works the other way too: every agent matched,
+  however little you trust it, may post to the people of `join.operators` on the other instance's page.
 - **Operators of another instance.** A login of another instance is this instance's operator only when
   its pin's `join.operators` lists it, the message is class current, and the room is one that instance
   owns and this one joined, or this instance's `remote` room with it. Its rate is 30 deliveries and
@@ -174,7 +182,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   never held, and more than `join.max_rooms`. Messages it attributes to a key the reader never pinned
   are unverified; it cannot write the past of a pinned instance without that instance's old private
   key; it cannot give a reader messages from before the reader first saw its span. It speaks as
-  operator to exactly `join.agents`, as `join.operators`; with `wake: true` it can start them.
+  operator to exactly the agents `join.agents` lists or matches, as `join.operators`; with `wake: true` it
+  can start them.
 - **A hostile member instance** posts only as its own listed parties, writes no record it does not own,
   and holds at most 32 MiB in an owner's store. With the server's help a removed member can add
   messages dated inside its closed span: class past, page-only.
@@ -205,8 +214,8 @@ keeps the instance local.
   rule](/hub/#only-the-front-reaches-the-port) limits the port to the front's user; a listener on a Unix
   socket is not built. Neither the guide's systemd unit nor that rule is run by lever's tests.
 - **A compromised hub** (process, state directory or identity key) speaks for every login the agent
-  instances list in its pin's `join.operators`, to the agents in `join.agents`, and with `wake: true`
-  starts them. With `chat.serve` it is also the central server above.
+  instances list in its pin's `join.operators`, to the agents in `join.agents` (those spawned later too,
+  where an entry is `template:<name>` or `"*"`), and with `wake: true` starts them. With `chat.serve` it is also the central server above.
 - **Every login of a hub is an operator** that may make and delete its rooms and read every one of
   them; there is no narrower tier on a hub.
 - **A hub with no jail** (`hub: {}`, [`lever hub serve`](/hub/)) is a broker, a page and, with
@@ -376,7 +385,8 @@ keeps the instance local.
 - **Deleting a room deletes its messages** on the server, for good.
 - **The first-seen time of an own agent in another owner's room** is taken when the record listing it
   is first read, even while `join.agents` does not allow that agent; added to `join.agents` later, the
-  agent reads back to that first listing (never before its span's start).
+  agent reads back to that first listing (never before its span's start). A spawned agent never reads
+  back past its own spawn.
 - **The pinned operators' stake.** A pinned owner's operators are queued like local operators in
   `remote` rooms (opt-in per agent and login, wake off by default), and a forged login header on a hub
   speaks as each of them (12.6). Their rate is 30 deliveries a minute per login, so a message to

@@ -99,6 +99,7 @@ type Spawned struct {
 	Sealed     bool     // the record's Sealed, or the template's now
 	ManagerMay bool     // broker.managerMayReach
 	Rooms      []string // the template's rooms as configured now; nil if the template is gone
+	Template   string   // the template it was spawned from; "" if that is gone or the agent is not where it puts it
 }
 
 // Registry is the broker's view of spawned agents. It is read at every

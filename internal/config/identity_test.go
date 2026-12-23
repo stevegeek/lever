@@ -455,6 +455,33 @@ func TestChatInstancesJoin(t *testing.T) {
 		"    - {instance: 22222222-2222-4222-8222-222222222222, fingerprint: \"" + hubFP + "\"}\n"); err != nil {
 		t.Fatalf("a join: %v", err)
 	}
+	templates := func(extra string) string {
+		return "templates:\n  - {name: review, dir_root: reviews, resources: {memory: 1GiB}, max_running: 1, max_instances: 2" + extra + "}\n"
+	}
+	loadWith := func(tail, agents string) error {
+		_, err := LoadNoHostChecks(hubConfig(t, c, "", "  instances:\n"+entry(", join: {agents: ["+agents+"]}"), tail))
+		return err
+	}
+	for _, agents := range []string{"template:review", `"*"`, `"*", demo, template:review`} {
+		if err := loadWith(templates(""), agents); err != nil {
+			t.Errorf("agents [%s]: %v", agents, err)
+		}
+	}
+	for _, tc := range []struct{ tail, agents, want string }{
+		{"", "template:review", "names no declared template"}, // a template taken out of the config
+		{templates(""), "template:Review", "names no declared template"},
+		{templates(""), `"template:"`, "names no declared template"},
+		{templates(""), "template:review, template:review", "twice"},
+		{templates(""), `"*", "*"`, "twice"},
+		{templates(""), "review-*", "not a declared worker"},
+		{templates(""), "review-aaaaaa", "not a declared worker"},
+		{templates(", messaging: none"), "template:review", "are in no room"},
+		{"templates:\n" + gateTmpl, "template:gate", "are in no room"},
+	} {
+		if err := loadWith(tc.tail, tc.agents); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("agents [%s]: %v (want %q)", tc.agents, err, tc.want)
+		}
+	}
 	for name, tc := range map[string]struct{ body, want string }{
 		"unknown agent":    {entry(", join: {agents: [ghost]}"), "not a declared worker"},
 		"no agents":        {entry(", join: {operators: [you@example.com]}"), "lists no agents"},

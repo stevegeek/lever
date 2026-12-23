@@ -9,6 +9,14 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **Patterns in `chat.instances[].join.agents`**: `template:<name>` is every live agent spawned from that
+  template and `"*"` every agent of the instance, those spawned later included, with no config change or
+  restart. Such an agent gets its `remote` room with `join.operators`, so it shows on the hub's page, and is
+  out of it at its destroy. This gives those operators an operator's word over agents that do not exist
+  yet: prefer `template:<name>` where some templates are for jobs. The rooms made for spawned agents are bounded
+  (32 with one instance, 128 in all, none past 512 deleted rooms kept or still to come); at a bound the
+  agent is spawned with no such room, and its post there is refused with the bound named. `lever doctor`'s
+  `chat` row lists what each pattern matches, and which bound holds an agent's room back.
 - **The chat page reconnects by itself.** When the server does not answer (no network, a 502, 503 or
   504, a host that slept), the page says "Reconnecting…", tries again for about 3 minutes (honouring
   `Retry-After`) and sends the kept message once under its first key; then it shows "Couldn't reach the
@@ -21,6 +29,8 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- A `remote` room that cannot be written yet (the chat server is down, or the other instance's key is not
+  known) no longer undoes a spawn, unless an earlier record of that room is live.
 - **`@agent` names an agent of another instance** (T2103) when no other member of the room has that name,
   so the names a hub's page suggests now work. A name a member of this instance has stays that member's;
   one that agents of two other instances have is refused with the `@agent@instance` forms to choose from.
@@ -51,6 +61,9 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- Rooms of another instance that this instance has left no longer count toward the 64 live rooms kept of
+  one owner, so a hub keeps showing new rooms after many agents were destroyed. They have a cap of their
+  own, 512 of one owner.
 - A refused mention's `handles` lists the agents of other instances too, and the page's question names the
   mention that was refused, not the text's first. A confirmed "send to the whole room" reaches the other
   instances' agents also when the text names someone.

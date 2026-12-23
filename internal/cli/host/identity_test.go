@@ -92,6 +92,9 @@ func TestIdentityShowPrintsHubBlock(t *testing.T) {
 		len(got.Chat.Instances[0].Join.Agents) != 0 || got.Chat.Instances[0].Join.Wake {
 		t.Fatalf("block %+v\n%s", got, out)
 	}
+	if !strings.Contains(out, "template:<name>") || !strings.Contains(out, `"*"`) {
+		t.Fatalf("the block does not name the patterns:\n%s", out)
+	}
 	// With its agents filled in, the loader takes it.
 	srv := newTestIdentity(t)
 	card := srv.Card(identity.KindServer, "relay", "")

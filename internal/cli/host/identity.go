@@ -136,7 +136,9 @@ func instanceCard(id *identity.Identity, app *config.App) identity.Card {
 func printHubBlock(w io.Writer, c identity.Card) {
 	fmt.Fprintf(w, "# For the lever.yaml of an instance whose agents take part in the rooms\n"+
 		"# this instance makes; merge it into that file's chat: block, and list\n"+
-		"# in join.agents the agents there that may take part (required).\n"+
+		"# in join.agents the agents there that may take part (required): a name,\n"+
+		"# template:<name> (every agent spawned from that template) or \"*\" (every\n"+
+		"# agent of that instance, those spawned later included).\n"+
 		"chat:\n"+
 		"  instances:\n"+
 		"    - instance: %s\n"+

@@ -155,21 +155,30 @@ const maxTombstonesForNew = 768
 // tombstoneRoom refuses a new room made on the page while
 // maxTombstonesForNew own tombstones are kept, naming when one goes.
 func (r *recordRooms) tombstoneRoom() *refusal {
+	n, next := r.nextFreed()
+	if n < maxTombstonesForNew {
+		return nil
+	}
+	return roomRefusal(http.StatusConflict, ReasonRoomDeletedFull, fmt.Sprintf(
+		"%d deleted rooms are kept, each for %v after its delete; no room is made while %d are: the next is freed after %s",
+		n, ownTombstoneKeep, maxTombstonesForNew, next.Format(time.RFC3339)))
+}
+
+// nextFreed is the count of own tombstones and when the oldest goes (zero
+// when there is none).
+func (r *recordRooms) nextFreed() (int, time.Time) {
 	r.mu.Lock()
-	n := len(r.tombs)
+	defer r.mu.Unlock()
 	var oldest time.Time
 	for _, t := range r.tombs {
 		if oldest.IsZero() || t.Before(oldest) {
 			oldest = t
 		}
 	}
-	r.mu.Unlock()
-	if n < maxTombstonesForNew {
-		return nil
+	if oldest.IsZero() {
+		return 0, oldest
 	}
-	return roomRefusal(http.StatusConflict, ReasonRoomDeletedFull, fmt.Sprintf(
-		"%d deleted rooms are kept, each for %v after its delete; no room is made while %d are: the next is freed after %s",
-		n, ownTombstoneKeep, maxTombstonesForNew, oldest.Add(ownTombstoneKeep).UTC().Format(time.RFC3339)))
+	return len(r.tombs), oldest.Add(ownTombstoneKeep).UTC()
 }
 
 // pageView is a room made on the page as its maker's answer shows it.

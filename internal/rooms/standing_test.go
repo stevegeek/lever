@@ -140,6 +140,59 @@ func TestStandingCases(t *testing.T) {
 	}
 }
 
+// A join's patterns match the registry's agents by their template, never
+// by their name; a sealed agent and one with no template now match none.
+func TestStandingJoinPatterns(t *testing.T) {
+	reg := fakeRegistry{
+		"rev-1": {Template: "rev"}, "rev-2": {Template: "rev"}, "rev-3": {Template: "job"},
+		"rev-4": {Template: "rev", Sealed: true}, "rev-5": {},
+	}
+	for _, tc := range []struct{ agents, want []string }{
+		{[]string{"mgr"}, []string{"mgr"}},
+		{[]string{"template:rev"}, []string{"rev-1", "rev-2"}},
+		{[]string{"template:rev", "w", "template:none"}, []string{"rev-1", "rev-2", "w"}},
+		{[]string{"*"}, []string{"mgr", "w", "rev-1", "rev-2", "rev-3"}},
+		{[]string{"rev-3x", "*"}, nil},
+		{[]string{"rev-1"}, nil}, // a spawned agent by name
+		{[]string{"template:"}, nil},
+		{[]string{"template:Rev"}, nil},
+		{[]string{"template:rev", "template:rev"}, nil},
+		{[]string{"*", "*"}, nil},
+		{[]string{"rev-*"}, nil},
+		{[]string{"w", "*", "template:job"}, []string{"w", "mgr", "rev-1", "rev-2", "rev-3"}},
+	} {
+		c := StandingConfig{Self: selfUUID, Manager: "mgr", Workers: []string{"w"},
+			Contacts: map[string][]string{"con@x": {"w"}},
+			Remote:   []RemoteJoin{{Instance: hubUUID, Agents: tc.agents, Operators: []string{"boss@hub"}}}}
+		s, err := Standing(c, reg)
+		if tc.want == nil {
+			if err == nil {
+				t.Errorf("%v accepted", tc.agents)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%v: %v", tc.agents, err)
+			continue
+		}
+		var got []string
+		for _, r := range s.Rooms() {
+			rest, ok := strings.CutPrefix(r.Slot, ids.SlotRemote)
+			if !ok {
+				continue
+			}
+			a, _, _ := strings.Cut(rest, "/")
+			got = append(got, a)
+			if r.Spawned != strings.HasPrefix(a, "rev-") || r.Contact || len(r.Members) != 2 || !s.Joins(hubUUID, a) {
+				t.Errorf("%v: room %+v", tc.agents, r)
+			}
+		}
+		if !slices.Equal(got, tc.want) || s.Joins(hubUUID, "rev-4") || s.Joins(hubUUID, "rev-5") || s.Joins(selfUUID, "w") {
+			t.Errorf("%v matches %v, want %v", tc.agents, got, tc.want)
+		}
+	}
+}
+
 func TestStandingIDsAreNew(t *testing.T) {
 	s := mustStanding(t, standingFixture(), fixtureRegistry())
 	for _, r := range s.Rooms() {

@@ -41,6 +41,94 @@ import (
 // bound, 3.2).
 const maxRetiredRooms = 256
 
+// The bounds of the remote/ rooms a join's pattern makes for spawned
+// agents, held wherever one is made or reopened (remoteUse.bound). At one
+// the agent has no such room until a later reconcile finds space; it is no
+// failure, and a room that exists is never taken away.
+const (
+	// maxRemotePerInstance is the live remote/ rooms with one instance at
+	// which none is made for a spawned agent: that instance shows no more
+	// of one owner (maxShownPerOwner).
+	maxRemotePerInstance = maxShownPerOwner
+	// maxRemoteSpawned is the live ones of spawned agents over all
+	// instances.
+	maxRemoteSpawned = 128
+	// maxRemoteDeleted is the own tombstones kept (30 days each), and the
+	// remote/ rooms that can still become one (live ones of spawned agents,
+	// retired ones), at which none is made: spawn churn must not use up
+	// what rooms made on the page need (maxTombstonesForNew). With
+	// maxRetiredRooms retired and maxRemotePerInstance live, it still lets
+	// 224 agents be destroyed in 30 days.
+	maxRemoteDeleted = 512
+)
+
+// remoteUse is what the bounds of the remote/ rooms are checked against.
+type remoteUse struct {
+	live    map[string]int // live remote/ rooms by instance
+	spawned int            // the live ones of spawned agents
+	deleted int            // tombstones, and the rooms counted to become one
+}
+
+// remoteUseOf counts the own records under set.
+func remoteUseOf(set *rooms.StandingSet, own map[string]*identity.Record) *remoteUse {
+	u := &remoteUse{live: map[string]int{}}
+	for id, rec := range own {
+		room, wanted := set.Room(id)
+		switch {
+		case rec.Deleted:
+			u.deleted++
+		case wanted:
+			if strings.HasPrefix(room.Slot, ids.SlotRemote) {
+				u.add(room, false)
+			}
+		case standingRecordOf(rec) && slices.ContainsFunc(rec.Members, func(m identity.Member) bool { return m.Instance != set.Self() }):
+			u.deleted++ // a retired remote/ room: no other standing room has another instance
+		}
+	}
+	return u
+}
+
+// add counts the live remote/ room; reopened says it was a tombstone, which
+// is counted already.
+func (u *remoteUse) add(room rooms.StandingRoom, reopened bool) {
+	u.live[remoteInstance(room.Slot)]++
+	if room.Spawned {
+		u.spawned++
+		if !reopened {
+			u.deleted++
+		}
+	}
+}
+
+// bound names the bound at which room is not made or reopened; "" when it
+// may be. Only a spawned agent's room has any.
+func (u *remoteUse) bound(room rooms.StandingRoom) string {
+	switch {
+	case !room.Spawned:
+	case u.live[remoteInstance(room.Slot)] >= maxRemotePerInstance:
+		return boundInstance
+	case u.spawned >= maxRemoteSpawned:
+		return boundSpawned
+	case u.deleted >= maxRemoteDeleted:
+		return boundDeleted
+	}
+	return ""
+}
+
+// The bounds in words: a refused post, the audit log and doctor.
+var (
+	boundInstance = fmt.Sprintf("%d live remote rooms with one instance", maxRemotePerInstance)
+	boundSpawned  = fmt.Sprintf("%d live remote rooms of spawned agents", maxRemoteSpawned)
+	boundDeleted  = fmt.Sprintf("%d deleted rooms, kept or still to come", maxRemoteDeleted)
+)
+
+// remoteBoundError is a remote/ room not made because of a bound.
+type remoteBoundError struct{ ID, Bound string }
+
+func (e *remoteBoundError) Error() string {
+	return fmt.Sprintf("chat records: %s is not made: the bound of %s is reached", e.ID, e.Bound)
+}
+
 // roomSet is the standing rooms and their records. mu orders syncRecord
 // and reconcile, so each builds on the record the other wrote.
 type roomSet struct {
@@ -72,7 +160,8 @@ func newRoomSet(standing *rooms.StandingSet, records *roomRecords) *roomSet {
 // whose members changed. It returns the live record, its signed bytes,
 // what it wrote ("new", "reopen" or "update"; "" when nothing), and the
 // spans dropped to keep the record in its bounds (for the caller's audit).
-// A room the set does not want, a member instance with no pin, or a write
+// A room the set does not want, a member instance with no pin, a remote/
+// room at a bound (*remoteBoundError; never a live one), or a write
 // signOwn refuses is an error: the caller fails closed for the room. keep,
 // when set, is given the live record before the set's lock is let go.
 func (rs *roomSet) syncRecord(w ownWrite, id string, keep func(*identity.Record)) (rec *identity.Record, raw []byte, what string, dropped []string, err error) {
@@ -98,6 +187,15 @@ func (rs *roomSet) syncRecord(w ownWrite, id string, keep func(*identity.Record)
 	if !ok {
 		return nil, nil, "", nil, fmt.Errorf("chat records: %s is not a standing room now", id)
 	}
+	if want.Spawned && (prev == nil || prev.Deleted) {
+		own, _, err := rs.ownRecords(w.Trust)
+		if err != nil {
+			return nil, nil, "", nil, err
+		}
+		if b := remoteUseOf(rs.standing, own).bound(want); b != "" {
+			return nil, nil, "", nil, &remoteBoundError{ID: id, Bound: b}
+		}
+	}
 	next, dropped, unpinned, err := standingRecord(prev, want, w.Trust, w.Now)
 	if err != nil {
 		return nil, nil, "", nil, err
@@ -121,6 +219,25 @@ func (rs *roomSet) syncRecord(w ownWrite, id string, keep func(*identity.Record)
 		return nil, nil, "", nil, err
 	}
 	return r, b, what, dropped, nil
+}
+
+// ownRecords is every own record that reads, by id, and those that do not.
+func (rs *roomSet) ownRecords(t identity.Trust) (map[string]*identity.Record, []roomFailure, error) {
+	ownIDs, err := rs.records.ownIDs(t.Self)
+	if err != nil {
+		return nil, nil, err
+	}
+	own := map[string]*identity.Record{}
+	var failed []roomFailure
+	for _, id := range ownIDs {
+		switch r, err := rs.records.ownRecord(t, id); {
+		case err != nil:
+			failed = append(failed, roomFailure{ID: id, Err: err})
+		case r != nil:
+			own[id] = r
+		}
+	}
+	return own, failed, nil
 }
 
 // reconcileArgs is what reconcile needs besides the room set.
@@ -148,6 +265,9 @@ type reconcileArgs struct {
 	// "retire", "tombstone", "reopen", "new") and the spans dropped to keep
 	// the record within its bounds (2.1), whose rows are hidden from then on.
 	Audit func(what, id string, dropped []string)
+	// Bounded is given, under the set's lock, the remote/ rooms not made and
+	// the bound of each (remoteUse.bound), once per reconcile.
+	Bounded func(map[string]string)
 }
 
 // reconcile brings every own standing record in line with the standing set
@@ -166,26 +286,19 @@ func (rs *roomSet) reconcile(a reconcileArgs) ([]roomFailure, error) {
 		return nil, errors.New("chat records: no standing rooms")
 	}
 	t := a.Write.Trust
-	ownIDs, err := rs.records.ownIDs(t.Self)
+	own, failed, err := rs.ownRecords(t)
 	if err != nil {
 		return nil, err
 	}
-	own := map[string]*identity.Record{}
-	var failed []roomFailure
 	unreadable := map[string]bool{}
-	for _, id := range ownIDs {
-		r, err := rs.records.ownRecord(t, id)
-		if err != nil {
-			failed = append(failed, roomFailure{ID: id, Err: err})
-			unreadable[id] = true
-			continue
-		}
-		if r != nil {
-			own[id] = r
-		}
+	for _, f := range failed {
+		unreadable[f.ID] = true
 	}
-	changes, planFailed := planReconcile(rs.standing, own, unreadable, a)
+	changes, planFailed, bounded := planReconcile(rs.standing, own, unreadable, a)
 	failed = append(failed, planFailed...)
+	if a.Bounded != nil {
+		a.Bounded(bounded)
+	}
 	for _, c := range changes {
 		w := a.Write
 		w.Server, w.KeepLocal, w.ImportCut, w.Page = serverRec{}, false, time.Time{}, false
@@ -228,8 +341,9 @@ type recordChange struct {
 // room whose next record cannot be made is a failure; one with a member
 // instance that is not pinned is a failure as well, and is written (with
 // that entry left as it was, so its own spans still close) only when it
-// has a live record.
-func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unreadable map[string]bool, a reconcileArgs) ([]recordChange, []roomFailure) {
+// has a live record. bounded is the remote/ rooms of spawned agents not made,
+// each with its bound (remoteUse.bound).
+func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unreadable map[string]bool, a reconcileArgs) (out []recordChange, failed []roomFailure, bounded map[string]string) {
 	t := a.Write.Trust
 	now := signedNow(a.Write.Now)
 	isOperator := a.IsOperator
@@ -243,8 +357,7 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 		has, known := a.HasRows(id)
 		return has || !known
 	}
-	var out []recordChange
-	var failed []roomFailure
+	bounded = map[string]string{}
 	fail := func(id string, err error) { failed = append(failed, roomFailure{ID: id, Err: err}) }
 	want := func(id, what string, prev *identity.Record, room rooms.StandingRoom) {
 		next, dropped, unpinned, err := standingRecord(prev, room, t, now)
@@ -263,6 +376,15 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 			out = append(out, recordChange{id, what, next, dropped})
 		}
 	}
+	use := remoteUseOf(set, own)
+	makeRemote := func(what string, prev *identity.Record, room rooms.StandingRoom) {
+		if b := use.bound(room); b != "" {
+			bounded[room.ID] = b
+			return
+		}
+		use.add(room, prev != nil)
+		want(room.ID, what, prev, room)
+	}
 	type retired struct {
 		id string
 		at time.Time
@@ -277,9 +399,11 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 		switch {
 		case prev.Deleted:
 			if wanted && strings.HasPrefix(room.Slot, ids.SlotRemote) {
-				want(id, "reopen", prev, room)
+				makeRemote("reopen", prev, room)
 			}
 		case wanted:
+			// A retired remote/ room wanted again included: its record is
+			// live and counted (remoteUseOf), so no bound holds it back.
 			want(id, "update", prev, room)
 		default:
 			next, dropped := retireRecord(prev, t, isOperator, now)
@@ -296,7 +420,7 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 	}
 	for _, r := range set.Rooms() {
 		if _, ok := own[r.ID]; !ok && !unreadable[r.ID] && strings.HasPrefix(r.Slot, ids.SlotRemote) {
-			want(r.ID, "new", nil, r)
+			makeRemote("new", nil, r)
 		}
 	}
 	if len(ret) > maxRetiredRooms {
@@ -311,8 +435,11 @@ func planReconcile(set *rooms.StandingSet, own map[string]*identity.Record, unre
 			out = append(out, recordChange{ID: r.id, What: "tombstone", Next: identity.NewTombstone(r.id, 1, now, t.SelfKey)})
 		}
 	}
-	return out, failed
+	return out, failed, bounded
 }
+
+// remoteInstance is the pinned instance of a remote/ slot.
+func remoteInstance(slot string) string { return slot[strings.LastIndex(slot, "/")+1:] }
 
 // standingRecordOf reports whether r is a standing room's record: one with
 // no name. A room made on the page always has a name (signOwn refuses one

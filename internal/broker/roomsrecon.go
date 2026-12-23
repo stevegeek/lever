@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
@@ -107,6 +108,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 			r.forget(id)
 			r.audit(what, id, dropped)
 		},
+		Bounded: func(now map[string]string) { r.setBounded(now, true) },
 	})
 	if err != nil {
 		r.fail("", err)
@@ -215,7 +217,8 @@ func (r *recordRooms) hasRows(ctx context.Context, id string) (bool, bool) {
 // repair puts each local record the server lacks or holds at a lower rev
 // (syncOwn: signed again first when the server would refuse it for its
 // age), removes own tombstones past their keep once the server lists no
-// record of the id, reports a server record ahead of the local file
+// record of the id (the records loop then reconciles: a remote/ room may
+// have waited for the space), reports a server record ahead of the local file
 // (errServerAhead) without writing, and reports each room the server
 // holds with no local file (orphans).
 func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []roomFailure {
@@ -256,6 +259,10 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 				r.mu.Lock()
 				delete(r.tombs, id)
 				r.mu.Unlock()
+				select {
+				case r.wake <- struct{}{}:
+				default:
+				}
 			}
 			r.forget(id)
 			r.serverUnknown(id)
@@ -290,7 +297,10 @@ func (r *recordRooms) repair(ctx context.Context, list map[string]serverRec) []r
 }
 
 // failuresFor is the failures that name a standing room p is a member of
-// now, or the whole pass.
+// now, or the whole pass. A remote/ room with no live record here is left
+// out: it has no row and no earlier party of p's name, and the records loop
+// writes it later, so another instance's pin or a chat server that is down
+// stops no spawn.
 func (r *recordRooms) failuresFor(p rooms.Party, failed []roomFailure) []roomFailure {
 	s := r.set()
 	var out []roomFailure
@@ -300,6 +310,11 @@ func (r *recordRooms) failuresFor(p rooms.Party, failed []roomFailure) []roomFai
 			continue
 		}
 		if sr, ok := s.Room(f.ID); ok {
+			if strings.HasPrefix(sr.Slot, ids.SlotRemote) {
+				if rec, err := r.record(f.ID); err == nil && (rec == nil || rec.Deleted) {
+					continue
+				}
+			}
 			for _, m := range sr.Members {
 				if lp, ok := r.localParty(m); ok && lp == p {
 					out = append(out, f)
@@ -320,9 +335,10 @@ const spawnRecordsWait = 20 * time.Second
 // refused (fail closed), since a record still holding an earlier party of
 // that name would let the new agent read what was said before it. It is a
 // reconcile only (the records loop repairs after it, woken by the same
-// registry change), bounded by spawnRecordsWait. No failure is exempt: a
-// room the reconcile could not write, for whatever reason (its file, a
-// server ahead, a server not known), does not hold the new agent's span.
+// registry change), bounded by spawnRecordsWait. A room the reconcile could
+// not write, for whatever reason (its file, a server ahead, a server not
+// known), does not hold the new agent's span; only a remote/ room with no
+// live record yet is exempt (failuresFor).
 func (b *Broker) roomsAfterSpawn(ctx context.Context, agent string) error {
 	r := b.recRooms
 	if r == nil {
@@ -405,7 +421,7 @@ func (b *Broker) runRecords() {
 			if len(r.reconcilePass(ctx, false)) > 0 && !pending {
 				pending, retryAt = true, b.now().Add(backoff)
 			}
-		case <-r.pinWake:
+		case <-r.wake:
 			t.Stop()
 			reconcile(ctx)
 			if repaired = repaired && b.chatOn() == nil; !repaired {

@@ -263,7 +263,7 @@ func TestPlanReconcileRetiredCap(t *testing.T) {
 		}}}
 	}
 	set, _ := rooms.Standing(rooms.StandingConfig{Self: me, Manager: "dev"}, nil)
-	changes, failed := planReconcile(set, own, nil, reconcileArgs{Write: f.write(rcAt(24 * time.Hour))})
+	changes, failed, _ := planReconcile(set, own, nil, reconcileArgs{Write: f.write(rcAt(24 * time.Hour))})
 	if len(failed) != 0 {
 		t.Fatal(failed)
 	}
@@ -430,7 +430,7 @@ func TestRoomSetRetiredCapAndUnknown(t *testing.T) {
 	}}}
 	set, _ := rooms.Standing(rooms.StandingConfig{Self: me, Manager: "dev"}, nil)
 	a := reconcileArgs{Write: f.write(rcAt(24 * time.Hour)), HasRows: func(id string) (bool, bool) { return id != empty, true }}
-	changes, failed := planReconcile(set, own, nil, a)
+	changes, failed, _ := planReconcile(set, own, nil, a)
 	if len(failed) != 0 || len(changes) != 1 || changes[0].ID != empty || changes[0].What != "tombstone" {
 		for _, c := range changes {
 			t.Errorf("cap with an empty room: %s %s", c.What, c.ID)
@@ -438,7 +438,7 @@ func TestRoomSetRetiredCapAndUnknown(t *testing.T) {
 	}
 	// Unknown rows: retired, not a tombstone.
 	a.HasRows = func(string) (bool, bool) { return false, false }
-	changes, _ = planReconcile(set, own, nil, a)
+	changes, _, _ = planReconcile(set, own, nil, a)
 	whats := map[string]int{}
 	for _, c := range changes {
 		whats[c.What]++

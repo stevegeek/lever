@@ -7,6 +7,24 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Rebuild the agent image**: the jail ABI is now 39 (`chat_send` takes `reply_to`). Until then an agent
+  answers by name, as the line above each message from another instance tells it to.
+- **The skills changed**, so each agent starts a new conversation at its next reset or restart.
+
+### Added
+
+- **`chat_send` takes `reply_to`**, the ref of the message it answers: the answer is addressed to that
+  message's sender, a person or an agent, here or of another instance, and is delivered to no other agent.
+  Everyone in the room can still read it.
+- **A person of another instance can be mentioned**, as `@name` or `@name@instance`. The page shows them
+  a message that names them as said to them, and notifies them.
+
+### Changed
+
+- **The line above a message from another instance** names the form to start the answer with.
+
 ## [2.0.0-alpha.8] - 2026-12-23
 
 ### Upgrade

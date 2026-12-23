@@ -388,6 +388,14 @@ checkx "@planner, an agent of both, is refused with the two forms that work" '[ 
 N3="hub-e2e-full-$$"
 c=$(post alice@example.com "$NRID" "@planner@lab $N3" k-n3); to=$(rowto "$N3"); show "$c $to"
 checkx "@planner@lab is addressed to the member's planner alone" '[ "$c" = 201 ] && [ "$to" = "agent:$ID_M/planner" ]'
+N4="hub-e2e-reply-$$"
+out=$(sp -room "$NRID" -from-agent planner -to-instance "$ID_H" -to-user alice@example.com -text "@alice $N4"); to=$(rowto "$N4"); show "$out $to"
+checkx "the member's agent answers alice: addressed to her and to no agent" '[[ "$out" == posted* ]] && [ "$to" = "user:$ID_H/alice@example.com" ]'
+chk_reply() { hasmsg "$NRID" "\"$N4\" in m.get(\"text\", \"\") and m.get(\"to\") == [\"alice\"] and not m.get(\"states\")"; }
+checkx "her page shows it as said to her, with no delivery to an agent" 'waitfor 30 chk_reply'
+N5="hub-e2e-reply-agent-$$"
+out=$(sp -room "$NRID" -from-agent planner -to-instance "$ID_O" -to-agent scout -text "@scout $N5"); to=$(rowto "$N5"); show "$out $to"
+checkx "and an answer to the other's scout is addressed to it alone" '[[ "$out" == posted* ]] && [ "$to" = "agent:$ID_O/scout" ]'
 
 say "notifications: one test-host key without the other stops hub serve"
 # pushconf [test hosts]: the hub's lever.yaml with remote.push on.

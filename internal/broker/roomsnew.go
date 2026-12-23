@@ -1014,7 +1014,8 @@ const (
 // instance's operator only when countsAsOperator says so), its class is in
 // Tier (tierUnverified, tierPast; "" when current), and its addressees are
 // this instance's own; an agent of another instance among them is
-// "remote:<instance>/<agent>", for foreignTo to name. An agent learns of it only from the feed, which
+// "remote:<instance>/<agent>", and a person of one its remote person kind
+// (never as an operator), for foreignTo to name. An agent learns of it only from the feed, which
 // records each delivery in the sent ledger.
 func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	rec, err := r.record(id)
@@ -1062,6 +1063,8 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 			out.To = append(out.To, lp.String())
 		} else if p.Kind == ids.KindAgent {
 			out.To = append(out.To, sentledger.RemoteKind(p.Instance, p.Name))
+		} else if k := sentledger.RemotePersonKind(p.Instance, p.Name, false); p.Kind == ids.KindUser && k != "" {
+			out.To = append(out.To, k)
 		}
 	}
 	// The states are the server's own records and decide nothing: only

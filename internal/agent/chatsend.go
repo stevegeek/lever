@@ -23,10 +23,11 @@ const chatRoomsDescription = "List the rooms you are in, each with its id (room_
 	"People are named by handle, never by login."
 
 const chatSendDescription = "Post one message in one of your rooms. room is a room_id from chat_rooms or message_verify, " +
-	"or a room's name. Start the text with @<handle> for each member you mean; with no mention it goes to the whole room. " +
-	"In a room with another lever instance, name one of its agents @<agent>@<instance>, the instance as chat_history names it. " +
+	"or a room's name. When you answer a message, give its ref as reply_to: the answer is then addressed to its sender, and to no other agent. " +
+	"Start the text with @<handle> for each other member you mean; with neither, it goes to the whole room. " +
+	"In a room with another lever instance, name one of its agents or people @<name>@<instance>, the instance as chat_history names it. " +
 	"ok means stored, and each recipient agent is listed by its state: delivered_to, queued_for (it runs later), failed_for, skipped_for. " +
-	"Refusals: not-allowed, unknown_mention (handles lists the room's members), limit, rate, too-long, empty, bad-text, unavailable."
+	"Refusals: not-allowed, unknown_mention (handles lists the room's members), bad-ref (reply_to names no message of this room), limit, rate, too-long, empty, bad-text, unavailable."
 
 const chatHistoryDescription = "Read a page of one of your rooms, newest first: at most 50 messages or 64 KiB of JSON, each with id, from (a handle or an agent's name), " +
 	"kind (agent, user or system), tier (operator or contact, for a person), to, time and text. more: older messages follow; " +
@@ -47,8 +48,9 @@ func chatToolSchemas(strProp func(string) map[string]any) []any {
 		map[string]any{"name": "chat_send", "description": chatSendDescription,
 			"inputSchema": map[string]any{"type": "object", "required": []string{"room", "text"},
 				"properties": map[string]any{
-					"room": room(),
-					"text": strProp("the whole message, exactly as it will be shown; start it with @<handle> for the member you mean"),
+					"room":     room(),
+					"text":     strProp("the whole message, exactly as it will be shown; start it with @<handle> for the member you mean; with reply_to lever puts the sender's name there itself"),
+					"reply_to": strProp("optional: the ref of the message you answer (the 32 hex digits after ref= on its first line)"),
 				}}},
 		map[string]any{"name": "chat_history", "description": chatHistoryDescription,
 			"inputSchema": map[string]any{"type": "object", "required": []string{"room"},
@@ -72,7 +74,7 @@ func chatRoomsTool(s *MCPServer, ctx context.Context, _ map[string]string) (stri
 	return string(raw), nil
 }
 
-// chatSendTool passes room and text to the broker and returns its answer. A
+// chatSendTool passes room, text and reply_to to the broker and returns its answer. A
 // refusal is a normal result.
 func chatSendTool(s *MCPServer, ctx context.Context, args map[string]string) (string, error) {
 	// room goes untrimmed: the broker compares exactly, so " docs" is
@@ -82,7 +84,7 @@ func chatSendTool(s *MCPServer, ctx context.Context, args map[string]string) (st
 		return "", invalidParams{errors.New(`"room" and "text" are required`)}
 	}
 	var raw json.RawMessage
-	if err := httpjson.Post(ctx, s.client, s.brokerURL+wire.PathChatSend, wire.ChatSendRequest{Room: room, Text: text}, &raw); err != nil {
+	if err := httpjson.Post(ctx, s.client, s.brokerURL+wire.PathChatSend, wire.ChatSendRequest{Room: room, Text: text, ReplyTo: strings.TrimSpace(args["reply_to"])}, &raw); err != nil {
 		return "", err
 	}
 	return string(raw), nil

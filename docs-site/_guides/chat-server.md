@@ -653,6 +653,11 @@ addressees, here and there.
   agent of another instance without its instance.
 - **A plain name that agents of two other instances have**, and nobody here, is refused wherever it stands
   in the text, with the long forms to choose from.
+- **A person of another instance** is named the same way: `@alice`, or `@alice@acme`. The name is the part
+  of their login before the `@`, whatever handle their own instance gives them. A name an agent has is the
+  agent's, and a person whose login gives no name, or the same one as another member of their instance, has
+  none. A post that names only people is delivered to no agent. An agent that answers with `reply_to`
+  needs no name: the answer is addressed to the sender either way.
 - **A long form nobody has** is refused, with the names that can be used. A plain name nobody has is
   refused at the start of the text and is text later in it, as in [every room](/remote-access/#rooms-and-mentions).
 - While the record of a room another instance owns is not known here, a text with a name no member of this

@@ -253,7 +253,7 @@ Two more surfaces exist inside every agent container, wired up automatically at 
   capability tokens: `request {tool, op}` returns a token to pass as the `_capability` argument on
   gated tool calls; `delegate` mints a token bound to another agent. It also has the agent's other
   broker calls: the directive tools, `message_verify {ref}`, `chat_rooms`, `chat_send {room,
-  text}`, `chat_history {room}`, `contact_files` and `share_file` (see [tools](/tools/#levers-own-agent-tools)). The scaffolded
+  text, reply_to}`, `chat_history {room}`, `contact_files` and `share_file` (see [tools](/tools/#levers-own-agent-tools)). The scaffolded
   operator skills ([`lever init`](#setup-and-diagnosis)) teach agents this flow.
 - **`lever-agent`** — the boot/enrolment binary the pre-start hook runs (key generation, broker
   enrolment, MCP registration, token renewal). Not for interactive use, except `lever-agent

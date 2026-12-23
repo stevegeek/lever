@@ -53,10 +53,10 @@ import (
 )
 
 type opts struct {
-	stateDir, url, cardPath, room, from, toInst, toAgent, signer, text, verifyCard string
-	cardOut, owner, name, agents, withCard, withKeyCard, withPeople, withAgents    string
-	rev                                                                            uint64
-	initID, read, record, rooms, putRoom, del                                      bool
+	stateDir, url, cardPath, room, from, toInst, toAgent, toUser, signer, text, verifyCard string
+	cardOut, owner, name, agents, withCard, withKeyCard, withPeople, withAgents            string
+	rev                                                                                    uint64
+	initID, read, record, rooms, putRoom, del                                              bool
 }
 
 func main() {
@@ -68,6 +68,7 @@ func main() {
 	flag.StringVar(&o.from, "from-agent", "", "the agent the message is from (an agent of the posting instance)")
 	flag.StringVar(&o.toInst, "to-instance", "", "the addressed instance's id")
 	flag.StringVar(&o.toAgent, "to-agent", "", "the addressed agent; none is a whole-room post with no addressee")
+	flag.StringVar(&o.toUser, "to-user", "", "the addressed person of -to-instance, by login, instead of an agent")
 	flag.StringVar(&o.signer, "signer", "own", "own: the instance's key; stranger: a key that is not its")
 	flag.StringVar(&o.text, "text", "", "the text")
 	flag.BoolVar(&o.initID, "init", false, "make the identity if needed and print its id and fingerprint")
@@ -312,6 +313,9 @@ func post(ctx context.Context, cl *chatclient.Client, own *identity.Identity, o 
 	if o.toAgent != "" {
 		to := "agent:" + ids.Agent(o.toInst, o.toAgent)
 		m.To, m.States = []string{to}, map[string]string{to: msgstore.StatePending}
+	}
+	if o.toUser != "" {
+		m.To = []string{"user:" + ids.Person(o.toInst, o.toUser)} // a person has no delivery state
 	}
 	m.Sig = sig.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
 	seq, err := cl.Post(ctx, m)

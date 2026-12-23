@@ -385,7 +385,7 @@ out=$(jail_call worker /msg/send '{"to":"nosuchagent","body":"lima-e2e room prob
 echo "      | worker to a name outside its rooms: $out" | cut -c1-300
 if [[ "$out" == "403 "* && "$out" == *"none you share a room with"* ]]; then ok "the worker's message to a name outside its rooms is refused"; else bad "the worker's message to a name outside its rooms was not refused as unknown"; fi
 
-# The agent tools on the unified chat model (jail ABI 38), with
+# The agent tools on the unified chat model (jail ABI 39), with
 # the acceptance identities. chat_rooms lists every room in one form, with
 # no kind. A chat_send in a standing room is stored on the local chat
 # server only with the room's record, which the broker writes first, 0600,

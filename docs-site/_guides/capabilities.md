@@ -50,7 +50,7 @@ Agents mint through the **`lever-capability`** MCP tool (available in every agen
 The same server has the agent's other broker calls, none of which mints or widens a capability:
 `directive_consume`, `directive_check` and `directive_preview` ([operator
 directives](/operator-directives/)); `message_verify {ref}`, which asks the broker who wrote a
-message; `chat_rooms`, `chat_send {room, text}` and `chat_history {room}` ([messages agents
+message; `chat_rooms`, `chat_send {room, text, reply_to}` and `chat_history {room}` ([messages agents
 start](/remote-access/#messages-agents-start)); and `contact_files` and `share_file` ([files in the
 chat](/remote-access/#files-in-the-chat)). While files are off, `share_file` refuses with `off`
 and `contact_files` returns an empty answer with a note that says so.

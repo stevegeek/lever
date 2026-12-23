@@ -235,6 +235,10 @@ var reservedHandles = map[string]bool{"you": true, "operator": true, "contact": 
 // reservedHandles.
 func IsReservedHandle(name string) bool { return reservedHandles[strings.ToLower(name)] }
 
+// DerivedHandle is derivedHandle, for the login of a person of another
+// instance, whose own handle (in that instance's config) is not known here.
+func DerivedHandle(login string) string { return derivedHandle(login) }
+
 // derivedHandle is the handle a login derives: the part before "@" (all of
 // it with no "@"), lower case, if it matches the name rule; "" otherwise.
 func derivedHandle(login string) string {

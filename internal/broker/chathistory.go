@@ -133,8 +133,10 @@ func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 		// instance; the tier is the one the delivery used.
 		v.Kind, v.From = kind, name
 		for _, t := range m.To {
-			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
-				v.To = append(v.To, p.Name)
+			if p, ok := parseLocal(t); ok {
+				if n := b.partyName(p); n != "" {
+					v.To = append(v.To, n)
+				}
 			}
 		}
 		v.To = append(v.To, b.foreignTo(m)...)

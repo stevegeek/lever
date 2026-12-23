@@ -255,7 +255,8 @@ broker reads the room every 5 seconds, checks the record, the pinned key, the si
 the age, decides from its own config whether the person counts as its operator, and pastes the
 message to the running agent (or queues it, in that agent's `remote` room with the hub) with a first
 line that names the room and the sender's instance. The agent verifies the ref with `message_verify`
-(result `remote`) and answers with `chat_send` in the same room.
+(result `remote`) and answers with `chat_send` in the same room, with the ref
+as `reply_to`, so that the answer is addressed to the sender alone.
 
 ```
 agent ──msg send / chat_send──▶ broker ──▶ chat server ──▶ sent ledger ──podman exec (paste)──▶ agent pane

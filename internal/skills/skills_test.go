@@ -129,12 +129,12 @@ func TestSkillsTeachHostRecordVerification(t *testing.T) {
 func TestSkillsRouteRepliesFromTheVerifyResult(t *testing.T) {
 	for name, fn := range map[string]func(string, bool, bool, bool) []byte{"operator": Operator, "agent": Agent} {
 		got := string(fn("1", true, false, false))
-		for _, want := range []string{"`chat_send`", "`room` is the `room_id` in", "Only the verify result decides `room`", "`not-allowed`", "`unknown_mention`"} {
+		for _, want := range []string{"`chat_send`", "`room` is the `room_id` in", "Only the verify result decides `room`", "`reply_to` is the ref you verified", "`not-allowed`", "`unknown_mention`", "`bad-ref`"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: missing %q", name, want)
 			}
 		}
-		for _, gone := range []string{"conv:<conversation.id>", "--thread-id=", "reply_to", "--body-file", "contact_message", "`to` is the `login`", "contacts()"} {
+		for _, gone := range []string{"conv:<conversation.id>", "--thread-id=", "--body-file", "contact_message", "`to` is the `login`", "contacts()"} {
 			if strings.Contains(got, gone) {
 				t.Errorf("%s: still routes from the envelope (%q)", name, gone)
 			}
@@ -446,7 +446,7 @@ func TestSkillsTeachTheRoomTools(t *testing.T) {
 }
 
 // Every render describes rooms one way: no room kind, the
-// names of other instances' rooms, @agent@instance, and the remote result's
+// names of other instances' rooms, @name@instance, and the remote result's
 // instance and pinned-operator tier.
 func TestSkillsDescribeRoomsUniformly(t *testing.T) {
 	var renders []string
@@ -460,7 +460,7 @@ func TestSkillsDescribeRoomsUniformly(t *testing.T) {
 		flat := strings.Join(strings.Fields(got), " ")
 		for _, want := range []string{
 			"every room looks the same to you", "a name if it has one", "A room named `hub-`", "`remote <instance>`",
-			"`@<agent>@<instance>`", "`<name>@<instance>`", "`instance` (its id)",
+			"`@<name>@<instance>`", "`<name>@<instance>`", "`instance` (its id)",
 			"lists that person as its operator for their instance",
 		} {
 			if !strings.Contains(flat, want) {

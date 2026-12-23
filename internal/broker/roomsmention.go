@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/mention"
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -15,7 +16,8 @@ import (
 	"github.com/stevegeek/lever/internal/sentledger"
 )
 
-// The mentions of other instances' agents in a room they take part in.
+// The mentions of other instances' agents and people in a room they take part
+// in.
 //
 // @agent@instance always names one. A plain @agent names one only when no
 // member of this instance in the room (the sender aside) has that name: an
@@ -24,6 +26,10 @@ import (
 // person here by naming an agent the same. A plain name two other instances
 // share is refused with the forms that work, and a word that means someone
 // or everyone here (longFormOnly) never names one.
+//
+// A person of another instance is named by the handle their login derives
+// (foreignPeople), after all of those: a plain name an agent has is the
+// agent's. A post that names only people reaches no agent.
 
 // recordNotHere is the refusal's note while a room's record is not known.
 const recordNotHere = "the room's members are not known now (its record is not here); send again in a moment"
@@ -58,7 +64,54 @@ func foreignAgents(others map[string][]string) []foreignAgent {
 	return out
 }
 
-// foreignMentions resolves the other instances' agents text names in room
+// foreignPerson is a person of another instance in a room, by the handle
+// this instance names them with.
+type foreignPerson struct{ inst, login, handle string }
+
+func (p foreignPerson) party() string {
+	return ids.Party{Kind: ids.KindUser, Instance: p.inst, Name: p.login}.String()
+}
+
+// foreignPeople is the people of rec's other instances that a text can name,
+// sorted by handle, then instance. A login that derives no handle, or the
+// same one as another login or an agent of its instance, has no name here
+// (chat_send's reply_to still reaches it).
+func (r *recordRooms) foreignPeople(rec *identity.Record) []foreignPerson {
+	var out []foreignPerson
+	for _, m := range rec.Members {
+		if m.Instance == r.cfg.Self || !m.Open() {
+			continue
+		}
+		taken := map[string]int{}
+		for _, a := range m.Agents {
+			if a.Open() {
+				taken[strings.ToLower(a.Name)]++
+			}
+		}
+		for _, l := range m.People {
+			if l.Open() {
+				taken[config.DerivedHandle(l.Name)]++
+			}
+		}
+		for _, l := range m.People {
+			if h := config.DerivedHandle(l.Name); l.Open() && h != "" && taken[h] == 1 {
+				out = append(out, foreignPerson{m.Instance, l.Name, h})
+			}
+		}
+	}
+	slices.SortFunc(out, func(x, y foreignPerson) int {
+		return cmp.Or(cmp.Compare(x.handle, y.handle), cmp.Compare(x.inst, y.inst))
+	})
+	return out
+}
+
+// foreignPersonName names a person of another instance: their handle here,
+// or their login in the envelope's form when it derives none.
+func foreignPersonName(login string) string {
+	return cmp.Or(config.DerivedHandle(login), markerLogin(login))
+}
+
+// foreignMentions resolves the other instances' agents and people text names in room
 // to their parties. rest and restFirst are names and first (mention.Names)
 // without the ones it resolved: what the room's own members are looked up
 // by. The record is read only for a name no member of this instance has. When
@@ -120,7 +173,7 @@ func (b *Broker) foreignMentions(room string, sender rooms.Party, text string, n
 			restFirst = ""
 		}
 	}
-	agents := foreignAgents(others)
+	agents, people := foreignAgents(others), b.recRooms.foreignPeople(rec)
 	for _, n := range names {
 		var match []foreignAgent
 		if !isLocal(n) {
@@ -128,6 +181,28 @@ func (b *Broker) foreignMentions(room string, sender rooms.Party, text string, n
 				if strings.EqualFold(a.name, n) {
 					match = append(match, a)
 				}
+			}
+		}
+		if len(match) == 0 && !isLocal(n) {
+			var who []foreignPerson
+			for _, p := range people {
+				if strings.EqualFold(p.handle, n) {
+					who = append(who, p)
+				}
+			}
+			if len(who) == 1 {
+				add(who[0].party())
+				if strings.EqualFold(first, n) {
+					restFirst = ""
+				}
+				continue
+			}
+			if len(who) > 1 {
+				var forms []string
+				for _, p := range who {
+					forms = append(forms, "@"+p.handle+"@"+b.instanceLabel(p.inst))
+				}
+				return nil, names, first, refuse(n, "more than one person in this room is called "+boundedLogin(n)+"; name one of: "+strings.Join(forms, ", "))
 			}
 		}
 		switch len(match) {
@@ -151,8 +226,9 @@ func (b *Broker) foreignMentions(room string, sender rooms.Party, text string, n
 
 // mentionHandles is the names a text of sender in room may mention, for an
 // unknown_mention refusal: the sender is in the room, so it may read them.
-// An agent of another instance is named plain when nobody else has its
-// name, else agent@instance.
+// An agent or a person of another instance is named plain when nobody else
+// has the name, else name@instance; a person's name never makes an agent's
+// long.
 func (b *Broker) mentionHandles(room string, sender rooms.Party) []string {
 	out := b.roomHandles(room, sender)
 	if b.recRooms != nil {
@@ -172,19 +248,38 @@ func (b *Broker) mentionHandles(room string, sender rooms.Party) []string {
 			}
 			out = append(out, h)
 		}
+		if rec, err := b.recRooms.record(b.roomID(room)); err == nil && rec != nil && !rec.Deleted {
+			people := b.recRooms.foreignPeople(rec)
+			for _, p := range people {
+				n[p.handle]++
+			}
+			for _, p := range people {
+				h := p.handle
+				if n[h] > 1 || longFormOnly(h) {
+					h += "@" + b.instanceLabel(p.inst)
+				}
+				out = append(out, h)
+			}
+		}
 	}
 	return out[:min(len(out), maxMentionHandles)]
 }
 
 // foreignTo names, as agent@instance, the agents of other instances m (in
 // its local form) is addressed to and its text names. A whole-room post is
-// addressed to every one of them and names none, so it reads as one.
+// addressed to every one of them and names none, so it reads as one. A
+// person of another instance is addressed only by name or by reply, so each
+// one is named.
 func (b *Broker) foreignTo(m msgstore.Message) []string {
 	var out []string
 	var plain []string
 	var full []mention.Foreign
 	parsed := false
 	for _, t := range m.To {
+		if inst, login, _, ok := sentledger.ParseRemotePersonKind(t); ok {
+			out = append(out, foreignPersonName(login)+"@"+b.instanceLabel(inst))
+			continue
+		}
 		inst, agent, ok := sentledger.ParseRemoteKind(t)
 		if !ok {
 			continue

@@ -3377,6 +3377,30 @@ test('the completer follows the cursor: a pick never lands where the name is no 
   assert.equal(env.els.text.value, 'hello @b and the rest');
 });
 
+test('the completer on a phone: a tap picks before the box loses its focus, a swipe picks nothing', async () => {
+  const env = await load(hubWith({ rooms: withCore(defaultAgents) }), { store: { 'lever-chat-open': CORE } });
+  const type = () => {
+    env.els.text.value = '@w';
+    env.els.text.selectionEnd = 2;
+    env.els.text.dispatch('input');
+    return env.els.complete.children[0];
+  };
+  const at = (y) => ({ touches: [{ clientX: 5, clientY: y }] });
+  let li = type();
+  li.dispatch('touchstart', at(5));
+  li.dispatch('touchmove', at(60));
+  li.dispatch('touchend', { touches: [] });
+  assert.equal(env.els.text.value, '@w', 'a swipe');
+  li = type();
+  li.dispatch('touchstart', at(5));
+  li.dispatch('touchmove', at(8));
+  let kept = false;
+  li.dispatch('touchend', { touches: [], preventDefault: () => { kept = true; } });
+  assert.equal(env.els.text.value, '@w1 ');
+  assert.equal(kept, true, 'the focus stays, and no click follows');
+  assert.equal(env.els.complete.hidden, true);
+});
+
 test('an Escape the completer takes leaves the settings panel and the menu alone', async () => {
   const env = await load(hubWith({ agents: bothAgents(), rooms: withCore(bothAgents()) }), { store: { 'lever-chat-open': R.boss }, media: {}, speech: { voices: [LOCAL] } });
   env.els.settings.dispatch('click');

@@ -38,6 +38,7 @@ version bump moves the block under the new version heading.
 
 - A hub, or an instance with its own chat server, reads its rooms again from the start when the chat server's store was replaced; it
   kept its old place and could miss new messages.
+- On a phone, a tap on a name in the chat page's `@` list puts it in the message.
 - An agent of another instance no longer carries, in the room list the page reads, the state of an agent here
   with the same name.
 

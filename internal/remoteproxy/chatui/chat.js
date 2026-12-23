@@ -1514,13 +1514,41 @@ function renderComplete() {
     li.setAttribute('aria-selected', i === completing.index ? 'true' : 'false');
     li.className = i === completing.index ? 'current' : '';
     setText(li, `@${h}`);
-    // A press, not a click: the message box keeps its focus and cursor.
-    li.addEventListener('pointerdown', (ev) => ev.preventDefault());
+    // The message box keeps its focus and cursor: its blur closes the list.
+    li.addEventListener('mousedown', (ev) => ev.preventDefault());
     li.addEventListener('click', () => pickComplete(i));
+    tapComplete(li, h);
     return li;
   }));
   el.text.setAttribute('aria-expanded', 'true');
   el.text.setAttribute('aria-activedescendant', `complete-${completing.index}`);
+}
+
+// tapComplete picks handle at the end of a tap. A phone may take the focus
+// from the message box before the tap's click, and the closed list then gets
+// none; preventDefault keeps the focus and stops that click. A finger that
+// moved is a swipe, and picks nothing.
+const TAP_PX = 10;
+function tapComplete(li, handle) {
+  let from = null;
+  li.addEventListener('touchstart', (ev) => {
+    const t = ev.touches.length === 1 ? ev.touches[0] : null;
+    from = t && { x: t.clientX, y: t.clientY };
+  }, { passive: true });
+  li.addEventListener('touchmove', (ev) => {
+    const t = ev.touches[0];
+    if (from && Math.hypot(t.clientX - from.x, t.clientY - from.y) > TAP_PX) from = null;
+  }, { passive: true });
+  li.addEventListener('touchcancel', () => {
+    from = null;
+  });
+  li.addEventListener('touchend', (ev) => {
+    if (!from) return;
+    from = null;
+    ev.preventDefault();
+    const i = completing ? completing.items.indexOf(handle) : -1;
+    if (i >= 0) pickComplete(i);
+  });
 }
 
 function closeComplete() {

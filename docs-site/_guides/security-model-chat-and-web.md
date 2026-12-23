@@ -157,8 +157,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   however little you trust it, may post to the people of `join.operators` on the other instance's page.
 - **Operators of another instance.** A login of another instance is this instance's operator only when
   its pin's `join.operators` lists it, the message is class current, and the room is one that instance
-  owns and this one joined, or this instance's `remote` room with it. Its rate is 30 messages and 64
-  KiB a minute, per login. In a `remote` room its message to a stopped agent is queued, and wakes the
+  owns and this one joined, or this instance's `remote` room with it. Its rate is 30 deliveries and
+  64 KiB a minute, per login: a message to several agents here counts once for each. In a `remote` room its message to a stopped agent is queued, and wakes the
   agent only with `join.wake: true`. Everything else from another instance is information: a running
   agent only, never queued, never a wake, and `message_verify` answers it as `remote`, never `lever`.
 - **The operator record.** A message counted as an operator's is written to a 0600 file in the state
@@ -168,7 +168,15 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   fails to information, and doctor says why.
 - **Replays and old messages.** A message more than 10 minutes from the broker's clock by its signed
   time is never delivered as new: it gets the `expired` state and the sender may retry, which is a new
-  message. Message ids are remembered, so a message is delivered once.
+  message. Within those 10 minutes a message is delivered to an agent once, whatever the server says
+  of it: the broker keeps the ids it has seen for 20 minutes, and after a restart it asks its own
+  record, the operator record or, for information, the sent ledger. When too many ids are held to
+  tell a repeat, further messages are dropped. A server can always hold a message back. A send the
+  runtime reported failed is in neither record as delivered, so after a restart a server could have
+  an information message tried again.
+- **Resending under a key.** A message id carries a hash of its sender, room and key, and the id is
+  signed. A server that answers "stored already" with an older message of the same text is found out,
+  and the page asks to send again.
 - **A hostile owner** signs any record under its id. A reader refuses a wrong key for itself or for a
   pinned instance, an unpinned third instance for its agents, its own contacts, an own closed key it
   never held, and more than `join.max_rooms`. Messages it attributes to a key the reader never pinned
@@ -251,6 +259,10 @@ keeps the instance local.
   name is refused: a person must confirm "send to the whole room", an agent must rewrite it. The
   answer lists only names the caller wrote, and a refusal lists handles the caller can already
   see.
+  In a room with other instances a name of a member here other than the sender never names, and is never
+  refused for, an agent of another instance: that instance chooses its agents' names. Words for a person or
+  for everyone, such as `operator` and `all`, never name one either. Such an agent is reached by a plain
+  name only when no other member has it, else as `@agent@instance`, by this instance's own name for the instance.
 - **Handles.** A derived handle that collides is dropped; an explicit duplicate fails the load. The
   broker refuses to spawn an agent with a person's handle.
 - **History.** An agent reads only rooms it is in, only messages newer than its own life and than
@@ -276,7 +288,13 @@ keeps the instance local.
   `lever.yaml` is refused on its next request, and its open streams and terminal sessions are cut.
   The broker checks the operator tier itself on every operator-only route, so a wrong row in the
   proxy cannot give a contact a keyboard, a button or a room. Every route that changes something
-  is a same-origin `POST` or `DELETE` with a bounded JSON body.
+  is a same-origin `POST` or `DELETE` with a bounded JSON body, which has 30 seconds to arrive. Each
+  login's writes, and its reads of rooms and history, are bounded in number at once, and those reads
+  in rate.
+- **Headers.** Every answer, a refusal before any route included, carries a Content-Security-Policy,
+  `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
+  `Cross-Origin-Resource-Policy: same-origin`. `script-src` names each script file of the page, so an
+  answer of the API or a downloaded file cannot be loaded as a script.
 - **No forwarding.** The proxy answers every request itself and has no forwarding code.
 - **The live output** is for operators only: text from tmux without colour, cleaned of escape,
   control and format characters, capped, and written as text. One capture loop for each agent,
@@ -295,8 +313,20 @@ keeps the instance local.
   reports stay off; titles and the bell are ignored. Its answers go only to the agent's own pane,
   are dropped in Watch, and never count as a key. Output over the cap closes the session.
 - **The terminal library** is vendored, embedded, and pinned by SHA-256 with a test. It runs in a
-  document of its own: the chat page's policy does not change, `script-src` is never widened, and
+  document of its own: the chat page's policy does not change, `script-src` names only its two scripts, and
   a test fails on any outside URL in a page asset.
+- **A front's path prefix.** With `X-Forwarded-Prefix: /s/lab` from the
+  [front](/remote-access/#under-a-path-prefix), every source of the pages' policies that names
+  `<host>/lever/` names `<host>/s/lab/lever/` instead, and nothing is wider; with no such header
+  the policies are the same as without this feature. The header is no identity and gives no
+  permission. Its value is one path of plain segments, so it cannot name another host or add to the
+  policy; anything else is a `400`, and the value is never logged. A forged header can do little. A
+  page on another site cannot set it on a navigation or a form, and its script's request with it
+  needs a preflight, which Lever refuses. A person who sends it, through a front that
+  passes it on, breaks only their own page: the browser blocks its files. A script on the same origin can
+  send it and read the answer, but it can already call every route. Each prefix has its own `ETag`,
+  with `Vary`, and the pages are `private, no-cache`, so such an answer is not reused for another
+  prefix.
 - **The terminal's audit** records open, take, release and close with counts. What was typed and
   what was shown are never recorded, and the proxy logs one line for the WebSocket, not one per
   frame.
@@ -335,8 +365,10 @@ keeps the instance local.
   Nothing enforces it.
 - **A contact's words carried out of the room by an agent** lose their mark. The skills are the
   only control.
-- **A room's history can be pushed out by volume.** A room keeps its newest 4 to 8 MiB; the hourly
-  limits slow a flood, removing the member stops it.
+- **A flood shortens a room's history, down to an equal share.** A room keeps 4 to 8 MiB, shared
+  between the instances that posted in it. A member that floods it, alone or with others, pushes out its
+  own messages, and those of an instance only above an equal share (4 MiB divided by the instances with
+  messages in the room). At 16 MiB an hour that takes minutes; removing the member stops it.
 - **Stop from the page ends a conversation.** The confirm is the only guard.
 - **A manager suspended from the page while the proxy is down** comes back only with `lever up` on
   the host.
@@ -357,7 +389,8 @@ keeps the instance local.
   back past its own spawn.
 - **The pinned operators' stake.** A pinned owner's operators are queued like local operators in
   `remote` rooms (opt-in per agent and login, wake off by default), and a forged login header on a hub
-  speaks as each of them (12.6). Their rate is 30 messages a minute per login.
+  speaks as each of them (12.6). Their rate is 30 deliveries a minute per login, so a message to
+  several agents of an instance uses more of it.
 - **Retired public keys and pin history are kept**, so their messages stay readable as past; `--forget`
   removes them.
 - **The chat server child without Landlock** (old kernels, macOS) is not confined, and a fault in it

@@ -325,3 +325,34 @@ func TestPageSlot(t *testing.T) {
 		t.Fatal("a page slot's id equals an earlier page key's")
 	}
 }
+
+// A keyed message id is a message id, fresh each time, and names the sender,
+// room and key it was made for and no other.
+func TestKeyedMessage(t *testing.T) {
+	sender, room := "user:"+inst+"/a@x.org", Room(inst, "named/core")
+	a, err := NewKeyedMessage(inst, sender, room, "k1")
+	if err != nil || !ValidMessage(a) {
+		t.Fatalf("NewKeyedMessage = %q, %v", a, err)
+	}
+	if b, _ := NewKeyedMessage(inst, sender, room, "k1"); a == b {
+		t.Fatal("two ids for one key are equal")
+	}
+	if !PostedUnder(a, sender, room, "k1") {
+		t.Fatal("not posted under its own key")
+	}
+	plain, _ := NewMessage(inst)
+	for name, ok := range map[string]bool{
+		"another key":    PostedUnder(a, sender, room, "k2"),
+		"another sender": PostedUnder(a, "user:"+inst+"/b@x.org", room, "k1"),
+		"another room":   PostedUnder(a, sender, Room(inst, "named/other"), "k1"),
+		"a plain id":     PostedUnder(plain, sender, room, "k1"),
+		"no message id":  PostedUnder(a[1:], sender, room, "k1"),
+	} {
+		if ok {
+			t.Errorf("%s: PostedUnder = true", name)
+		}
+	}
+	if _, err := NewKeyedMessage("x", sender, room, "k1"); err == nil {
+		t.Fatal("an invalid instance was taken")
+	}
+}

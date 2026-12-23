@@ -181,8 +181,12 @@ type ChatSendResponse struct {
 type ChatRefusal struct {
 	Reason string `json:"reason"`
 	Note   string `json:"note,omitempty"`
-	// Handles are the room's handles, on unknown_mention.
+	// Handles are the names a text in the room may mention, on
+	// unknown_mention: a handle, or agent@instance for an agent of another
+	// instance whose name another member has too. Name is the refused name
+	// when it is not the one the text starts with.
 	Handles []string `json:"handles,omitempty"`
+	Name    string   `json:"name,omitempty"`
 	// Token, on ReasonRoomConfirm, is what a resend carries to confirm
 	// exactly the change the note describes.
 	Token string `json:"token,omitempty"`
@@ -215,7 +219,7 @@ type ChatMember struct {
 type ChatRoom struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	Kind   string `json:"kind"`             // dm | agent | room | page: the kind of the room's key
+	Kind   string `json:"kind"`             // dm | agent | room | page: the kind of the room's key; no reader outside the broker
 	Shape  string `json:"shape,omitempty"`  // direct | agents | group: how the page draws the room
 	Source string `json:"source,omitempty"` // config | page | hub | retired; "" for a room of two
 	// Shared says other instances take part in the room; Label is the
@@ -244,20 +248,56 @@ const (
 	ShapeGroup  = "group"  // anything else
 )
 
-// roomShape is the shape of a room of the given kind: a room of two is
-// direct, a manager room is agents, a configured or page room is a group
-// (a hub's room and a retired room reach here as kind "room"); "" for a
-// kind the page does not show.
-func roomShape(kind string) string {
-	switch kind {
-	case "dm":
-		return ShapeDirect
-	case "agent":
-		return ShapeAgents
-	case "room", "page":
+// roomShape is the shape of a room with these open members. A room with a
+// source (configured, made on the page, of another owner, or retired) is a
+// group whatever its members: the page calls it by its own name, while a
+// direct room's title is its agent, which would then name two rooms.
+func roomShape(source string, agents, people int) string {
+	switch {
+	case source != "":
 		return ShapeGroup
+	case agents > 0 && people == 0:
+		return ShapeAgents
+	case agents == 1 && people == 1:
+		return ShapeDirect
 	}
-	return ""
+	return ShapeGroup
+}
+
+// openMembers counts the open members of the room key by its record, those
+// of other instances included; with no record yet, or none open in it,
+// local's.
+func (b *Broker) openMembers(key string, local []rooms.Party) (agents, people int) {
+	if b.recRooms != nil {
+		if rec, err := b.recRooms.record(b.roomID(key)); err == nil && rec != nil && !rec.Deleted {
+			for _, m := range rec.Members {
+				if !m.Open() {
+					continue
+				}
+				for _, a := range m.Agents {
+					if a.Open() {
+						agents++
+					}
+				}
+				for _, p := range m.People {
+					if p.Open() {
+						people++
+					}
+				}
+			}
+			if agents+people > 0 {
+				return agents, people
+			}
+		}
+	}
+	for _, m := range local {
+		if m.Kind == rooms.KindAgent {
+			agents++
+		} else {
+			people++
+		}
+	}
+	return agents, people
 }
 
 // ChatRoomsResponse answers GET PathOperatorChatRooms.
@@ -320,6 +360,7 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 			}
 		}
 	}
+	v.To = append(v.To, b.foreignTo(m)...)
 	if len(m.States) > 0 {
 		v.States = map[string]string{}
 		for p, st := range m.States {
@@ -342,7 +383,7 @@ func (b *Broker) partyName(p rooms.Party) string {
 
 func writeChatRefusal(w http.ResponseWriter, r *refusal) {
 	w.Header().Set(ReasonHeader, r.word)
-	writeJSONStatus(w, r.status, ChatRefusal{Reason: r.word, Note: r.note, Handles: r.handles, Token: r.token})
+	writeJSONStatus(w, r.status, ChatRefusal{Reason: r.word, Note: r.note, Handles: r.handles, Name: r.name, Token: r.token})
 }
 
 func writeJSONStatus(w http.ResponseWriter, code int, v any) {
@@ -551,7 +592,8 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			// pinned instance.
 			cr.Kind = "dm"
 		}
-		cr.Shape = roomShape(cr.Kind)
+		agents, people := b.openMembers(key, members)
+		cr.Shape = roomShape(cr.Source, agents, people)
 		for _, m := range members {
 			cm := ChatMember{Kind: string(m.Kind)}
 			if m.Kind == rooms.KindAgent {

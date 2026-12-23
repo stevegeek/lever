@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ASLEEP_MS,
+  RETRY_WINDOW_MS,
+  connectionState,
+  connectionText,
+  leftover,
+  nextRetry,
+  retryAfterMs,
   MAX_MESSAGE,
   SPEECH_FIRST,
   pickServerVoice,
@@ -32,6 +39,7 @@ import {
   isMe,
   contactMark,
   roomHandles,
+  fullHandles,
   placeholder,
   preview,
   segments,
@@ -310,6 +318,38 @@ test('segments: chips only for names in to, code as the server skips it, and esc
   assert.deepEqual(seg(''), []);
 });
 
+test('agents of other instances: the plain name when nobody else has it, else the full one', () => {
+  const A = '22222222-2222-4222-8222-222222222222';
+  const B = '33333333-3333-4333-8333-333333333333';
+  const remote = (name, instance, instanceName) => ({ kind: 'agent', name, instance, instanceName });
+  const r = room({ members: [ME, { kind: 'agent', name: 'boss' }, { kind: 'user', handle: 'alice', tier: 'operator' },
+    remote('boss', A, 'lab'), remote('alice', A, 'lab'), remote('coder', A, 'lab'), remote('dev', A, 'lab'), remote('dev', B, ''), remote('w', B, 'Not a name')] });
+  assert.deepEqual(roomHandles(r, roster), ['boss', 'alice', 'boss@lab', 'alice@lab', 'coder', 'dev@lab', 'dev@3333333333334333', 'w']);
+  assert.deepEqual(fullHandles(r), ['boss@lab', 'alice@lab', 'coder@lab', 'dev@lab', 'dev@3333333333334333', 'w@3333333333334333']);
+  const words = room({ members: [ME, remote('operator', A, 'lab'), remote('all', A, 'lab'), remote('bot', A, 'lab')] });
+  assert.deepEqual(roomHandles(words, roster), ['operator@lab', 'all@lab', 'bot'], 'a word for someone here never names one alone');
+  // The long form completes from the second "@" on.
+  assert.deepEqual(completeAt('ask @coder@', 11), { start: 4, prefix: 'coder@' });
+  assert.deepEqual(completeAt('@coder@la', 9), { start: 0, prefix: 'coder@la' });
+  assert.deepEqual(completions(fullHandles(r), 'coder@'), ['coder@lab']);
+  assert.deepEqual(completions(fullHandles(r), 'dev@3'), ['dev@3333333333334333']);
+  assert.deepEqual(pickCompletion('ask @coder@l now', 12, { start: 4, prefix: 'coder@l' }, 'coder@lab'), { value: 'ask @coder@lab now', cursor: 14 });
+  for (const v of ['x@coder@la', '@a@b@c', '@@b', '@a@@b', '`@coder@la']) assert.equal(completeAt(v, v.length), null, v);
+  // A message's addressees keep both forms, nothing else.
+  assert.deepEqual(messageItem({ id: 'x', to: ['boss', 'dev@lab', 'a@b@c', 'x@y.org', 7] }).to, ['boss', 'dev@lab']);
+});
+
+test('segments: a chip for an agent of another instance, in either form, only when addressed', () => {
+  const seg = (text, to = []) => segments(text, new Set(to)).map((s) => (s.kind === 'mention' ? `${s.text}=${s.name}` : s.text));
+  assert.deepEqual(seg('@dev hi', ['dev@lab']), ['@dev=dev@lab', ' hi']);
+  assert.deepEqual(seg('hi @Dev@Lab.', ['dev@lab']), ['hi ', '@Dev@Lab=dev@lab', '.']);
+  assert.deepEqual(seg('@dev and @dev@lab', ['dev', 'dev@lab']), ['@dev=dev', ' and ', '@dev@lab=dev@lab']);
+  // Never claimed: not addressed, another instance, one of two, a longer run, code.
+  for (const [text, to] of [['@dev@lab', []], ['@dev@far', ['dev@lab']], ['@dev@far', ['dev']], ['@dev', ['dev@lab', 'dev@far']],
+    ['@dev@lab-', ['dev@lab']], ['@dev@lab@x', ['dev@lab']], ['a@dev@lab', ['dev@lab']], ['@de', ['dev@lab']]]) assert.deepEqual(seg(text, to), [text], text);
+  assert.equal(segments('`@dev@lab`', new Set(['dev@lab']))[0].kind, 'code');
+});
+
 test('the completer: where a name may start, which names, and the pick', () => {
   assert.deepEqual(completeAt('ask @', 5), { start: 4, prefix: '' });
   assert.deepEqual(completeAt('ask @bo', 7), { start: 4, prefix: 'bo' });
@@ -333,6 +373,8 @@ test('the words around a post: the whole-room question, unresolved names, the hi
   // S1/R6: from the server's refusal, never from the page's reading of the text.
   assert.equal(wholeRoomAsk({ error: 'unknown_mention', first: 'ci-fixr', handles: ['boss', 'ci-fixer'] }),
     'No member is called ci-fixr. Members here: boss, ci-fixer. Send to the whole room?');
+  assert.equal(wholeRoomAsk({ first: 'Dev', handles: ['boss', 'dev@lab', 'dev@far'] }), 'More than one agent here is called Dev: write @dev@lab or @dev@far. Send to the whole room?');
+  assert.equal(wholeRoomAsk({ first: 'dev@x', handles: ['dev@lab'] }), 'No member is called dev@x. Members here: dev@lab. Send to the whole room?');
   assert.equal(wholeRoomAsk({ first: 'ci-fixr\u202e\u202d x', handles: [] }), 'No member is called ci-fixr x. Send to the whole room?', 'the name is one line of text');
   assert.equal(wholeRoomAsk({ first: 'x'.repeat(100) }), `No member is called ${'x'.repeat(64)}. Send to the whole room?`);
   assert.equal(wholeRoomAsk({ handles: ['<b>', 7, 'w1'] }), 'The message starts with a name that is no member here. Members here: w1. Send to the whole room?');
@@ -414,9 +456,9 @@ test('sendErrorText: fixed words, else the answer as text', () => {
 });
 
 test('errorText prefers the hub message and bounds it', () => {
-  // The hub's two real error shapes: an API error, and the session 401.
+  // The hub's error shapes; a 401 is always a front's.
   assert.equal(errorText(400, { error: { code: 'validation', message: 'too long' } }), 'too long (HTTP 400)');
-  assert.equal(errorText(401, { error: 'authentication required' }), 'authentication required (HTTP 401)');
+  assert.equal(errorText(401, { error: 'authentication required' }), 'sign-in is needed again: reload the page (HTTP 401)');
   assert.equal(errorText(403, { message: 'refused' }), 'refused (HTTP 403)');
   assert.equal(errorText(502, 'bad gateway\n'), 'bad gateway (HTTP 502)');
   assert.equal(errorText(500, null), 'request failed (HTTP 500)');
@@ -809,6 +851,9 @@ test('toMark: the server\'s recipients when the page drew no chip for one (S1)',
   assert.equal(toMark(m([]), core, new Set()), '');
   assert.equal(toMark(m(['op']), core, new Set()), '', 'a person addressed is not an agent left without a chip');
   assert.equal(toMark(m(['w1']), null, new Set()), '');
+  const joint = { members: [...core.members, { kind: 'remote', name: 'dev', instance: '22222222-2222-4222-8222-222222222222', instanceName: 'lab' }] };
+  assert.equal(toMark(m(['dev@lab']), joint, new Set()), 'to: dev@lab', 'an agent of another instance with no chip is named');
+  assert.equal(toMark(m(['dev@lab']), joint, new Set(['dev@lab'])), '');
 });
 
 test('a remote message (an agent of another instance) shows with its instance, as plain text', () => {
@@ -839,6 +884,13 @@ test('a remote message from a person shows its login and instance; the operator 
   assert.equal(classify(p({ person: '' })), 'hidden');
   // A login with white space, control or format characters is not shown.
   for (const bad of ['a b@x', 'a\u202eb@x', 'a\nb@x', 'a\u200db@x']) assert.equal(classify(p({ person: bad })), 'hidden', bad);
+  // A long login is cut, so the instance's name stays on the line; a blank
+  // character in one is made visible.
+  const long = 'b'.repeat(240) + '@x.org';
+  assert.equal(fromName(p({ person: long }), null), 'b'.repeat(63) + '\u2026 (acme)');
+  assert.equal(p({ person: long }).person, long);
+  assert.equal(fromName(p({ person: 'b'.repeat(64) }), null), 'b'.repeat(64) + ' (acme)');
+  assert.equal(fromName(p({ person: 'boss\u2800@x.org' }), null), 'boss_@x.org (acme)');
 });
 
 test('externalLink: only http(s) with a host; an international host in its ASCII form; credentials noted', () => {
@@ -1007,4 +1059,73 @@ test('peerFor names the pinned instance an address is on', () => {
   assert.equal(peerFor('http://lab.example.com/x', roster), null);
   assert.equal(peerFor('not a url', roster), null);
   assert.equal(peerFor('https://lab.example.com/', null), null);
+});
+
+test('connectionState: only no answer and a gateway\'s 502, 503, 504 are a lost connection', () => {
+  for (const status of [0, 502, 503, 504]) assert.equal(connectionState({ status }), 'lost', String(status));
+  for (const status of [200, 201, 400, 403, 404, 409, 429, 500, 505]) assert.equal(connectionState({ status }), '', String(status));
+  assert.equal(connectionState({ status: 0, redirect: true }), 'signin');
+  assert.equal(connectionState({ status: 401 }), 'signin');
+});
+
+test('retryAfterMs reads seconds and dates, and nothing else', () => {
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  assert.equal(retryAfterMs('20', now), 20000);
+  assert.equal(retryAfterMs('Thu, 01 Jan 2026 00:00:30 GMT', now), 30000);
+  assert.equal(retryAfterMs('Thu, 01 Jan 2025 00:00:30 GMT', now), 0);
+  for (const h of ['', 'soon', '-5', undefined, null, 7]) assert.equal(retryAfterMs(h, now), 0, String(h));
+});
+
+test('nextRetry backs off with jitter and stops 3 minutes after the first loss', () => {
+  for (const random of [0, 0.5, 1]) {
+    let now = 1e12;
+    let plan = null;
+    const steps = [];
+    for (;;) {
+      const next = nextRetry(plan, now, now, 0, random);
+      if (!next) break;
+      steps.push(next.at - now);
+      plan = next;
+      now = next.at;
+    }
+    assert.equal(now, 1e12 + RETRY_WINDOW_MS, 'the last attempt is at the end');
+    assert.ok(steps.length >= 8 && steps.length <= 16, String(steps.length));
+    assert.ok(Math.max(...steps) <= 30000);
+    assert.ok(steps[1] > steps[0] && steps[2] > steps[1]);
+  }
+  assert.notEqual(nextRetry(null, 0, 0, 0, 0).at, nextRetry(null, 0, 0, 0, 1).at, 'many tabs spread out');
+});
+
+test('nextRetry never goes before a Retry-After, and gives up on one past the window', () => {
+  const plan = nextRetry(null, 0, 0, 20000, 0);
+  assert.equal(plan.notBefore, 20000);
+  assert.ok(plan.at >= 20000);
+  assert.ok(nextRetry(null, 0, 0, RETRY_WINDOW_MS, 1).at === RETRY_WINDOW_MS);
+  assert.equal(nextRetry(null, 0, 0, RETRY_WINDOW_MS + 1), null);
+});
+
+test('nextRetry goes by the wall clock: a sleep starts the window again, a slow timer does not', () => {
+  const plan = { since: 0, attempt: 5, at: 170000, notBefore: 0 };
+  assert.equal(nextRetry(plan, 185000, 185000), null, 'late, but awake');
+  const woke = 170000 + ASLEEP_MS + 1;
+  assert.deepEqual([nextRetry(plan, woke, woke).since, nextRetry(plan, woke, woke).attempt], [woke, 1]);
+  assert.equal(nextRetry(plan, 170000, 9e6).since, 9e6, 'slept during the attempt');
+  assert.equal(nextRetry({ ...plan, since: 5000, at: 6000 }, 1000, 1000).since, 1000, 'the clock was set back');
+});
+
+test('leftover keeps what was typed after the sent text', () => {
+  assert.equal(leftover('  hello ', 'hello'), '');
+  assert.equal(leftover('hello\nmore ', 'hello'), 'more ');
+  assert.equal(leftover('hello, more', 'hello'), 'hello, more', 'an edit, not an addition');
+  assert.equal(leftover('other', 'hello'), 'other');
+  assert.equal(leftover('', 'hello'), '');
+});
+
+test('connectionText: the room\'s message before the page\'s own reads; another party\'s text on one line', () => {
+  assert.deepEqual(connectionText(null, ''), { text: '', retry: false });
+  assert.deepEqual(connectionText({ waiting: true }, 'failed'), { text: 'Reconnecting… Your message is kept and will be sent.', retry: false });
+  assert.deepEqual(connectionText({ failed: true, lead: '', text: '' }, 'waiting'), { text: 'Couldn’t reach the session. Your message is kept.', retry: true });
+  assert.equal(connectionText({ failed: true, lead: '', text: `a\nb${'x'.repeat(80)}` }, '').text, `Couldn’t reach the session. Not sent: “a b${'x'.repeat(57)}…”`);
+  assert.deepEqual(connectionText(null, 'waiting'), { text: 'Reconnecting…', retry: false });
+  assert.equal(connectionText(null, 'signin').retry, false);
 });

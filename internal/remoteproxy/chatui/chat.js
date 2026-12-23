@@ -44,6 +44,7 @@
 //     lever:room-request  no detail. Sends lever:room and lever:agents
 //                         again (a script that loaded late asks).
 
+import { pageAt, under } from './base.js';
 import {
   UPLOAD_MS,
   VOICE_MIN_SAMPLES,
@@ -80,6 +81,7 @@ import {
   contactMark,
   deliveryMarks,
   fromName,
+  fullHandles,
   AGENT_NAME,
   ROOM_ID,
   api,
@@ -107,6 +109,12 @@ import {
   unverifiedMark,
   wholeRoomAsk,
   sendErrorText,
+  ASLEEP_MS,
+  connectionState,
+  connectionText,
+  leftover,
+  nextRetry,
+  retryAfterMs,
   WAKE_POLLS,
   WAKE_POLL_MS,
   agentList,
@@ -137,6 +145,7 @@ import {
 const PAGE = 50; // messages per history request
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
 const RETRY_MS = 5000; // between attempts to start while the broker is away
+const SPREAD_MS = 1000; // what many tabs that reconnect at once are spread over
 // Per-tab storage (sessionStorage), every key "lever-chat-…". Drafts and
 // unsent records are kept by login and room, and all of them are cleared
 // when the tab's stored login is another (claimStorage): what one login
@@ -154,6 +163,11 @@ const unsentKey = (id) => `lever-chat-unsent:${who()}:${id}`;
 // An unsent record lasts UNSENT_MS at most: a later message with the same
 // text gets a key of its own.
 const UNSENT_MS = 10 * 60000;
+// One the page is sending again, or gave up on and shows (held), lasts
+// longer; past UNSENT_MS the page does not send it by itself.
+const HELD_MS = 24 * 3600000;
+const TOO_OLD = { stale: true, blocked: 'it waited for more than 10 minutes' };
+const STALE_NOTE = 'Not sent by itself after more than 10 minutes.';
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -188,6 +202,9 @@ const el = {
   list: $('list'),
   form: $('composer'),
   error: $('error'),
+  conn: $('conn'),
+  retry: $('retry'),
+  discard: $('discard'),
   note: $('note'),
   ask: $('ask'),
   text: $('text'),
@@ -257,11 +274,23 @@ let olderMore = false; // the broker holds messages older than the oldest shown
 let emptyMore = false; // the newest page came back empty, yet said there was more
 let lateShown = 0; // the messages shown with "delivery not confirmed"
 let toMeOnly = false; // the To me filter
-let sending = false;
+// outbox: room id → the room's one send that is not settled: {c, text, key,
+// at, login, reused, whole, phase, plan, trying, timer, apart, next, lead}.
+// phase is 'sending', 'waiting' (the connection was lost; plan says when it
+// goes again) or 'failed' (given up on; Retry). trying: an attempt was lost.
+// apart: the box holds another text, so the line quotes this one; next: that
+// text, to go after it. A room takes no other send until this one settles,
+// so messages stay in order.
+const outbox = new Map();
+const busy = (c) => !!c && outbox.has(c.id) && outbox.get(c.id).phase !== 'failed';
+// link: null while the page's own reads are answered, else {state, plan,
+// timer}: 'waiting', 'failed' or 'signin'.
+let link = null;
+let lastPoll = Date.now();
 let uploading = false; // a file upload is under way
 let filesOpen = false; // the Files panel is open
 let filesSeq = 0; // counts Files panel reads and closes
-let waking = ''; // the agent a send is waking ('' = none)
+const waking = new Set(); // the agents sends are waking
 // thinking: {room, seq, saw} from a stored send until THINKING_MS pass, or
 // until the agent, having reported working (saw), reports anything else.
 // See thinkingShown.
@@ -305,14 +334,14 @@ function stored(key) {
   }
 }
 
-// localLink is p as a link target on this origin, or ''. The browser's URL
+// localLink is p, a /lever/ path, as a link target on this origin, or ''. The browser's URL
 // parser decides (it drops tabs, newlines and dot segments a string check
 // would miss), and the parsed URL is returned whole so nothing reparses it:
 // "/.//evil.test" has the path "//evil.test", another host if read again.
 function localLink(p) {
   if (typeof p !== 'string' || !p.startsWith('/')) return '';
   try {
-    const u = new URL(p, location.origin);
+    const u = new URL(under(p), location.origin);
     return u.origin === location.origin && !u.pathname.startsWith('//') ? u.href : '';
   } catch {
     return '';
@@ -453,7 +482,7 @@ function messageBody(m) {
   const body = document.createElement('div');
   body.className = 'body';
   const parts = segments(messageText(m), new Set(m.to.map((t) => t.toLowerCase())));
-  const drawn = new Set(parts.filter((p) => p.kind === 'mention').map((p) => p.text.slice(1).toLowerCase()));
+  const drawn = new Set(parts.filter((p) => p.kind === 'mention').map((p) => p.name));
   const mark = toMark(m, chat ? chat.room : null, drawn);
   if (parts.length === 1 && parts[0].kind === 'text' && !mark) {
     setText(body, parts[0].text);
@@ -717,7 +746,11 @@ claimFormat();
 function claimStorage() {
   if (!roster) return;
   const prev = stored(LOGIN_KEY);
-  if (prev !== null && prev !== roster.login) clearChatStorage();
+  if (prev !== null && prev !== roster.login) {
+    clearChatStorage();
+    for (const job of outbox.values()) clearTimeout(job.timer);
+    outbox.clear();
+  }
   if (prev !== roster.login) store(LOGIN_KEY, roster.login);
 }
 
@@ -753,17 +786,15 @@ async function markRead(c) {
   if (unclear(res) && lastMarked.get(c.id) === newest.id) lastMarked.delete(c.id);
 }
 
+// The open room's record too, when the room was opened again (a new chat
+// object) while c's send ran.
 function setUnsent(c, v) {
   c.unsent = v;
+  if (chat && chat.id === c.id) chat.unsent = v;
   store(unsentKey(c.id), v ? JSON.stringify(v) : null);
 }
 
-// dropUnsent ends c's record, and the open room's too when the room was
-// opened again (a new chat object) while c's send ran.
-function dropUnsent(c) {
-  setUnsent(c, null);
-  if (chat && chat !== c && chat.id === c.id) chat.unsent = null;
-}
+const dropUnsent = (c) => setUnsent(c, null);
 
 // The broker finds a repeat by key and stores it once; the record keeps
 // its key for UNSENT_MS.
@@ -774,7 +805,7 @@ function loadUnsent(c) {
       store(unsentKey(c.id), null);
       return;
     }
-    c.unsent = { text: v.text, key: v.key, at: v.at };
+    c.unsent = { text: v.text, key: v.key, at: v.at, asked: Number.isFinite(v.asked) ? v.asked : v.at, ...(v.held === 'retry' || v.held === 'failed' ? { held: v.held } : {}) };
     liveUnsent(c);
   } catch {
     store(unsentKey(c.id), null); // not a record
@@ -782,10 +813,10 @@ function loadUnsent(c) {
 }
 
 // liveUnsent is c's unsent record, ended first when it is past UNSENT_MS
-// (or dated ahead of the clock).
+// (HELD_MS for a held one), or dated ahead of the clock.
 function liveUnsent(c) {
   const u = c.unsent;
-  if (u && (Date.now() - u.at > UNSENT_MS || u.at - Date.now() > UNSENT_MS)) dropUnsent(c);
+  if (u && (Date.now() - u.at > (u.held ? HELD_MS : UNSENT_MS) || u.at - Date.now() > UNSENT_MS)) dropUnsent(c);
   return c.unsent;
 }
 
@@ -795,7 +826,18 @@ function seenUnsent(c, items) {
   const u = c.unsent;
   if (!u) return;
   const seen = items.some((m) => classify(m) === 'mine' && m.text === u.text && Date.parse(m.time) > u.at);
-  if (seen) dropUnsent(c);
+  if (!seen) return;
+  // A send under way is settled by its own answer. One given up on ends
+  // here and is not posted: the text may have come from another tab or device,
+  // under another key.
+  const job = outbox.get(c.id);
+  if (job && job.phase !== 'failed') return;
+  dropUnsent(c);
+  if (!job) return;
+  outbox.delete(c.id);
+  if (!job.apart) setBox(c, leftover(boxText(c), job.text));
+  syncSend();
+  syncConn();
 }
 
 const refreshSoon = makeCoalescer(() => void refresh(), REFRESH_GAP_MS);
@@ -913,17 +955,22 @@ async function readList() {
   const seq = ++listSeq;
   const [a, r] = await Promise.all([api('/lever/api/agents'), api('/lever/api/rooms')]);
   const l = a.ok ? agentList(a.body) : null;
-  if (!l) return { error: errorText(a.status, a.body), status: a.status, seq };
+  if (!l) return { error: errorText(a.status, a.body), status: a.status, seq, ...lostBy(a) };
   const rs = r.ok ? roomList(r.body) : null;
-  if (!rs) return { error: errorText(r.status, r.body), status: r.status, seq };
+  if (!rs) return { error: errorText(r.status, r.body), status: r.status, seq, ...lostBy(r) };
   return { roster: l, rooms: rs, seq };
 }
+
+const lostBy = (res) => ({ conn: connectionState(res), retryAfter: res.retryAfter });
 
 // An answer older than the one shown is dropped.
 function applyLists(l) {
   if (l.seq < appliedSeq) return;
   appliedSeq = l.seq;
-  if (!l.degraded) showListNote('');
+  if (!l.degraded) {
+    showListNote('');
+    linkBack();
+  }
   roster = l.roster;
   rooms = l.rooms;
   claimStorage();
@@ -966,7 +1013,7 @@ function applyLists(l) {
 // a read succeeds.
 function degrade(failed) {
   if (!roster) return;
-  showListNote(`The room list cannot be read: ${failed.error}. Trying again.`);
+  showListNote(link && link.state === 'waiting' ? 'Reconnecting…' : `The room list cannot be read: ${failed.error}. Trying again.`);
   const unknown = (m) => (m.kind === 'agent' ? { ...m, state: 'unknown' } : m);
   applyLists({
     degraded: true,
@@ -983,9 +1030,11 @@ async function reloadList() {
     return;
   }
   listing = true;
+  const began = Date.now();
   try {
     const l = await readList();
     if (l.error) {
+      linkFailed(l, began);
       degrade(l);
     } else {
       showListNote('');
@@ -1018,6 +1067,9 @@ function applyView() {
   } else {
     showState('', true);
   }
+  // While the page reconnects its states are unknown: a box that took a
+  // message goes on taking text.
+  if (link && r.canPost && (!c.view || c.view.input)) v = { ...v, input: true, note: '' };
   c.view = v;
   // A room renamed since it opened shows its new name.
   const title = roomTitle(r, roster);
@@ -1043,14 +1095,14 @@ function applyView() {
   el.text.placeholder = placeholder(r, roster);
   el.text.disabled = !v.input;
   syncSend();
-  showNote(waking && waking === c.agent ? `waking ${c.agent}…` : v.note || c.sent || '');
+  showNote(waking.has(c.agent) ? `waking ${c.agent}…` : v.note || c.sent || '');
   el.ask.hidden = !v.ask;
   setText(el.ask, v.ask ? `Ask the manager to start ${c.agent}` : '');
   if (!v.input) closeComplete();
 }
 
 function syncSend() {
-  el.send.disabled = sending || uploading || !chat || !chat.view || !chat.view.input;
+  el.send.disabled = busy(chat) || uploading || !chat || !chat.view || !chat.view.input;
   syncAttach();
 }
 
@@ -1068,7 +1120,7 @@ function syncAttach() {
   const on = !!(roster && roster.files && chat && chat.agent && !(a && a.noFiles));
   el.attach.hidden = !on || !roster.files.uploads;
   el.files.hidden = !on;
-  el.attach.disabled = uploading || sending || !chat || !chat.view || !chat.view.input;
+  el.attach.disabled = uploading || busy(chat) || !chat || !chat.view || !chat.view.input;
   if (!on && filesOpen) closeFiles();
   syncMic();
   syncReadVoice();
@@ -1087,7 +1139,7 @@ function setFilter(on) {
 function syncComplete() {
   const c = chat;
   const at = c && c.room.canPost && !el.text.disabled ? completeAt(el.text.value, el.text.selectionEnd) : null;
-  const items = at ? completions(roomHandles(c.room, roster), at.prefix) : [];
+  const items = at ? completions(at.prefix.includes('@') ? fullHandles(c.room) : roomHandles(c.room, roster), at.prefix) : [];
   if (!items.length) {
     closeComplete();
     return;
@@ -1361,7 +1413,7 @@ function sendTranscript(text) {
   el.text.value = insertText(v, v.length, v.length, text).value;
   saveDraft();
   grow();
-  if (sending) {
+  if (busy(chat)) {
     showError('The dictation is in the message box: press Send when the message before it has gone.');
     return;
   }
@@ -1375,7 +1427,7 @@ function sendTranscript(text) {
     showError('The dictation is in the message box; it was not sent, as the chat cannot take a message now.');
     return;
   }
-  void send();
+  send();
 }
 
 function placeTranscript(room, text) {
@@ -1607,7 +1659,7 @@ async function speakPart(s, agent, id, text, voice) {
   s.aborts.add(limit);
   const timer = setTimeout(() => limit.abort(), SPEAK_MS);
   try {
-    const res = await fetch(SPEAK_PATH, {
+    const res = await fetch(under(SPEAK_PATH), {
       method: 'POST',
       credentials: 'same-origin',
       redirect: 'manual',
@@ -1840,7 +1892,7 @@ function sendFile(name, file, progress) {
       }
       resolve({ ok: status >= 200 && status < 300, status, body });
     };
-    xhr.open('POST', `/lever/api/files/${encodeURIComponent(name)}`);
+    xhr.open('POST', under(`/lever/api/files/${encodeURIComponent(name)}`));
     xhr.timeout = UPLOAD_MS;
     xhr.setRequestHeader('Accept', 'application/json');
     // The proxy refuses an upload without it: a custom header needs a CORS
@@ -1863,7 +1915,7 @@ function sendFile(name, file, progress) {
 async function upload(file) {
   const c = chat;
   const cfg = roster && roster.files;
-  if (!file || !c || !c.agent || el.attach.hidden || !cfg || uploading || sending) return;
+  if (!file || !c || !c.agent || el.attach.hidden || !cfg || uploading || busy(c)) return;
   const why = fileCheck(file, cfg);
   if (why) {
     showError(why);
@@ -1885,18 +1937,19 @@ async function upload(file) {
   }
   const name = oneLine(res.body.name, 120);
   if (filesOpen && here()) void loadFiles();
-  if (c.unsent) {
+  if (c.unsent || outbox.has(c.id)) {
     // A message not yet stored holds the unsent record and its key: the
     // note would replace it, and a press of Send would then post that
     // message under a new key, perhaps a second time.
     if (here()) showError(`Uploaded ${name}. No chat message was sent about it while your last message is not stored: tell ${c.agent} yourself.`);
     return;
   }
-  sending = true;
+  const job = newJob(c, uploadNote(name));
+  outbox.set(c.id, job);
   syncSend();
   syncAttach();
-  const out = await deliver(c, uploadNote(name));
-  sending = false;
+  const out = await deliver(job);
+  if (outbox.get(c.id) === job) outbox.delete(c.id);
   syncSend();
   syncAttach();
   if (!out.blocked && storedNow(out.res)) {
@@ -2000,10 +2053,12 @@ function openRoom(id) {
   el.readonly.hidden = r.canPost;
   loadUnsent(chat);
   loadDraft();
+  resumeHeld(chat);
   applyView();
   syncAttach();
   grow();
   showNotice('');
+  syncConn();
   emitRoom();
   void refresh();
 }
@@ -2046,6 +2101,7 @@ function closeChat() {
   el.readonly.hidden = true;
   el.form.hidden = true;
   syncAttach();
+  syncConn();
   showNotice('Choose a room from the list.');
   if (roster) renderRooms();
   emitRoom();
@@ -2058,7 +2114,7 @@ function closeChat() {
 function openStream() {
   if (!roster) return;
   if (stream) stream.close();
-  stream = new EventSource('/lever/api/events');
+  stream = new EventSource(under('/lever/api/events'));
   stream.addEventListener('update', (ev) => {
     let room = '';
     try {
@@ -2082,12 +2138,77 @@ function openStream() {
     }
   });
   stream.addEventListener('error', () => {
+    // The browser opens it again by itself. The first fault asks at once
+    // whether the server answers at all; the stream alone says no more, as
+    // the page goes on by polling.
+    if (!streamFailed && !link) setTimeout(() => void (link || reloadList()), SPREAD_MS * (1 + Math.random()));
     streamFailed = true;
   });
 }
 
+// syncConn shows how the connection is. The text is written only when it
+// changes, so a screen reader hears each state once.
+function syncConn() {
+  const job = chat && outbox.get(chat.id);
+  const held = job && job.phase === 'failed' ? { failed: true, lead: job.lead, text: job.apart ? job.text : '' } : job && job.trying ? { waiting: true } : null;
+  const v = connectionText(held, link ? link.state : '');
+  if (el.conn.textContent !== v.text) setText(el.conn, v.text);
+  el.retry.hidden = !v.retry;
+  // One in the box is discarded by editing it.
+  el.discard.hidden = !(job && job.phase === 'failed' && job.apart);
+}
+
+// linkFailed: a list read that began at began has no list. Only a server
+// that is not reached is tried again here; anything else is left to the poll.
+function linkFailed(l, began) {
+  if (!l.conn) {
+    linkBack();
+    return;
+  }
+  if (link) clearTimeout(link.timer);
+  if (l.conn === 'signin') {
+    link = { state: 'signin', plan: null, timer: 0 };
+  } else if (!link || link.state !== 'failed') {
+    const now = Date.now();
+    const plan = nextRetry(link && link.plan, began, now, retryAfterMs(l.retryAfter, now));
+    link = { state: plan ? 'waiting' : 'failed', plan, timer: 0 };
+    if (plan) armLink(plan.at - now);
+  }
+  syncConn();
+}
+
+function armLink(ms) {
+  clearTimeout(link.timer);
+  // Hidden, it waits: wakeUp asks when the page shows again.
+  link.timer = setTimeout(() => {
+    if (document.visibilityState === 'visible') void reloadList();
+  }, ms);
+}
+
+function linkBack() {
+  if (!link) return;
+  clearTimeout(link.timer);
+  link = null;
+  syncConn();
+  if (!stream || stream.readyState === EventSource.CLOSED) openStream();
+  refreshSoon();
+  for (const job of outbox.values()) soon(job);
+}
+
+// wakeUp: the page shows again, or the network is back. Timers stand still
+// while a machine sleeps, so what waits goes now, a little spread out, but
+// not before a Retry-After.
+function wakeUp() {
+  if (link && link.state === 'waiting') armLink(Math.max((link.plan ? link.plan.notBefore : 0) - Date.now(), SPREAD_MS * Math.random()));
+  for (const job of outbox.values()) soon(job);
+}
+
 function poll() {
-  if (document.visibilityState !== 'visible') return;
+  // A page that slept may hold a stream that is dead without a fault.
+  const slept = Date.now() - lastPoll > ASLEEP_MS;
+  lastPoll = Date.now();
+  if (slept) openStream();
+  if (document.visibilityState !== 'visible' || (link && link.state === 'waiting')) return;
   void reloadList();
   refreshSoon();
   if (filesOpen) void loadFiles();
@@ -2102,7 +2223,7 @@ function newKey() {
 
 // whole: the person confirmed "send to the whole room" after the server
 // refused a first name that is no member.
-function post(c, text, key, whole) {
+function post({ c, text, key, whole }) {
   return postJSON(`${roomPath(c.id)}/messages`, whole ? { text, key, wholeRoom: true } : { text, key });
 }
 
@@ -2143,61 +2264,181 @@ function errorWord(res) {
   return res && res.body && typeof res.body === 'object' && typeof res.body.error === 'string' ? res.body.error : '';
 }
 
-// send keeps room c to the end: what it shows, it shows only while c is
-// still open. A person sees one of two outcomes: stored (the draft clears
-// and the message shows) or not stored (the draft stays).
-async function send() {
+// newJob is a send of text in room c. The same text as the room's unsent
+// record goes under its key; reused: an earlier attempt may be stored under it.
+// asked is when a person last pressed Send or Retry for it.
+function newJob(c, text, asked = Date.now()) {
+  const old = liveUnsent(c);
+  const same = !!old && old.text === text;
+  return { c, text, key: same ? old.key : newKey(), at: same ? old.at : Date.now(), asked, login: roster.login, reused: same,
+    whole: false, phase: 'sending', plan: null, trying: false, timer: 0, apart: false, next: '', lead: '' };
+}
+
+const keepJob = (job, held) => setUnsent(job.c, { text: job.text, key: job.key, at: job.at, asked: job.asked, ...(held ? { held } : {}) });
+
+// stale: a person asked for this send too long ago (the machine slept, say)
+// for it to still go by itself.
+const stale = (job) => Date.now() - job.asked > UNSENT_MS;
+
+const isOpen = (c) => !!chat && chat.id === c.id;
+
+// boxText and setBox: room c's message box, or its draft while another room
+// is open.
+const boxText = (c) => (isOpen(c) ? el.text.value : stored(draftKey(c.id)) || '');
+function setBox(c, text) {
+  if (boxText(c) === text) return;
+  if (!isOpen(c)) {
+    store(draftKey(c.id), text);
+    return;
+  }
+  el.text.value = text;
+  saveDraft();
+  grow();
+}
+
+// send sends the open room's box. After a message the page gave up on, the
+// same text is that message again; one typed besides it goes after it.
+function send(asked = Date.now()) {
   const c = chat;
   const text = el.text.value.trim();
   // Not during an upload: its chat note goes through deliver too, and two
   // sends at once would share the one unsent record.
-  if (sending || uploading || !text || !c) return;
+  if (busy(c) || uploading || !text || !c) return;
   const length = messageLength(text);
   if (length > MAX_MESSAGE) {
     showError(`The message is ${length} characters; the limit is ${MAX_MESSAGE}.`);
     return;
   }
-  sending = true;
   openWant = null;
   closeComplete();
+  const held = outbox.get(c.id);
+  if (held && (held.apart || held.text === text)) {
+    held.next = held.text === text ? '' : text;
+    held.asked = asked;
+    void run(held, true);
+    return;
+  }
+  const job = newJob(c, text, asked);
+  outbox.set(c.id, job);
+  void run(job, true);
+}
+
+// soon runs a waiting job again shortly, but not before a Retry-After.
+function soon(job) {
+  if (job.phase === 'waiting') arm(job, Math.max(job.plan.notBefore - Date.now(), SPREAD_MS * Math.random()));
+}
+
+function arm(job, ms) {
+  clearTimeout(job.timer);
+  job.timer = setTimeout(() => void run(job, false), ms);
+}
+
+// giveUp stops trying: Retry (or Send) sends the message again under its
+// key. What was typed besides it stays in the box; the line then quotes it.
+function giveUp(job, lead) {
+  setBox(job.c, leftover(boxText(job.c), job.text) || job.text);
+  job.apart = boxText(job.c).trim() !== job.text;
+  Object.assign(job, { phase: 'failed', plan: null, next: '', lead });
+  keepJob(job, 'failed');
+}
+
+// resumeHeld takes up the send a reload cut off, with its full time again;
+// an old one, and one given up on, waits for Retry.
+function resumeHeld(c) {
+  const u = liveUnsent(c);
+  if (!u || !u.held || outbox.has(c.id) || !c.room.canPost) return;
+  const job = { ...newJob(c, u.text, Number.isFinite(u.asked) ? u.asked : u.at), trying: true };
+  outbox.set(c.id, job);
+  if (u.held === 'failed' || stale(job)) {
+    giveUp(job, u.held === 'failed' ? '' : STALE_NOTE);
+    return;
+  }
+  const now = Date.now();
+  job.plan = nextRetry(null, now, now);
+  job.phase = 'waiting';
+  soon(job);
+}
+
+// run makes one attempt at job. byHand: a person asked for it just now, so
+// the focus and the log follow it. What it shows, it shows only while the
+// room is open. A person sees one of three outcomes: stored (the draft
+// clears and the message shows), not stored (the draft stays), or no
+// connection, tried again until nextRetry gives up.
+async function run(job, byHand) {
+  const { c, text } = job;
+  clearTimeout(job.timer);
+  job.phase = 'sending';
   syncSend();
-  showError('');
+  if (byHand && isOpen(c)) showError('');
   c.sent = '';
-  const out = await deliver(c, text);
-  sending = false;
-  syncSend();
-  const here = !!chat && chat.id === c.id;
+  syncConn();
+  const began = Date.now();
+  const out = await deliver(job);
+  // Another login took the page over: nothing here is its own.
+  if (outbox.get(c.id) !== job) return;
+  const { res } = out;
+  if (out.stale) {
+    giveUp(job, STALE_NOTE);
+    syncSend();
+    syncConn();
+    return;
+  }
+  if (out.lost) {
+    const now = Date.now();
+    job.trying = true;
+    job.plan = nextRetry(job.plan, began, now, retryAfterMs(out.lost.retryAfter, now));
+    if (job.plan) {
+      job.phase = 'waiting';
+      keepJob(job, 'retry');
+      arm(job, job.plan.at - now);
+    } else {
+      giveUp(job, '');
+    }
+    syncSend();
+    syncConn();
+    return;
+  }
   const say = (t) => {
-    if (here) showError(t);
+    if (isOpen(c)) showError(t);
   };
-  const { res, reused } = out;
+  const done = !out.blocked && !out.declined && storedNow(res);
+  outbox.delete(c.id);
+  if (!done && !boxText(c).includes(text)) {
+    // The box took another text meanwhile: this one is not lost.
+    if (!out.blocked && !out.declined && notRefused(res)) {
+      outbox.set(c.id, job);
+      giveUp(job, `Not stored (${reason(res)}).`);
+      syncSend();
+      syncConn();
+      return;
+    }
+    setBox(c, `${text}\n${boxText(c)}`.trimEnd());
+  }
+  if (!done && c.unsent && c.unsent.held) keepJob(job);
+  syncSend();
+  syncConn();
   if (out.blocked) {
     say(`Not sent: ${out.blocked}`);
   } else if (out.declined) {
     // The whole room was not wanted: nothing was stored, and the key is
     // done with unless an earlier attempt may be stored under it.
-    if (!reused) dropUnsent(c);
+    if (!job.reused) dropUnsent(c);
     say('Not sent. Your message is kept: name a member, or send it to the whole room.');
-  } else if (storedNow(res)) {
+  } else if (done) {
     // Stored. Only this answer clears the draft, and only the text that was
     // sent: text typed while the send was under way stays.
     dropUnsent(c);
-    if (here && el.text.value.trim() === text) {
-      el.text.value = '';
-      saveDraft();
-      grow();
-    } else if (!here && (stored(draftKey(c.id)) || '').trim() === text) {
-      store(draftKey(c.id), '');
-    }
+    setBox(c, leftover(boxText(c), text));
     c.sent = unresolvedNote(res.body);
     if (chat === c) applyView();
     startThinking(c);
-    // A sent message shows at once, wherever the room was scrolled to.
-    if (chat === c) pinned = true;
-    if (chat === c && mergeMessages(messages, [sentMessage(res)])) render(true);
+    // A sent message shows at once, wherever the room was scrolled to; one
+    // sent by itself later leaves the reader where they are.
+    if (chat === c && byHand) pinned = true;
+    if (chat === c && mergeMessages(messages, [sentMessage(res)])) render(byHand);
     else if (chat === c) {
       syncDots();
-      toEnd();
+      stickToEnd();
     }
     refreshSoon();
   } else if (notRefused(res)) {
@@ -2211,77 +2452,93 @@ async function send() {
     // done with; one an earlier unanswered attempt used stays, as that
     // attempt may be stored (a later press under it is stored at most once),
     // unless the broker says the key is taken. The draft stays in the box.
-    if (!reused || errorWord(res) === 'key-reused') dropUnsent(c);
+    if (!job.reused || errorWord(res) === 'key-reused') dropUnsent(c);
     say(`Not sent: ${reason(res)}`);
     listSoon();
   }
-  if (here) el.text.focus();
+  if (!isOpen(c)) return;
+  if (byHand) el.text.focus();
+  // The message typed after a held one, and sent with it.
+  if (done && job.next && el.text.value.trim() === job.next) send(job.asked);
 }
 
-// deliver returns {res, reused}, {declined, reused} when the person said no
-// to the whole room, or {blocked} when nothing was posted. reused: the key
-// was the unsent record's, from an earlier attempt.
-async function deliver(c, text) {
+// deliver returns {res}, {declined} when the person said no to the whole
+// room, {blocked} when nothing was posted, {stale} when it is too old to go
+// by itself, or {lost} (the answer that says
+// so) when the server was not reached; an upload's note reads a lost one's
+// res or blocked too, as it is not tried again.
+async function deliver(job) {
+  const { c, text } = job;
+  if (stale(job)) return TOO_OLD;
   const l = await readList();
-  if (l.error) return { blocked: l.error };
+  if (l.error) return { blocked: l.error, ...(l.conn === 'lost' ? { lost: l } : {}) };
   applyLists(l);
+  if (roster.login !== job.login) return { blocked: 'the page is signed in as another login; reload it.' };
   const r = l.rooms.find((x) => x.id === c.id);
   if (!r || !r.canPost) return { blocked: 'you can no longer post in this room.' };
   // The room is no longer the one the page opened (its agent changed):
   // nothing is posted or woken for the old one.
   if (twoAgent(r) !== c.agent) return { blocked: 'the room changed; open it again.' };
-  // reused is decided before the wake: the wake records a fresh key for
-  // new text first, and a key no earlier attempt posted is not reused.
-  const old = liveUnsent(c);
-  const reuse = !!old && old.text === text;
   if (c.agent) {
-    const a = twoView(c);
+    const a = twoView({ ...c, room: r });
     const view = inputView(a, !!managerRoom(), roster && roster.tier);
+    // A host that just woke may not know its agents' states yet.
+    if (job.trying && (!a || a.state === 'unknown')) return { lost: { retryAfter: '' } };
     if (!view.input) return { blocked: view.note || `${c.agent} cannot take messages now (${chipText(a)}).` };
     // Only an agent the list holds is woken: the room alone does not say
     // whether it is the manager, which the page never wakes.
     if (view.wake && agentRow(c.agent)) {
-      const woken = await wake(c, text);
+      const woken = await wake(job);
       if (woken) return woken;
     }
   }
-  // The wake's record, when it wrote one, holds this text's key.
-  const same = c.unsent && c.unsent.text === text ? c.unsent : null;
-  const key = same ? same.key : newKey();
+  // Reading the list and waking the agent wait: the machine may have slept,
+  // and another login may have taken the page over.
+  if (outbox.get(c.id) !== job || roster.login !== job.login) return { blocked: 'the page is signed in as another login; reload it.' };
+  if (stale(job)) return TOO_OLD;
   // The record is written BEFORE the post: a reload while the post is under
   // way restores the draft, and must restore its key with it. A retry keeps
   // the record's age.
-  setUnsent(c, { text, key, at: same ? same.at : Date.now() });
-  let res = await post(c, text, key, false);
+  keepJob(job, job.trying ? 'retry' : '');
+  let res = await post(job);
   // The text starts with a name that is no member here: the server stored
   // nothing. On yes it goes to every agent of the room, under the same key.
   // The question quotes the server's refusal, never the page's reading.
   if (res.status === 400 && errorWord(res) === 'unknown_mention') {
-    if (!window.confirm(wholeRoomAsk(res.body))) return { declined: true, reused: reuse };
-    res = await post(c, text, key, true);
+    if (!window.confirm(wholeRoomAsk(res.body))) return { declined: true };
+    job.whole = true;
+    res = await post(job);
   }
-  return { res, reused: reuse };
+  if (connectionState(res) !== 'lost') return { res };
+  // It may be stored all the same.
+  job.reused = true;
+  return { res, lost: res };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// wake returns null once the agent of room c runs, or {blocked}. The unsent
-// record is written first, so a reload keeps the text's key.
-async function wake(c, text) {
+// wake returns null once the agent of the job's room runs, or {blocked}, or
+// {lost} too. The unsent record is written first, so a reload keeps the
+// text's key.
+async function wake(job) {
+  const { c } = job;
   const name = c.agent;
-  if (!(c.unsent && c.unsent.text === text)) setUnsent(c, { text, key: newKey(), at: Date.now() });
-  waking = name;
+  keepJob(job, job.trying ? 'retry' : '');
+  waking.add(name);
   showWakeView();
   try {
     const res = await api(`/lever/api/agents/${encodeURIComponent(name)}/wake`, { method: 'POST' });
     const word = res.body && typeof res.body === 'object' ? res.body.error : '';
     // Someone else woke it a moment ago: wait for it the same way.
     if (res.status !== 202 && !(res.status === 409 && word === 'not-asleep')) {
-      return { blocked: wakeText(res.status, res.body, name) };
+      // An answer with a word is lever's own, whatever its status.
+      return { blocked: wakeText(res.status, res.body, name), ...(!word && connectionState(res) === 'lost' ? { lost: res } : {}) };
     }
+    let lost = null;
     for (let i = 0; i < WAKE_POLLS; i++) {
       await sleep(WAKE_POLL_MS);
       const l = await readList();
+      lost = l.conn === 'lost' ? l : null;
       if (l.error) continue;
       applyLists(l);
       if (!l.rooms.some((x) => x.id === c.id && x.canPost)) return { blocked: 'you can no longer post in this room.' };
@@ -2291,9 +2548,9 @@ async function wake(c, text) {
       if (state === 'running') return null;
       if (!['suspended', 'stopped', 'starting'].includes(state)) return { blocked: `${name} did not wake (${chipText(a)}).` };
     }
-    return { blocked: `${name} did not wake in time. Your message is kept; send it again later.` };
+    return { blocked: `${name} did not wake in time. Your message is kept; send it again later.`, ...(lost ? { lost } : {}) };
   } finally {
-    waking = '';
+    waking.delete(name);
     showWakeView();
   }
 }
@@ -2358,6 +2615,8 @@ function askManager() {
 // Notifications (remote.push). The worker is registered only when the login
 // turns them on (iOS and Chrome ask permission only on a click). It has no
 // fetch handler, so it never stands between the page and its requests.
+// Under a front's path prefix there are none: the policy there names no
+// worker.
 const PUSH_SCOPE = '/lever/';
 
 // serviceWorker.register is a Trusted Types script-URL sink. The CSP allows
@@ -2373,7 +2632,7 @@ function swScriptURL() {
   return swPolicy.createScriptURL('/lever/sw.js');
 }
 let push = { available: false, permission: 'default', subscribed: false, busy: false, error: '', key: null };
-const pushSupported = () => !!(navigator && navigator.serviceWorker) && typeof window.PushManager !== 'undefined' && typeof Notification !== 'undefined';
+const pushSupported = () => under('/lever/') === PUSH_SCOPE && !!(navigator && navigator.serviceWorker) && typeof window.PushManager !== 'undefined' && typeof Notification !== 'undefined';
 
 function showPush() {
   const v = pushView(push);
@@ -2505,6 +2764,11 @@ async function togglePush() {
 
 
 async function start() {
+  // under() refuses every request from such an address: nothing to retry.
+  if (!pageAt(location.pathname)) {
+    showListNote('This address is not one Lever can use. Open the chat at its usual address.');
+    return;
+  }
   const l = await readList();
   if (l.error) {
     // A refusal stays one: no retry loop against the gate.
@@ -2514,19 +2778,26 @@ async function start() {
     }
     // The broker may be starting: keep trying rather than leave a dead page.
     showListNote(`The room list cannot be read yet: ${l.error}. Trying again.`);
-    setTimeout(() => void start(), RETRY_MS);
+    setTimeout(() => void start(), Math.max(RETRY_MS * (0.75 + Math.random() / 2), Math.min(retryAfterMs(l.retryAfter, Date.now()), 60000)));
     return;
   }
   showListNote('');
   applyLists(l);
   setInterval(poll, LIST_MS);
   document.addEventListener('visibilitychange', poll);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') wakeUp();
+  });
+  window.addEventListener('online', () => {
+    wakeUp();
+    setTimeout(poll, SPREAD_MS * Math.random());
+  });
   // The stream first, so a message stored while a history is read still
   // raises an event.
   openStream();
   const hashedRoom = hashRoom(location.hash);
   const hashedAgent = hashAgent(location.hash);
-  if (hashedRoom || hashedAgent) history.replaceState(null, '', '/lever/chat');
+  if (hashedRoom || hashedAgent) history.replaceState(null, '', under('/lever/chat'));
   const want = hashedRoom || stored(OPEN_KEY);
   if (hashedAgent && openAgentRoom(hashedAgent)) {
     // opened
@@ -2572,12 +2843,43 @@ document.addEventListener('lever:room-request', () => {
 
 el.form.addEventListener('submit', (ev) => {
   ev.preventDefault();
-  void send();
+  send();
 });
 el.text.addEventListener('input', () => {
   grow();
   saveDraft();
+  // A message given up on that is edited in the box is the person's again.
+  const held = chat && outbox.get(chat.id);
+  if (held && held.phase === 'failed' && !held.apart && el.text.value.trim() !== held.text) {
+    outbox.delete(chat.id);
+    keepJob(held);
+    syncConn();
+  }
   syncComplete();
+});
+el.retry.addEventListener('click', () => {
+  if (link && link.state === 'failed') {
+    link = { state: 'waiting', plan: null, timer: 0 };
+    void reloadList();
+  }
+  const held = chat && outbox.get(chat.id);
+  if (held && held.phase === 'failed') {
+    held.asked = Date.now();
+    void run(held, true);
+  }
+  syncConn();
+  // The button goes: the focus goes to the box, where there is one.
+  el.text.focus();
+});
+el.discard.addEventListener('click', () => {
+  const held = chat && outbox.get(chat.id);
+  if (held && held.phase === 'failed' && held.apart) {
+    outbox.delete(chat.id);
+    dropUnsent(held.c);
+  }
+  syncSend();
+  syncConn();
+  el.text.focus();
 });
 el.text.addEventListener('blur', () => closeComplete());
 // A cursor moved by a click or a key follows the completer.
@@ -2594,7 +2896,7 @@ el.text.addEventListener('keydown', (ev) => {
   if (!window.matchMedia('(pointer: fine)').matches) return;
   ev.preventDefault();
   // A held key repeats: one press, one send (and no new lines from it).
-  if (!ev.repeat) void send();
+  if (!ev.repeat) send();
 });
 el.older.addEventListener('click', () => void loadOlder());
 el.showall.addEventListener('click', () => setFilter(false));

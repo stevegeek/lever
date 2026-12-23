@@ -185,3 +185,53 @@ func TestPushSummary(t *testing.T) {
 		t.Fatalf("%+v", sum)
 	}
 }
+
+// A login's marks are bounded: the one of the oldest message goes, never
+// the one being set.
+func TestStoreBoundsSeen(t *testing.T) {
+	s := openStore(t, privDir(t), "op@x")
+	// The file as an earlier version could leave it: over the bound.
+	seen := map[string]PushMark{}
+	for i := range maxSeen + 3 {
+		seen[testRoom(i)] = PushMark{ID: "m", At: time.Unix(int64(1000+i), 0)}
+	}
+	s.f.Logins["op@x"] = &pushLogin{Seen: seen}
+	if err := s.SetMark("op@x", "new", PushMark{ID: "old", At: time.Unix(1, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(s.f.Logins["op@x"].Seen); n != maxSeen {
+		t.Fatalf("%d marks, want %d", n, maxSeen)
+	}
+	for i := range 4 {
+		if _, ok := s.Mark("op@x", testRoom(i)); ok {
+			t.Errorf("mark %d, among the oldest, is kept", i)
+		}
+	}
+	if _, ok := s.Mark("op@x", testRoom(4)); !ok {
+		t.Error("a newer mark went")
+	}
+	if m, ok := s.Mark("op@x", "new"); !ok || m.ID != "old" {
+		t.Errorf("the mark just set: %+v %v", m, ok)
+	}
+}
+
+// A store that would pass the size the next start refuses is not written,
+// and what was there stays.
+func TestStoreRefusesToGrowPastItsCap(t *testing.T) {
+	dir := privDir(t)
+	s := openStore(t, dir, "op@x")
+	if err := s.Add("op@x", sub("a")); err != nil {
+		t.Fatal(err)
+	}
+	big := sub("b")
+	big.Endpoint += strings.Repeat("x", maxPushStore)
+	if err := s.Add("op@x", big); !errors.Is(err, errPushStoreFull) {
+		t.Fatalf("a store over the cap: %v", err)
+	}
+	if got := openStore(t, dir, "op@x").Subs("op@x"); len(got) != 1 || got[0].Endpoint != sub("a").Endpoint {
+		t.Fatalf("after the refusal: %d subscriptions", len(got))
+	}
+	if len(s.Subs("op@x")) != 1 {
+		t.Fatal("memory does not match the file")
+	}
+}

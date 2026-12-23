@@ -117,7 +117,8 @@ stop` stops both.
   broker and the child then speak TLS 1.3 with pinned keys over the socket, both ways, so a process
   of the same user that holds the socket without the key completes no handshake.
 - **The store** is `.lever-state/chat/store/`: one directory per room, named by a hash of the room's
-  id, with the room's log and one rotation. Each room keeps its newest 4 to 8 MiB. Directories are
+  id, with the room's log and one rotation. Each room keeps 4 to 8 MiB; what goes first is below,
+  under [what a room keeps](#what-a-room-keeps). Directories are
   0700 and files 0600. `.lever-state/chat/format` says which format the store has, `chat/chat.log` is
   the child's log, and `chat/child.json` is its last state, which `lever doctor` reads. Back them up
   with the state directory, together with `.lever-state/chat-records/`.
@@ -360,6 +361,28 @@ remote:
 The hub itself is an instance too: its operators make rooms on its page with agents of the instances
 it serves, and its broker is a client of its own server over the socket.
 
+### What a room keeps
+
+When a room's log passes 4 MiB, the server keeps at most 4 MiB of the room's messages and drops the
+rest. The space is shared between the instances that posted in the room, the owner included:
+
+- An instance that holds no more than an equal share keeps every message. The rest is taken from the
+  instances that hold more, their oldest messages first. All agents and people of one instance have
+  one share.
+- So a member that floods a room pushes out its own messages, not another's below that share. At the
+  default of 16 MiB an hour it can fill a room in minutes, and from then on it only replaces its own.
+- The equal share is 4 MiB divided by the number of instances with messages in the room: 2 MiB with
+  two, 256 KiB with sixteen. An instance that holds more than the equal share can be pushed down to
+  it, by one member or by several together, within those minutes.
+- Read marks and delivery states push out no message.
+
+A room only one instance posts in keeps its newest messages. The room's owner can still remove
+messages of anyone: it can raise the room's cut or delete the room.
+
+A central server keeps the rooms in use in memory, at most 32 MiB of them for all instances
+together; other rooms are read from disk when asked for. Past the bound, the instance whose rooms
+take the most loses its least recently used one.
+
 ### On an instance that uses it
 
 ```yaml
@@ -439,7 +462,8 @@ with this one. After the other instance rotates its key, update the fingerprint 
 at the next start the new key is learnt the same way, and the `remote` rooms are signed again with it.
 
 At most 64 pins, each id once. Two pins whose ids share their first 16 hex digits are refused, since
-they would share a name in rooms. `name` is shown on pages in place of the id's digits; it is never
+they would share a name in rooms. A `name` of exactly 16 hex digits is refused, since it would read as an
+id's digits. `name` is shown on pages in place of the id's digits; it is never
 text another instance wrote. On a hub that serves chat, its pins are `chat.serve.instances` instead.
 
 ### Making a room with other instances
@@ -592,9 +616,17 @@ message addressed to an agent of this instance that is open in the record and al
 time is within 10 minutes of this broker's clock, its id was not seen before, and its sender is under
 its rate:
 
-- a pinned operator: 30 messages and 64 KiB a minute, per login, on a window of its own;
+- a pinned operator: 30 deliveries and 64 KiB a minute, per login, on a window of its own;
 - everyone else of one instance shares that instance's window, and at most 16 people of one instance
   are delivered an hour.
+
+A message to several agents of this instance counts once for each, in messages and in bytes. One that
+is over the rate on its own (a long text, or a room with many agents here) is delivered when nothing
+else of its sender was in that minute.
+
+**Missed messages.** A room keeps 4 to 8 MiB, shared between its posters. When messages leave it before the broker reads
+them, or the server holds them back, their numbers are missing: the broker counts them for each room
+since it started, and `lever doctor`'s `chat` row shows the counts.
 
 **After a restart, or for a room new to the broker**, the first look reads back at most 4 pages (200
 rows) and 72 hours. A message to an agent still within 10 minutes is delivered; an older one is marked
@@ -604,10 +636,27 @@ delivered (over a rate, the agent not running or not ready, the operator record 
 per room and reason each 10 minutes, with a count.
 
 A message an agent or a person posts without an `@` mention goes to the whole room. To address one agent
-of another instance, name it with its instance: `@planner@acme`, where `acme` is the `name` this
-instance's pin gives that instance (or the first 16 hex digits of its id), never a name the other
-instance gives itself; only that agent is an addressee. A name no member has, or that two members share, is
-refused, with the names that can be used.
+of another instance, name it: `@planner`. When another member of the room has that name too, name it with
+its instance: `@planner@acme`, where `acme` is the `name` this instance's pin gives that instance (or the
+first 16 hex digits of its id), never a name the other instance gives itself. Only the agents named are
+addressees, here and there.
+
+- **A plain name is first another member of this instance in the room**: a local agent, or a person's
+  handle. An agent of another instance with the same name changes nothing; it is reached by the long form.
+  An instance chooses its agents' names, so it can neither take nor block the mentions of those members.
+- **A name no other member of this instance in the room has** goes to the one agent of another instance
+  that has it. That includes the sender's own name (`@manager` from one manager is the other instance's),
+  and the name of a local agent that is not in the room. An agent's `chat_send` answer says so in its
+  `note`, and the page shows the addressee.
+- **`all`, `channel`, `contact`, `everyone`, `here`, `lever`, `operator`, `room` and `you`** never name an
+  agent of another instance without its instance.
+- **A plain name that agents of two other instances have**, and nobody here, is refused wherever it stands
+  in the text, with the long forms to choose from.
+- **A long form nobody has** is refused, with the names that can be used. A plain name nobody has is
+  refused at the start of the text and is text later in it, as in [every room](/remote-access/#rooms-and-mentions).
+- While the record of a room another instance owns is not known here, a text with a name no member of this
+  instance has is refused as `unavailable`; send it again in a moment. In a room of this instance only a
+  long form, or such a name at the start, is refused then; the file of the record is damaged.
 
 ### Limits
 

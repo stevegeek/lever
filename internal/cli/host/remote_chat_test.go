@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,7 +148,7 @@ func TestRemoteChatSend(t *testing.T) {
 			w.Header().Set(broker.ReasonHeader, broker.ReasonChatUnknownMention)
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(broker.ChatRefusal{Reason: "unknown_mention", Note: "no member of this room is called x",
-				Handles: []string{"client", "w1", "<b>", "op@x"}})
+				Handles: []string{"client", "w1", "<b>", "op@x.org", "w1@lab"}, Name: "w1@far"})
 			return
 		case "agent":
 			// Not the person's message: never shown as sent.
@@ -180,7 +181,7 @@ func TestRemoteChatSend(t *testing.T) {
 		t.Fatalf("taken: %v", err)
 	}
 	if _, _, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "@x", Key: "mention"}); !errors.As(err, &ce) || ce.Word != "unknown_mention" ||
-		strings.Join(ce.Handles, ",") != "client,w1" {
+		strings.Join(ce.Handles, ",") != "client,w1,w1@lab" || ce.Name != "w1@far" {
 		t.Fatalf("unknown mention: %v %+v", err, ce)
 	}
 	if _, _, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "x", Key: "agent"}); err == nil {
@@ -393,6 +394,11 @@ func TestPageMessageRemote(t *testing.T) {
 	got, ok := pageMessage(m)
 	if !ok || got.FromKind != "remote" || got.From != "planner" || got.Instance != "acme" || got.Mine {
 		t.Fatalf("%+v %v", got, ok)
+	}
+	// An addressee is a name or agent@instance; anything else is dropped.
+	m.To = []string{"worker", "coder@lab", "a@b@c", "x@y.org", "<b>"}
+	if got, _ := pageMessage(m); !slices.Equal(got.To, []string{"worker", "coder@lab"}) {
+		t.Fatalf("to %v", got.To)
 	}
 	for _, name := range []string{"", "ac‮me", "acme\nroom", "<b>x</b>", strings.Repeat("a", 64)} {
 		m.Instance = name

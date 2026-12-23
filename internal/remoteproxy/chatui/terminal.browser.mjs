@@ -83,7 +83,7 @@ const controlsFrom = (srv) => srv.fromPage.filter((m) => typeof m === 'string').
 {
   const { ctx, page, srv, resp } = await open({ viewport: { width: 1280, height: 800 } });
   const csp = resp.headers()['content-security-policy'] || '';
-  check('the document is served with the terminal policy', csp.includes("style-src " + host + "/lever/ 'unsafe-inline'") && csp.includes('connect-src \'self\' wss://' + host) && csp.includes("script-src " + host + "/lever/;"), csp);
+  check('the document is served with the terminal policy', csp.includes("style-src " + host + "/lever/ 'unsafe-inline'") && csp.includes('connect-src \'self\' wss://' + host) && csp.includes("script-src " + host + "/lever/base.js " + host + "/lever/terminal.js " + host + "/lever/vendor/xterm/xterm.js;"), csp);
   check('Watch, live after the socket opens', await until(async () => (await status(page)) === 'Watching, live'), await status(page));
   check('the ticket POST is a same-origin JSON write', srv.lastTicketRequest && srv.lastTicketRequest.method === 'POST' && srv.lastTicketRequest.body === '{}' &&
     srv.lastTicketRequest.headers.origin === origin, srv.lastTicketRequest && { method: srv.lastTicketRequest.method, origin: srv.lastTicketRequest.headers.origin });

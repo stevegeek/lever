@@ -331,6 +331,80 @@ about like a non-loopback `bind`.
 front. A front that does not carry WebSockets gives a page without a working terminal. A
 WebSocket through Tailscale serve was not tested; check it once by hand.
 
+### Under a path prefix
+
+A front may serve an instance under a path, such as `https://relay.example.com/s/lab/`. It needs no
+key in `lever.yaml`: `base_url` stays the origin with no path. The front must do three things:
+
+1. **Strip the prefix**: forward `/s/lab/<path>` as `/<path>`, WebSockets included, and send
+   `/s/lab` (no final `/`) to `/s/lab/`.
+2. **Send the prefix** in `X-Forwarded-Prefix: /s/lab`, on every request, in place of any value the
+   client sent. Lever writes it into the page's policy, its redirects and its manifest.
+3. **Use a plain prefix**: letters, digits and `. _ ~ -` only, in whole segments, none of them `.`
+   or `..`, at most 200 bytes. A final `/` is accepted; an empty value or `/` means no prefix.
+
+Lever answers a repeated or malformed header with `400` and a `deny-prefix` audit line, which does
+not hold the value.
+
+nginx:
+
+```nginx
+# in http { }
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+
+# in the server { } that authenticates the user
+location = /s/lab { return 301 /s/lab/; }
+location /s/lab/ {
+    proxy_pass http://127.0.0.1:8445/;               # the final / strips /s/lab/
+    proxy_set_header X-Forwarded-Prefix /s/lab;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Auth-Email $verified_login;   # your identity_header and its verified value
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+}
+```
+
+Caddy, in the site block that authenticates the user:
+
+```
+redir /s/lab /s/lab/
+handle_path /s/lab/* {
+    reverse_proxy 127.0.0.1:8445 {
+        header_up X-Forwarded-Prefix /s/lab
+        header_up X-Auth-Email {http.auth.user.id}
+    }
+}
+```
+
+These show the prefix part only and were not run against Lever; the rules for the identity header
+[above](#non-tailscale-fronts) still apply. Traefik's `StripPrefix` middleware sends the header by
+itself, but adds it to one the client sent, and Lever answers such a client `400`. Clear the
+client's header first, with a `headers` middleware that sets `X-Forwarded-Prefix: ""` in
+`customRequestHeaders`. That was read in Traefik's source, not tested.
+
+**A front that cannot send the header is not supported under a prefix.** The page's policy then does
+not name its files, the browser blocks them, and the page shows one line: "This page cannot load its
+files at this address." The same happens when the header and the address differ. Without the header
+Lever's redirects also lead out of the prefix, to `/lever/chat`. This includes `tailscale serve
+--set-path`: by its source code it strips the path and sends no `X-Forwarded-Prefix`. That was read,
+not tested. Give each instance its own port there instead.
+
+What does not work under a prefix:
+
+- **Notifications.** The page shows no button for them, and its policy allows no service worker.
+  Open the instance without a prefix to use them.
+- **Links to an agent of another instance.** `chat.instances[].url` takes no path.
+
+**A prefix does not separate instances.** Every page on one origin can call every other one's
+routes with the same login, and the `Origin` check compares the origin only. Serve together only
+instances with the same operators, and nothing else that an agent can write a script for. The pages
+also share the browser's storage. Drafts, unsent messages and the open room are kept by room id, so
+those of two instances' own rooms do not mix. A room both instances are in has one id: in one tab, a
+draft or an unsent message of it can show, and be sent, through the other instance. These settings
+are shared: the read-aloud voice, "Send dictation at once" and
+"Read new replies aloud" of a login, and the live panel's width.
+
 ### Worked example: exe.dev
 
 exe.dev forwards `https://<vm>.exe.xyz:<port>/` (ports 3000-9999) to the VM, requires an exe.dev
@@ -392,12 +466,13 @@ everyone, and a front misconfigured once is all it would take.
 Every request the proxy handles — allowed or denied — is appended as one JSON line to
 `.lever-state/remote-audit.jsonl`: timestamp, the identity header's value if present (the
 `ts_login` field, whatever the header), method, path, the decision, a `reason` word on a refusal,
-and the status. The decisions:
+and the status. Each text field is cut at 200 bytes. The decisions:
 
 - the gate: `allow`, `deny-host` (the `Host` header does not match `base_url`), `deny-origin`,
   `deny-user` (not in `allowed_users`), `deny-revoked` ([removed](#removing-a-login)),
   `deny-action` (the login's tier may not take the route), `deny-write` (a write that breaks the
-  write rule), `deny-path` (a path not in one spelling), `not-found`, `chat-unavailable`;
+  write rule), `deny-path` (a path not in one spelling), `deny-prefix` (a bad
+  [`X-Forwarded-Prefix`](#under-a-path-prefix)), `not-found`, `chat-unavailable`;
 - rooms and messages: `chat`, `deny-chat`;
 - the live output and the terminal: `live` (with `open` or `close`), `deny-live`,
   `deny-terminal`;
@@ -448,6 +523,11 @@ room with an agent `[lever: manager room from …]`, and in a room that holds a 
 <name> (contacts) from …]`. A person is named by handle, or by tier when it has none. The answer
 does not wait for the agent: a long post to a busy agent cannot time the page out. A post sent
 again with the same idempotency key returns the first record and is not delivered twice.
+
+**Requests.** Each login may have 32 writes and 64 reads of rooms and history under way at once, and
+1200 such reads a minute (the page makes at most 80 a minute in each open tab, and 8 when nothing
+happens). Past either the answer is 429 `rate`. A request's body has 30 seconds to arrive; then the
+answer is 408 `timeout`. File uploads and dictation have their own limits.
 
 **Limits.** All are per hour, kept in the broker's memory (a broker restart resets them). A post
 past a limit is refused with 429 and stored nowhere.
@@ -514,7 +594,7 @@ What is not covered:
 - A verified message is not a directive. An action that needs a directive still needs one, and a
   compromised front account or phone can send verified chat.
 - The sent ledger keeps the text of recent messages on the host. Each file rotates at 1 MiB (one
-  old copy kept), and a file untouched for 48 hours is removed when the broker starts.
+  old copy kept), and a file untouched for 48 hours is removed, at the broker's start and then about once an hour.
 - An injected first line that copies a real ref gets back the real message lever sent, and uses it
   up early (the genuine one then answers as a repeat). It cannot get text lever did not send to
   that agent.
@@ -577,8 +657,12 @@ both agents share, addressed to the target.
   the backslash). A name in a code span (backticks on one line) or a fenced code block is not a
   mention. The same name twice counts once. Only a member of the room other than the sender can be
   mentioned.
+- **An agent of another instance**, in a room with other instances, is `@agent` when no other member
+  has that name, else `@agent@instance` ([the rule](/chat-server/#rooms-with-other-instances)). The page
+  suggests the form that works.
 - **An unknown name in the middle of the text is text.** `@property`, a misspelt name, an agent
-  outside the room: the answer lists them as unresolved.
+  outside the room: the answer lists them as unresolved. In a room with other instances it is text
+  only when none of their agents has the name.
 - **An unknown name at the start of the text refuses the post.** `@ci-fixr restart the deploy`
   would otherwise go to every agent in the room. Nothing is stored or delivered. The page asks "No
   member is called ci-fixr. Send to the whole room?", and on yes sends it again to every agent of
@@ -633,8 +717,31 @@ for each recipient agent that did not get it at once (in a room of two the agent
   take it now.
 
 When the broker starts it marks failed every delivery an earlier broker left pending: the
-in-memory queue did not survive it. A network fault or a server error keeps your draft and its
-idempotency key, so sending again cannot store the post twice.
+in-memory queue did not survive it. A failed send keeps your draft and its idempotency key, so
+sending again cannot store the post twice.
+
+### When the connection is lost
+
+When the server does not answer (no network, a 502, 503 or 504: the host slept, or lever is
+restarting), the page says "Reconnecting…" over the message box and tries again by itself for about
+3 minutes, at growing intervals and never before a `Retry-After`. It tries at once when the network
+returns or the page shows again. A machine that slept gets the full 3 minutes from its waking.
+
+- **A message you sent** stays in the box and goes when the server answers, under the key of the
+  first attempt: it is stored once even if that attempt arrived. A reload carries on, and two tabs
+  with the same message store it once.
+- **An old message does not go by itself.** When a machine wakes, or the page is reloaded, more than
+  10 minutes after you pressed Send, the page says so and waits for Retry.
+- **A message kept beside newer text** is quoted above the box, with Retry and Discard.
+- **You can type on, or use another room.** Send rests in that room until the message has gone;
+  what you typed after it stays in the box.
+- **After 3 minutes** the page says "Couldn't reach the session" with a **Retry** button. Your
+  message is kept and is not sent until you press Retry or Send. If you typed another text in its
+  place, the page quotes the unsent one, and Send sends that one first. Editing it makes it a new
+  message.
+- **Any other answer is not tried again**: a refusal, a rate limit (429) and a server error (500)
+  show their reason, and the draft stays. When a front asks for a new sign-in, the page says to
+  reload it.
 
 ### Imported history
 
@@ -680,7 +787,7 @@ In a room of two with an agent, the message box follows it:
 | stopped, a worker, for a contact | no | a button **Ask the manager to start &lt;name&gt;** |
 | error, no record, not fresh, a worker | no | a button **Ask the manager to start &lt;name&gt;** |
 | the manager not running | no | "the assistant is offline" |
-| unknown (the broker cannot be read) | no | "state unknown – retrying" |
+| unknown (the broker does not know it) | no | "state unknown – retrying" |
 
 A contact never wakes a stopped worker: suspended is the state an idle worker sleeps in, but
 stopped is a decision the operator made. "Not fresh" is for a contact only: the agent's session
@@ -696,7 +803,8 @@ may message it, a stopped one only for an operator. The page keeps your text, as
 the worker, shows "waking &lt;name&gt;…", and reads the list every 3 seconds for up to 90. When the
 worker runs, the message goes through the normal send, under the same idempotency key it was given
 before the wake, so a reload during the wake cannot store it twice. When the wake is refused or
-the worker is not running after 90 seconds, the page says why and keeps the text.
+the worker is not running after 90 seconds, the page says why and keeps the text. When the
+connection is lost during a wake, the page [reconnects](#when-the-connection-is-lost) and goes on.
 
 The wake (`POST /lever/api/agents/<name>/wake`) is accepted only:
 
@@ -774,8 +882,8 @@ itself.
 How it is built, and its limits:
 
 - **Its own page.** `/lever/terminal/<name>` is a document of its own, with its own script and its
-  own Content-Security-Policy (the chat page's, plus inline styles, which xterm.js needs; scripts
-  still come only from the page's own path, and Trusted Types allow no policy). The chat page's
+  own Content-Security-Policy (the chat page's, plus inline styles, which xterm.js needs; its
+  `script-src` names its own two scripts, and Trusted Types allow no policy). The chat page's
   policy does not change, and xterm.js never runs in the chat page. xterm.js runs with no addon,
   links that do nothing, and title changes and the bell ignored.
 - **Two steps to open.** `POST /lever/api/agents/<name>/terminal` (operators only, the write rule)
@@ -1115,8 +1223,9 @@ makes or changes a room.
   when a contact is in it; and the agent's `unread` count. A room has no kind: a room of the agent and
   one person, or of the manager and a worker, has no name, and its members say whose it is.
 - `chat_send` answers `ok` with the message id and the recipients by state (`delivered_to`,
-  `queued_for`, `failed_for`, `skipped_for`) and the `unresolved` mentions, or a refusal word:
-  `not-allowed`, `unknown_mention` (with the room's `handles`), `limit` (with `next_allowed_at`),
+  `queued_for`, `failed_for`, `skipped_for`), a `note` naming any agent of another instance it is
+  addressed to, and the `unresolved` mentions, or a refusal word:
+  `not-allowed`, `unknown_mention` (with `handles`, the names that can be mentioned), `limit` (with `next_allowed_at`),
   `rate`, `too-long`, `empty`, `bad-text` (an invisible or control character), `unavailable`.
 - `chat_history` reads a room the agent is in, newest first, at most 50 messages or 64 KiB a page:
   each with its `from` (a handle or an agent's name), `kind`, a person's `tier`, `to` and time. It
@@ -1220,9 +1329,10 @@ on a real device yet (Linux Chrome, iPhone).
 - **The service worker.** `/lever/sw.js` (scope `/lever/`) handles `push` and
   `notificationclick` only: no fetch handler and no cache, so it never stands between the page
   and its requests. The page registers it only when a login turns notifications on. With push on,
-  the page's CSP gains `worker-src` for `/lever/` and allows one Trusted Types policy,
+  the page's CSP gains `worker-src` for `/lever/sw.js` and allows one Trusted Types policy,
   `lever-sw`, whose only output is the worker's URL (`serviceWorker.register` is a script-URL
-  sink); with push off the CSP is the same as without push.
+  sink); with push off the CSP is the same as without push. Under a front's
+  [path prefix](#under-a-path-prefix) there is no worker and no push.
 - **Egress.** The host process connects out to the push services: `fcm.googleapis.com`,
   `*.push.apple.com`, `updates.push.services.mozilla.com` and `*.notify.windows.com`, on 443. A
   host firewall must allow that. The proxy accepts a subscription only on those hosts (https,
@@ -1230,7 +1340,9 @@ on a real device yet (Linux Chrome, iPhone).
   follows a redirect, uses no HTTP proxy, and connects only to public addresses (never a
   private, loopback, link-local or tailnet `100.64.0.0/10` address, whatever DNS answers).
 - **State.** `.lever-state/push/` (0700): `vapid.key` (the signing key), `subscriptions.json`
-  and `status.json` (the last send result), each 0600. A file that another user can read keeps
+  and `status.json` (the last send result), each 0600. `subscriptions.json` is at most 1 MiB: a
+  change that would make it larger is refused, and each login keeps push marks for its 512 most
+  recent rooms. A file that another user can read keeps
   push off, and `lever doctor` names it. Each write is synced to disk before it replaces the
   file; an empty or damaged `vapid.key` or `subscriptions.json` (an older power loss) also keeps
   push off, and the start warning and `lever doctor` name the file: stop the proxy, remove it,

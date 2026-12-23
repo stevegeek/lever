@@ -81,7 +81,7 @@ remote:
 
 - **Only `name`, `description`, `hub`, `chat` and `remote`.** Any other top-level key fails the load,
   naming it and its line (`manager:`, `backend:`, `tree:`, `workers:`, `broker:` and every key added
-  later). `hub:` takes no settings: write `hub: {}`; `hub:` with no value, `hub: true` or a key under it
+  later). The file itself may not be a symbolic link. `hub:` takes no settings: write `hub: {}`; `hub:` with no value, `hub: true` or a key under it
   fails.
 - **`chat`** sets exactly one of `serve` (this hub runs the central chat server) and a central
   `server` (url, card, fingerprint: the hub's page on another hub's server). With `serve`,
@@ -139,6 +139,13 @@ agent spawned from a template, or `"*"` for every agent, those spawned later inc
 `join.agents` lists the instance owns a `remote` room with that agent and the
 `join.operators` logins, which the hub's page lists
 ([operators of another instance](/chat-server/#operators-of-another-instance)).
+
+### Naming an agent
+
+A hub has no agent of its own, so every agent in its rooms is of another instance. `@planner` reaches the
+one agent of that name in the room; when two instances have a `planner` there, write `@planner@acme`, with
+the pin's `name` (or the first 16 hex digits of the instance's id). The page's list after `@` offers the form
+that works ([the rule](/chat-server/#rooms-with-other-instances)).
 
 ### Links to an instance's own page
 

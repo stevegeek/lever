@@ -5,6 +5,8 @@
 // here too, so there is one copy of each: api, postJSON, shown, str, NAME
 // and REQUEST_MS.
 
+import { under } from './base.js';
+
 // MAX_MESSAGE is the cap on one message, counted in characters, not UTF-16
 // units.
 export const MAX_MESSAGE = 16000;
@@ -19,12 +21,16 @@ export const str = (v) => (typeof v === 'string' ? v : '');
 
 // NAME is a config name: an agent, a room or a template.
 export const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// MENTION is a name a message may mention: a NAME, or agent@instance for an
+// agent of another instance.
+const MENTION = /^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/;
 
 // No request may wait for ever: a network change can leave one unsettled.
 // Longer than the proxy's 30 s wait for the broker, so its answer comes first.
 export const REQUEST_MS = 60000;
 
-// api never throws. It answers {ok, status, body, retryAfter, redirect}:
+// api requests path, a /lever/ path, under the page's own prefix (base.js).
+// It never throws. It answers {ok, status, body, retryAfter, redirect}:
 // body is the answer's JSON, else its text; a network fault or no answer in
 // time is status 0 with a sentence for body. A redirect is never followed:
 // a front that wants a new sign-in answers with one, which followed would
@@ -33,7 +39,7 @@ export async function api(path, init, ms = REQUEST_MS) {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), ms);
   try {
-    const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
+    const res = await fetch(under(path), { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
     if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
       return { ok: false, status: 0, redirect: true, retryAfter: '', body: 'sign-in is needed again: reload the page' };
     }
@@ -57,6 +63,76 @@ export async function api(path, init, ms = REQUEST_MS) {
 export function postJSON(path, body, ms) {
   return api(path, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, ms);
 }
+
+// Reconnecting. The page tries again by itself when the server or a front
+// before it does not answer, for RETRY_WINDOW_MS of wall-clock time.
+export const RETRY_WINDOW_MS = 3 * 60000;
+const RETRY_FIRST_MS = 1000;
+const RETRY_MAX_MS = 30000;
+// A timer this late, or one attempt this long, means the machine or the tab
+// slept (a hidden tab's timers run a minute late at most).
+export const ASLEEP_MS = 90000;
+const ATTEMPT_MAX_MS = 150000;
+
+// connectionState reads an api answer: 'signin' when the front wants a new
+// sign-in, 'lost' when nothing answered or a gateway said the server is away
+// (tried again), '' for any other answer: a 4xx or a 429 is an answer.
+export function connectionState(res) {
+  if (res.redirect || res.status === 401) return 'signin';
+  return !res.status || (res.status >= 502 && res.status <= 504) ? 'lost' : '';
+}
+
+// retryAfterMs is a Retry-After header (seconds or a date) in ms from now,
+// 0 for none.
+export function retryAfterMs(header, now) {
+  const h = str(header).trim();
+  if (/^[0-9]{1,9}$/.test(h)) return Number(h) * 1000;
+  const at = h ? Date.parse(h) : NaN;
+  return Number.isNaN(at) ? 0 : Math.max(0, at - now);
+}
+
+// nextRetry plans the attempt after one that began at began and found no
+// server at now: {since, attempt, at, notBefore}, or null when it is time to
+// give up. prev is the plan that attempt followed (null for the first), wait
+// what Retry-After asked for. All by the wall clock: after a sleep the window
+// starts again, so a laptop that wakes gets its full time to reconnect.
+// random (0 to 1) spreads many tabs out; it never shortens wait.
+export function nextRetry(prev, began, now, wait = 0, random = Math.random()) {
+  const slept = !prev || began - prev.at > ASLEEP_MS || now - began > ATTEMPT_MAX_MS || now < prev.since;
+  const since = slept ? now : prev.since;
+  const attempt = slept ? 1 : prev.attempt + 1;
+  const end = since + RETRY_WINDOW_MS;
+  if (now >= end || now + wait > end) return null;
+  const step = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (attempt - 1));
+  const at = Math.max(now + (step * (1 + random)) / 2, wait ? now + wait + (random * step) / 2 : 0);
+  // The last attempt is at the window's end.
+  return { since, attempt, at: Math.max(Math.min(at, end), now + wait), notBefore: now + wait };
+}
+
+// leftover is what stays in the message box once text was sent from it:
+// what was typed after it. A box that holds something else stays.
+export function leftover(box, text) {
+  const b = box.trimStart();
+  if (b.trimEnd() === text) return '';
+  return b.startsWith(text) && /^\s/.test(b.slice(text.length)) ? b.slice(text.length).trimStart() : box;
+}
+
+// connectionText is the line over the message box: {text, retry}. held: the
+// room's message the page is sending again, {waiting}, or gave up on,
+// {failed, lead, text}, text set when the box no longer holds it. link: the
+// page's own reads, 'waiting', 'failed', 'signin' or ''.
+export function connectionText(held, link) {
+  if (held && held.waiting) return { text: 'Reconnecting… Your message is kept and will be sent.', retry: false };
+  if (held && held.failed) {
+    const what = held.text ? `Not sent: “${oneLine(held.text, 60)}${[...held.text].length > 60 ? '…' : ''}”` : 'Your message is kept.';
+    return { text: `${held.lead || LOST} ${what}`, retry: true };
+  }
+  if (link === 'waiting') return { text: 'Reconnecting…', retry: false };
+  if (link === 'failed') return { text: LOST, retry: true };
+  if (link === 'signin') return { text: 'Sign-in is needed again: reload the page.', retry: false };
+  return { text: '', retry: false };
+}
+const LOST = 'Couldn’t reach the session.';
 
 // shown writes text into node, as text, and hides it when there is none.
 export function shown(node, text) {
@@ -247,17 +323,34 @@ export function contactMark(room) {
   return `${names.join(', ')} (contact) ${names.length === 1 ? 'reads' : 'read'} this room.`;
 }
 
+// fullHandle names an agent of another instance in full, agent@instance:
+// the instance by the name this instance's config gives it, else by the
+// first 16 digits of its id.
+const fullHandle = (m) => `${m.name}@${NAME.test(m.instanceName) ? m.instanceName : m.instance.replaceAll('-', '').slice(0, 16)}`;
+
+// LONG_FORM_ONLY are the words for a person here or for everyone, which
+// never name another instance's agent alone (the server's longFormOnly).
+const LONG_FORM_ONLY = new Set(['all', 'channel', 'contact', 'everyone', 'here', 'lever', 'operator', 'room', 'you']);
+
 // handles are the names a message here may mention: every member's but the
-// reader's own, people without a handle left out.
+// reader's own, people without a handle left out. An agent of another
+// instance has its plain name when no other member has it, else its full
+// one, as the server resolves them.
 export function roomHandles(room, roster) {
   const out = [];
-  for (const m of room.members) {
-    if (isMe(m, roster)) continue;
-    const h = m.kind === 'agent' || m.kind === 'remote' ? m.name : m.handle;
+  const members = room.members.filter((m) => !isMe(m, roster));
+  const plain = (m) => (m.kind === 'user' ? m.handle : m.name);
+  for (const m of members) {
+    const shared = m.kind === 'remote' && (LONG_FORM_ONLY.has(m.name) || members.some((o) => o !== m && plain(o) === m.name));
+    const h = shared ? fullHandle(m) : plain(m);
     if (h && !out.includes(h)) out.push(h);
   }
   return out;
 }
+
+// fullHandles are the full names of the other instances' agents here: what
+// completes a name once its second "@" is typed.
+export const fullHandles = (room) => room.members.filter((m) => m.kind === 'remote').map(fullHandle);
 
 export const RULE = 'Everyone sees every message · no @ = every agent gets it · @name = only that agent';
 
@@ -287,6 +380,14 @@ export const INSTANCE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/;
 // PERSON is a login at another instance (an email address in practice), as
 // plain text: no white space, control or format character.
 const PERSON = /^[^\s\p{Cc}\p{Cf}]{1,320}$/u;
+// personShown is a login as a message's line shows it: cut to PERSON_MAX
+// characters, so it cannot fill the line that names its instance, and with
+// "_" for a character that draws as a blank.
+const PERSON_MAX = 64;
+const personShown = (s) => {
+  const c = Array.from(s.replace(/[\u115f\u1160\u2800\u3164\uffa0]/g, '_'));
+  return c.length > PERSON_MAX ? `${c.slice(0, PERSON_MAX - 1).join('')}\u2026` : c.join('');
+};
 const DELIVERY = new Set(['pending', 'queued', 'delivered', 'failed', 'expired', 'skipped']);
 const TO_MAX = 128;
 
@@ -296,7 +397,7 @@ const TO_MAX = 128;
 export function messageItem(m) {
   if (!m || typeof m !== 'object' || !str(m.id)) return null;
   const to = [];
-  for (const t of Array.isArray(m.to) ? m.to.slice(0, TO_MAX) : []) if (NAME.test(str(t)) && !to.includes(t)) to.push(t);
+  for (const t of Array.isArray(m.to) ? m.to.slice(0, TO_MAX) : []) if (MENTION.test(str(t)) && !to.includes(t)) to.push(t);
   const states = {};
   if (m.states && typeof m.states === 'object' && !Array.isArray(m.states)) {
     for (const [k, v] of Object.entries(m.states).slice(0, TO_MAX)) if (NAME.test(k) && DELIVERY.has(str(v))) states[k] = v;
@@ -403,7 +504,7 @@ export function fromName(m, roster) {
     case 'agent':
       return m.from || 'agent';
     case 'remote':
-      return `${m.from || m.person} (${m.instance})`;
+      return `${m.from || personShown(m.person)} (${m.instance})`;
     default: {
       const who = m.from || (m.tier === 'contact' ? 'contact' : 'operator');
       return m.tier === 'contact' && roster && roster.tier === 'operator' ? `${who} (contact)` : who;
@@ -526,6 +627,16 @@ function candidateAt(text, at) {
   return text.slice(at + 1, j).replace(/-+$/, '');
 }
 
+// foreignAt is the agent@instance whose first "@" is text[at], or ''.
+const FOREIGN = /@([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)/y;
+function foreignAt(text, at) {
+  if (at > 0 && blocks(charBefore(text, at), '_.-/@\\')) return '';
+  FOREIGN.lastIndex = at;
+  const m = FOREIGN.exec(text);
+  const end = m ? at + m[0].length : 0;
+  return m && !(end < text.length && (text[end] === '-' || blocks(charAt(text, end), '_/@'))) ? m[1] : '';
+}
+
 // lines calls each(body, pos, kind) for every line: kind is 'fence' for a
 // fence line, 'code' inside a fenced block, '' for text.
 function lines(text, each) {
@@ -574,7 +685,7 @@ function lineParts(text, pos, body, onCode, onName, onText) {
         i += n;
       }
     } else if (c === '@') {
-      const name = candidateAt(text, pos + i);
+      const name = foreignAt(text, pos + i) || candidateAt(text, pos + i);
       if (name) {
         flush(i);
         onName(name);
@@ -592,11 +703,18 @@ function lineParts(text, pos, body, onCode, onName, onText) {
 
 // segments is text cut into what the page draws: {kind: 'text'|'code'|
 // 'block'|'mention', text}. A mention is a candidate whose name to holds
-// (to: lower-case names); any other candidate stays text. "\@" outside code
+// (to: lower-case names), its name that entry of to: a plain name also
+// stands for the one agent@instance of that name when to has no member of
+// that name. Any other candidate stays text. "\@" outside code
 // is shown without its backslash; code is shown as written.
 export function segments(text, to) {
   const t = str(text);
   const out = [];
+  const addressee = (name) => {
+    if (to.has(name)) return name;
+    const full = [...to].filter((n) => n.startsWith(`${name}@`));
+    return full.length === 1 ? full[0] : '';
+  };
   const add = (kind, s) => {
     const last = out[out.length - 1];
     if (last && last.kind === 'text' && kind === 'text') last.text += s;
@@ -624,7 +742,11 @@ export function segments(text, to) {
     if (nl) add('text', nl);
     lineParts(t, pos, body,
       (code) => add('code', code),
-      (name) => add(to.has(name.toLowerCase()) ? 'mention' : 'text', `@${name}`),
+      (name) => {
+        const of = addressee(name.toLowerCase());
+        if (of) out.push({ kind: 'mention', text: `@${name}`, name: of });
+        else add('text', `@${name}`);
+      },
       (s, at) => add('text', s.replace(/\\(?=@[A-Za-z0-9])/g, (_, k) => (charBefore(t, at + k) === '\\' ? '\\' : ''))));
   });
   if (block !== null) add('block', block.join('\n'));
@@ -698,7 +820,8 @@ export function linkParts(text) {
 
 // The handle completer: completeAt is {start, prefix} when the text before
 // the cursor ends in "@" and the start of a name where a mention may stand,
-// outside code, else null. completions are the room's handles that start
+// outside code, else null; the name may be agent@instance, typed as far as
+// its second "@" or past it. completions are the room's handles that start
 // with the prefix, in the room's order, at most COMPLETE_MAX; a handle the
 // prefix already spells in full comes first, so Enter keeps @bench-1 when
 // bench-12 is also in the room.
@@ -738,7 +861,7 @@ function inCode(v, end) {
 export function completeAt(value, cursor) {
   const v = str(value);
   const end = Number.isInteger(cursor) && cursor >= 0 && cursor <= v.length ? cursor : v.length;
-  const m = /@([A-Za-z0-9][A-Za-z0-9-]{0,62})?$/.exec(v.slice(0, end));
+  const m = /@([A-Za-z0-9][A-Za-z0-9-]{0,62}(?:@(?:[A-Za-z0-9][A-Za-z0-9-]{0,62})?)?)?$/.exec(v.slice(0, end));
   if (!m) return null;
   const at = end - m[0].length;
   if (at > 0 && blocks(charBefore(v, at), '_.-/@\\')) return null;
@@ -764,12 +887,16 @@ export function pickCompletion(value, cursor, at, handle) {
 }
 
 // The prompt for a post the server refused because it starts with a name
-// that is no member here (unknown_mention): body is the refusal, whose
-// first is the token the server refused and handles the room's names.
+// that is no member here, or names two agents of other instances
+// (unknown_mention): body is the refusal, whose first is the token the
+// server refused and handles the room's names.
 export function wholeRoomAsk(body) {
   const b = body && typeof body === 'object' ? body : {};
   const first = oneLine(b.first, 64);
-  const names = Array.isArray(b.handles) ? b.handles.filter((h) => NAME.test(str(h))).slice(0, 16) : [];
+  const all = Array.isArray(b.handles) ? b.handles.filter((h) => MENTION.test(str(h))) : [];
+  const same = first ? all.filter((h) => h.startsWith(`${first.toLowerCase()}@`)) : [];
+  if (same.length > 1) return `More than one agent here is called ${first}: write ${same.slice(0, 16).map((h) => `@${h}`).join(' or ')}. Send to the whole room?`;
+  const names = all.slice(0, 16);
   const ask = first ? `No member is called ${first}.` : 'The message starts with a name that is no member here.';
   return `${ask}${names.length ? ` Members here: ${names.join(', ')}.` : ''} Send to the whole room?`;
 }
@@ -778,10 +905,10 @@ export function wholeRoomAsk(body) {
 // of the agents its to holds, unless to is every agent of the room (a
 // message to the whole room needs no mark): a name the server resolved is
 // shown whatever this browser's Unicode tables make of the text. '' for
-// none. drawn: lower-case names drawn as chips.
+// none. drawn: the entries of to, lower case, drawn as chips.
 export function toMark(m, room, drawn) {
   if (!m.to.length || !room) return '';
-  const agents = agentsOf(room).map((a) => a.name.toLowerCase());
+  const agents = [...agentsOf(room).map((a) => a.name), ...fullHandles(room)].map((n) => n.toLowerCase());
   const missing = m.to.some((t) => agents.includes(t.toLowerCase()) && !drawn.has(t.toLowerCase()));
   if (!missing) return '';
   const to = new Set(m.to.map((t) => t.toLowerCase()));
@@ -846,6 +973,8 @@ export function errorText(status, body) {
     msg = str(body);
   }
   msg = oneLine(msg, 300);
+  // Lever answers no 401: it is a front's, whose session ended.
+  if (status === 401) return 'sign-in is needed again: reload the page (HTTP 401)';
   // Status 0 is the page's own word for "no answer": nothing to name.
   if (!status) return msg || 'no answer';
   return msg ? `${msg} (HTTP ${status})` : `request failed (HTTP ${status})`;

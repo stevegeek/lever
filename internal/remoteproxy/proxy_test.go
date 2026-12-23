@@ -519,7 +519,7 @@ func TestRefusedNavigationIsAPage(t *testing.T) {
 }
 
 func TestRefusalPageEscapes(t *testing.T) {
-	got := refusalPage(`<b>"x"</b>`)
+	got := refusalPage("", `<b>"x"</b>`)
 	if strings.Contains(got, "<b>") || !strings.Contains(got, "&lt;b&gt;&#34;x&#34;&lt;/b&gt;") {
 		t.Errorf("refusalPage did not escape: %q", got)
 	}

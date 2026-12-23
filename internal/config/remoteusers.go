@@ -231,6 +231,10 @@ func (a *App) Handles() (handles map[string]string, warnings []string) {
 // line). A person with one of them as a handle would read as that.
 var reservedHandles = map[string]bool{"you": true, "operator": true, "contact": true, "lever": true}
 
+// IsReservedHandle reports whether name, in any case, is one of
+// reservedHandles.
+func IsReservedHandle(name string) bool { return reservedHandles[strings.ToLower(name)] }
+
 // derivedHandle is the handle a login derives: the part before "@" (all of
 // it with no "@"), lower case, if it matches the name rule; "" otherwise.
 func derivedHandle(login string) string {

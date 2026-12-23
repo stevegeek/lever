@@ -912,3 +912,11 @@ test('a saved live panel width is used on load, and is clamped to the window', a
   const env2 = await open(hubWith(), { local: { [LIVE_W_KEY]: '5000' } });
   assert.equal(env2.document.getElementById('live').style['--livew'], `${1400 - LIVE_CHAT_MIN}px`);
 });
+
+test('under a front\'s path prefix the live stream and the terminal link stay under it', async () => {
+  const inner = hubWith();
+  const env = await open((method, path, body) => (path.startsWith('/s/one/lever/') ? inner(method, path.slice('/s/one'.length), body) : { status: 404, body: '' }), { path: '/s/one/lever/chat' });
+  assert.equal(env.els.liveterm.attrs.href, '/s/one/lever/terminal/boss');
+  assert.equal(inner.streams.length, 1);
+  assert.ok(env.calls.every((c) => c.path.startsWith('/s/one/lever/')), env.calls.map((c) => c.path).join(' '));
+});

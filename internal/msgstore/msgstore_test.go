@@ -301,7 +301,7 @@ func TestUnread(t *testing.T) {
 	if sum, _ = s.Summary(roomA, op); sum.Unread != 1 {
 		t.Fatalf("mark: %+v", sum)
 	}
-	// Rotate a1..a3 and the mark away, then add 120 more.
+	// Rotate a1..a3 away with 120 more; op's own row stays.
 	for i := range 120 {
 		add(t, s, roomA, api, fmt.Sprintf("flood %03d", i))
 	}
@@ -316,7 +316,7 @@ func TestUnread(t *testing.T) {
 		}
 	}
 	sum, _ = s.Summary(roomA, op)
-	if sum.Unread != others || others == 0 || sum.LastOwn != nil || len(sum.OtherSinceOwn) != others {
+	if sum.Unread != others || others == 0 || sum.LastOwn == nil || len(sum.OtherSinceOwn) != others {
 		t.Fatalf("rotated mark: unread %d of %d, %+v", sum.Unread, others, sum.LastOwn)
 	}
 }

@@ -191,7 +191,9 @@ func TestRotateCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if fi, err := os.Stat(filepath.Join(d, logFile)); err == nil && fi.Size() > rotateCap {
+		// The second full log: the two files hold more than one keeps.
+		_, rotated := os.Stat(filepath.Join(d, rotatedFile))
+		if fi, err := os.Stat(filepath.Join(d, logFile)); rotated == nil && err == nil && fi.Size() > rotateCap {
 			break
 		}
 	}

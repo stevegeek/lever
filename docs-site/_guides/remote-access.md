@@ -657,8 +657,12 @@ both agents share, addressed to the target.
   the backslash). A name in a code span (backticks on one line) or a fenced code block is not a
   mention. The same name twice counts once. Only a member of the room other than the sender can be
   mentioned.
+- **An agent of another instance**, in a room with other instances, is `@agent` when no other member
+  has that name, else `@agent@instance` ([the rule](/chat-server/#rooms-with-other-instances)). The page
+  suggests the form that works.
 - **An unknown name in the middle of the text is text.** `@property`, a misspelt name, an agent
-  outside the room: the answer lists them as unresolved.
+  outside the room: the answer lists them as unresolved. In a room with other instances it is text
+  only when none of their agents has the name.
 - **An unknown name at the start of the text refuses the post.** `@ci-fixr restart the deploy`
   would otherwise go to every agent in the room. Nothing is stored or delivered. The page asks "No
   member is called ci-fixr. Send to the whole room?", and on yes sends it again to every agent of
@@ -1219,8 +1223,9 @@ makes or changes a room.
   when a contact is in it; and the agent's `unread` count. A room has no kind: a room of the agent and
   one person, or of the manager and a worker, has no name, and its members say whose it is.
 - `chat_send` answers `ok` with the message id and the recipients by state (`delivered_to`,
-  `queued_for`, `failed_for`, `skipped_for`) and the `unresolved` mentions, or a refusal word:
-  `not-allowed`, `unknown_mention` (with the room's `handles`), `limit` (with `next_allowed_at`),
+  `queued_for`, `failed_for`, `skipped_for`), a `note` naming any agent of another instance it is
+  addressed to, and the `unresolved` mentions, or a refusal word:
+  `not-allowed`, `unknown_mention` (with `handles`, the names that can be mentioned), `limit` (with `next_allowed_at`),
   `rate`, `too-long`, `empty`, `bad-text` (an invisible or control character), `unavailable`.
 - `chat_history` reads a room the agent is in, newest first, at most 50 messages or 64 KiB a page:
   each with its `from` (a handle or an agent's name), `kind`, a person's `tier`, `to` and time. It

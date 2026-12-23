@@ -250,6 +250,10 @@ keeps the instance local.
   name is refused: a person must confirm "send to the whole room", an agent must rewrite it. The
   answer lists only names the caller wrote, and a refusal lists handles the caller can already
   see.
+  In a room with other instances a name of a member here other than the sender never names, and is never
+  refused for, an agent of another instance: that instance chooses its agents' names. Words for a person or
+  for everyone, such as `operator` and `all`, never name one either. Such an agent is reached by a plain
+  name only when no other member has it, else as `@agent@instance`, by this instance's own name for the instance.
 - **Handles.** A derived handle that collides is dropped; an explicit duplicate fails the load. The
   broker refuses to spawn an agent with a person's handle.
 - **History.** An agent reads only rooms it is in, only messages newer than its own life and than

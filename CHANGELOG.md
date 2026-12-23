@@ -21,6 +21,12 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **`@agent` names an agent of another instance** (T2103) when no other member of the room has that name,
+  so the names a hub's page suggests now work. A name a member of this instance has stays that member's;
+  one that agents of two other instances have is refused with the `@agent@instance` forms to choose from.
+  Words such as `operator` and `all` never name one, and `chat_send`'s `note` names an addressee of another
+  instance. The page suggests the form that works, completes `@agent@instance`, and shows both as mentions.
+  The skills changed, so each agent starts a new conversation at its next reset or restart.
 - **A central chat server bounds the parsed rooms it keeps in memory at 32 MiB** for all instances
   together, not one room for each instance: two busy rooms of one owner no longer evict each other. A
   local chat server keeps up to 128 MiB.
@@ -45,6 +51,9 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- A refused mention's `handles` lists the agents of other instances too, and the page's question names the
+  mention that was refused, not the text's first. A confirmed "send to the whole room" reaches the other
+  instances' agents also when the text names someone.
 - **`message_verify`: made-up refs no longer cause disk reads and audit lines without end** (T2092). Past 60
   refs a minute that match nothing, a call is answered from memory, and one audit line is written a minute.
   A real message still verifies.

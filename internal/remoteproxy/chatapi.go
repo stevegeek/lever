@@ -196,6 +196,7 @@ type ChatError struct {
 	Status  int
 	Word    string
 	Handles []string
+	Name    string // unknown_mention: the refused name, "" for the text's first
 }
 
 func (e *ChatError) Error() string {
@@ -220,8 +221,9 @@ type ChatBackend interface {
 	Events(ctx context.Context, each func(ChatEvent)) error
 }
 
-// handleRE is a handle as the page may be shown it.
-var handleRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+// handleRE is a name a text may mention, as the page may be shown it: a
+// handle, or agent@instance for an agent of another instance.
+var handleRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$`)
 
 // chatRefusal is the page's status and word for a backend error. Only
 // fixed words leave: a ChatError's word passes only when listed for its
@@ -276,7 +278,7 @@ func (g *gate) refuseChat(w http.ResponseWriter, r *http.Request, line *AuditLin
 
 // refuseBackend answers a backend error in the page's words. An unknown
 // first mention carries the room's handles, each a well-formed handle, and
-// first, the token the server refused (firstMention).
+// first, the token the server refused (its Name, else firstMention).
 func (g *gate) refuseBackend(c *call, err error) {
 	g.refuseBackendPost(c, err, "")
 }
@@ -292,8 +294,12 @@ func (g *gate) refuseBackendPost(c *call, err error, text string) {
 				hs = append(hs, h)
 			}
 		}
+		first := firstMention(text)
+		if ce.Name != "" {
+			first = oneLine(ce.Name, 64)
+		}
 		c.line.Reason = word
-		g.answerChatJSON(c.w, c.r, c.line, DecisionDenyChat, status, map[string]any{"error": word, "handles": hs, "first": firstMention(text)})
+		g.answerChatJSON(c.w, c.r, c.line, DecisionDenyChat, status, map[string]any{"error": word, "handles": hs, "first": first})
 		return
 	}
 	g.refuseChat(c.w, c.r, c.line, status, word)

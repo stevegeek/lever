@@ -137,6 +137,7 @@ func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 				v.To = append(v.To, p.Name)
 			}
 		}
+		v.To = append(v.To, b.foreignTo(m)...)
 		return v
 	}
 	switch p, ok := parseLocal(m.From); {
@@ -154,6 +155,7 @@ func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 			}
 		}
 	}
+	v.To = append(v.To, b.foreignTo(m)...)
 	return v
 }
 

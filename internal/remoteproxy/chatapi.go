@@ -78,7 +78,9 @@ const (
 
 // ChatMember is one member of a room. People are named by handle; Login is
 // set only for an operator's reading. State is an agent's state, from the
-// proxy's own agent records.
+// proxy's own agent records; of an agent of another instance, the word the
+// broker gives (working, idle, asleep, stopped or unreachable), with Seen,
+// when an unreachable one's instance was last heard from.
 type ChatMember struct {
 	Kind   string `json:"kind"`             // agent | user
 	Name   string `json:"name,omitempty"`   // an agent's name
@@ -88,8 +90,9 @@ type ChatMember struct {
 	State  string `json:"state,omitempty"`  // an agent's state
 	// Instance and InstanceName are set for an agent of another instance in
 	// a shared room: its id and the name it gives itself. Read-only.
-	Instance     string `json:"instance,omitempty"`
-	InstanceName string `json:"instanceName,omitempty"`
+	Instance     string     `json:"instance,omitempty"`
+	InstanceName string     `json:"instanceName,omitempty"`
+	Seen         *time.Time `json:"seen,omitempty"`
 }
 
 // ChatMessage is one message as the page shows it: people by handle,
@@ -185,6 +188,7 @@ const (
 	ChatEventMessage  = "message"
 	ChatEventDelivery = "delivery"
 	ChatEventRead     = "read"
+	ChatEventState    = "state" // an agent's state changed
 	ChatEventReload   = "reload"
 	ChatEventOpen     = "open"
 )
@@ -366,6 +370,9 @@ func (g *gate) serveRooms(c *call) {
 			m := &rm.Members[i]
 			if !operator {
 				m.Login = ""
+			}
+			if m.Instance != "" {
+				continue // another instance's: no record here is its
 			}
 			m.State = ""
 			if m.Kind == "agent" {

@@ -418,6 +418,25 @@ func (c *Client) Summary(ctx context.Context, reader string, rooms []string) (ma
 	return ans.Rooms, nil
 }
 
+// States reports the states of this instance's agents and reads those of
+// the other member instances of the rooms asked about.
+func (c *Client) States(ctx context.Context, req chatserver.StatesRequest) (chatserver.StatesAnswer, error) {
+	var ans chatserver.StatesAnswer
+	check := func() error {
+		if ans.Up < 0 || ans.Instances == nil {
+			return fmt.Errorf("%w: a states answer out of bounds", ErrBreach)
+		}
+		for _, in := range ans.Instances {
+			if in.Age < -1 {
+				return fmt.Errorf("%w: a states answer out of bounds", ErrBreach)
+			}
+		}
+		return nil
+	}
+	err := c.call(ctx, http.MethodPost, "/v1/states", req, &ans, check)
+	return ans, err
+}
+
 // RoomTriple is one room of the list (chatserver.RoomTriple).
 type RoomTriple = chatserver.RoomTriple
 

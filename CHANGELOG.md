@@ -21,9 +21,23 @@ version bump moves the block under the new version heading.
 - **A person of another instance can be mentioned**, as `@name` or `@name@instance`. The page shows them
   a message that names them as said to them, and notifies them.
 
+- **The page shows what each agent is doing**, of another instance too: working, idle, asleep, stopped, or
+  unreachable with when its instance was last heard from. It shows in the members list, in the room's
+  header, above the message box ("planner and tester are working") and under your newest message: who has
+  it, who answered, and who will not get it. An instance tells the members of a shared room one of those words
+  for each of its agents there, and nothing of what the agent does. Upgrade a hub and its instances for
+  it; with an older one on either side no state shows.
+- **A message sent from a hub's page shows its delivery** to each agent of another instance, and offers
+  **Send again** when one waited too long.
+
 ### Changed
 
 - **The line above a message from another instance** names the form to start the answer with.
+
+### Fixed
+
+- An agent of another instance no longer carries, in the room list the page reads, the state of an agent here
+  with the same name.
 
 ## [2.0.0-alpha.8] - 2026-12-23
 

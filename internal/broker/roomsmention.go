@@ -90,11 +90,11 @@ func (r *recordRooms) foreignPeople(rec *identity.Record) []foreignPerson {
 		}
 		for _, l := range m.People {
 			if l.Open() {
-				taken[config.DerivedHandle(l.Name)]++
+				taken[foreignHandle(l.Name)]++
 			}
 		}
 		for _, l := range m.People {
-			if h := config.DerivedHandle(l.Name); l.Open() && h != "" && taken[h] == 1 {
+			if h := foreignHandle(l.Name); l.Open() && h != "" && taken[h] == 1 {
 				out = append(out, foreignPerson{m.Instance, l.Name, h})
 			}
 		}
@@ -105,10 +105,17 @@ func (r *recordRooms) foreignPeople(rec *identity.Record) []foreignPerson {
 	return out
 }
 
+// foreignHandle is the name of a person of another instance here: the
+// handle their login derives, with "-" for each ".", "_" and "+" ("" when
+// that is none either).
+func foreignHandle(login string) string {
+	return config.DerivedHandle(strings.NewReplacer(".", "-", "_", "-", "+", "-").Replace(login))
+}
+
 // foreignPersonName names a person of another instance: their handle here,
 // or their login in the envelope's form when it derives none.
 func foreignPersonName(login string) string {
-	return cmp.Or(config.DerivedHandle(login), markerLogin(login))
+	return cmp.Or(foreignHandle(login), markerLogin(login))
 }
 
 // foreignMentions resolves the other instances' agents and people text names in room

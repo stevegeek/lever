@@ -397,6 +397,24 @@ N5="hub-e2e-reply-agent-$$"
 out=$(sp -room "$NRID" -from-agent planner -to-instance "$ID_O" -to-agent scout -text "@scout $N5"); to=$(rowto "$N5"); show "$out $to"
 checkx "and an answer to the other's scout is addressed to it alone" '[[ "$out" == posted* ]] && [ "$to" = "agent:$ID_O/scout" ]'
 
+say "the page shows the state another instance reports for its agent"
+# statenow <state>: alice's list has the member's planner in that state.
+statenow() { H alice@example.com GET /lever/api/rooms | python3 -c 'import json, sys
+for r in json.load(sys.stdin)["rooms"]:
+    for m in r["members"]:
+        if r["id"] == sys.argv[1] and m.get("instance") == sys.argv[2] and m.get("name") == "planner":
+            sys.exit(0 if m.get("state", "") == sys.argv[3] and (sys.argv[3] != "unreachable" or m.get("seen")) else 1)
+sys.exit(1)' "$NRID" "$ID_M" "$1"; }
+for st in idle working idle; do
+	out=$(sp -room "$NRID" -states "planner=$st,secret=working"); show "$out"
+	checkx "the member reports $st, and the page shows it" 'waitfor 15 statenow "$st"'
+done
+out=$(sp -room "$NRID" -states "planner=reading"); show "$out"
+checkx "the server refuses any other word" '[[ "$out" == *"bad-request"* || "$out" == *"400"* ]]'
+checkx "the member goes silent: unreachable within two minutes, with when it was last seen" 'waitfor 120 statenow unreachable'
+out=$(sp -room "$NRID" -states planner=idle); show "$out"
+checkx "it is back" 'waitfor 15 statenow idle'
+
 say "notifications: one test-host key without the other stops hub serve"
 # pushconf [test hosts]: the hub's lever.yaml with remote.push on.
 pushconf() { hubconf "$HUB" "  push:

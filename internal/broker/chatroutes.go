@@ -15,6 +15,7 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/sentledger"
 )
 
 // The chat routes of the 0600 operator socket. The remote proxy calls them
@@ -213,6 +214,11 @@ type ChatMember struct {
 	// a shared room: its id, and the name its card gives (its own word).
 	Instance     string `json:"instance,omitempty"`
 	InstanceName string `json:"instance_name,omitempty"`
+	// State is the state of an agent of another instance (peerState), ""
+	// when it is not known; Seen is when an unreachable one's instance was
+	// last heard from.
+	State string     `json:"state,omitempty"`
+	Seen  *time.Time `json:"seen,omitempty"`
 }
 
 // ChatRoom is one room a login may read.
@@ -362,14 +368,23 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	}
 	v.To = append(v.To, b.foreignTo(m)...)
 	if len(m.States) > 0 {
-		v.States = map[string]string{}
-		for p, st := range m.States {
-			if q, ok := parseLocal(p); ok && q.Kind == rooms.KindAgent {
-				v.States[q.Name] = st
-			}
-		}
+		v.States = b.viewStates(m)
 	}
 	return v
+}
+
+// viewStates is the delivery state of each recipient agent of m (local
+// form) by its name, one of another instance as agent@instance.
+func (b *Broker) viewStates(m msgstore.Message) map[string]string {
+	out := map[string]string{}
+	for p, st := range m.States {
+		if q, ok := parseLocal(p); ok && q.Kind == rooms.KindAgent {
+			out[q.Name] = st
+		} else if inst, agent, ok := sentledger.ParseRemoteKind(p); ok {
+			out[agent+"@"+b.instanceLabel(inst)] = st
+		}
+	}
+	return out
 }
 
 // partyName is how a party is named in an answer: an agent's name or a

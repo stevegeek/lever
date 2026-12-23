@@ -187,6 +187,11 @@ func (e *chatEvents) publish(ev ChatEvent) {
 		if (ev.Kind == ChatEventRead || ev.Kind == ChatEventDelivery) && eventLogin(ev.Login) != k {
 			continue // another person's mark or post
 		}
+		if ev.Kind == ChatEventState {
+			// A contact may not see what every agent does, so it is not told
+			// when that changes: its list is read on the page's own clock.
+			continue
+		}
 		if ev.Kind == ChatEventMessage && ev.FromKind == "system" {
 			ls.holdSince = now
 		}
@@ -320,7 +325,7 @@ func (e *chatEvents) run(ctx context.Context, b ChatBackend) {
 			switch ev.Kind {
 			case ChatEventOpen:
 				e.reload()
-			case ChatEventMessage, ChatEventDelivery, ChatEventRead:
+			case ChatEventMessage, ChatEventDelivery, ChatEventRead, ChatEventState:
 				if ids.ValidRoom(ev.Room) {
 					e.publish(ChatEvent{Kind: ev.Kind, Room: ev.Room, ID: ev.ID, FromKind: ev.FromKind, Login: ev.Login})
 				}
@@ -414,11 +419,14 @@ func (g *gate) eventsKeepAlive() time.Duration {
 	return chatEventsKeepAlive
 }
 
-// sseFor is the page's view of an event: the room's id, nothing else.
+// sseFor is the page's view of an event: the room's id, nothing else; a
+// changed state names no room, as only the lists show it.
 func sseFor(ev ChatEvent) string {
 	switch ev.Kind {
 	case ChatEventReload:
 		return "event: reload\ndata: {}\n\n"
+	case ChatEventState:
+		return "event: state\ndata: {}\n\n"
 	case ChatEventMessage, ChatEventDelivery, ChatEventRead:
 		if !ids.ValidRoom(ev.Room) {
 			return ""

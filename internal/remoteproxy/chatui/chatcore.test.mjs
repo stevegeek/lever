@@ -44,7 +44,11 @@ import {
   pairPlace,
   toHint,
   preview,
+  presenceText,
+  receipts,
   segments,
+  stateSummary,
+  workingLine,
   toMark,
   completeAt,
   completions,
@@ -955,14 +959,14 @@ const OTHER = '22222222-3333-4444-8555-666666666666';
 
 test('a shared room: its flag, its label as text, the hub source, other instances\' agents read as remote', () => {
   const r = room({ source: 'hub', shared: true, label: 'Joint plans', members: [ME,
-    { kind: 'agent', name: 'w1', instance: OTHER, instanceName: 'Lab two' },
-    { kind: 'agent', name: 'w2', instance: OTHER, instanceName: '<b>x</b>‮' },
+    { kind: 'agent', name: 'w1', instance: OTHER, instanceName: 'Lab two', state: 'working' },
+    { kind: 'agent', name: 'w2', instance: OTHER, state: 'on fire', seen: 'x', instanceName: '<b>x</b>‮' },
     { kind: 'agent', name: 'w3', instance: 'not-an-id', instanceName: 'x' },
     { kind: 'agent', name: 'Bad', instance: OTHER }] });
   assert.deepEqual([r.source, r.shared, r.label], ['hub', true, 'Joint plans']);
   assert.deepEqual(r.members.slice(1), [
-    { kind: 'remote', name: 'w1', instance: OTHER, instanceName: 'Lab two' },
-    { kind: 'remote', name: 'w2', instance: OTHER, instanceName: '' },
+    { kind: 'remote', name: 'w1', instance: OTHER, instanceName: 'Lab two', state: 'working', seen: '' },
+    { kind: 'remote', name: 'w2', instance: OTHER, instanceName: '', state: '', seen: '' },
   ]);
   assert.deepEqual(r.members.slice(1).map((x) => memberName(x, roster)), ['w1 (Lab two)', 'w2 (another instance)']);
   // Not an agent of this page: no room of two, no wake, no state.
@@ -1145,4 +1149,34 @@ test('connectionText: the room\'s message before the page\'s own reads; another 
   assert.equal(connectionText({ failed: true, lead: '', text: `a\nb${'x'.repeat(80)}` }, '').text, `Couldn’t reach the session. Not sent: “a b${'x'.repeat(57)}…”`);
   assert.deepEqual(connectionText(null, 'waiting'), { text: 'Reconnecting…', retry: false });
   assert.equal(connectionText(null, 'signin').retry, false);
+});
+
+test('presence: the counts, who is at work, and what became of the newest message', () => {
+  const NOW = Date.parse('2026-01-15T08:10:00Z');
+  const far = (name, state, seen) => ({ kind: 'agent', name, instance: OTHER, instanceName: 'lab', state, seen });
+  const r = room({ shared: true, members: [ME, { kind: 'agent', name: 'boss', state: 'running' }, { kind: 'agent', name: 'dev', state: 'running' },
+    far('w1', 'working'), far('w2', 'asleep'), far('w3', 'unreachable', '2026-01-15T08:04:00Z'), far('w4', '')] });
+  const act = (m) => ({ boss: 'working', dev: 'idle' })[m.kind === 'agent' ? m.name : ''] || '';
+  assert.equal(stateSummary(r, act), '2 working · 1 idle · 1 asleep · 1 unreachable');
+  assert.equal(stateSummary(r, () => ''), '', 'not for a login that may not see it');
+  assert.equal(workingLine(r, act), 'boss and w1 are working');
+  assert.equal(workingLine(room({ members: [ME] }), act), '');
+  assert.equal(presenceText(r.members[5], NOW), 'unreachable, last seen 6 min ago');
+  assert.equal(presenceText({ state: 'unreachable', seen: '' }, NOW), 'unreachable');
+  const mine = (states) => messageItem({ id: 'm1', seq: 1, kind: 'msg', fromKind: 'user', from: 'op', mine: true, text: 'x', time: '2026-01-15T08:09:30Z', states });
+  const said = (x) => messageItem({ id: 'm2', seq: 2, kind: 'msg', text: 'y', time: '2026-01-15T08:09:40Z', ...x });
+  const lines = (ordered) => receipts(ordered, r, act, NOW, 'op').lines.map((l) => `${l.state}: ${l.text}`);
+  const sent = mine({ boss: 'delivered', dev: 'delivered', 'w1@lab': 'delivered', 'w2@lab': 'skipped', 'w3@lab': 'pending', 'w4@lab': 'pending' });
+  assert.deepEqual(lines([sent]), ['working: boss and w1 are working', 'idle: dev has it', 'error: w2 is asleep and won’t get it',
+    'unreachable: w3 can’t be reached: lab last seen 6 min ago', 'starting: w4 gets it in a moment']);
+  // An agent here of the same name has not answered for the other's.
+  assert.ok(lines([sent, said({ fromKind: 'agent', from: 'w1' })]).includes('working: boss and w1 are working'));
+  assert.ok(lines([sent, said({ fromKind: 'remote', from: 'w1', instance: 'lab' })]).includes('idle: w1 answered'));
+  // Not by a post to somebody else, and not by one that never got it.
+  assert.ok(!lines([sent, said({ fromKind: 'remote', from: 'w1', instance: 'lab', to: ['boss'] })]).includes('idle: w1 answered'));
+  assert.ok(lines([sent, said({ fromKind: 'remote', from: 'w2', instance: 'lab', to: ['op'] })]).includes('error: w2 is asleep and won’t get it'));
+  // All answered, nobody addressed, or nothing of the reader's: no line.
+  assert.deepEqual(lines([mine({ boss: 'delivered' }), said({ fromKind: 'agent', from: 'boss' })]), []);
+  assert.deepEqual(lines([mine({})]), []);
+  assert.deepEqual(lines([said({ fromKind: 'agent', from: 'boss' })]), []);
 });

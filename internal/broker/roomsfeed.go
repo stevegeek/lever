@@ -779,12 +779,7 @@ func (b *Broker) viewForeign(m msgstore.Message, v ChatMessage) (ChatMessage, bo
 		v.To = append(v.To, b.foreignTo(m)...)
 	}
 	if len(m.States) > 0 {
-		v.States = map[string]string{}
-		for p, st := range m.States {
-			if q, ok := parseLocal(p); ok && q.Kind == rooms.KindAgent {
-				v.States[q.Name] = st
-			}
-		}
+		v.States = b.viewStates(m)
 	}
 	return v, true
 }

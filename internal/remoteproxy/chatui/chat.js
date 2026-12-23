@@ -132,6 +132,11 @@ import {
   askDraft,
   badgeText,
   chipText,
+  presence,
+  presenceText,
+  receipts,
+  stateSummary,
+  workingLine,
   errorText,
   hashAgent,
   historyItems,
@@ -156,6 +161,8 @@ import {
 const PAGE = 50; // messages per history request
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
 const RETRY_MS = 5000; // between attempts to start while the broker is away
+const STATE_MS = 3000;
+let stateTimer = 0;
 const SPREAD_MS = 1000; // what many tabs that reconnect at once are spread over
 // Per-tab storage (sessionStorage), every key "lever-chat-…". Drafts and
 // unsent records are kept by login and room, and all of them are cleared
@@ -219,6 +226,7 @@ const el = {
   label: $('label'),
   state: $('state'),
   memberline: $('memberline'),
+  nowline: $('nowline'),
   roomnote: $('roomnote'),
   roombar: $('roombar'),
   showall: $('showall'),
@@ -483,6 +491,40 @@ function dotsRow() {
   return row;
 }
 
+// What became of the reader's newest message, in a chat with more than one
+// agent, or with one of another instance: a chat with one agent here has
+// the dots and the marks.
+let receiptFor = { id: '', lines: [] };
+let receiptNode = null;
+let receiptDrawn = '';
+let mineRow = null;
+
+const activityOf = (m) => (m.kind === 'agent' ? (agentRow(m.name) || {}).activity || '' : '');
+
+function receiptsNow() {
+  if (!chat || chat.agent || !loaded || toMeOnly) return { id: '', lines: [] };
+  return receipts(sortedMessages(messages), chat.room, activityOf, Date.now(), roster ? roster.handle : '');
+}
+
+// syncReceipts redraws only that line, as syncDots does the dots.
+function syncReceipts() {
+  receiptFor = receiptsNow();
+  const drawn = JSON.stringify(receiptFor);
+  if (!mineRow || drawn === receiptDrawn) return;
+  receiptDrawn = drawn;
+  if (receiptNode) receiptNode.remove();
+  receiptNode = null;
+  if (!receiptFor.lines.length) return;
+  receiptNode = span('receipts', '');
+  for (const l of receiptFor.lines) {
+    const line = span('receipt', '');
+    line.append(hide(span(`mdot st-${l.state}`, '')), span('', l.text), span('sr', '. '));
+    receiptNode.append(line);
+  }
+  mineRow.append(receiptNode);
+  stickToEnd();
+}
+
 // syncDots adds or removes only the dots row: a full render would rebuild
 // the log, which a screen reader may read again, and drop the focus.
 function syncDots() {
@@ -565,6 +607,10 @@ function render(toBottom) {
   const now = Date.now();
   lateShown = 0;
   const single = !!chat.agent;
+  receiptFor = receiptsNow();
+  receiptNode = null;
+  receiptDrawn = '';
+  mineRow = null;
   for (const m of sortedMessages(messages)) {
     const kind = classify(m);
     if (kind === 'hidden' || !shownHere(m)) continue;
@@ -607,8 +653,11 @@ function render(toBottom) {
       setText(mark, IMPORTED);
       row.append(mark);
     }
+    const told = !!receiptFor.id && m.id === receiptFor.id;
+    if (told) mineRow = row;
     for (const d of imported ? [] : deliveryMarks(m, now, single)) {
       if (d.late) lateShown++;
+      if (told) continue; // the line under it says so (syncReceipts)
       const mark = document.createElement('div');
       mark.className = d.bad ? 'fail' : 'fail late';
       setText(mark, d.text);
@@ -617,6 +666,7 @@ function render(toBottom) {
     if (!imported && canSendAgain(m)) row.append(sendAgainButton(m));
     frag.append(row);
   }
+  syncReceipts();
   dotsShown = dotsWanted();
   dotsNode = dotsShown ? dotsRow() : null;
   if (dotsNode) frag.append(dotsNode);
@@ -674,7 +724,10 @@ function instanceOf(m) {
 function avatar(m) {
   if (!m) return hide(span('avatar hash', '#'));
   const a = hide(span(`avatar ${m.kind === 'user' ? 'cp' : colour(m.kind === 'remote' ? m.instance : '')}`, initials(m.kind === 'user' ? m.handle || m.tier : m.name)));
-  if (m.kind === 'agent') a.append(span(`mdot st-${m.state}`, ''));
+  // Working is told apart from idle here too, for one the login may see.
+  const p = presence(m, activityOf(m));
+  if (m.kind === 'agent') a.append(span(`mdot st-${p === 'working' ? p : m.state}`, ''));
+  else if (p) a.append(span(`mdot st-${p}`, ''));
   return a;
 }
 
@@ -714,6 +767,7 @@ function roomRow(r) {
   b.append(avatar(face), head, span('preview', preview(r, roster)), badge);
   // The dot's state, for a screen reader.
   if (face && face.kind === 'agent') b.append(span('sr', ` (${chipText(face)})`));
+  else if (face && face.state) b.append(span('sr', ` (${face.state})`));
   if (r.unread) b.className = 'unread';
   b.addEventListener('click', () => {
     openWant = null; // the person's choice wins over a room still to be listed
@@ -783,7 +837,7 @@ const memberKey = (m) => `${m.kind} ${m.instance || ''} ${m.name || m.login || m
 // something it shows changed, so a list read does not take the focus.
 function renderMembers(r) {
   const act = (a) => (agentRow(a.name) || {}).activity || '';
-  const shows = (m) => (m.kind === 'agent' ? [chipText({ ...m, activity: act(m) }), (agentRow(m.name) || {}).access] : '');
+  const shows = (m) => (m.kind === 'agent' ? [chipText({ ...m, activity: act(m) }), (agentRow(m.name) || {}).access] : m.kind === 'remote' ? presenceText(m, Date.now()) : '');
   const drawn = JSON.stringify([memberOpen, roomTitle(r, roster), roster.tier, roster.peers, r.members.map((m) => [m, shows(m)]), rooms.map((x) => [x.id, x.canPost])]);
   if (drawn === membersDrawn) return;
   membersDrawn = drawn;
@@ -848,7 +902,7 @@ function memberItem(m, activity) {
   row.setAttribute('data-key', key);
   const text = span('mname', memberName(m, roster));
   if (m.kind === 'remote') setText(text, m.name);
-  const state = m.kind === 'agent' ? chipText({ ...m, activity }) : m.unverified ? 'unverified' : '';
+  const state = m.kind === 'agent' ? chipText({ ...m, activity }) : m.unverified ? 'unverified' : m.kind === 'remote' ? presenceText(m, Date.now()) : '';
   row.className = state ? 'mrow' : 'mrow one';
   row.append(avatar(m), text, span('mstate', state));
   li.append(row);
@@ -1334,6 +1388,8 @@ function applyView() {
   if (!c) return;
   const r = c.room;
   syncDots();
+  syncReceipts();
+  shown(el.nowline, c.agent ? '' : workingLine(r, activityOf));
   const a = twoView(c);
   let v = { input: r.canPost, note: '', ask: false, wake: false };
   if (c.agent) {
@@ -1358,7 +1414,8 @@ function applyView() {
   }
   const many = r.shape === 'group';
   const far = pairAgent(r, roster);
-  shown(el.memberline, far ? far.instanceName || 'another instance' : many ? memberLine(r, roster) : '');
+  const place = far ? far.instanceName || 'another instance' : '';
+  shown(el.memberline, far ? [place, presence(far, '')].filter(Boolean).join(' · ') : many ? stateSummary(r, activityOf) || memberLine(r, roster) : '');
   syncAvatar(r);
   // A change the chat server has not taken, or refused, or a retired room:
   // said under the title. A refused or retired room needs no "you are not
@@ -2441,6 +2498,16 @@ function openStream() {
     }
     listSoon();
     if (room && chat && room === chat.id) refreshSoon();
+  });
+  // An agent's state changed: only the lists show it. Many agents at work
+  // read them no more than once in STATE_MS.
+  stream.addEventListener('state', () => {
+    if (!stateTimer) {
+      stateTimer = setTimeout(() => {
+        stateTimer = 0;
+        listSoon();
+      }, STATE_MS);
+    }
   });
   stream.addEventListener('reload', () => {
     listSoon();

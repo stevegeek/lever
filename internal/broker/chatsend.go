@@ -64,14 +64,14 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	}
 	opts, text := postOpts{limit: limit}, req.Text
 	if req.ReplyTo != "" {
-		to, note, word := b.replyTo(caller, room, req.ReplyTo)
+		to, name, note, word := b.replyTo(caller, room, req.ReplyTo)
 		if word != "" {
 			refuse(word, note, "reply_to: "+note, time.Time{}, nil)
 			return
 		}
 		opts.reply = to
-		if to != nil {
-			text = b.replyText(room, p, *to, text)
+		if name {
+			text = b.replyText(room, p, *to, text, limit)
 		}
 	}
 	res, rf := b.postRoom(r.Context(), p, room, text, "", opts)

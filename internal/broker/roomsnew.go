@@ -1067,8 +1067,8 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 			out.To = append(out.To, k)
 		}
 	}
-	// The states are the server's own records and decide nothing: only
-	// this instance's agents, in a known state, at most MaxParties.
+	// The states are the server's own records and decide nothing: agents
+	// only, in a known state, at most MaxParties.
 	for party, st := range m.States {
 		p, ok := ids.ParseParty(party)
 		if !ok || p.Kind != ids.KindAgent || !msgstore.ValidState(st) || len(out.States) >= msgstore.MaxParties {
@@ -1076,6 +1076,8 @@ func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, b
 		}
 		if lp, local := r.localParty(p); local {
 			out.States[lp.String()] = st
+		} else {
+			out.States[sentledger.RemoteKind(p.Instance, p.Name)] = st
 		}
 	}
 	return out, forAgents, true

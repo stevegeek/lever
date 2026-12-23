@@ -19,27 +19,27 @@ const refuseBadRef = "bad-ref"
 // replyTo is who chat_send's reply_to addresses: the sender of the message
 // lever delivered to caller under ref, from the sent ledger's own record,
 // never from the message's text. The message must be of room, and its
-// sender still in it. nil with no word: the room holds nobody else, so an
-// answer there needs no address.
-func (b *Broker) replyTo(caller, room, ref string) (to *ids.Party, note, word string) {
+// sender still in it. name says whether the text should name them: not in a
+// room that holds nobody else.
+func (b *Broker) replyTo(caller, room, ref string) (to *ids.Party, name bool, note, word string) {
 	ref = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ref)), "ref=")
 	if !sentledger.ValidID(ref) {
-		return nil, "reply_to is the 32 hex digits after ref= on the first line of the message you answer", refuseBadRef
+		return nil, false, "reply_to is the 32 hex digits after ref= on the first line of the message you answer", refuseBadRef
 	}
 	led, err := b.sent.get(b.now())
 	if err != nil {
-		return nil, "the record of delivered messages cannot be read; send without reply_to and start the text with @<name>", refuseUnavailable
+		return nil, false, "the record of delivered messages cannot be read; send without reply_to and start the text with @<name>", refuseUnavailable
 	}
 	s, ok, err := led.ByRef(caller, ref)
 	if err != nil {
-		return nil, "the record of delivered messages cannot be read; send without reply_to and start the text with @<name>", refuseUnavailable
+		return nil, false, "the record of delivered messages cannot be read; send without reply_to and start the text with @<name>", refuseUnavailable
 	}
 	if !ok || s.Post == nil || s.Post.RoomID != b.roomID(room) {
-		return nil, "reply_to names no message lever delivered to you in this room", refuseBadRef
+		return nil, false, "reply_to names no message lever delivered to you in this room", refuseBadRef
 	}
 	p, ok := b.ledgerSender(s.Kind)
 	if !ok {
-		return nil, "nobody in this room sent the message reply_to names", refuseBadRef
+		return nil, false, "nobody in this room sent the message reply_to names", refuseBadRef
 	}
 	members, _ := b.roomq().Members(room)
 	n := len(members)
@@ -65,12 +65,9 @@ func (b *Broker) replyTo(caller, room, ref string) (to *ids.Party, note, word st
 		}
 	}
 	if !in {
-		return nil, "the sender of that message is no longer in this room; send without reply_to", refuseBadRef
+		return nil, false, "the sender of that message is no longer in this room; send without reply_to", refuseBadRef
 	}
-	if n <= 2 {
-		return nil, "", ""
-	}
-	return &p, "", ""
+	return &p, n > 2, "", ""
 }
 
 // ownParty is a full party of this instance in its local form.
@@ -140,11 +137,11 @@ func (b *Broker) mentionName(room string, sender rooms.Party, p ids.Party) strin
 // replyText is text with the mention of to at its start, unless it names to
 // already: the page and the history show whom an answer is for. A party
 // with no name is addressed without one (postOpts.reply), and a text that
-// is refused for itself, or that the mention would push over the limit of a
-// message, stays as it is.
-func (b *Broker) replyText(room string, sender rooms.Party, to ids.Party, text string) string {
+// is refused for itself, or that the mention would push over limit, stays as
+// it is.
+func (b *Broker) replyText(room string, sender rooms.Party, to ids.Party, text string, limit int) string {
 	name := b.mentionName(room, sender, to)
-	if name == "" || msgstore.TextReason(text, msgstore.MaxText) != "" {
+	if name == "" || msgstore.TextReason(text, limit) != "" {
 		return text
 	}
 	if _, local := b.ownParty(to); local {
@@ -162,7 +159,7 @@ func (b *Broker) replyText(room string, sender rooms.Party, to ids.Party, text s
 	if t := strings.TrimLeft(text, " "); strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
 		sep = "\n" // a fence starts its line
 	}
-	if out := "@" + name + sep + text; msgstore.TextReason(out, msgstore.MaxText) == "" {
+	if out := "@" + name + sep + text; msgstore.TextReason(out, limit) == "" {
 		return out
 	}
 	return text

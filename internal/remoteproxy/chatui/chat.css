@@ -190,10 +190,16 @@ body {
 .avatar.cp { border-radius: 50%; }
 .avatar.hash { border: 1.5px solid var(--muted); background: transparent; color: var(--text); font-size: 17px; font-weight: 600; }
 .avatar .mdot { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-width: 2px; box-shadow: 0 0 0 2px var(--panel); }
-.avatar .mdot.st-suspended, .avatar .mdot.st-stopped, .avatar .mdot.st-unknown { background: var(--panel); }
+.avatar .mdot.st-suspended, .avatar .mdot.st-stopped, .avatar .mdot.st-unknown, .avatar .mdot.st-asleep, .avatar .mdot.st-unreachable { background: var(--panel); }
 .mdot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .mdot.st-running { background: var(--ok); }
 .mdot.st-starting { background: var(--warn); }
+.mdot.st-working { background: var(--warn); animation: working 1.4s infinite; }
+.mdot.st-idle { background: var(--ok); }
+.mdot.st-asleep { background: transparent; border: 2px solid var(--muted); }
+.mdot.st-unreachable { background: transparent; border: 2px dashed var(--bad); }
+@keyframes working { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .mdot.st-working { animation: none; } }
 .mdot.st-suspended, .mdot.st-stopped, .mdot.st-unknown { background: transparent; border: 2px solid var(--muted); }
 .mdot.st-error, .mdot.st-no-record, .mdot.st-not-fresh { background: var(--bad); }
 /* The members of a group room: a column beside the chat from 1100px, else a
@@ -399,6 +405,10 @@ main {
 .msg.system .body { padding: 4px 12px; border-radius: 10px; background: var(--chip); font-size: 13px; color: var(--muted); text-align: center; }
 .msg .fail { font-size: 12px; color: var(--bad); margin: 4px 0 0; }
 .msg .fail.late { color: var(--muted); }
+.msg .receipts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 14px; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.msg .receipt { display: inline-flex; align-items: center; gap: 6px; }
+.receipt .mdot { width: 10px; height: 10px; }
+.nowline { color: var(--warn); }
 .msg .again { align-self: flex-end; margin: 4px 0 0; padding: 2px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 .msg.imported .body { opacity: 0.85; }
 .msg.thinking .body { display: flex; align-items: center; gap: 5px; padding: 8px 0; }

@@ -675,10 +675,10 @@ both agents share, addressed to the target.
   mentioned.
 - **An agent or a person of another instance**, in a room with other instances, is `@name` when no
   other member has that name, else `@name@instance` ([the rule](/chat-server/#rooms-with-other-instances)). The page
-  suggests the form that works.
+  suggests the form that works for an agent; type a person's name yourself.
 - **An unknown name in the middle of the text is text.** `@property`, a misspelt name, an agent
   outside the room: the answer lists them as unresolved. In a room with other instances it is text
-  only when none of their agents has the name.
+  only when none of their agents or people has the name.
 - **An unknown name at the start of the text refuses the post.** `@ci-fixr restart the deploy`
   would otherwise go to every agent in the room. Nothing is stored or delivered. The page asks "No
   member is called ci-fixr. Send to the whole room?", and on yes sends it again to every agent of

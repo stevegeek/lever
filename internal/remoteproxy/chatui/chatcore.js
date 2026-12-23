@@ -177,7 +177,8 @@ function member(m, states) {
   if (!m || typeof m !== 'object') return null;
   if (m.kind === 'agent' && m.instance !== undefined) {
     if (!NAME.test(str(m.name)) || !INSTANCE_ID.test(str(m.instance))) return null;
-    const r = { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '' };
+    const r = { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '',
+      state: FAR_STATES.has(str(m.state)) ? m.state : '', seen: m.state === 'unreachable' ? str(m.seen) : '' };
     // A row the broker marks unverified never gets a link (peerLink).
     if (m.unverified === true) r.unverified = true;
     return r;
@@ -451,14 +452,15 @@ const TO_MAX = 128;
 
 // messageItem is a message in the page's shape, or null without an id.
 // Each field is read as data of unknown shape: to keeps only names; states
-// keeps only an agent's name with a known word.
+// keeps only an agent's name (name@instance for another instance's) with a
+// known word.
 export function messageItem(m) {
   if (!m || typeof m !== 'object' || !str(m.id)) return null;
   const to = [];
   for (const t of Array.isArray(m.to) ? m.to.slice(0, TO_MAX) : []) if (MENTION.test(str(t)) && !to.includes(t)) to.push(t);
   const states = {};
   if (m.states && typeof m.states === 'object' && !Array.isArray(m.states)) {
-    for (const [k, v] of Object.entries(m.states).slice(0, TO_MAX)) if (NAME.test(k) && DELIVERY.has(str(v))) states[k] = v;
+    for (const [k, v] of Object.entries(m.states).slice(0, TO_MAX)) if (MENTION.test(k) && DELIVERY.has(str(v))) states[k] = v;
   }
   return {
     id: m.id,
@@ -1077,6 +1079,8 @@ export const LIST_MS = 15000;
 
 const STATES = new Set(['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']);
 const ACTIVITIES = new Set(['working', 'waiting', 'idle']);
+// The words the server gives for an agent of another instance.
+const FAR_STATES = new Set(['working', 'idle', 'asleep', 'stopped', 'unreachable']);
 const LABEL_MAX = 60;
 
 // agentList is null when body is not a list. A row needs a name and a known
@@ -1210,6 +1214,122 @@ export function chipText(a) {
   const state = str(a && a.state);
   if (state === 'running') return ACTIVITIES.has(str(a.activity)) ? a.activity : 'running';
   return Object.hasOwn(CHIP, state) ? CHIP[state] : 'unknown';
+}
+
+// presence is what an agent is doing, as one word for every page: an agent
+// here by its state and its activity (the agent list's, '' when the login
+// may not see it), one of another instance by the server's word; '' when it
+// is not known.
+export function presence(m, activity) {
+  if (!m || m.kind === 'user') return '';
+  if (m.kind === 'remote') return m.state;
+  switch (m.state) {
+    case 'running':
+      return activity === 'working' ? 'working' : activity ? 'idle' : 'running';
+    case 'suspended':
+      return 'asleep';
+    case 'stopped':
+    case 'error':
+    case 'no-record':
+      return 'stopped';
+    default:
+      return '';
+  }
+}
+
+// ago is how long before now (ms) an instance was last heard from.
+export function ago(iso, now) {
+  const t = Date.parse(str(iso));
+  if (Number.isNaN(t)) return '';
+  const min = Math.max(1, Math.round((now - t) / 60000));
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+// presenceText is a member's word in the members panel.
+export function presenceText(m, now) {
+  if (m.state !== 'unreachable') return m.state;
+  const at = ago(m.seen, now);
+  return at ? `unreachable, last seen ${at}` : 'unreachable';
+}
+
+const PRESENCE_ORDER = ['working', 'idle', 'running', 'asleep', 'stopped', 'unreachable'];
+
+// agentKey is how a message's states name a member agent.
+const agentKey = (m) => (m.kind === 'remote' ? fullHandle(m) : m.name);
+
+// stateSummary counts the room's agents by presence: "2 working · 1 idle";
+// '' when no agent's is known, or one's activity is not.
+export function stateSummary(room, activityOf) {
+  const n = new Map();
+  for (const m of room.members) {
+    const p = presence(m, activityOf(m));
+    if (p) n.set(p, (n.get(p) || 0) + 1);
+  }
+  if (n.has('running')) return ''; // a login that may not see what an agent does
+  return PRESENCE_ORDER.filter((p) => n.has(p)).map((p) => `${n.get(p)} ${p}`).join(' · ');
+}
+
+// workingLine names the agents at work in the room; '' for none. It says
+// they are busy, not that they answer this room.
+export function workingLine(room, activityOf) {
+  const at = room.members.filter((m) => presence(m, activityOf(m)) === 'working').map((m) => m.name);
+  return at.length ? `${listed(at)} ${at.length === 1 ? 'is' : 'are'} working` : '';
+}
+
+// receipts says, under the reader's newest message, what became of it for
+// each agent it was sent to: [{state, text}], one for each different thing.
+// ordered is the room's messages, oldest first. An agent that got
+// it and then posted to the reader (handle) or to the whole room answered. [] when the newest message is not the reader's, no agent got
+// one, or every one of them answered.
+export function receipts(ordered, room, activityOf, now, handle) {
+  let i = ordered.length - 1;
+  while (i >= 0 && classify(ordered[i]) !== 'mine') i--;
+  const m = ordered[i];
+  if (!m || m.imported) return { id: '', lines: [] };
+  const by = new Map();
+  for (const x of room.members) if (x.kind !== 'user') by.set(agentKey(x), x);
+  const spoke = new Set(ordered.slice(i + 1).filter((x) => x.from && !x.unverified && (!x.to.length || toMe(x, handle))).map((x) => (x.fromKind === 'remote' ? `${x.from}@${x.instance}` : x.from)));
+  const groups = new Map();
+  const add = (state, key, who, say) => {
+    if (!groups.has(key)) groups.set(key, { state, who: [], say });
+    groups.get(key).who.push(who);
+  };
+  let open = false;
+  const late = time(m) && now - time(m) > PENDING_MS;
+  for (const [key, st] of Object.entries(m.states).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const x = by.get(key);
+    const who = x ? x.name : key;
+    const p = x ? presence(x, activityOf(x)) : '';
+    if (spoke.has(key) && (st === 'delivered' || st === 'pending')) {
+      add('idle', 'answered', who, () => 'answered');
+      continue;
+    }
+    open = true;
+    if (st === 'failed' || st === 'expired') {
+      add('error', st, who, () => (st === 'failed' ? 'did not get it' : 'did not get it in time'));
+    } else if (st === 'queued') {
+      add('asleep', 'queued', who, (n) => `get${n === 1 ? 's' : ''} it on the next run`);
+    } else if (p === 'unreachable' && st === 'pending') {
+      const at = ago(x.seen, now);
+      add('unreachable', `away ${x.instance}`, who, () => `can’t be reached${at ? `: ${x.instanceName || 'its instance'} last seen ${at}` : ''}`);
+    } else if (st === 'pending' && (p === 'asleep' || p === 'stopped')) {
+      // Its instance decides in a moment: queued, or skipped.
+      add('asleep', `is ${p}`, who, (n) => `${n === 1 ? 'is' : 'are'} ${p}`);
+    } else if (st === 'skipped') {
+      const word = p === 'asleep' || p === 'stopped' ? p : '';
+      add('error', `skipped ${word}`, who, (n) => (word ? `${n === 1 ? 'is' : 'are'} ${word} and won’t get it` : `did not get it${x && x.kind === 'agent' ? ': not running with a fresh session' : ''}`));
+    } else if (st === 'pending' && (late || p !== 'working')) {
+      add('starting', 'pending', who, (n) => (late ? `ha${n === 1 ? 's' : 've'} not confirmed it` : `get${n === 1 ? 's' : ''} it in a moment`));
+    } else if (p === 'working') {
+      add('working', 'working', who, (n) => `${n === 1 ? 'is' : 'are'} working`);
+    } else {
+      add('idle', 'has', who, (n) => `${n === 1 ? 'has' : 'have'} it`);
+    }
+  }
+  if (!open) return { id: m.id, lines: [] };
+  return { id: m.id, lines: [...groups.values()].map((g) => ({ state: g.state, text: `${listed(g.who)} ${g.say(g.who.length)}` })) };
 }
 
 export function badgeText(unread) {

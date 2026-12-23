@@ -153,16 +153,16 @@ func TestForeignPeopleNames(t *testing.T) {
 	}
 	rec := &identity.Record{Members: []identity.Member{
 		{Instance: self, People: span("me@x")},
-		{Instance: hub, Agents: span("bot"), People: span("ann@x", "bot@x", "bob@x", "bob@y", "first.last@x", "carl")},
+		{Instance: hub, Agents: span("bot"), People: span("ann@x", "bot@x", "bob@x", "bob@y", "first.last@x.org", "carl", ".x@y")},
 	}}
 	var got []string
 	for _, p := range r.foreignPeople(rec) {
 		got = append(got, p.handle+"="+p.login)
 	}
-	if want := []string{"ann=ann@x", "carl=carl"}; !slices.Equal(got, want) {
+	if want := []string{"ann=ann@x", "carl=carl", "first-last=first.last@x.org"}; !slices.Equal(got, want) {
 		t.Fatalf("names %v, want %v", got, want)
 	}
-	if n := foreignPersonName("first.last@x"); n != "first.last@x" {
+	if n := foreignPersonName(".x@y"); n != ".x@y" {
 		t.Fatalf("a login with no handle reads %q", n)
 	}
 	if p := (foreignPerson{hub, "ann@x", "ann"}).party(); p != (ids.Party{Kind: ids.KindUser, Instance: hub, Name: "ann@x"}).String() {

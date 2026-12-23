@@ -554,6 +554,11 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	for slug, st := range res.States {
 		res.Msg.States[rooms.Agent(slug).String()] = st
 	}
+	for s, st := range m.States {
+		if p, ok := ids.ParseParty(s); ok && p.Instance != b.chatID.ID() {
+			res.Msg.States[sentledger.RemoteKind(p.Instance, p.Name)] = st // pending: its broker moves it
+		}
+	}
 	return res, nil
 }
 
@@ -1315,7 +1320,7 @@ func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
 // ChatEvent is one line of the events stream: a hint that a room changed.
 // It carries ids and the sender's local party, never text.
 type ChatEvent struct {
-	Kind     string `json:"kind"` // message | delivery | read
+	Kind     string `json:"kind"` // message | delivery | read | state (an agent's state changed)
 	Room     string `json:"room"` // the room id
 	ID       string `json:"id,omitempty"`
 	FromKind string `json:"from_kind,omitempty"` // agent | user | system: who wrote the message or moved the mark

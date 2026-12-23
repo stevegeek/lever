@@ -2,6 +2,8 @@ package chatserver
 
 import (
 	"fmt"
+	"math"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +77,22 @@ func TestMembersCannotRotateHistory(t *testing.T) {
 	}
 	if got := kept(); got != 10 {
 		t.Fatalf("after two members' flood %d of the others' 10 rows are left", got)
+	}
+}
+
+// TestLimitMemory: a hub's child sets its memory limit, and leaves one the
+// environment set.
+func TestLimitMemory(t *testing.T) {
+	old := debug.SetMemoryLimit(math.MaxInt64)
+	t.Cleanup(func() { debug.SetMemoryLimit(old) })
+	limitMemory()
+	if got := debug.SetMemoryLimit(-1); got != hubMemory {
+		t.Fatalf("the limit is %d", got)
+	}
+	debug.SetMemoryLimit(1 << 30)
+	limitMemory()
+	if got := debug.SetMemoryLimit(-1); got != 1<<30 {
+		t.Fatalf("a limit already set became %d", got)
 	}
 }
 

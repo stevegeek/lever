@@ -381,7 +381,8 @@ messages of anyone: it can raise the room's cut or delete the room.
 
 A central server keeps the rooms in use in memory, at most 32 MiB of them for all instances
 together; other rooms are read from disk when asked for. Past the bound, the instance whose rooms
-take the most loses its least recently used one.
+take the most loses its least recently used one. The process sets a Go memory limit of 48 MiB, to stay
+under 64 MiB while it reads full rooms; `GOMEMLIMIT` in the hub's environment sets another.
 
 ### On an instance that uses it
 

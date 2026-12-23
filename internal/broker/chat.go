@@ -96,8 +96,8 @@ type ChatRecords struct {
 }
 
 // JoinPolicy is one pin's chat.instances[].join: Agents are this
-// instance's agents that may take part in the rooms the pinned instance
-// owns, Operators the logins of that instance that count as this
+// instance's agents (names, or patterns of rooms.RemoteJoin) that may take
+// part in the rooms the pinned instance owns, Operators the logins of that instance that count as this
 // instance's operator (in its rooms this instance joined, and in this
 // instance's remote/ rooms with it), MaxRooms bounds the rooms joined, and
 // Wake gives those operators a local operator's wake in remote/ rooms.

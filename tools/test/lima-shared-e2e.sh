@@ -521,8 +521,13 @@ checkx "bob gets it, named by the name A's pin gives B" 'waitfor 30 inpane bob "
 use A
 r=$(asend ann "$HRID" "@bob@nowhere-e2e hi"); echo "      | ${r:0:300}"
 checkx "an instance no member has is refused, listing what can be named" '[[ "$r" == *"unknown_mention"* && "$r" == *"bob@$NAME_B"* ]]'
-r=$(asend ann "$HRID" "@bob hi"); echo "      | ${r:0:300}"
-checkx "a bare @bob (an agent of another instance) is refused, and the refusal teaches @agent@instance" '[[ "$r" == *"unknown_mention"* && "$r" == *"@agent@instance"* ]]'
+MP="shared-e2e-plain-$$"
+r=$(asend ann "$HRID" "@bob $MP"); echo "      | ${r:0:300}"
+use B
+checkx "bob gets a plain @bob too: no other member has that name" 'waitfor 30 inpane bob "$MP"'
+use A
+r=$(asend ann "$HRID" "@nobody-e2e hi"); echo "      | ${r:0:300}"
+checkx "a name no member has is refused, and the refusal teaches @agent@instance" '[[ "$r" == *"unknown_mention"* && "$r" == *"@agent@instance"* ]]'
 
 say "the hub's pinned operator posts: B's agent gets it as its operator's"
 H1="hub-operator-$$"

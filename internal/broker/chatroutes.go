@@ -181,8 +181,12 @@ type ChatSendResponse struct {
 type ChatRefusal struct {
 	Reason string `json:"reason"`
 	Note   string `json:"note,omitempty"`
-	// Handles are the room's handles, on unknown_mention.
+	// Handles are the names a text in the room may mention, on
+	// unknown_mention: a handle, or agent@instance for an agent of another
+	// instance whose name another member has too. Name is the refused name
+	// when it is not the one the text starts with.
 	Handles []string `json:"handles,omitempty"`
+	Name    string   `json:"name,omitempty"`
 	// Token, on ReasonRoomConfirm, is what a resend carries to confirm
 	// exactly the change the note describes.
 	Token string `json:"token,omitempty"`
@@ -356,6 +360,7 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 			}
 		}
 	}
+	v.To = append(v.To, b.foreignTo(m)...)
 	if len(m.States) > 0 {
 		v.States = map[string]string{}
 		for p, st := range m.States {
@@ -378,7 +383,7 @@ func (b *Broker) partyName(p rooms.Party) string {
 
 func writeChatRefusal(w http.ResponseWriter, r *refusal) {
 	w.Header().Set(ReasonHeader, r.word)
-	writeJSONStatus(w, r.status, ChatRefusal{Reason: r.word, Note: r.note, Handles: r.handles, Token: r.token})
+	writeJSONStatus(w, r.status, ChatRefusal{Reason: r.word, Note: r.note, Handles: r.handles, Name: r.name, Token: r.token})
 }
 
 func writeJSONStatus(w http.ResponseWriter, code int, v any) {

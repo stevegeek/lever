@@ -137,7 +137,7 @@ func TestJoinedOwnerKeyRotation(t *testing.T) {
 	if !slices.Equal(a2.b.recRooms.trustNow().Pins[hub1.ID()], hub2.PublicKey()) || !a2.b.roomq().May(rooms.Agent("worker"), rooms.Post, joinedKey(room)) {
 		t.Fatal("the hub's new key was not resolved from its record, or the worker did not join again")
 	}
-	if len(a2.b.recRooms.pinWake) != 1 {
+	if len(a2.b.recRooms.wake) != 1 {
 		t.Fatal("the resolution did not wake the records loop")
 	}
 	a2.b.recRooms.reconcile(ctx)

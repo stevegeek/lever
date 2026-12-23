@@ -40,11 +40,28 @@ type StandingNamed struct {
 
 // RemoteJoin is one pinned instance whose operators talk to agents of this
 // instance (chat.instances[].join): a remote/<agent>/<instance> room for
-// each of Agents, with the logins of Operators of that instance.
+// each agent of Agents, with the logins of Operators of that instance.
 type RemoteJoin struct {
 	Instance  string
-	Agents    []string // the manager or config workers
+	Agents    []string // the manager, config workers, JoinTemplatePrefix entries or JoinAll
 	Operators []string // logins of that instance
+}
+
+// The entries of RemoteJoin.Agents that are not an agent's name; neither
+// is a slug, so no agent can be called one. JoinTemplatePrefix and a
+// template's name is every live agent spawned from that template, JoinAll
+// the manager, every config worker and every live spawned agent. Both are
+// matched against the Registry only. A sealed agent, and one whose
+// template is gone or that is not where its template puts it, match
+// neither.
+const (
+	JoinTemplatePrefix = "template:"
+	JoinAll            = "*"
+)
+
+// JoinPattern reports an entry of RemoteJoin.Agents that names no agent.
+func JoinPattern(entry string) bool {
+	return entry == JoinAll || strings.HasPrefix(entry, JoinTemplatePrefix)
 }
 
 // MaxRoomParties bounds the members of one standing room: every member is
@@ -58,6 +75,7 @@ type StandingRoom struct {
 	Slot    string      // ids.DirectSlot, AgentsSlot, NamedSlot or RemoteSlot
 	Members []ids.Party // agents and people, each with its instance
 	Contact bool        // a member is a contact of this instance
+	Spawned bool        // a remote room of a spawned agent, which only a pattern of its join lists
 }
 
 // StandingSet is the standing rooms of one instance, with the questions
@@ -66,7 +84,9 @@ type StandingSet struct {
 	self      string
 	manager   string
 	workers   []string
-	spawned   []string // live, unsealed spawned agents, sorted
+	spawned   []string            // live, unsealed spawned agents, sorted
+	templates map[string]string   // spawned agent -> its template, "" left out
+	joins     map[string][]string // pinned instance -> the agents its join lists now
 	operators map[string]bool
 	contacts  map[string]map[string]bool // login -> agents
 	logins    []string                   // every login, sorted
@@ -83,8 +103,9 @@ type StandingSet struct {
 // a member that is not the manager or a config worker, a person in a named
 // room who is not a login of this instance, a contact in a named room that
 // RoomContacts does not list, and a remote join that names this instance,
-// an instance twice, or an agent that is not the manager or a config
-// worker: config validation refuses these first. A nil Registry means no
+// an instance or an entry twice, or an entry that is no pattern
+// (JoinPattern) and not the manager or a config worker: config validation
+// refuses these first. A nil Registry means no
 // spawned agents.
 //
 // The rooms, as the room table of alpha.6 made them:
@@ -111,6 +132,7 @@ func Standing(c StandingConfig, r Registry) (*StandingSet, error) {
 	s := &StandingSet{
 		self: c.Self, manager: c.Manager,
 		operators: map[string]bool{}, contacts: map[string]map[string]bool{}, byID: map[string]int{},
+		templates: map[string]string{}, joins: map[string][]string{},
 	}
 	isWorker := map[string]bool{}
 	for _, w := range c.Workers {
@@ -184,6 +206,9 @@ func Standing(c StandingConfig, r Registry) (*StandingSet, error) {
 			if sp, ok := r.Spawned(n); ok && !sp.Sealed {
 				spawned = append(spawned, spawn{n, sp})
 				s.spawned = append(s.spawned, n)
+				if sp.Template != "" {
+					s.templates[n] = sp.Template
+				}
 			}
 		}
 	}
@@ -278,18 +303,57 @@ func Standing(c StandingConfig, r Registry) (*StandingSet, error) {
 			return nil, fmt.Errorf("rooms: join of %q lists %d operators; at most %d", j.Instance, len(ops), MaxRoomParties-1)
 		}
 		var joined []string
-		for _, a := range j.Agents {
-			if !configAgent(a) || slices.Contains(joined, a) {
-				return nil, fmt.Errorf("rooms: join of %q lists agent %q twice or not the manager or a config worker", j.Instance, a)
+		for i, e := range j.Agents {
+			tmpl, isTemplate := strings.CutPrefix(e, JoinTemplatePrefix)
+			if slices.Contains(j.Agents[:i], e) || isTemplate && !ids.ValidSlug(tmpl) || !JoinPattern(e) && !configAgent(e) {
+				return nil, fmt.Errorf("rooms: join of %q lists agent %q twice or not the manager, a config worker or a pattern", j.Instance, e)
 			}
-			joined = append(joined, a)
-			if len(ops) > 0 {
-				add(ids.RemoteSlot(a, j.Instance), append([]ids.Party{agent(a)}, ops...), false)
+			for _, a := range s.JoinMatches(e) {
+				if !slices.Contains(joined, a) {
+					joined = append(joined, a)
+				}
 			}
+		}
+		s.joins[j.Instance] = joined
+		if len(ops) == 0 {
+			continue
+		}
+		for _, a := range joined {
+			add(ids.RemoteSlot(a, j.Instance), append([]ids.Party{agent(a)}, ops...), false)
+			s.rooms[len(s.rooms)-1].Spawned = !configAgent(a)
 		}
 	}
 	return s, nil
 }
+
+// JoinMatches is the agents one entry of a join lists now: the agent it
+// names, or those its pattern matches (the manager, config workers in
+// config order, then spawned agents by name).
+func (s *StandingSet) JoinMatches(entry string) []string {
+	tmpl, isTemplate := strings.CutPrefix(entry, JoinTemplatePrefix)
+	var out []string
+	switch {
+	case entry == JoinAll:
+		out = append(append(out, s.manager), s.workers...)
+	case !isTemplate:
+		return []string{entry}
+	}
+	for _, a := range s.spawned {
+		if t := s.templates[a]; t != "" && (entry == JoinAll || t == tmpl) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Joins reports whether the join of the pinned instance lists agent now.
+func (s *StandingSet) Joins(instance, agent string) bool {
+	return slices.Contains(s.joins[instance], agent)
+}
+
+// Spawned reports whether agent is a live, unsealed spawned agent, not the
+// manager or a config worker.
+func (s *StandingSet) Spawned(agent string) bool { return slices.Contains(s.spawned, agent) }
 
 // Self is the instance that owns every standing room.
 func (s *StandingSet) Self() string { return s.self }

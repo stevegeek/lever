@@ -81,6 +81,7 @@ import {
   contactMark,
   deliveryMarks,
   fromName,
+  fullHandles,
   AGENT_NAME,
   ROOM_ID,
   api,
@@ -481,7 +482,7 @@ function messageBody(m) {
   const body = document.createElement('div');
   body.className = 'body';
   const parts = segments(messageText(m), new Set(m.to.map((t) => t.toLowerCase())));
-  const drawn = new Set(parts.filter((p) => p.kind === 'mention').map((p) => p.text.slice(1).toLowerCase()));
+  const drawn = new Set(parts.filter((p) => p.kind === 'mention').map((p) => p.name));
   const mark = toMark(m, chat ? chat.room : null, drawn);
   if (parts.length === 1 && parts[0].kind === 'text' && !mark) {
     setText(body, parts[0].text);
@@ -1138,7 +1139,7 @@ function setFilter(on) {
 function syncComplete() {
   const c = chat;
   const at = c && c.room.canPost && !el.text.disabled ? completeAt(el.text.value, el.text.selectionEnd) : null;
-  const items = at ? completions(roomHandles(c.room, roster), at.prefix) : [];
+  const items = at ? completions(at.prefix.includes('@') ? fullHandles(c.room) : roomHandles(c.room, roster), at.prefix) : [];
   if (!items.length) {
     closeComplete();
     return;

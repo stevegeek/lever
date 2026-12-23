@@ -137,10 +137,19 @@ show --server` prints it with its fingerprint), which every instance pins as `ch
 **own card** (`lever identity show` prints it with its fingerprint), which an instance pins in
 `chat.instances` to take part in the rooms the hub's operators make. `lever identity show --hub` on the
 hub prints the `chat.instances` entry above, with `agents` empty for the instance's operator to fill
-in: the instance's own `name` for its manager, or the names of its workers. For each agent in
-`join.agents` the instance owns a `remote` room with that agent and the
+in: the instance's own `name` for its manager, the names of its workers, `template:<name>` for every
+agent spawned from a template, or `"*"` for every agent, those spawned later included
+([patterns](/chat-server/#joining-another-instances-rooms)). For each agent
+`join.agents` lists the instance owns a `remote` room with that agent and the
 `join.operators` logins, which the hub's page lists
 ([operators of another instance](/chat-server/#operators-of-another-instance)).
+
+### Naming an agent
+
+A hub has no agent of its own, so every agent in its rooms is of another instance. `@planner` reaches the
+one agent of that name in the room; when two instances have a `planner` there, write `@planner@acme`, with
+the pin's `name` (or the first 16 hex digits of the instance's id). The page's list after `@` offers the form
+that works ([the rule](/chat-server/#rooms-with-other-instances)).
 
 ### Links to an instance's own page
 
@@ -417,7 +426,8 @@ everything else in its state directory away.
   do](/chat-server/#what-a-central-servers-operator-can-see-and-do)).
 - **A compromised hub** (its process, its state directory or its key) speaks for every login the agent
   instances list in their pin's `join.operators`, to the agents in `join.agents`, and with `wake: true`
-  can start them. List few operators and few agents, and keep `wake` off unless needed.
+  can start them. An entry `template:<name>` or `"*"` includes agents that do not exist yet. List few
+  operators and few agents, and keep `wake` off unless needed.
 - **The chat server child is sandboxed** apart from the hub: it holds the server key and the store,
   not the hub's identity key. On a host without Landlock its file access is not confined (the seccomp
   filter, on Linux amd64 and arm64, still refuses new sockets and processes), so a fault in it reaches

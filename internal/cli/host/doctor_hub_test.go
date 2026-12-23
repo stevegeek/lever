@@ -93,6 +93,19 @@ func TestDoctorChatJoinedDetail(t *testing.T) {
 			t.Fatalf("detail %q lacks %q", d, w)
 		}
 	}
+	r := checkChatLive(func(out *broker.ChatDroppedResponse) error {
+		*out = broker.ChatDroppedResponse{On: true, Joined: []broker.JoinedOwner{{Instance: "x", Patterns: []broker.JoinPatternMatch{
+			{Entry: "template:review"}, {Entry: "*", Count: 9, Agents: []string{"demo", "review-aaaaaa"}, NoRoom: 2}}}}}
+		return nil
+	})
+	if !r.ok || r.fix != "" || !strings.Contains(r.detail, "join.agents template:review matches 0 agents now") ||
+		!strings.Contains(r.detail, "join.agents * matches 9 agents now (demo, review-aaaaaa, and 7 more), 2 with no room") {
+		t.Fatalf("patterns: %+v", r)
+	}
+	if d := patternDetail(broker.JoinPatternMatch{Entry: "*", Count: 3, NoRoom: 3, Bounds: map[string]int{"b": 1, "a": 2}, NextFree: "2027-01-02T03:04:05Z"}); !strings.HasSuffix(d,
+		"3 with no room with that instance yet; 2 at the bound of a; 1 at the bound of b; the next deleted room is freed after 2027-01-02T03:04:05Z") {
+		t.Fatalf("bounds: %q", d)
+	}
 	if joinedDetail(broker.ChatDroppedResponse{On: true}) != "" {
 		t.Fatal("a detail with nothing joined")
 	}

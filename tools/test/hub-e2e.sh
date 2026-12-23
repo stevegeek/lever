@@ -16,7 +16,8 @@
 # agent; a person's post is read back on the page and by the member, signed
 # by the hub's key; the member's post shows on the hub's page, verified; an
 # unlisted agent of the member and a forged signature are refused by the
-# server; a room the member owns with the hub's login is shown on the hub's
+# server; in a room with agents of two instances a plain @agent reaches the
+# one agent of that name, and a name of both is refused; a room the member owns with the hub's login is shown on the hub's
 # page and takes the login's post; the server refuses a member's record with
 # another key for the hub or at an equal rev with other content; with
 # remote.push, to the fake push service tools/test/pushrecv: hub serve refuses
@@ -114,8 +115,8 @@ out=$("$SHAREDPOST" -state "$MEM" -init -card-out "$WORK/pins/member.card.json" 
 ID_M=$(printf '%s\n' "$out" | sed -n 's/^id //p')
 FP_M=$(printf '%s\n' "$out" | sed -n 's/^fingerprint //p')
 checkx "the member has an id, a fingerprint and a card" '[ -n "$ID_M" ] && [ -n "$FP_M" ] && [ -s "$WORK/pins/member.card.json" ]'
-# A second stand-in the hub serves instead when the member is removed: a hub
-# must serve at least one instance.
+# A second stand-in: the other instance of a room of two, and the one the hub
+# still serves when the member is removed (it must serve at least one).
 OTH="$WORK/other"
 mkdir -p "$OTH" && chmod 700 "$OTH"
 out=$("$SHAREDPOST" -state "$OTH" -init -card-out "$WORK/pins/other.card.json" 2>&1); show "$out"
@@ -131,10 +132,13 @@ HST="$HUB/.lever-state"
 SERVE_HOST=hub.example.com
 mkdir -p "$HUB"
 # hubconf <dir> [extra top-level yaml] [served]: a hub's lever.yaml that runs
-# the chat server for the member (served=none: for the second stand-in only).
+# the chat server for both stand-ins (served=none: for the second one only).
 hubconf() {
 	local served="    - { instance: \"$ID_M\", fingerprint: \"$FP_M\", card: $WORK/pins/member.card.json, name: lab }"
-	[ "${3:-}" = none ] && served="    - { instance: \"$ID_O\", fingerprint: \"$FP_O\", card: $WORK/pins/other.card.json, name: other }"
+	local other="    - { instance: \"$ID_O\", fingerprint: \"$FP_O\", card: $WORK/pins/other.card.json, name: other }"
+	served="$served
+$other"
+	[ "${3:-}" = none ] && served=$other
 	cat > "$1/lever.yaml" <<EOF
 name: hube2e
 hub: {}
@@ -360,6 +364,30 @@ out=$(sp -put-room -room "$MRID" -rev 1 -name renamed); show "$out"
 checkx "the server refuses the member's record at an equal rev with other content (409)" '[[ "$out" == *"409"* ]]'
 out=$(sp -put-room -agents planner -with-card "$WORK/pins/hub.card.json" -with-key-card "$WORK/pins/member.card.json" -with-people alice@example.com); show "$out"
 checkx "and a record that lists the hub under another key (403)" '[[ "$out" == *"403"* ]]'
+
+say "a room with agents of two instances: a plain @agent reaches the one of that name"
+out=$(J alice@example.com POST /lever/api/rooms "$(python3 -c 'import json, sys; print(json.dumps({"name": "e2e-mention", "shared": [{"instance": sys.argv[1], "agents": ["planner"]}, {"instance": sys.argv[2], "agents": ["planner", "scout"]}]}))' "$ID_M" "$ID_O")")
+NRID=$(printf '%s\n' "$out" | head -1 | jf 'd.get("id", "")')
+checkx "a room with the member's planner and the other's planner and scout" '[ -n "$NRID" ]'
+# rowto <text>: the addressees of the row with text, as the member reads it.
+rowto() { sp -read -room "$NRID" | python3 -c 'import json, sys
+for line in sys.stdin:
+    try:
+        m = json.loads(line)
+    except ValueError:
+        continue
+    if sys.argv[1] in m.get("text", ""):
+        print(" ".join(sorted(m.get("to") or [])))
+        break' "$1"; }
+N1="hub-e2e-plain-$$"
+c=$(post alice@example.com "$NRID" "@scout $N1" k-n1); to=$(rowto "$N1"); show "$c $to"
+checkx "@scout is accepted and addressed to the other's scout alone" '[ "$c" = 201 ] && [ "$to" = "agent:$ID_O/scout" ]'
+checkx "the page names it as addressed" 'hasmsg "$NRID" "\"$N1\" in m.get(\"text\", \"\") and m.get(\"to\") == [\"scout@other\"]"'
+out=$(J alice@example.com POST "/lever/api/rooms/$NRID/messages" '{"text": "@planner which one", "key": "k-n2"}'); c=${out##*$'\n'}; show "$out"
+checkx "@planner, an agent of both, is refused with the two forms that work" '[ "$c" = 400 ] && [[ "$out" == *"unknown_mention"* && "$out" == *"planner@lab"* && "$out" == *"planner@other"* ]]'
+N3="hub-e2e-full-$$"
+c=$(post alice@example.com "$NRID" "@planner@lab $N3" k-n3); to=$(rowto "$N3"); show "$c $to"
+checkx "@planner@lab is addressed to the member's planner alone" '[ "$c" = 201 ] && [ "$to" = "agent:$ID_M/planner" ]'
 
 say "notifications: one test-host key without the other stops hub serve"
 # pushconf [test hosts]: the hub's lever.yaml with remote.push on.

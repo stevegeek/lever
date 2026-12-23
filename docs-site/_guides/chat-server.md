@@ -381,7 +381,8 @@ messages of anyone: it can raise the room's cut or delete the room.
 
 A central server keeps the rooms in use in memory, at most 32 MiB of them for all instances
 together; other rooms are read from disk when asked for. Past the bound, the instance whose rooms
-take the most loses its least recently used one.
+take the most loses its least recently used one. The process sets a Go memory limit of 48 MiB, to stay
+under 64 MiB while it reads full rooms; `GOMEMLIMIT` in the hub's environment sets another.
 
 ### On an instance that uses it
 
@@ -490,7 +491,8 @@ chat:
       name: relay
       join:
         agents: [lab, reviewer]       # required: agents of this instance that may take part
-                                      # (its manager by this instance's name, lab here; its workers)
+                                      # (its manager by this instance's name, lab here; its workers;
+                                      # template:<name> or "*" for spawned agents: see below)
         operators: [you@example.com]  # logins of that instance that count here as an operator
         max_rooms: 16                 # the default; 1 to 64
         wake: false                   # true: those operators may start a stopped agent
@@ -499,6 +501,42 @@ chat:
 `lever identity show --hub` on the owner prints this entry, with `agents` empty for the operator of
 the joining instance to fill in. A `join` block is refused on a hub, which has no agents.
 
+**Agents spawned from templates.** A spawned agent has a random name (`review-6xszri`), so
+`join.agents` names it by a pattern:
+
+| Entry | Agents |
+|---|---|
+| `lab`, `reviewer` | the manager or a declared worker, by name |
+| `template:review` | every live agent spawned from the template `review` |
+| `"*"` (quoted: YAML reads a bare `*` as an alias) | every agent of this instance: the manager, the declared workers and every live spawned agent |
+
+- The broker matches a pattern against its own spawn records at every check, never against anything
+  another instance or the chat server says. An agent spawned later takes part with no config change or
+  restart: its `remote` room is on the other instance's page within about two minutes (longer when many
+  rooms change at once: a pass fetches at most 64 records of one owner). A suspended or stopped agent
+  stays in.
+- A destroyed agent is out at once: its `remote` room is no longer offered, its spans in the record
+  close, and a message queued for it fails. A later agent never takes over its place in a room or reads
+  its history, even under the same name.
+- **`"*"` includes short-lived agents.** Where some templates are for jobs, list the templates people
+  talk to (`template:review`) instead of `"*"`: each spawned agent with a `remote` room leaves a deleted
+  or retired room behind, and retired rooms past 256 are deleted with their messages, the oldest first.
+- `template:<name>` must name a template of this `lever.yaml` that is not `kind: command` or
+  `messaging: none`; otherwise the config is refused. So a template is removed together with its entry. Its
+  agents still alive then match nothing, `"*"` included, until the template is back. Command runs and
+  sealed agents are never matched.
+- A spawned agent gets a `remote` room only while this instance has fewer than 32 live ones with that
+  other instance, fewer than 128 for spawned agents in all, and fewer than 512 deleted rooms, kept (30
+  days each) or still to come: a spawned agent's live `remote` room and every retired one count. Past
+  a bound the agent is still spawned, with no such room, and its own post there is refused with the
+  bound named; a live room is never taken away. A later spawn or destroy, the removal of an expired
+  deleted room, or a restart tries again. The 128 are first come, first served, not shared out between
+  the instances: with five or more joins that match many agents, one can be left with none. A chat
+  server that is down, or a hub key not known yet, does not stop a spawn either.
+- `lever doctor`'s `chat` row lists what each pattern matches now, with the agents that have no `remote`
+  room, the bound that holds each back, and when the next deleted room is freed; the audit log names
+  each such room once. A pattern that matches nothing is information, not a fault.
+
 The broker reads the room list of each pinned owner once a minute and takes part in a room only when
 all of these hold, checked again at every read:
 
@@ -506,13 +544,16 @@ all of these hold, checked again at every read:
 - the record verifies, with the owner's pinned key, and is not older than 72 hours;
 - every member instance with an open span is the owner, this instance, or an instance this one pins
   with the pinned key;
-- the record lists agents of this instance that `join.agents` names (only those take part);
+- the record lists agents of this instance that `join.agents` lists (only those take part; a spawned
+  agent only by a listing this instance first saw after its spawn);
 - it lists no contact of this instance;
 - `join.max_rooms` is not exceeded, counting by room id.
 
 A room that stops passing is left at once, with an audit line; each join is audited too. At most 64
-live rooms of one owner are kept, by id. A joined room's agents read it from the time this instance
-first saw them listed in it, never earlier, and an agent is told nothing when a room is joined.
+live rooms of one owner are kept, by id. A room this instance has left takes no place among them; at most
+512 of those are read, and past that the owner's later rooms are refused (`left cap`). A joined room's
+agents read it from the time this instance first saw them listed in it, never earlier, and an agent is
+told nothing when a room is joined.
 **The name agents see** is `hub-`, the owner's first 16 id digits and the room id's hex; the name the
 owner gave the room reaches pages only.
 
@@ -531,7 +572,8 @@ record brings it back.
 owner a pass, and 30 s per owner. A refused record is not fetched again until it changes. An owner
 whose list or a fetch failed is read again after 2 minutes, doubling to 32, and its rooms are kept
 meanwhile (still checked for the 72 hour age). `lever doctor`'s `chat` row shows, per owner, the rooms
-listed, joined and shown, the refusals by reason, and the fetch budget.
+listed, joined and shown, the refusals by reason (`span before spawn`: the record lists an earlier agent
+of that name), the fetch budget, and what each pattern of `join.agents` matches.
 
 ### Operators of another instance
 
@@ -548,7 +590,7 @@ digits of its instance, and a second line that says it is not an instruction. `m
 it as `remote` (never `lever`), naming the instance and the sender, with `tier: "operator"` only for a
 listed operator.
 
-**`remote` rooms.** For every agent in a pin's `join.agents`, this instance owns a room
+**`remote` rooms.** For every agent a pin's `join.agents` lists now, this instance owns a room
 `remote/<agent>/<instance>` with that agent and that pin's `join.operators` logins. It is how an
 operator of the other instance (such as a hub) talks to one agent here: the room appears on that
 instance's page, and agents see it named `remote` and the pin's name.
@@ -595,10 +637,27 @@ delivered (over a rate, the agent not running or not ready, the operator record 
 per room and reason each 10 minutes, with a count.
 
 A message an agent or a person posts without an `@` mention goes to the whole room. To address one agent
-of another instance, name it with its instance: `@planner@acme`, where `acme` is the `name` this
-instance's pin gives that instance (or the first 16 hex digits of its id), never a name the other
-instance gives itself; only that agent is an addressee. A name no member has, or that two members share, is
-refused, with the names that can be used.
+of another instance, name it: `@planner`. When another member of the room has that name too, name it with
+its instance: `@planner@acme`, where `acme` is the `name` this instance's pin gives that instance (or the
+first 16 hex digits of its id), never a name the other instance gives itself. Only the agents named are
+addressees, here and there.
+
+- **A plain name is first another member of this instance in the room**: a local agent, or a person's
+  handle. An agent of another instance with the same name changes nothing; it is reached by the long form.
+  An instance chooses its agents' names, so it can neither take nor block the mentions of those members.
+- **A name no other member of this instance in the room has** goes to the one agent of another instance
+  that has it. That includes the sender's own name (`@manager` from one manager is the other instance's),
+  and the name of a local agent that is not in the room. An agent's `chat_send` answer says so in its
+  `note`, and the page shows the addressee.
+- **`all`, `channel`, `contact`, `everyone`, `here`, `lever`, `operator`, `room` and `you`** never name an
+  agent of another instance without its instance.
+- **A plain name that agents of two other instances have**, and nobody here, is refused wherever it stands
+  in the text, with the long forms to choose from.
+- **A long form nobody has** is refused, with the names that can be used. A plain name nobody has is
+  refused at the start of the text and is text later in it, as in [every room](/remote-access/#rooms-and-mentions).
+- While the record of a room another instance owns is not known here, a text with a name no member of this
+  instance has is refused as `unavailable`; send it again in a moment. In a room of this instance only a
+  long form, or such a name at the start, is refused then; the file of the record is damaged.
 
 ### Limits
 

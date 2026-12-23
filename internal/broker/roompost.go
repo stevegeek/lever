@@ -179,7 +179,8 @@ type refusal struct {
 	word    string
 	note    string
 	next    time.Time
-	handles []string // unknown_mention: the room's handles
+	handles []string // unknown_mention: the names a text here may mention
+	name    string   // unknown_mention: the refused name, when it is not the text's first
 	token   string   // ReasonRoomConfirm: the token that confirms this change
 }
 
@@ -294,7 +295,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		return postResult{}, refuseChat(http.StatusBadRequest, word, "the text is refused: "+word)
 	}
 	var a rooms.Addressing
-	var foreign []string // the other instances' agents named with @agent@instance
+	var foreign []string // the other instances' agents the text names, as full parties
 	if opt.to != nil {
 		if !b.roomq().May(*opt.to, rooms.Post, room) {
 			return postResult{}, refusedNoRoom
@@ -305,45 +306,41 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 	} else {
 		names, first := mention.Names(text)
-		// In a room with other instances an agent may name one agent of
-		// another instance, @agent@instance. It is resolved against the
-		// room's record by the local name of the instance (refused when no
-		// member, or two, have it); a text that starts with it is no
-		// unknown first mention.
-		if sid, shared := b.multiRoom(room); shared {
-			if named := mention.Qualified(text); len(named) > 0 {
-				var refusal string
-				var known bool
-				if foreign, refusal, known = b.recRooms.recordForeign(sid, named); !known {
-					return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
-						"the room's members are not known now (its record is not here); send again in a moment")
-				} else if refusal != "" {
-					r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, refusal)
-					r.handles = b.roomHandles(room, sender)
-					return postResult{}, r
-				}
-				for _, q := range named {
-					if rest, ok := cutFoldPrefix(first, q.Agent+"@"+q.Instance); ok && (rest == "" || !strings.ContainsRune("_/@-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", rune(rest[0]))) {
-						first = ""
-						break
-					}
-				}
+		// In a room with other instances a text may also name their agents
+		// (foreignMentions). A person who confirmed the whole room gets it
+		// whatever the refused name was.
+		var r *refusal
+		var confirmed string
+		if foreign, names, first, r = b.foreignMentions(room, sender, text, names, first); r != nil {
+			if r.word != ReasonChatUnknownMention || !opt.wholeRoom || sender.Kind != rooms.KindUser {
+				return postResult{}, r
 			}
+			// Nobody is named then: a member the text also names gets it as
+			// one of the room.
+			confirmed, names, first = r.name, nil, ""
 		}
 		var ok bool
 		if a, ok = b.roomq().Address(sender, room, names, first); !ok {
 			return postResult{}, refusedNoRoom
 		}
+		if confirmed != "" {
+			a.Unresolved = []string{confirmed}
+		}
 		if a.UnknownFirst != "" && !(opt.wholeRoom && sender.Kind == rooms.KindUser) {
 			note := "no member of this room is called " + boundedLogin(a.UnknownFirst) + "; mention a member, or escape the @"
 			if _, shared := b.multiRoom(room); shared {
-				note += "; an agent of another instance is named @agent@instance"
+				note += "; an agent of another instance is named @agent, or @agent@instance when another member here has that name"
 			}
 			r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, note)
-			r.handles = b.roomHandles(room, sender)
+			r.handles = b.mentionHandles(room, sender)
 			return postResult{}, r
 		}
+		if len(foreign) > 0 && len(a.To) == 0 && a.UnknownFirst == "" {
+			a.Deliver = nil // naming only other instances' agents is no whole-room post
+		}
 	}
+	// A post to the whole room: nobody named, or a person confirmed it.
+	whole := a.UnknownFirst != "" || len(a.To)+len(foreign) == 0
 	contacts := b.roomq().HoldsContact(room)
 	if opt.to != nil && contacts {
 		// msg send never posts into a room that holds a contact: Between
@@ -399,6 +396,10 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// its record put here when the server lacks it. Before the post's
 		// time is taken, so the row is never before the record's cut.
 		if err := b.recRooms.ensure(b.background(), room, sender); err != nil {
+			var bound *remoteBoundError
+			if errors.As(err, &bound) {
+				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "this room cannot be made now: the bound of "+bound.Bound+" is reached")
+			}
 			b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: the room's record: "+err.Error())
 			if errors.Is(err, errRecordBudget) {
 				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record waits for the chat server's record writes of this hour; send again later")
@@ -436,39 +437,24 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		for _, p := range a.Deliver {
 			m.States[b.fullParty(p)] = msgstore.StatePending
 		}
-		if len(foreign) > 0 {
-			// Naming foreign agents addresses those agents only: no whole-room
-			// delivery here or there, and the local mentions keep their own.
-			if r := tooManyAddressees(m, len(foreign)); r != nil {
-				return r
-			}
-			for _, s := range foreign {
-				m.To = append(m.To, s)
-				m.States[s] = msgstore.StatePending
-			}
-			if len(a.To) == 0 {
-				a.Deliver = nil
-				clear(m.States)
-				for _, s := range foreign {
-					m.States[s] = msgstore.StatePending
-				}
-			}
-		} else if shared && len(a.To) == 0 {
+		recipients := foreign
+		if shared && whole {
 			// A whole-room post in a shared room goes to the other instances'
 			// agents the room names, each starting pending: their own brokers
 			// move it. Naming a local agent keeps the post local.
-			recipients, known := b.recRooms.recordRecipients(sid)
-			if !known {
-				return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
-					"the room's members are not known now (its record is not here); send again in a moment")
+			var known bool
+			if recipients, known = b.recRooms.recordRecipients(sid); !known {
+				return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, recordNotHere)
 			}
+		}
+		if len(recipients) > 0 {
 			if r := tooManyAddressees(m, len(recipients)); r != nil {
 				return r
 			}
-			for _, s := range recipients {
-				m.To = append(m.To, s)
-				m.States[s] = msgstore.StatePending
-			}
+		}
+		for _, s := range recipients {
+			m.To = append(m.To, s)
+			m.States[s] = msgstore.StatePending
 		}
 		m.Sig = b.chatID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
 			Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
@@ -506,6 +492,11 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	local.From, local.To, local.States = sender.String(), nil, map[string]string{}
 	for _, q := range a.To {
 		local.To = append(local.To, q.String())
+	}
+	for _, s := range m.To[len(a.To):] {
+		if p, ok := ids.ParseParty(s); ok {
+			local.To = append(local.To, sentledger.RemoteKind(p.Instance, p.Name))
+		}
 	}
 	b.publishChat(ChatEvent{Kind: "message", Room: m.Room, ID: m.ID, FromKind: string(sender.Kind)})
 	res := postResult{Msg: local, States: map[string]string{}, Unresolved: a.Unresolved}
@@ -588,9 +579,8 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 	return postResult{Msg: prev, States: states, Replay: true}, nil
 }
 
-// roomHandles lists the handles of a room's members but the sender, for an
-// unknown_mention refusal: the sender is in the room, so it reads them
-// anyway (chat_rooms lists them).
+// roomHandles lists the handles of a room's members of this instance but
+// the sender.
 func (b *Broker) roomHandles(room string, sender rooms.Party) []string {
 	members, _ := b.roomq().Members(room)
 	var out []string

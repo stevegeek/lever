@@ -7,6 +7,20 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.8] - 2026-12-23
+
+### Upgrade
+
+- **From 2.0.0-alpha.7 there is no image to rebuild and no state to move**: the jail ABI (38) and the chat
+  protocol (2) are the same. Install, then restart each instance (`lever stop && lever up`) and each hub
+  (`lever hub serve`). Upgrade a hub and the instances it serves together, so that `@agent` means the same
+  on each page (see Changed). From an earlier version, follow 2.0.0-alpha.7's Upgrade list first.
+- **The skills changed**, so each agent starts a new conversation at its next reset or restart.
+- **A pin (`chat.instances[].name`) of exactly 16 hex digits now fails the load**: choose another name.
+- **The live output is no longer beside the chat by default**: it is on the chat's **Terminal** tab, and
+  **Show beside the chat** there brings the column back (see Changed).
+- **A message left unsent across the upgrade** may be answered `key-reused` once; press Send again.
+
 ### Added
 
 - **Patterns in `chat.instances[].join.agents`**: `template:<name>` is every live agent spawned from that
@@ -26,7 +40,6 @@ version bump moves the block under the new version heading.
   voice and the stable links, with no new key. The front must strip the prefix and send it in
   `X-Forwarded-Prefix`; a front that cannot (`tailscale serve --set-path`) is not supported there. With no
   such header the pages' policies and caching are unchanged. Notifications need an address without a prefix.
-
 - **Notifications on a hub.** `remote.push` is allowed on a hub, off by default, with an instance's rules:
   a login's devices get a notification for a mention or an agent's post in its rooms on the hub's page. The
   hub then connects out to the browsers' push services on 443 and keeps `push/` in its state directory;

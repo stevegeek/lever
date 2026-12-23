@@ -230,10 +230,11 @@ func TestPlainMentionFromAnAgent(t *testing.T) {
 // this instance is resolved as before; one with a name only the record can
 // decide is refused for now.
 func TestPlainMentionWithoutTheRecord(t *testing.T) {
-	x := newMentionFx(t)
-	id := x.room(t, "joint", []string{"worker"}, []string{"bot"})
-	r := x.hb.recRooms
-	key := keyPage + strings.TrimPrefix(id, x.hub.ID()+".r")
+	b := newMentionFx(t).af.b
+	r := b.recRooms
+	// A standing room's members come from the config, not the record.
+	key := rooms.DirectKey("scratch", opLogin)
+	id := b.roomID(key)
 	if err := os.WriteFile(r.rs.records.path(id), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -241,12 +242,12 @@ func TestPlainMentionWithoutTheRecord(t *testing.T) {
 	delete(r.cache, id)
 	r.mu.Unlock()
 	for text, status := range map[string]int{
-		"hello all": 0, "@op hello": 0, "hi @op": 0,
-		"@bot hello": http.StatusServiceUnavailable, "hi @op and @bot": http.StatusServiceUnavailable,
+		"hello": 0, "@scratch hello": 0, "hi @scratch": 0,
+		"@bot hello": http.StatusServiceUnavailable, "hi @scratch and @bot": http.StatusServiceUnavailable,
 		"@bot@far hello": http.StatusServiceUnavailable,
 	} {
 		names, first := mention.Names(text)
-		parties, rest, restFirst, ref := x.hb.foreignMentions(key, rooms.User(op2Login), text, names, first)
+		parties, rest, restFirst, ref := b.foreignMentions(key, rooms.User(opLogin), text, names, first)
 		got := 0
 		if ref != nil {
 			got = ref.status

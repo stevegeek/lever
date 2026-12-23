@@ -16,7 +16,8 @@ import (
 // The page finds mentions and code by the server's rules (plan 3.3), so
 // what it draws as code is exactly what holds no mention. chatcore.js's
 // segments, given every name in to, must draw as mentions exactly the
-// names mention.Names finds, on the package's own cases and on random text
+// names mention.Names finds and, in the form agent@instance, exactly the
+// ones mention.Qualified finds, on the package's own cases and on random text
 // built from the characters the rules turn on. (The page never works out
 // the first mention itself: the proxy's refusal carries it.)
 func TestPageMentionsMatchServer(t *testing.T) {
@@ -44,6 +45,7 @@ func TestPageMentionsMatchServer(t *testing.T) {
 		"@" + long + long, "@-x go", "@ go", "@_x go", "x @ci_fixer", "`@ci_fixer`", "\ufe0f@ci-fixr go", "\u034f@ci-fixr go",
 		"\u3164@ci-fixr go", "\u200b@ci-fixr go", "\u00ad\u180e\U000E0020 @ci-fixr go", "@\u200dci-fixr go",
 		"@\ufe0f\u034fci-fixr go", "@\u200d go", "\u3164@bob hi @bob", "@\u200dbob hi @bob", "\U0001F600@bob", "@bob\U0001F600", "@b\U0001D400",
+		"@bob@lab hi @bob", "@bob@" + long, "@bob@" + long + "a", "@" + long + "@lab-x", "@bob@lab-", "@bob@lab@x", "@bob-@lab", "`@bob@lab`", "x@bob@lab",
 		"\U0001D400@bob", "a\r\n@bob", "```\r\n@bob\r\n```\r\n@carl",
 	}
 	// Random text from the characters the rules turn on.
@@ -60,6 +62,9 @@ func TestPageMentionsMatchServer(t *testing.T) {
 	want := make([][]string, len(texts))
 	for i, s := range texts {
 		want[i], _ = mention.Names(s)
+		for _, q := range mention.Qualified(s) {
+			want[i] = append(want[i], q.Agent+"@"+q.Instance)
+		}
 	}
 	in, err := json.Marshal(texts)
 	if err != nil {
@@ -88,7 +93,9 @@ const drawn = (s) => {
   }
   return out;
 };
-process.stdout.write(JSON.stringify(texts.map(drawn)));`
+// The plain names, then the agent@instance ones, each in order.
+const full = (n) => n.includes('@');
+process.stdout.write(JSON.stringify(texts.map(drawn).map((ns) => [...ns.filter((n) => !full(n)), ...ns.filter(full)])));`
 	cmd := exec.Command(node, "--input-type=module", "-e", script, "file://"+core, filepath.Join(dir, "in.json"))
 	cmd.Env = append(os.Environ(), "NODE_NO_WARNINGS=1")
 	out, err := cmd.Output()

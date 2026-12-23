@@ -378,7 +378,10 @@ handle_path /s/lab/* {
 ```
 
 These show the prefix part only and were not run against Lever; the rules for the identity header
-[above](#non-tailscale-fronts) still apply. Traefik's `StripPrefix` middleware sends the header by itself.
+[above](#non-tailscale-fronts) still apply. Traefik's `StripPrefix` middleware sends the header by
+itself, but adds it to one the client sent, and Lever answers such a client `400`. Clear the
+client's header first, with a `headers` middleware that sets `X-Forwarded-Prefix: ""` in
+`customRequestHeaders`. That was read in Traefik's source, not tested.
 
 **A front that cannot send the header is not supported under a prefix.** The page's policy then does
 not name its files, the browser blocks them, and the page shows one line: "This page cannot load its
@@ -397,7 +400,9 @@ What does not work under a prefix:
 routes with the same login, and the `Origin` check compares the origin only. Serve together only
 instances with the same operators, and nothing else that an agent can write a script for. The pages
 also share the browser's storage. Drafts, unsent messages and the open room are kept by room id, so
-they do not mix. These settings are shared: the read-aloud voice, "Send dictation at once" and
+those of two instances' own rooms do not mix. A room both instances are in has one id: in one tab, a
+draft or an unsent message of it can show, and be sent, through the other instance. These settings
+are shared: the read-aloud voice, "Send dictation at once" and
 "Read new replies aloud" of a login, and the live panel's width.
 
 ### Worked example: exe.dev

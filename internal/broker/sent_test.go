@@ -132,10 +132,12 @@ func TestSendIsNotMadeWhenTheDirectoryIsUnsafe(t *testing.T) {
 	if rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"first"}`, "manager"); rec.Code != http.StatusOK {
 		t.Fatalf("first send: %d", rec.Code)
 	}
+	settle(b) // the first delivery is made in the background
 	if err := os.Chmod(dir, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"second"}`, "manager")
+	settle(b)
 	if rec.Code != http.StatusBadGateway || len(rt.sent) != 1 {
 		t.Fatalf("status %d, sent %d; want 502 and no second runtime call", rec.Code, len(rt.sent))
 	}

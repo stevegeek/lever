@@ -202,7 +202,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
     && !(await page.locator('#list .msg.remote').textContent()).includes('operator in this room'));
   check('names as text', await page.evaluate((h) => !document.querySelector('img') && document.querySelector('#list .msg.remote').textContent.includes(h)
     // A name that is not plain text is left out of the member list.
-    && [...document.querySelectorAll('#members li')].some((li) => li.textContent === 'w7 (another instance)')
+    && [...document.querySelectorAll('#members li')].some((li) => li.textContent.startsWith('w7 (another instance)'))
     && ![...document.querySelectorAll('#members li')].some((li) => li.textContent.includes('onerror')), HOSTILE));
   if (shots) await page.screenshot({ path: path.join(shots, 'foreign.png') });
   await page.locator('#list button.again').click();

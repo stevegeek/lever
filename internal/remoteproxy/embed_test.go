@@ -198,6 +198,25 @@ func TestWatchTicketNeverTypes(t *testing.T) {
 	}
 }
 
+// A framable document's tag changes with the origins its policy names, and
+// its 304 may be framed as its 200 may.
+func TestEmbedETag(t *testing.T) {
+	const doc = "/lever/embed/terminal/w1"
+	cfg := newTermProxy(t).g.cfg
+	cfg.HubOrigins = []string{testHubOrigin}
+	one := newTestHandler(cfg)
+	tag := chatDo(one, chatOp, "GET", doc).Header().Get("ETag")
+	same := chatDo(one, chatOp, "GET", doc, "If-None-Match", tag)
+	if same.Code != http.StatusNotModified || same.Header().Get("X-Frame-Options") != "" ||
+		!strings.Contains(same.Header().Get("Content-Security-Policy"), "frame-ancestors "+testHubOrigin+";") {
+		t.Errorf("same origins: %d %v", same.Code, same.Header())
+	}
+	cfg.HubOrigins = []string{"https://two.example"}
+	if rw := chatDo(newTestHandler(cfg), chatOp, "GET", doc, "If-None-Match", tag); rw.Code != http.StatusOK {
+		t.Errorf("another origin: %d, want the document again", rw.Code)
+	}
+}
+
 // The chat page's policy names the framed instances, and its tag changes
 // with them: a browser keeps a stored policy on a 304.
 func TestFrameSources(t *testing.T) {

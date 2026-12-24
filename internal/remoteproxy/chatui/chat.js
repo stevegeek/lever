@@ -978,6 +978,7 @@ function memberActs(m) {
     if (!two) out.push(outLink(`Open on ${p.label}`, p.chat));
     if (!two && peerFrame(m, roster, 'terminal')) {
       out.push(button('Watch here', () => {
+        if (!widest.matches) toggleMembers(false); // the sheet would cover it
         farMember = m;
         setView('terminal');
         el.tabterm.focus();
@@ -1055,16 +1056,17 @@ function syncView() {
   const news = term && chat ? badgeText(chat.room.unread) : '';
   el.tabnew.replaceChildren(...(news ? [span('', news), span('sr', ' unread')] : []));
   el.termaway.hidden = !(term && where === 'away');
-  if (el.termaway.hidden) {
+  const m = where === 'away' ? awayMember() : null;
+  const framed = m ? peerFrame(m, roster, 'terminal') : '';
+  // A frame out of sight would keep its session.
+  if (el.termaway.hidden || !framed) {
     showFrame(el.farterm, '', '');
     showFrame(el.farpanel, '', '');
   }
-  if (where !== 'away') return;
-  const m = awayMember();
+  if (!m) return;
   const p = peerLink(m, roster);
   const at = p && p.chat ? p.label : m.instanceName || 'another instance';
   setText(el.termawayTitle, `${m.name}'s terminal is on ${at}`);
-  const framed = peerFrame(m, roster, 'terminal');
   el.farframes.hidden = !framed;
   el.fardetails.hidden = !framed;
   if (framed) el.termaway.classList.add('framed');

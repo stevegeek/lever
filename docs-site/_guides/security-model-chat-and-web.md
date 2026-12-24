@@ -293,8 +293,8 @@ keeps the instance local.
   login's writes, and its reads of rooms and history, are bounded in number at once, and those reads
   in rate.
 - **Headers.** Every answer, a refusal before any route included, carries a Content-Security-Policy,
-  `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
-  `Cross-Origin-Resource-Policy: same-origin`. `script-src` names each script file of the page, so an
+  `nosniff`, `X-Frame-Options: DENY` (but for the two pages a hub may frame, below),
+  `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`. `script-src` names each script file of the page, so an
   answer of the API or a downloaded file cannot be loaded as a script.
 - **No forwarding.** The proxy answers every request itself and has no forwarding code.
 - **The live output** is for operators only: text from tmux without colour, cleaned of escape,

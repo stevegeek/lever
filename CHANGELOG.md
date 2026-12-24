@@ -15,6 +15,11 @@ version bump moves the block under the new version heading.
   browser loads it from the instance with your login there; to type, the link to the instance's own page
   stays beside it. `lever doctor` has a `remote frames` row.
 
+### Fixed
+
+- `lever apply` restarts the chat page when a pinned instance's `url` changes; before, the page kept the old
+  links until the next restart.
+
 ## [2.0.0-alpha.9] - 2026-12-23
 
 ### Upgrade

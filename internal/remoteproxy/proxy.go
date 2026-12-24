@@ -11,9 +11,10 @@
 //
 // Because identity is a header the front adds, network provenance must never
 // authenticate a browser-borne cross-site request: the origin rules are
-// security, not CORS hygiene. The only cross-site request admitted is a
-// top-level load of an entry page (entryNavigation). An unconfigured
-// ServeHost fails closed.
+// security, not CORS hygiene. The only cross-site requests admitted are
+// a top-level load of an entry page (entryNavigation) and, with
+// Config.HubOrigins, a frame's load of a watch-only page (embedNavigation).
+// An unconfigured ServeHost fails closed.
 //
 // Precondition: the listener must be reachable only by the authenticating
 // front, which sets the identity header (Config.IdentityHeader) and

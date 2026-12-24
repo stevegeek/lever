@@ -206,6 +206,8 @@ remote:
   nothing. A front that signs people in with a cookie often does not send it inside another site's page
   (a `SameSite` cookie, or a browser that blocks third-party cookies). Then only the link works. A front
   that knows you by your network, as `tailscale serve` does, needs nothing.
+- With the hub's page on a public address and the instance on a private one, the browser may refuse the
+  frame too (a page on the internet that reaches into a local network).
 - The instance must be served at the root of its host name: `url` has no path. Its `lever doctor` has a
   `remote frames` row that lists the origins and warns about a path.
 - An agent instance's page does the same with `chat.instances[].frames`. A hub has no agents, so

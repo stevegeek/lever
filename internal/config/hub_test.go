@@ -193,6 +193,7 @@ func TestHubRemoteRules(t *testing.T) {
 		"bad subject": {hubRemote + "  push: {enabled: true, subject: op@example.com}\n", "push.subject"},
 		"test hosts":  {hubRemote + "  push: {test_hosts: [\"127.0.0.1:9447\"]}\n", "push.test_hosts is set but push is off"},
 		"files":       {hubRemote + "  files: {enabled: true}\n", `"remote.files" (line`},
+		"hub origins": {hubRemote + "  hub_origins: [\"https://a.example.com\"]\n", `"remote.hub_origins" (line`},
 		"wildcard":    {hubRemote + "  bind: 0.0.0.0\n  allow_wildcard_bind: true\n", `"remote.allow_wildcard_bind" (line`},
 		"private ip":  {hubRemote + "  bind: 10.1.2.3\n", "must be a loopback address"},
 		"contact":     {"remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@x, {login: c@x, tier: contact, agents: [hub]}]\n", "is a contact"},

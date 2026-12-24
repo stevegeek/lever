@@ -138,9 +138,16 @@ function start() {
         // not a control message
       }
     };
-    sock.onclose = () => {
+    sock.onclose = (ev) => {
       if (ws !== sock) return;
-      if (opened && Date.now() - opened > STABLE_MS) retries = 0;
+      // Opening again at once would only meet the same limit, and spend the
+      // opens the person's own terminal needs.
+      if (ev.reason === 'too fast') {
+        drop();
+        say('Closed', 'The screen sent output too fast, so the session closed. Open this again to go on.');
+        return;
+      }
+      if (ev.reason !== 'resized' && opened && Date.now() - opened > STABLE_MS) retries = 0;
       retry('The session ended.');
     };
   }
@@ -162,4 +169,4 @@ function start() {
   connect();
 }
 
-start();
+if (typeof document !== 'undefined') start();

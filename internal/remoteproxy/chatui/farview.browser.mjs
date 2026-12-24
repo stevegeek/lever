@@ -82,11 +82,15 @@ await tab.waitForURL(/lever[/]terminal[/]w1/).catch(() => {});
 check('the link opens the instance\'s page in a tab', tab.url() === `${far}/lever/terminal/w1`, tab.url());
 await tab.close();
 await page.setViewportSize({ width: 390, height: 780 });
-const inView = await page.evaluate(() => [...document.querySelectorAll('#termaway iframe, #termaway-open')].every((n) => {
+// The layout settles after the resize.
+const boxes = () => page.evaluate(() => [...document.querySelectorAll('#termaway iframe, #termaway-open')].map((n) => {
   const r = n.getBoundingClientRect();
-  return r.width > 100 && r.height > 30 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  return { ok: r.width > 100 && r.height > 30 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, at: [r.left, r.top, r.right, r.bottom].map(Math.round) };
 }));
-check('a phone shows it all', inView);
+check('a phone shows it all', await until(async () => {
+  const b = await boxes();
+  return b.length === 3 && b.every((x) => x.ok);
+}), await boxes());
 if (shots) await page.screenshot({ path: `${shots}/farview-phone.png` });
 await page.click('#tabchat');
 check('the chat closes the frames', await until(async () => page.frames().length === 1));

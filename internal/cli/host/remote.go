@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -148,6 +149,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		ChatAgent:       remoteChatAgent(app),
 		ChatCentral:     remoteChatCentral(app),
 		Peers:           remotePeers(app),
+		HubOrigins:      slices.Clone(app.Remote.HubOrigins),
 		Workers:         remoteWorkers(app),
 		Spawned:         remoteSpawned(app, st),
 		SpawnedRecord:   remoteSpawnedRecord(app, st),
@@ -697,7 +699,7 @@ func remotePeers(app *config.App) []remoteproxy.Peer {
 	var out []remoteproxy.Peer
 	for _, p := range app.PinnedInstances() {
 		if p.URL != "" {
-			out = append(out, remoteproxy.Peer{Instance: p.Instance, Name: p.Name, URL: p.URL})
+			out = append(out, remoteproxy.Peer{Instance: p.Instance, Name: p.Name, URL: p.URL, Frames: p.Frames})
 		}
 	}
 	return out

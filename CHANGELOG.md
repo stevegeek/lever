@@ -7,6 +7,14 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **A hub's page can show another instance's agent in place**: its terminal, watch only, under the Terminal
+  tab, and its state, usage and files beside it. Off by default. Set `frames: true` with `url` on the
+  instance's entry in the hub's config, and the hub's origin in `remote.hub_origins` on the instance. The
+  browser loads it from the instance with your login there; to type, the link to the instance's own page
+  stays beside it. `lever doctor` has a `remote frames` row.
+
 ## [2.0.0-alpha.9] - 2026-12-23
 
 ### Upgrade

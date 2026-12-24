@@ -37,8 +37,11 @@ func TestChatReconnectInChromium(t *testing.T) { runPageInChromium(t, "reconnect
 // and terminal pages behind a front that serves lever under a path prefix.
 func TestPagesUnderAPrefixInChromium(t *testing.T) { runPageInChromium(t, "prefix.browser.mjs") }
 
-func runPageInChromium(t *testing.T, script string) {
-	nodePath := os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
+// playwright finds node, Playwright's Chromium and playwright-core, or
+// skips the test.
+func playwright(t *testing.T) (node, chrome, nodePath string) {
+	t.Helper()
+	nodePath = os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
 	if nodePath == "" {
 		t.Skip("LEVER_PLAYWRIGHT_NODE_PATH is not set")
 	}
@@ -46,7 +49,7 @@ func runPageInChromium(t *testing.T, script string) {
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	chrome := os.Getenv("LEVER_PLAYWRIGHT_CHROME")
+	chrome = os.Getenv("LEVER_PLAYWRIGHT_CHROME")
 	if chrome == "" {
 		dir := os.Getenv("PLAYWRIGHT_BROWSERS_PATH")
 		if dir == "" {
@@ -58,6 +61,11 @@ func runPageInChromium(t *testing.T, script string) {
 		}
 		chrome = found[len(found)-1]
 	}
+	return node, chrome, nodePath
+}
+
+func runPageInChromium(t *testing.T, script string) {
+	node, chrome, nodePath := playwright(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

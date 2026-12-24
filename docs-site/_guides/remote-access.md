@@ -186,7 +186,8 @@ these hold:
   [spawned agents and stable links](#spawned-agents-and-stable-links)).
 
 None of these pages changes anything on `GET`, and every answer to them forbids framing
-(`frame-ancestors 'none'` and `X-Frame-Options: DENY`). The chat page marks no room read until the
+(`frame-ancestors 'none'` and `X-Frame-Options: DENY`); only the two watch-only pages of
+`remote.hub_origins` may be framed, by the origins it lists. The chat page marks no room read until the
 user taps or types on it, so a link that opens it clears no unread badge. Every other cross-site
 request stays refused: any `/lever/api/` route, every write, the terminal's socket, frames and
 subresources. When the proxy refuses a top-level page load, it answers a small HTML page with an
@@ -923,6 +924,8 @@ How it is built, and its limits:
   instance (429 `busy`); at most 6 opens a minute for each login and 12 for each agent (429
   `rate`). A session lives 60 minutes, then the page opens a new one in Watch, which checks the
   login again. A ping every 30 seconds; no answer for 90 seconds closes it.
+- **Watching from a hub's page.** With `remote.hub_origins` set, a hub's page can show this terminal in
+  place, watch only ([how](/hub/#an-agents-terminal-in-place)). It counts in the limits above.
 - **Audit.** The broker writes one line for each open, take, release and close, with the login,
   the agent, the session and counts (input frames, input bytes, output bytes). **What was typed and
   what was shown are never recorded**, in any log. The proxy writes one line for the WebSocket, not

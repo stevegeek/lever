@@ -287,8 +287,10 @@ func TestScriptSourcesAreThePagesScripts(t *testing.T) {
 		dir    string
 		assets map[string]pageAsset
 	}{
-		"chatui/chat.html":     {chatCSPFor("mac.ts.net", "", true), "/lever", chatAssets},
-		"chatui/terminal.html": {terminalCSPFor("mac.ts.net", ""), "/lever/terminal", terminalAssets},
+		"chatui/chat.html":          {chatCSPFor("mac.ts.net", "", true), "/lever", chatAssets},
+		"chatui/terminal.html":      {terminalCSPFor("mac.ts.net", ""), "/lever/terminal", terminalAssets},
+		"chatui/embedterminal.html": {documentCSP("mac.ts.net", "", embedDocs["terminal"], "https://hub.example", true), "/lever/embed/terminal", embedFiles()},
+		"chatui/embedpanel.html":    {documentCSP("mac.ts.net", "", embedDocs["panel"], "https://hub.example", false), "/lever/embed/panel", embedFiles()},
 	} {
 		b, err := chatUI.ReadFile(doc)
 		if err != nil {

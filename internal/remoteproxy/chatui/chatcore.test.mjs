@@ -73,6 +73,7 @@ import {
   sortedMessages,
   agentList,
   peerList,
+  peerFrame,
   peerLink,
   peerLabel,
   peerFor,
@@ -1035,8 +1036,8 @@ test('agentList keeps the peers for an operator only, each well formed', () => {
     null, 'x',
   ];
   assert.deepEqual(opRoster(peers).peers, [
-    { instance: LAB, name: 'lab', url: 'https://lab.example.com:8445' },
-    { instance: FAR, name: '', url: 'https://far.example.com' },
+    { instance: LAB, name: 'lab', url: 'https://lab.example.com:8445', frames: true },
+    { instance: FAR, name: '', url: 'https://far.example.com', frames: false },
   ]);
   assert.deepEqual(agentList({ login: 'c', tier: 'contact', agents: [], peers }).peers, [], 'a contact gets none');
   for (const junk of [undefined, null, 'x', {}, 7]) assert.deepEqual(peerList(junk), []);
@@ -1061,6 +1062,18 @@ test('peerLink: links only for a pinned instance with an address, a verified row
   // Hostile names never reach an address.
   for (const name of ['../x', 'W9', 'a/b', 'x?y', 'x#y', '<b>', '', 'javascript:x']) assert.equal(peerLink({ ...w9, name }, roster), null, name);
   assert.equal(peerLink({ ...w9, instance: 'lab.example.com' }, roster), null);
+});
+
+test('peerFrame: a watch-only page only of an instance the config frames', () => {
+  const roster = opRoster([{ instance: LAB, name: 'lab', url: 'https://lab.example.com:8445', frames: true }, { instance: FAR, url: 'https://far.example.com', frames: 'yes' }]);
+  const w9 = { kind: 'remote', name: 'w9', instance: LAB };
+  assert.equal(peerFrame(w9, roster, 'terminal'), 'https://lab.example.com:8445/lever/embed/terminal/w9');
+  assert.equal(peerFrame(w9, roster, 'panel'), 'https://lab.example.com:8445/lever/embed/panel/w9');
+  assert.equal(peerFrame(w9, roster, '../chat'), '');
+  assert.equal(peerFrame({ ...w9, instance: FAR }, roster, 'terminal'), '');
+  assert.equal(peerFrame({ ...w9, unverified: true }, roster, 'terminal'), '');
+  assert.equal(peerFrame({ ...w9, name: '../x' }, roster, 'terminal'), '');
+  assert.equal(peerFrame(w9, agentList({ login: 'c', tier: 'contact', agents: [], peers: roster.peers }), 'terminal'), '');
 });
 
 test('roomList carries a remote member\'s unverified mark, and no link is made for it', () => {

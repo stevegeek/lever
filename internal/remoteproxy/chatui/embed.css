@@ -1,0 +1,19 @@
+/* The framable pages (embed.go). Colours follow chat.css. */
+:root { --bg: #f3f7f6; --text: #142224; --muted: #566769; --line: #d5dfde; --accent: #0b6e69; --screen: #0e1819; }
+@media (prefers-color-scheme: dark) { :root { --bg: #142022; --text: #e9f1f0; --muted: #a3b5b4; --line: #34484a; --accent: #5fc7bf; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+[hidden] { display: none !important; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.status { color: var(--muted); }
+a { color: var(--accent); }
+.note { margin: 0; padding: 8px 12px; color: var(--muted); }
+.term { flex: 1; min-height: 0; overflow: hidden; padding: 8px; background: var(--screen); }
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; padding: 12px; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+section { padding: 0 12px 12px; }
+h2 { margin: 0 0 6px; font-size: 14px; }
+ul { margin: 0; padding: 0; list-style: none; }
+li { padding: 4px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

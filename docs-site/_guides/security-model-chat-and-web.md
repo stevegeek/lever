@@ -316,6 +316,21 @@ keeps the instance local.
 - **The terminal library** is vendored, embedded, and pinned by SHA-256 with a test. It runs in a
   document of its own: the chat page's policy does not change, `script-src` names only its two scripts, and
   a test fails on any outside URL in a page asset.
+- **Pages a hub may frame.** `remote.hub_origins` (off by default, at most 4 exact origins) adds two
+  documents, `/lever/embed/terminal/<agent>` and `/lever/embed/panel/<agent>`, for operators only. They
+  alone name those origins in `frame-ancestors`; every other page, a refusal of these two included, keeps
+  `'none'`, and every other answer `X-Frame-Options: DENY`. The request check admits their load from another site only as a
+  plain `GET` navigation into an `iframe`. A framing page can cover a frame and lead a click into it, so
+  neither page has a control, only a link to this instance's own page in a new tab. The terminal's session is watch only **on the
+  server**: its ticket marks the WebSocket, and the proxy drops everything the browser sends on it, keys and
+  requests for the keyboard alike. The frames take no message, query or fragment from the page around
+  them, and that page cannot read them: another origin. So a hub that is taken over can show you a false
+  picture beside the frame, but cannot read or type in your terminal through it. The audit log marks these
+  sessions `watch-only`.
+- **What a page frames.** `frame-src` names only the pinned instances with `frames: true`. The frame is
+  sandboxed: it cannot move or replace the page around it, and gets no device permission. It loads only when
+  you ask for it. An instance you frame can draw what it likes in its own box, a false sign-in form
+  included: sign in only in a tab of its own.
 - **A front's path prefix.** With `X-Forwarded-Prefix: /s/lab` from the
   [front](/remote-access/#under-a-path-prefix), every source of the pages' policies that names
   `<host>/lever/` names `<host>/s/lab/lever/` instead, and nothing is wider; with no such header

@@ -1,6 +1,7 @@
 package remoteproxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -164,7 +165,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 			t.Errorf("chat CSP contains %q: %s", bad, csp)
 		}
 	}
-	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js;", "style-src mac.ts.net/lever/;",
+	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js;", "style-src mac.ts.net/lever/;",
 		"img-src mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 		"require-trusted-types-for 'script'", "trusted-types 'none'"} {
 		if !strings.Contains(csp, need) {
@@ -174,7 +175,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 	if strings.Contains(csp, "worker-src") {
 		t.Errorf("push off: the CSP names a worker source: %s", csp)
 	}
-	if want := "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
+	if want := "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
 		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"; csp != want {
 		t.Errorf("chat CSP\n got %s\nwant %s", csp, want)
@@ -347,7 +348,7 @@ func TestMarkupSinkRuleOpen(t *testing.T) {
 // The page shows agent text on the operator's origin, so its script may only
 // ever write text.
 func TestChatPageHasNoMarkupSink(t *testing.T) {
-	for _, name := range []string{"chatui/base.js", "chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/base.js", "chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/farview.js", "chatui/embedpanel.js", "chatui/sw.js"} {
 		b, err := chatUI.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -355,6 +356,10 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// No policy outside chat.js's one (the CSP names only lever-sw).
 		if name != "chatui/chat.js" && regexp.MustCompile(`createPolicy|trustedTypes`).Match(b) {
 			t.Errorf("%s makes a Trusted Types policy: only chat.js's lever-sw may", name)
+		}
+		if name == "chatui/farview.js" {
+			// The one frame, whose address FRAME checked (TestEmbedScriptsReach).
+			b = bytes.Replace(b, []byte("f.setAttribute('src', want);"), nil, 1)
 		}
 		if m := chatSinkRE.Find(b); m != nil {
 			t.Errorf("%s contains %q: the chat page writes network text as text only", name, m)
@@ -364,7 +369,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Error("sw.js must call openWindow( exactly once")
 	}
 	// The one method named open is chat.js's upload XMLHttpRequest.
-	for _, name := range []string{"chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/farview.js", "chatui/embedpanel.js", "chatui/sw.js"} {
 		b, _ := chatUI.ReadFile(name)
 		if m := regexp.MustCompile(`\.\s*open\s*\(`).Find(b); m != nil {
 			t.Errorf("%s contains %q: no script but chat.js calls a method named open", name, m)
@@ -407,7 +412,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// sender (agentHook, the keyboard's way to the info); data-ini, a
 		// writer's initials (at most two ASCII letters or digits); the tabs'
 		// fixed roles, states and ids; data-key, which the page only compares.
-		`setAttribute\(`:                                                           36, // + a peer link's href "#" and data-ext
+		`setAttribute\(`:                                                           37, // + aria-pressed on the framed details; a peer link's href "#" and data-ext
 		`setAttribute\('data-ext', p\.text\)`:                                      1,  // the address as written, read back by askExternal, which checks it with externalLink
 		`setAttribute\('data-ext', address\)`:                                      1,  // outLink's address, from its three calls below
 		`outLink\(`:                                                                4,  // the function, and:
@@ -649,7 +654,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "agentpanel.js,apple-touch-icon.png,base.js,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sw.js," +
+	want := "agentpanel.js,apple-touch-icon.png,base.js,chat.css,chat.html,chat.js,chatcore.js,embed.css,embedpanel.html,embedpanel.js,embedterm.js,embedterminal.html,farview.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sw.js," +
 		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)

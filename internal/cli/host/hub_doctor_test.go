@@ -251,8 +251,29 @@ func TestCheckPeerAddresses(t *testing.T) {
 	if r.name != "peer addresses" || !r.ok || r.detail != "the chat page links agents of lab https://lab.example.com; no address for "+b+" (its agents show no link)" {
 		t.Fatalf("instance: %+v", r)
 	}
+	app.Chat.Instances[0].Frames = true
+	if r := checkPeerAddresses(app); !strings.Contains(r.detail, "watch only, of lab (") {
+		t.Fatalf("frames: %+v", r)
+	}
 	hub := &config.App{Hub: &config.Hub{}, Chat: config.Chat{Serve: &config.ChatServe{Instances: []config.ChatServeInstance{{Instance: b, URL: "https://b.example.com:8445"}}}}}
 	if r := checkPeerAddresses(hub); r.detail != "the chat page links agents of "+b+" https://b.example.com:8445" {
 		t.Fatalf("hub: %+v", r)
+	}
+}
+
+// The remote frames row: none without hub_origins, the origins, and a
+// warning when the page is served under a path.
+func TestCheckHubOrigins(t *testing.T) {
+	app := &config.App{Remote: config.Remote{Enabled: true, BaseURL: "https://lab.example.com"}}
+	if r := checkHubOrigins(app); r.name != "" {
+		t.Fatalf("none: %+v", r)
+	}
+	app.Remote.HubOrigins = []string{"https://hub.example.com"}
+	if r := checkHubOrigins(app); !r.ok || r.fix != "" || !strings.Contains(r.detail, "https://hub.example.com") {
+		t.Fatalf("one: %+v", r)
+	}
+	app.Remote.BaseURL = "https://front.example.com/s/lab"
+	if r := checkHubOrigins(app); r.fix == "" || !strings.Contains(r.detail, "has a path") {
+		t.Fatalf("path: %+v", r)
 	}
 }

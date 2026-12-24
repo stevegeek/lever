@@ -50,6 +50,10 @@ type ChatInstancePin struct {
 	// (https://<host>[:<port>]): the chat page links an agent of it to its
 	// chat and terminal there (checkPeerURLs).
 	URL string `yaml:"url"`
+	// Frames, optional, lets the chat page show that instance's watch-only
+	// terminal and details in a frame from url. That instance must list this
+	// one's page in its remote.hub_origins.
+	Frames bool `yaml:"frames"`
 
 	// card is the verified card, set at load.
 	card *identity.Card
@@ -107,8 +111,9 @@ type ChatServeInstance struct {
 	Card        string           `yaml:"card"`
 	Name        string           `yaml:"name"`
 	Quota       *ChatServerQuota `yaml:"quota"`
-	// URL is as on ChatInstancePin.
-	URL string `yaml:"url"`
+	// URL and Frames are as on ChatInstancePin.
+	URL    string `yaml:"url"`
+	Frames bool   `yaml:"frames"`
 
 	// card is the verified card, set at load.
 	card *identity.Card
@@ -164,10 +169,10 @@ const ChatServerLocal = "local"
 var (
 	chatKeys         = []string{"server", "instances", "serve"}
 	chatServerKeys   = []string{"url", "card", "fingerprint"}
-	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join", "url"}
+	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join", "url", "frames"}
 	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
 	chatServeKeys    = []string{"listen", "instances"}
-	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota", "url"}
+	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota", "url", "frames"}
 	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib"}
 	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
@@ -463,6 +468,8 @@ func (a *App) validateChatServe() error {
 // for it, and the address of its own page ("" when none is configured).
 type PinnedInstance struct {
 	Instance, Name, URL string
+	// Frames: its watch-only pages may be framed here.
+	Frames bool
 }
 
 // PinnedInstances lists the pinned instances in config order.
@@ -470,12 +477,12 @@ func (a *App) PinnedInstances() []PinnedInstance {
 	var out []PinnedInstance
 	if a.Chat.Serve != nil {
 		for _, in := range a.Chat.Serve.Instances {
-			out = append(out, PinnedInstance{Instance: in.Instance, Name: in.Name, URL: in.URL})
+			out = append(out, PinnedInstance{Instance: in.Instance, Name: in.Name, URL: in.URL, Frames: in.Frames})
 		}
 		return out
 	}
 	for _, p := range a.Chat.Instances {
-		out = append(out, PinnedInstance{Instance: p.Instance, Name: p.Name, URL: p.URL})
+		out = append(out, PinnedInstance{Instance: p.Instance, Name: p.Name, URL: p.URL, Frames: p.Frames})
 	}
 	return out
 }
@@ -491,8 +498,17 @@ func (a *App) checkPeerURLs(key string, pins []PinnedInstance) error {
 	if u, err := url.Parse(a.Remote.BaseURL); err == nil && u.Host != "" {
 		own = strings.ToLower(u.Scheme + "://" + u.Host)
 	}
+	frames := 0
 	for _, p := range pins {
+		if p.Frames {
+			if frames++; frames > MaxFramedInstances {
+				return fmt.Errorf("config: %s: more than %d instances have frames: true", key, MaxFramedInstances)
+			}
+		}
 		if p.URL == "" {
+			if p.Frames {
+				return fmt.Errorf("config: %s: instance %s: frames needs url, the address of that instance's page", key, p.Instance)
+			}
 			continue
 		}
 		what := fmt.Sprintf("config: %s: instance %s: url %q", key, p.Instance, p.URL)
@@ -510,6 +526,39 @@ func (a *App) checkPeerURLs(key string, pins []PinnedInstance) error {
 			return fmt.Errorf("%s is also the url of instance %s; each instance has its own page", what, other)
 		}
 		seen[low] = p.Instance
+	}
+	return nil
+}
+
+// MaxFramedInstances bounds the pins with frames, and MaxHubOrigins
+// remote.hub_origins: each is written into a page's policy.
+const (
+	MaxFramedInstances = 16
+	MaxHubOrigins      = 4
+)
+
+// checkHubOrigins checks remote.hub_origins: each an https origin as a
+// pin's url is, once, and not this instance's own page.
+func (a *App) checkHubOrigins() error {
+	if n := len(a.Remote.HubOrigins); n > MaxHubOrigins {
+		return fmt.Errorf("config: remote.hub_origins lists %d origins; at most %d", n, MaxHubOrigins)
+	}
+	own := ""
+	if u, err := url.Parse(a.Remote.BaseURL); err == nil {
+		own = strings.ToLower(u.Scheme + "://" + u.Host)
+	}
+	seen := map[string]bool{}
+	for _, o := range a.Remote.HubOrigins {
+		low := strings.ToLower(o)
+		switch {
+		case !PeerOrigin(o):
+			return fmt.Errorf("config: remote.hub_origins: %q must be https://<host>[:<port>] exactly: a host name (no wildcard, no IP v6 literal), no path (not even a final /)", o)
+		case low == own:
+			return fmt.Errorf("config: remote.hub_origins: %q is this instance's own remote.base_url; list the hub's", o)
+		case seen[low]:
+			return fmt.Errorf("config: remote.hub_origins lists %q twice", o)
+		}
+		seen[low] = true
 	}
 	return nil
 }

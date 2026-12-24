@@ -3761,6 +3761,31 @@ test('a chat with one agent of another instance: under Direct by the agent\'s na
   assert.equal(env.els.tabterm.attrs['aria-selected'], 'false');
 });
 
+test('an agent of a framed instance: its terminal shows in place when asked for, the link stays, and nothing loads before', async () => {
+  const OTHER_ID = '22222222-3333-4444-8555-666666666666';
+  const w9 = { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' };
+  const joint = { id: rid(60), name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [ME(), w9] };
+  const peers = [{ instance: OTHER_ID, name: 'lab', url: 'https://lab.example.com', frames: true }];
+  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]) }), { store: { 'lever-chat-open': rid(60) } });
+  const frame = (box) => env.els[box].children[0];
+  assert.equal(frame('farterm'), undefined, 'nothing loads before the person asks');
+  env.els.tabterm.dispatch('click');
+  assert.equal(frame('farterm').attrs.src, 'https://lab.example.com/lever/embed/terminal/w9');
+  assert.equal(frame('farterm').attrs.sandbox, 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+  assert.equal(frame('farterm').attrs.referrerpolicy, 'no-referrer');
+  assert.equal(frame('farpanel'), undefined);
+  assert.equal(env.els['termaway-open'].hidden, false, 'the link stays beside the frame');
+  const first = frame('farterm');
+  env.els.fardetails.dispatch('click');
+  assert.equal(frame('farpanel').attrs.src, 'https://lab.example.com/lever/embed/panel/w9');
+  assert.equal(frame('farterm'), first, 'the terminal is not loaded again');
+  await env.poll();
+  assert.equal(frame('farterm'), first, 'nor by a list read');
+  env.els.tabchat.dispatch('click');
+  assert.equal(frame('farterm'), undefined, 'the chat closes both');
+  assert.equal(frame('farpanel'), undefined);
+});
+
 test('the members panel: a column kept on the device, a sheet on a phone; a list read keeps what is open', async () => {
   const hub = hubWith({ rooms: withCore(defaultAgents) });
   const wide = await load(hub, { store: { 'lever-chat-open': CORE } });

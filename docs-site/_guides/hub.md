@@ -77,6 +77,7 @@ chat:
         fingerprint: "<its fingerprint, from its operator by another channel>"
         name: lab
         url: https://lab.example.com     # optional: that instance's own page
+        frames: true                     # optional: show its agents' terminals in place
 remote:
   enabled: true
   base_url: https://relay.example.com
@@ -98,7 +99,7 @@ remote:
   by (a tailnet or LAN address). On a loopback address `lever doctor` warns: the agent containers of
   an instance on the same host may reach it (they still fail the handshake without a pinned key).
 - **`chat.serve.instances`**: at least 1 and at most 64 (an empty list fails the load), each with its card and fingerprint, an optional `name` (the
-  hub's label for it on its page), an optional `url` (its own page, below) and an optional `quota`
+  hub's label for it on its page), an optional `url` (its own page, below), an optional `frames` (below) and an optional `quota`
   ([quotas](/chat-server/#on-the-hub)). This list is the only way in: there are no connection requests.
 - **`remote`** must be enabled. Only `enabled`, `port`, `base_url`, `allowed_users`,
   `identity_header`, `bind` and `push` are allowed; every other key (`files`, `voice`,
@@ -174,6 +175,42 @@ its page offers the terminal, files, activity and lifecycle buttons as usual.
   with `chat.instances[].url`.
 
 `lever doctor` adds a `peer addresses` row that lists the addresses and the pins with none.
+
+### An agent's terminal in place
+
+With `frames: true` on a pin that has a `url`, the page also shows that instance's agents in place, to
+**watch only**. In a chat with one agent of it, the **Terminal** tab shows the agent's screen, and
+**Details** adds its state, model, context, tokens today, restarts and the files you exchanged with it.
+In a room with more members, **Watch here** under the agent's name does the same. You cannot type there:
+**Open terminal** stays beside it and leads to the instance's own page, where you can.
+
+Both sides must agree, and both are off by default:
+
+```yaml
+# the hub's lever.yaml
+chat:
+  serve:
+    instances:
+      - {instance: "<id>", card: lab.card.json, fingerprint: "<fp>", name: lab, url: "https://lab.example.com", frames: true}
+```
+
+```yaml
+# the instance's lever.yaml
+remote:
+  hub_origins: ["https://relay.example.com"]   # the hub's page, exactly
+```
+
+- The browser loads the frame from the instance itself, with **your login there**. The hub carries none of
+  it, reads none of it, and gains no access to the instance.
+- Sign in at the instance once if the frame is empty or refused: the page cannot tell why a frame shows
+  nothing. A front that signs people in with a cookie often does not send it inside another site's page
+  (a `SameSite` cookie, or a browser that blocks third-party cookies). Then only the link works. A front
+  that knows you by your network, as `tailscale serve` does, needs nothing.
+- The instance must be served at the root of its host name: `url` has no path. Its `lever doctor` has a
+  `remote frames` row that lists the origins and warns about a path.
+- An agent instance's page does the same with `chat.instances[].frames`. A hub has no agents, so
+  `remote.hub_origins` is refused on it.
+- What a frame can and cannot do: [the security model](/security-model-chat-and-web/).
 
 ### Notifications
 

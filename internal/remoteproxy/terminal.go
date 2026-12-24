@@ -79,6 +79,8 @@ const DecisionDenyTerminal Decision = "deny-terminal"
 type termTicket struct {
 	login, agent string
 	until        time.Time
+	// watch: the socket only watches (embed.go).
+	watch bool
 }
 
 // termState is the gate's tickets and open sockets.
@@ -102,7 +104,7 @@ func (t *termState) clock() time.Time {
 }
 
 // mintTerminalTicket issues a ticket for login and agent: once, 30 s.
-func (g *gate) mintTerminalTicket(login, agent string) string {
+func (g *gate) mintTerminalTicket(login, agent string, watch bool) string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	k := base64.RawURLEncoding.EncodeToString(b)
@@ -128,19 +130,20 @@ func (g *gate) mintTerminalTicket(login, agent string) string {
 		}
 		delete(t.tickets, oldest)
 	}
-	t.tickets[k] = termTicket{login: login, agent: agent, until: now.Add(termTicketTTL)}
+	t.tickets[k] = termTicket{login: login, agent: agent, until: now.Add(termTicketTTL), watch: watch}
 	return k
 }
 
 // spendTerminalTicket spends ticket whatever the outcome, and reports
-// whether it was unused, in time, and for this login and agent.
-func (g *gate) spendTerminalTicket(ticket, login, agent string) bool {
+// whether it was unused, in time, and for this login and agent, and whether
+// it is for watching only.
+func (g *gate) spendTerminalTicket(ticket, login, agent string) (ok, watch bool) {
 	t := &g.term
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tk, ok := t.tickets[ticket]
+	tk, found := t.tickets[ticket]
 	delete(t.tickets, ticket)
-	return ok && ticket != "" && tk.login == login && tk.agent == agent && t.clock().Before(tk.until)
+	return found && ticket != "" && tk.login == login && tk.agent == agent && t.clock().Before(tk.until), tk.watch
 }
 
 // ticketFrom reads Sec-WebSocket-Protocol: exactly lever-term.v1 and one
@@ -185,8 +188,9 @@ func terminalRefusal(err error) (int, string) {
 	return http.StatusBadGateway, "unavailable"
 }
 
-// serveTerminalTicket answers step 1.
-func (g *gate) serveTerminalTicket(w http.ResponseWriter, r *http.Request, line *AuditLine, login, agent string) {
+// serveTerminalTicket answers step 1; watch, for a session that can never
+// type.
+func (g *gate) serveTerminalTicket(w http.ResponseWriter, r *http.Request, line *AuditLine, login, agent string, watch bool) {
 	line.Agent = agent
 	refuse := func(status int, word string) {
 		line.Reason = word
@@ -207,11 +211,14 @@ func (g *gate) serveTerminalTicket(w http.ResponseWriter, r *http.Request, line 
 		refuse(http.StatusBadGateway, "unavailable")
 		return
 	}
+	if watch {
+		line.Reason = reasonWatchOnly
+	}
 	g.answerChatJSON(w, r, line, DecisionAllow, http.StatusOK, struct {
 		Ticket string `json:"ticket"`
 		Cols   int    `json:"cols"`
 		Rows   int    `json:"rows"`
-	}{g.mintTerminalTicket(login, agent), cols, rows})
+	}{g.mintTerminalTicket(login, agent, watch), cols, rows})
 }
 
 // serveTerminalSocket answers step 2.
@@ -239,7 +246,11 @@ func (g *gate) serveTerminalSocket(w http.ResponseWriter, r *http.Request, line 
 		return
 	}
 	ticket, ok := ticketFrom(r)
-	if !ok || !g.spendTerminalTicket(ticket, login, agent) {
+	watch := false
+	if ok {
+		ok, watch = g.spendTerminalTicket(ticket, login, agent)
+	}
+	if !ok {
 		refuse(http.StatusForbidden, DecisionDenyTerminal, "ticket")
 		return
 	}
@@ -284,6 +295,9 @@ func (g *gate) serveTerminalSocket(w http.ResponseWriter, r *http.Request, line 
 	}
 	c.SetReadLimit(termReadLimit)
 	line.Decision, line.Status = DecisionAllow, http.StatusSwitchingProtocols
+	if watch {
+		line.Reason = reasonWatchOnly
+	}
 	g.audit(*line)
 
 	relay := &termRelay{cancel: cancel}
@@ -303,13 +317,15 @@ func (g *gate) serveTerminalSocket(w http.ResponseWriter, r *http.Request, line 
 		delete(g.term.open, relay)
 		g.term.mu.Unlock()
 	}()
-	g.relayTerminal(ctx, c, stream)
+	g.relayTerminal(ctx, c, stream, watch)
 }
 
 // relayTerminal carries frames between the browser's socket and the
 // broker's stream until either ends, ctx ends (a revoked login, a proxy
-// stopping), or the browser stops answering pings.
-func (g *gate) relayTerminal(ctx context.Context, c *websocket.Conn, stream io.ReadWriteCloser) {
+// stopping), or the browser stops answering pings. With watch nothing the
+// browser sends reaches the broker, whatever the page does: no key, and no
+// control that asks for the keyboard.
+func (g *gate) relayTerminal(ctx context.Context, c *websocket.Conn, stream io.ReadWriteCloser, watch bool) {
 	// The socket's own calls get a context ctx does not end: the library
 	// drops the connection when a Read's context ends, and the page must
 	// get the close reason first.
@@ -323,6 +339,9 @@ func (g *gate) relayTerminal(ctx context.Context, c *websocket.Conn, stream io.R
 			if err != nil {
 				ended <- ""
 				return
+			}
+			if watch {
+				continue
 			}
 			ft := termframe.Input
 			if typ == websocket.MessageText {

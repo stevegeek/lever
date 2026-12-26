@@ -115,6 +115,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 	}
 	b.settleRuns(ctx, agents)
 	b.logCrashes(agents)
+	b.checkUnanswered(agents)
 	bySlug := make(map[string]agentrt.Agent, len(agents))
 	for _, a := range agents {
 		bySlug[a.Slug] = a

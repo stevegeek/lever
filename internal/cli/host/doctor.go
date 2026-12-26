@@ -245,6 +245,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkChatMessages(state, chatRep) },
 		func() checkResult { return checkQueuedMessages(app, state, chatRep) },
 		func() checkResult { return checkChatLive(chatLive) },
+		func() checkResult { return checkUnanswered(chatLive) },
 		func() checkResult { return checkOperatorSeen(app, state) },
 		func() checkResult { return checkChatLabels(app) },
 		func() checkResult { return checkVMSize(app, vm, vmErr) },

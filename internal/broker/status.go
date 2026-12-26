@@ -202,6 +202,10 @@ func (b *Broker) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := b.now()
+	// Claude notifies while it waits, a message in its input box or not.
+	if rep.Event != wire.StatusEventNotification {
+		b.pastes.answered(b.recordName(caller))
+	}
 	if rep.Event == wire.StatusEventTool {
 		if !b.status.allowTool(caller, now) {
 			w.WriteHeader(http.StatusNoContent)

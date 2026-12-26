@@ -36,24 +36,34 @@ const (
 //
 //   - load-buffer reads the body from stdin: a body on tmux's command line
 //     is capped at 16 KiB.
+//
 //   - paste-buffer -p is a bracketed paste, so claude takes the text as text
 //     and no character acts as a key. -d deletes the buffer after the paste;
 //     a failed paste deletes it explicitly.
+//
 //   - Enter submits, and two more Enters 300 ms apart catch an Enter the TUI
 //     swallowed right after the paste.
+//
+//   - copy-mode -q first, in the same tmux command as each step: it leaves
+//     any mode the pane is in. A turn of the mouse wheel in an attached
+//     terminal puts the pane in copy mode, and until somebody leaves it tmux
+//     hands every key to that mode, Enter included, with exit status 0,
+//     while a paste still reaches claude, and not as a bracketed one. It
+//     does nothing outside a mode.
 //
 // The exit status says how far it got: 10, 11 and 13 before anything was
 // pasted, 12 after the paste.
 const deliverScript = `t=lever:agent
+key() { tmux copy-mode -q -t "$t" ';' send-keys -t "$t" "$1"; }
 if [ "$2" = 1 ]; then
-  tmux send-keys -t "$t" Escape || exit 13
-  tmux send-keys -t "$t" C-c || exit 13
+  key Escape || exit 13
+  key C-c || exit 13
 fi
 tmux load-buffer -b "$1" - || exit 10
-tmux paste-buffer -t "$t" -p -d -b "$1" || { tmux delete-buffer -b "$1" 2>/dev/null; exit 11; }
-tmux send-keys -t "$t" Enter || exit 12
-sleep 0.3; tmux send-keys -t "$t" Enter || exit 12
-sleep 0.3; tmux send-keys -t "$t" Enter || exit 12
+tmux copy-mode -q -t "$t" ';' paste-buffer -t "$t" -p -d -b "$1" || { tmux delete-buffer -b "$1" 2>/dev/null; exit 11; }
+key Enter || exit 12
+sleep 0.3; key Enter || exit 12
+sleep 0.3; key Enter || exit 12
 exit 0`
 
 // deliverArg0 is the script's $0, a fixed name in the container's ps.

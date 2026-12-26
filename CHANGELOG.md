@@ -15,8 +15,14 @@ version bump moves the block under the new version heading.
   browser loads it from the instance with your login there; to type, the link to the instance's own page
   stays beside it. `lever doctor` has a `remote frames` row.
 
+- **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3
+  minutes; the audit log says so too.
+
 ### Fixed
 
+- **Messages no longer get stuck in an agent's input box after somebody scrolled its terminal.** Scrolling
+  puts tmux in copy mode, which took the Enter of every later delivery: the messages were pasted, never sent,
+  and logged as delivered. A delivery now leaves copy mode first, so the view jumps to the newest output.
 - `lever apply` restarts the chat page when a pinned instance's `url` changes; before, the page kept the old
   links until the next restart.
 

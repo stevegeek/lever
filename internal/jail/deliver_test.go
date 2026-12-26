@@ -167,6 +167,9 @@ func runDeliverScript(t *testing.T, body, intr, fail string) (int, []string, str
 	dir := t.TempDir()
 	logf, buf := filepath.Join(dir, "log"), filepath.Join(dir, "buf")
 	stub := `tmux() {
+  if [ "$1 $2 $3 $4 $5" = "copy-mode -q -t lever:agent ;" ]; then
+    shift 5; printf 'leave any mode; ' >> "$LOG"
+  fi
   key="$1:"
   [ "$1" = send-keys ] && key="$1:$4"
   printf '%s\n' "$*" >> "$LOG"
@@ -209,13 +212,13 @@ func TestDeliverScriptSequence(t *testing.T) {
 	body := strings.Repeat("x", 100<<10) + "\n$(id) END"
 	code, log, got := runDeliverScript(t, body, "1", "")
 	want := []string{
-		"send-keys -t lever:agent Escape",
-		"send-keys -t lever:agent C-c",
+		"leave any mode; send-keys -t lever:agent Escape",
+		"leave any mode; send-keys -t lever:agent C-c",
 		"load-buffer -b " + testBuffer + " -",
-		"paste-buffer -t lever:agent -p -d -b " + testBuffer,
-		"send-keys -t lever:agent Enter",
-		"send-keys -t lever:agent Enter",
-		"send-keys -t lever:agent Enter",
+		"leave any mode; paste-buffer -t lever:agent -p -d -b " + testBuffer,
+		"leave any mode; send-keys -t lever:agent Enter",
+		"leave any mode; send-keys -t lever:agent Enter",
+		"leave any mode; send-keys -t lever:agent Enter",
 	}
 	if code != 0 || !slices.Equal(log, want) || got != body {
 		t.Fatalf("code %d\nlog %q\nbody intact %v", code, log, got == body)
@@ -233,17 +236,17 @@ func TestDeliverScriptExitStatuses(t *testing.T) {
 		code int
 		last string
 	}{
-		{"send-keys:Escape", "1", 13, "send-keys -t lever:agent Escape"},
-		{"send-keys:C-c", "1", 13, "send-keys -t lever:agent C-c"},
+		{"send-keys:Escape", "1", 13, "leave any mode; send-keys -t lever:agent Escape"},
+		{"send-keys:C-c", "1", 13, "leave any mode; send-keys -t lever:agent C-c"},
 		{"load-buffer:", "0", 10, "load-buffer -b " + testBuffer + " -"},
 		{"paste-buffer:", "0", 11, "delete-buffer -b " + testBuffer},
-		{"send-keys:Enter", "0", 12, "send-keys -t lever:agent Enter"},
+		{"send-keys:Enter", "0", 12, "leave any mode; send-keys -t lever:agent Enter"},
 	} {
 		code, log, _ := runDeliverScript(t, "hi", c.intr, c.fail)
 		if code != c.code || log[len(log)-1] != c.last {
 			t.Fatalf("%s: code %d, log %q", c.fail, code, log)
 		}
-		if c.code != 12 && slices.Contains(log, "paste-buffer -t lever:agent -p -d -b "+testBuffer) && c.fail != "paste-buffer:" {
+		if c.code != 12 && slices.Contains(log, "leave any mode; paste-buffer -t lever:agent -p -d -b "+testBuffer) && c.fail != "paste-buffer:" {
 			t.Fatalf("%s: pasted before a not-delivered exit", c.fail)
 		}
 	}

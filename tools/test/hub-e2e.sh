@@ -14,7 +14,7 @@
 # agent route exists; a room made through the page is a record the hub signs
 # (0600 on disk) and the server serves the member, listing the member's
 # agent; a person's post is read back on the page and by the member, signed
-# by the hub's key; a message that waits for a member that does not call runs
+# by the hub's key; a message that waits for a member that is away runs
 # its wake command, once in min_interval; the member's post shows on the hub's page, verified; an
 # unlisted agent of the member and a forged signature are refused by the
 # server; in a room with agents of two instances a plain @agent reaches the
@@ -164,6 +164,7 @@ hubconf "$HUB"
 mkdir -p "$WORK/bin"
 printf '#!/bin/sh\necho "$@" >> "%s"\n' "$WORK/woken" > "$WORK/bin/wake"
 chmod 755 "$WORK/bin/wake"
+: > "$WORK/woken"
 
 # hub_start: lever hub serve in the background (HUBPID); hub_stop: SIGTERM,
 # and its exit code in HUBRC.
@@ -336,9 +337,11 @@ for line in sys.stdin:
 sys.exit(0 if ok else 1)' "$1"; }
 checkx "the member reads it from the server, signed by the hub's key" 'memread "$P1"'
 
-say "a message waits for the member while it does not call: its wake command runs"
+say "a message waits for the member while it is away: its wake command runs"
 woken() { grep -cx lab "$WORK/woken" 2>/dev/null || true; }
-checkx "no run while the member called after each message" '[ "$(woken)" = 0 ]'
+# The member read its message; past the minute after which it counts as gone.
+sleep 80
+checkx "no run for a message the member has read" '[ "$(woken)" = 0 ]'
 c=$(post alice@example.com "$RID" "hub-e2e-wake-$$ are you there" k-wake1); show "$c"
 wake_ran() { [ "$(woken)" = 1 ]; }
 checkx "the command runs once, with the argument from lever.yaml" 'waitfor 40 wake_ran && [ "$(cat "$WORK/woken")" = lab ]'

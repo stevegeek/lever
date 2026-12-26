@@ -233,16 +233,21 @@ chat:
           min_interval: 5m          # the default; 1m to 24h
 ```
 
-- **When it runs.** A message is stored for an agent of that instance, and the instance has not called the
-  chat server for 15 seconds since. A running instance calls every few seconds. A message to people only,
-  or to agents of other instances, wakes nothing.
+- **When it runs.** A message for an agent of that instance has waited 15 seconds, unread, and the instance
+  has not called the chat server for a minute. A running instance calls at least every 30 seconds. So the
+  command runs about 20 seconds after a message to a host that has been asleep, and up to a minute later
+  when the host has only just gone to sleep. A message to people only, or to agents of other instances,
+  wakes nothing.
 - **How often.** At most once per `min_interval`, counted from the start of the last run (over a restart of
   the hub too), and never while a run is still going. If the message still waits after that, the command
-  runs again, until the last message is 10 minutes old.
+  runs again, until the last message is 10 minutes old. So with a `min_interval` above 10 minutes, a
+  message that comes soon after a run may expire with no other run. A restart of the hub forgets which
+  messages wait: one stored just before it wakes nothing until the next message.
 - **What it is.** One program by its absolute path, and its arguments, as `lever.yaml` has them. No shell
   runs it and nothing is filled in, so write the instance's name yourself. It learns nothing of the message,
   the room or who wrote. It runs as the hub's user in `/`, with `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`,
   `TMPDIR` and `TZ` of the hub's environment, and is stopped after 30 seconds.
+  What it leaves in the background is ended with it.
 - **Who can cause it.** Anyone who can post to an agent of that instance, so make the command harmless to
   repeat.
 - **Delivery does not change.** The message waits on the server, and an instance that first sees it more

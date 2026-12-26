@@ -214,8 +214,7 @@ func checkWakes(app *config.App, st state.State, now time.Time) checkResult {
 			continue
 		case result == brokerctl.WakeRunning && now.Sub(l.At) > 2*brokerctl.WakeTimeout:
 			result = "the hub stopped before it ended"
-			failed = true
-		case result != brokerctl.WakeRunning && !l.OK:
+		case result != brokerctl.WakeRunning && result != brokerctl.WakeStopped && !l.OK:
 			failed = true
 		}
 		said = append(said, fmt.Sprintf("%s: last run %s, %s", who, l.At.Format("2006-01-02 15:04 UTC"), termsafe.Sanitize(boundedField(result))))

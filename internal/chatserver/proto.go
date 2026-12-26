@@ -187,7 +187,7 @@ type Status struct {
 	// (SandboxStatus.String: "unavailable" where it has none); "" for a
 	// server that does not run as a child.
 	Sandbox string `json:"sandbox"`
-	// Waiting is each instance with messages it has not called since, by id.
+	// Waiting is each instance with messages it has not read, by id.
 	Waiting map[string]Waiting `json:"waiting,omitempty"`
 }
 

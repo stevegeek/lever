@@ -626,6 +626,10 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
+	// Every broker says hello each 30 s, one with no shared room too.
+	if t := s.tenant(who.Instance); t != nil {
+		t.presence.heard(s.now())
+	}
 	h := Hello{Protocol: Protocol, Caller: who.Instance, Card: s.card}
 	if s.reg != nil {
 		h.State = StateApproved

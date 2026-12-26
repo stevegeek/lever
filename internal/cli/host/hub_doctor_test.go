@@ -282,7 +282,7 @@ func TestCheckHubOrigins(t *testing.T) {
 }
 
 // The wake commands row: none without a command, then each last run, and a
-// warning for one that failed or never ended.
+// warning for one that failed (not one the hub's stop cut short).
 func TestCheckWakes(t *testing.T) {
 	st, now := state.ForConfig(t.TempDir()), time.Now().UTC()
 	in := config.ChatServeInstance{Instance: "22222222-2222-4222-8222-222222222222", Name: "lab"}
@@ -305,9 +305,10 @@ func TestCheckWakes(t *testing.T) {
 		want string
 	}{
 		{brokerctl.Wake{At: now, OK: true, Result: "exit 0"}, false, "exit 0"},
+		{brokerctl.Wake{At: now, Result: brokerctl.WakeStopped}, false, "stopped with the hub"},
 		{brokerctl.Wake{At: now, Result: "exit status 7"}, true, "exit status 7"},
 		{brokerctl.Wake{At: now, Result: brokerctl.WakeRunning}, false, "running"},
-		{brokerctl.Wake{At: now.Add(-time.Hour), Result: brokerctl.WakeRunning}, true, "the hub stopped before it ended"},
+		{brokerctl.Wake{At: now.Add(-time.Hour), Result: brokerctl.WakeRunning}, false, "the hub stopped before it ended"},
 	} {
 		b, err := json.Marshal(map[string]brokerctl.Wake{in.Instance: c.wake})
 		if err != nil {

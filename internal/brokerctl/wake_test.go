@@ -5,7 +5,9 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,16 +40,22 @@ func TestWake(t *testing.T) {
 	t.Setenv("WAKE_TEST_SECRET", "x")
 	argv := []string{"/bin/sh", "-c", `echo "$1 ${WAKE_TEST_SECRET-unset}" >> "$2"; echo noise`, "sh", "$(lab)", out}
 	w, log, now := wakeFix(t, st, argv...)
+	seen := int64(60)
 	runs := func(first, last int64) int {
 		t.Helper()
-		w.pass(t.Context(), map[string]chatserver.Waiting{wakeA: {First: first, Last: last}, wakeB: {First: first, Last: last}})
+		w.pass(t.Context(), map[string]chatserver.Waiting{wakeA: {First: first, Last: last, Seen: seen}, wakeB: {First: first, Last: last, Seen: seen}})
 		w.wg.Wait()
 		b, _ := os.ReadFile(out)
 		return strings.Count(string(b), "$(lab) unset\n")
 	}
 	if n := runs(14, 14); n != 0 {
-		t.Fatal("ran for an instance that may be connected")
+		t.Fatal("ran for a message just stored")
 	}
+	seen = 59
+	if n := runs(300, 1); n != 0 {
+		t.Fatal("ran for an instance that is connected")
+	}
+	seen = 60
 	w.pass(t.Context(), nil)
 	if n := runs(20, 1); n != 1 {
 		t.Fatalf("ran %d times", n)
@@ -85,9 +93,9 @@ func TestWake(t *testing.T) {
 func TestWakeOverlapAndEnd(t *testing.T) {
 	st := state.ForConfig(t.TempDir())
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	w, _, now := wakeFix(t, st, "/bin/sh", "-c", `echo $$ >> "$0"; sleep 60 & wait`, pidFile)
+	w, _, now := wakeFix(t, st, "/bin/sh", "-c", `sleep 60 & echo $! >> "$0"; wait`, pidFile)
 	ctx, cancel := context.WithCancel(t.Context())
-	due := map[string]chatserver.Waiting{wakeA: {First: 20}}
+	due := map[string]chatserver.Waiting{wakeA: {First: 20, Seen: 100}}
 	w.pass(ctx, due)
 	waitTrue(t, func() bool { b, _ := os.ReadFile(pidFile); return len(b) > 0 })
 	if last, _ := ReadWakes(st); last[wakeA].Result != WakeRunning {
@@ -97,10 +105,21 @@ func TestWakeOverlapAndEnd(t *testing.T) {
 	w.pass(ctx, due)
 	cancel()
 	w.wg.Wait()
-	if b, _ := os.ReadFile(pidFile); strings.Count(string(b), "\n") != 1 {
+	b, _ := os.ReadFile(pidFile)
+	if strings.Count(string(b), "\n") != 1 {
 		t.Fatalf("two runs at once: %q", b)
 	}
-	if last, _ := ReadWakes(st); last[wakeA].OK || last[wakeA].Result != "stopped with the hub" {
+	// What it left in the background is gone too (or a zombie nobody reaped).
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTrue(t, func() bool {
+		s, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		st := strings.TrimSpace(string(s))
+		return st == "" || strings.HasPrefix(st, "Z")
+	})
+	if last, _ := ReadWakes(st); last[wakeA].OK || last[wakeA].Result != WakeStopped {
 		t.Fatalf("%+v", last)
 	}
 	for _, c := range []struct {
@@ -114,6 +133,25 @@ func TestWakeOverlapAndEnd(t *testing.T) {
 		if ok, got := runWake(t.Context(), c.argv, map[bool]time.Duration{true: 100 * time.Millisecond, false: 20 * time.Second}[strings.Contains(c.want, "100ms")]); ok || !strings.HasPrefix(got, c.want) {
 			t.Errorf("%v %q, want %q", ok, got, c.want)
 		}
+	}
+}
+
+// The loop asks the server and runs what is due, and ends with its context.
+func TestWakerRun(t *testing.T) {
+	st, out := state.ForConfig(t.TempDir()), filepath.Join(t.TempDir(), "ran")
+	w, _, _ := wakeFix(t, st, "/bin/sh", "-c", `echo x >> "$0"`, out)
+	w.every = 5 * time.Millisecond
+	w.status = func(context.Context) (chatserver.Status, error) {
+		return chatserver.Status{Waiting: map[string]chatserver.Waiting{wakeA: {First: 20, Seen: 60}}}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.run(ctx) }()
+	waitTrue(t, func() bool { last, _ := ReadWakes(st); return last[wakeA].OK })
+	cancel()
+	<-done
+	if b, _ := os.ReadFile(out); string(b) != "x\n" {
+		t.Fatalf("%q", b)
 	}
 }
 

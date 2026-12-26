@@ -23,18 +23,19 @@ import (
 // The wake commands of a hub that serves chat (chat.serve.instances[].wake):
 // a message is stored for an agent of an instance that does not call, and
 // the hub runs that instance's command, so that its host may be woken. The
-// chat server child, which can run no program, only counts what waits
+// chat server child, whose sandbox lets it run no program, only says what waits
 // (chatserver.Waiting). The command is the config's words as they are: no
 // shell, and nothing of a message, a room or a person.
 
 const (
 	wakeEvery = 5 * time.Second
-	// wakeGrace is how long the first message waits before the instance
-	// counts as not connected: one that runs calls every 5 s.
+	// wakeGrace is how long the first message waits: an instance that runs
+	// reads its rooms every 5 s.
 	wakeGrace = 15 * time.Second
-	// wakeFor is how long after the last message a wake is still of use: a
-	// broker that first sees a message 10 minutes old does not deliver it.
-	wakeFor = 10 * time.Minute
+	// wakeSilent is how long an instance is silent before it counts as not
+	// connected: one that runs says hello every 30 s (chatRemoteEvery), and
+	// after an outage tries again within the same time, each try bounded.
+	wakeSilent = time.Minute
 	// WakeTimeout bounds one run.
 	WakeTimeout = 30 * time.Second
 	// maxWakeFile bounds the file read: MaxChatInstances entries fit.
@@ -44,8 +45,11 @@ const (
 // wakeEnv is what a wake command gets of the hub's environment.
 var wakeEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ"}
 
-// WakeRunning is the Result of a run that has not ended.
-const WakeRunning = "running"
+// The Results that are not the command's own.
+const (
+	WakeRunning = "running" // it has not ended
+	WakeStopped = "stopped with the hub"
+)
 
 // Wake is the last run of an instance's wake command.
 type Wake struct {
@@ -126,7 +130,8 @@ func (w *waker) run(ctx context.Context) {
 func (w *waker) pass(ctx context.Context, waiting map[string]chatserver.Waiting) {
 	for id, wt := range waiting {
 		spec, ok := w.specs[id]
-		if !ok || time.Duration(wt.First)*time.Second < w.grace || time.Duration(wt.Last)*time.Second > wakeFor {
+		if !ok || time.Duration(wt.First)*time.Second < w.grace || time.Duration(wt.Seen)*time.Second < wakeSilent ||
+			time.Duration(wt.Last)*time.Second > chatserver.WaitKeep {
 			continue
 		}
 		w.mu.Lock()
@@ -199,7 +204,7 @@ func runWake(ctx context.Context, argv []string, timeout time.Duration) (ok bool
 	case err == nil:
 		return true, "exit 0"
 	case ctx.Err() != nil:
-		return false, "stopped with the hub"
+		return false, WakeStopped
 	case rctx.Err() != nil:
 		return false, fmt.Sprintf("stopped after %s", timeout)
 	case errors.As(err, &exit):

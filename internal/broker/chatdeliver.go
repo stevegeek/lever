@@ -250,6 +250,9 @@ func (b *Broker) stillDeliverable(d webDelivery) string {
 	if !b.roomq().May(d.p.sender, rooms.Post, d.p.key) || !b.roomq().May(rooms.Agent(slug), rooms.Post, d.p.key) {
 		return "the sender or the recipient is no longer a member of the room"
 	}
+	if b.recRooms.clearedSince(d.p.msg.Room, d.p.msg.Time) {
+		return clearedWhy
+	}
 	if d.p.sender.Kind == rooms.KindUser && b.roomq().Tier(d.p.sender.Name) != d.p.tier {
 		return "the sender's tier changed"
 	}

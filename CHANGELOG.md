@@ -19,6 +19,11 @@ version bump moves the block under the new version heading.
   agents and the instance is not connected, at most once per `min_interval`. No shell runs it, and it learns
   nothing of the message. `lever doctor` has a `wake commands` row with each last run.
 
+- **Clear a room's history.** An operator can remove every message in a room for everyone: **Clear history**,
+  in the members panel, or in Agent details for your own chat with an agent. It asks first and cannot be
+  undone. Messages still waiting for an agent are dropped, and a line in the room says who cleared it. Agents
+  keep what they have already read in their sessions. A room shared with other instances is cleared by the
+  instance that owns it, for all of them.
 - **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3
   minutes; the audit log says so too.
 
@@ -30,6 +35,7 @@ version bump moves the block under the new version heading.
 - **Rooms are in line with the chat server within seconds of its start.** When the chat server came up while the
   broker looked at its rooms for the first time, the broker waited a minute before it looked again. `lever doctor` no longer says
   that such a room refuses posts: a post tries to bring its room in line first.
+- A delivery state for a message the chat server no longer holds no longer holds up the states behind it.
 - `lever apply` restarts the chat page when a pinned instance's `url` changes; before, the page kept the old
   links until the next restart.
 

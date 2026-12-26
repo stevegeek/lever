@@ -97,6 +97,7 @@ const (
 	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // operator_rooms.go
 	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // operator_rooms.go
 	PathOperatorRoomsRename    = "/operator/rooms/rename"     // pagerooms.go
+	PathOperatorRoomsClear     = "/operator/rooms/clear"      // roomclear.go
 	PathOperatorRoomsCands     = "/operator/rooms/candidates" // operator_rooms.go
 	PathOperatorRoomsInstances = "/operator/rooms/instances"  // operator_rooms.go: the server's instances, on a hub
 )
@@ -237,6 +238,7 @@ type ChatRoom struct {
 	Label     string       `json:"label,omitempty"`
 	CanPost   bool         `json:"can_post"`
 	CanChange bool         `json:"can_change,omitempty"`
+	CanClear  bool         `json:"can_clear,omitempty"` // the login may clear the room's history
 	Contacts  bool         `json:"contacts,omitempty"`
 	Members   []ChatMember `json:"members"`
 	Unread    int          `json:"unread,omitempty"`
@@ -247,6 +249,10 @@ type ChatRoom struct {
 	// refused the record) or FailureAhead (it holds a newer one).
 	Pending bool   `json:"pending,omitempty"`
 	Failed  string `json:"failed,omitempty"`
+	// Starts is the time no message shown is from before: when the room was
+	// made, or its history last cleared. The page drops what it holds from
+	// before it.
+	Starts *time.Time `json:"starts,omitempty"`
 }
 
 // The shapes of a room on the page: a display hint, read by no access rule.
@@ -627,6 +633,10 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			// The other instances of the room, from its record.
 			cr.Shared = true
 			cr.Members = append(cr.Members, others...)
+		}
+		cr.CanClear = b.mayClear(login, key)
+		if rec, err := b.recRooms.record(cr.ID); err == nil && rec != nil {
+			cr.Starts = &rec.Cut
 		}
 		if b.recRooms.onRecords(cr.ID) {
 			if cr.Pending, cr.Failed = b.recRooms.roomMark(cr.ID); cr.Failed != "" {

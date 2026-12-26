@@ -54,6 +54,9 @@ type RoomAdmin interface {
 	Delete(ctx context.Context, login, room string, force bool) error
 	// Rename gives the page room id a new name; the id stays.
 	Rename(ctx context.Context, login, room, name string) (AdminRoom, error)
+	// Clear removes every message of the room id, of any kind this instance
+	// owns; pending when the chat server has yet to take it.
+	Clear(ctx context.Context, login, room string) (pending bool, err error)
 	// Instances is the central server's other instances, for a room shared
 	// with them (a hub only).
 	Instances(ctx context.Context, login string) (RoomInstances, error)
@@ -350,6 +353,22 @@ func serveRoomRename(g *gate, c *call) {
 	defer cancel()
 	room, err := g.cfg.RoomAdmin.Rename(ctx, c.login, c.params["room"], req.Name)
 	a.answer(http.StatusOK, room, err)
+}
+
+func serveRoomClear(g *gate, c *call) {
+	a := g.roomCall(c)
+	if !a.ready() {
+		return
+	}
+	var req struct{}
+	if decodePage(c.r, &req, false) != nil {
+		a.refuse(http.StatusBadRequest, "bad-request")
+		return
+	}
+	ctx, cancel := backendCtx(c)
+	defer cancel()
+	pending, err := g.cfg.RoomAdmin.Clear(ctx, c.login, c.params["room"])
+	a.answer(http.StatusOK, map[string]bool{"cleared": true, "pending": pending}, err)
 }
 
 func serveRoomDelete(g *gate, c *call) {

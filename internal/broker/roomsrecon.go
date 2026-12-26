@@ -391,11 +391,13 @@ func (b *Broker) runRecords() {
 	r := b.recRooms
 	first := cmpDuration(b.recordRetry, recordRetryFirst)
 	failed, repaired := r.reconcileListed(backgroundPuts(b.background()), true)
+	repaired = repaired && b.chatOn() == nil // chat may have gone down in the pass
 	pending, backoff := len(failed) > 0, first
 	retryAt := b.now().Add(backoff)
 	wait := recordWaitEvery
 	reconcile := func(ctx context.Context) {
 		failed, repaired = r.reconcileListed(ctx, true)
+		repaired = repaired && b.chatOn() == nil
 		pending = len(failed) > 0
 		switch {
 		case !repaired:
@@ -448,7 +450,13 @@ func (b *Broker) runRecords() {
 			case b.chatOn() != nil:
 				repaired, wait = false, recordWaitEvery
 			case !repaired:
-				reconcile(ctx)
+				// The list alone until it reads: a pass without it would
+				// only fail, and audit, the same rooms again.
+				if _, ok := r.serverList(ctx); ok {
+					reconcile(ctx)
+				} else {
+					wait = min(2*wait, recordRepairEvery)
+				}
 			case pending && !b.now().Before(retryAt):
 				reconcile(ctx)
 			default:
@@ -479,8 +487,8 @@ type RecordFailure struct {
 
 // FailedRooms is the standing rooms whose records are failed now, sorted
 // by id; nil when the standing rooms are not on records. Doctor shows
-// them (row "chat rooms"): a post in such a room brings it in line first and
-// is refused when that fails, and a room whose server is ahead stays failed until
+// them (row "chat rooms"): a post in such a room tries to bring it in line
+// first, and can be refused when that fails, and a room whose server is ahead stays failed until
 // the operator's choice (lever identity records).
 func (b *Broker) FailedRooms() []RecordFailure {
 	r := b.recRooms

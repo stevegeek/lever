@@ -29,7 +29,7 @@ version bump moves the block under the new version heading.
   and logged as delivered. A delivery now leaves copy mode first, so the view jumps to the newest output.
 - **Rooms are in line with the chat server within seconds of its start.** When the chat server came up while the
   broker looked at its rooms for the first time, the broker waited a minute before it looked again. `lever doctor` no longer says
-  that such a room refuses posts: a post brings its room in line first.
+  that such a room refuses posts: a post tries to bring its room in line first.
 - `lever apply` restarts the chat page when a pinned instance's `url` changes; before, the page kept the old
   links until the next restart.
 

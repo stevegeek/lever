@@ -1506,7 +1506,7 @@ check "doctor: chat server (local)" row_ok "chat server"
 # Right after a restart the chat rows can warn for up to a minute while the broker
 # puts the records of rooms again: ask doctor again until each row settles.
 row_settled() { row_ok "$1" && return 0; doctor_run; return 1; }
-for r in "chat keys" "chat rooms" "chat state" "message queue"; do check "doctor: $r" waitrun 15 row_settled "$r"; done
+for r in "chat keys" "chat rooms" "chat state" "message queue"; do check "doctor: $r" waitrun 30 row_settled "$r"; done
 sb=$(doctor_row "chat sandbox"); echo "      | ${sb:-(no row)}" | cut -c1-300
 checkx "doctor: chat sandbox is reported (passes, or warns of a kernel without Landlock)" '[[ "$sb" == "✓ chat sandbox"* || "$sb" == "! chat sandbox"* ]]'
 # After the rotation the rows signed by the old key are past: shown to

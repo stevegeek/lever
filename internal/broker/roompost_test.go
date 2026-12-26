@@ -965,7 +965,11 @@ func (s slowHistory) History(ctx context.Context, room string, before, after uin
 	case s.entered <- struct{}{}:
 	default:
 	}
-	<-s.gate
+	select {
+	case <-s.gate:
+	case <-ctx.Done(): // as the real client
+		return nil, false, ctx.Err()
+	}
 	return s.fakeChat.History(ctx, room, before, after, limit)
 }
 

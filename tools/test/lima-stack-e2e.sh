@@ -681,6 +681,15 @@ checkx "a 12,000-byte message arrives whole in the transcript" 'waitfor 45 "[ \$
 IMK="stack-e2e-interrupt-$$"
 mgr msg send --interrupt --to worker "$IMK" | tail -1 | sed 's/^/      | /'
 checkx "an interrupt arrives in the transcript" 'waitfor 45 "[ \$(txcount $IMK) -ge 1 ]"'
+# Somebody scrolled the worker's terminal: tmux is in copy mode, where Enter
+# reaches the program only once the mode is left. The transcript has a message
+# only when Claude Code took it.
+SCK="stack-e2e-scrolled-$$"
+WK tmux copy-mode -e -t lever:agent
+checkx "the worker's terminal is scrolled (tmux copy mode)" '[ "$(WK tmux display-message -p -t lever:agent "#{pane_mode}" | tr -d "\r")" = copy-mode ]'
+mgr msg send --to worker "$SCK" | tail -1 | sed 's/^/      | /'
+checkx "a message to a scrolled terminal arrives in the transcript" 'waitfor 45 "[ \$(txcount $SCK) -ge 1 ]"'
+checkx "and the terminal is out of copy mode" '[ -z "$(WK tmux display-message -p -t lever:agent "#{pane_mode}" | tr -d "\r")" ]'
 checkx "and leaves the worker's container up" 'X ps --format "{{.Names}}" | grep -qx lever--worker'
 checkx "the manager reads its inbox through the broker (notifications)" 'X exec "lever--$NAME" lever-manager msg list >/dev/null 2>&1'
 HMK="stack-e2e-host-note-$$"
@@ -1434,7 +1443,12 @@ echo "      | $ak" | cut -c1-300
 checkx "the key lists its own archive and not the operator's" '[[ "$ak" == *"\"$S3\""* && "$ak" != *"\"$S1\""* ]]'
 checkx "the key may not restore the operator's agent" 'o=$(RV "restore $S1" </dev/null); [[ "$o" == *"\"ok\":false"* ]]'
 checkx "the key may not delete the operator's archive" 'o=$(RV "archive-delete $S1" </dev/null); [[ "$o" == *"\"ok\":false"* ]] && [ -f "$INST/.lever-state/agent-archives/$S1/workspace.tar.gz" ]'
-r3=$(RV "restore $S3 again over ssh" </dev/null)
+# The command runs above may have used the 4 spawns of this minute.
+for _ in $(seq 8); do
+	r3=$(RV "restore $S3 again over ssh" </dev/null)
+	[[ "$r3" == *'"reason":"rate-limited"'* ]] || break
+	sleep 10
+done
 echo "      | $r3" | cut -c1-300
 R3=$(printf '%s' "$r3" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "the key restores its own agent ($R3)" '[[ "$R3" =~ ^s-[a-z2-7]{6}$ ]] && [ "$R3" != "$S3" ]'
@@ -1504,8 +1518,9 @@ check "doctor: chat server (local)" row_ok "chat server"
 # and size, the child's sandbox, the own records, the rows of each room by
 # class, the format of the chat state and the queue.
 # Right after a restart the chat rows can warn for up to a minute while the broker
-# puts the records of rooms again: wait for each row to settle.
-for r in "chat keys" "chat rooms" "chat state" "message queue"; do check "doctor: $r" waitrun 75 row_ok "$r"; done
+# puts the records of rooms again: ask doctor again until each row settles.
+row_settled() { row_ok "$1" && return 0; doctor_run; return 1; }
+for r in "chat keys" "chat rooms" "chat state" "message queue"; do check "doctor: $r" waitrun 30 row_settled "$r"; done
 sb=$(doctor_row "chat sandbox"); echo "      | ${sb:-(no row)}" | cut -c1-300
 checkx "doctor: chat sandbox is reported (passes, or warns of a kernel without Landlock)" '[[ "$sb" == "✓ chat sandbox"* || "$sb" == "! chat sandbox"* ]]'
 # After the rotation the rows signed by the old key are past: shown to

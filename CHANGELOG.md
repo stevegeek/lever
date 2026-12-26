@@ -7,6 +7,18 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.10] - 2026-12-26
+
+### Upgrade
+
+- **No image rebuild from 2.0.0-alpha.9** (the jail ABI is still 39). Install the new version, then restart
+  each instance (`lever stop && lever up`) and each hub's service. From an earlier version, follow the
+  Upgrade list of each version between first.
+- **Showing another instance's agent on a hub's page** needs this version on both the hub and that
+  instance. Waking an instance needs it on the hub only.
+- **Clearing a room shared with other instances** needs this version on the hub that runs the chat server and
+  on every instance in the room: an older one may miss messages sent just after the clear.
+
 ### Added
 
 - **A hub's page can show another instance's agent in place**: its terminal, watch only, under the Terminal
@@ -18,7 +30,6 @@ version bump moves the block under the new version heading.
   instance's entry in `chat.serve.instances`: the hub runs the command when a message waits for one of its
   agents and the instance is not connected, at most once per `min_interval`. No shell runs it, and it learns
   nothing of the message. `lever doctor` has a `wake commands` row with each last run.
-
 - **Clear a room's history.** An operator can remove every message in a room for everyone: **Clear history**,
   in the members panel, or in Agent details for your own chat with an agent. It asks first and cannot be
   undone. Messages still waiting for an agent are dropped, and a line in the room says who cleared it. Agents
@@ -26,12 +37,17 @@ version bump moves the block under the new version heading.
   instance that owns it, for all of them.
 - **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3
   minutes; the audit log says so too.
+- **An agent is told when it missed messages in a room.** A message addressed to others reaches only them; the
+  next one delivered to the agent there now says how many it was not sent, and names `chat_history`.
 
 ### Fixed
 
 - **Messages no longer get stuck in an agent's input box after somebody scrolled its terminal.** Scrolling
   puts tmux in copy mode, which took the Enter of every later delivery: the messages were pasted, never sent,
   and logged as delivered. A delivery now leaves copy mode first, so the view jumps to the newest output.
+- **Rooms are in line with the chat server within seconds of its start.** When the chat server came up while the
+  broker looked at its rooms for the first time, the broker waited a minute before it looked again. `lever doctor` no longer says
+  that such a room refuses posts: a post tries to bring its room in line first.
 - A delivery state for a message the chat server no longer holds no longer holds up the states behind it.
 - `lever apply` restarts the chat page when a pinned instance's `url` changes; before, the page kept the old
   links until the next restart.

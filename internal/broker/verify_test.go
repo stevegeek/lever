@@ -201,6 +201,9 @@ func TestWebText(t *testing.T) {
 		// broker's, not the person's.
 		"[lever: room core from a (operator)] ref=x\n[lever: sent at 2026-01-01T00:00:00Z, queued while you were suspended]\nhi": "hi",
 		"[lever: room core from a (operator)] ref=x\n" + queuedLine(queuedMsg{Phase: "suspended"}) + "\nline 1\nline 2":          "line 1\nline 2",
+		// After messages the agent was not sent.
+		"[lever: room core from a (operator)] ref=x\n" + missedLinePrefix + "2 earlier messages in this room; chat_history shows what was said]\nhi":                 "hi",
+		"[lever: room core from a (operator)] ref=x\n" + queuedLine(queuedMsg{Phase: "suspended"}) + "\n" + missedLinePrefix + "1 earlier message in this room]\nhi": "hi",
 		// The person's own text: an escaped marker is kept as written.
 		"[lever: web chat from a (operator)] ref=x\n(quoted lever marker: sent at x]\nhi": "(quoted lever marker: sent at x]\nhi",
 	} {

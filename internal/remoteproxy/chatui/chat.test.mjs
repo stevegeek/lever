@@ -3190,6 +3190,9 @@ test('a cleared history: what was held goes, whatever the next page says', async
     assert.equal(env.rows().length, rows, name);
     if (rows === 1) assert.equal(env.els.hiddennote.hidden, true, 'the line that says who cleared it is note enough');
   }
+  // A read answered before the clear, but after the list that says so.
+  const late = await load(hubWith({ rooms: withCore(defaultAgents, { starts: stamp(0) }), history: () => ({ status: 200, body: { messages: [...old, CLEAR] } }) }), { store: { 'lever-chat-open': CORE } });
+  assert.equal(late.rows().length, 1);
   // A room with other instances has no such line: the page says when.
   const env = await load(hubWith({ rooms: withCore(defaultAgents, { shared: true, starts: stamp(0) }), history: () => ({ status: 200, body: { messages: [] } }) }), { store: { 'lever-chat-open': CORE } });
   assert.match(env.els.hiddennote.textContent, /^History starts \d\d:\d\d.*\.$/);

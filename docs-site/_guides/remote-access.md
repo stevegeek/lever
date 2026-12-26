@@ -999,8 +999,8 @@ and it cannot be undone.
   before it, and the chat server deletes the messages. If the chat server is down, the page says
   so and nothing is cleared; if it only fails to take the change, the messages are hidden at once and
   deleted when it does.
-- **Messages still waiting** for an agent are dropped, and an agent that sent one is told.
-- **A line in the room** says who cleared it, and so does the audit log. The line is missing if the chat
+- **Messages still waiting** for an agent are dropped, and an agent of this instance that sent one is told.
+- **A line in the room** says who cleared it, and so does the audit log. The line may be missing if the chat
   server had not taken the change yet.
 - **What it does not remove.** An agent keeps what it has already read in its own session (use **New
   conversation** for that), files sent in the chat stay in the agent's folder, and the host keeps copies of

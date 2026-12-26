@@ -1057,7 +1057,7 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		}
 		return ""
 	}
-	if b.recRooms.clearedSince(m.Room.Room, m.Room.Time) {
+	if b.recRooms.clearedSince(m.Room.Room, m.postedAt()) {
 		return clearedWhy
 	}
 	if _, _, _, remote := sentledger.ParseRemotePersonKind(m.Room.From); remote {
@@ -1092,6 +1092,15 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		return "its sender's kind changed"
 	}
 	return ""
+}
+
+// postedAt is the signed time of a queued room post, or for a file from
+// before it was kept, the time it was queued.
+func (m queuedMsg) postedAt() time.Time {
+	if m.Room == nil || m.Room.Time.IsZero() {
+		return m.QueuedAt
+	}
+	return m.Room.Time
 }
 
 // queuedRoomKey is the local key of the room id a queued room post holds:
@@ -1162,7 +1171,7 @@ func (b *Broker) roomState(m queuedMsg, state string) {
 	if m.Room == nil || !ids.ValidRoom(m.Room.Room) || b.chatOn() != nil {
 		return
 	}
-	if b.recRooms.clearedSince(m.Room.Room, m.Room.Time) {
+	if b.recRooms.clearedSince(m.Room.Room, m.postedAt()) {
 		return // the message is gone, and its states with it
 	}
 	from, _ := parseLocal(m.Room.From)

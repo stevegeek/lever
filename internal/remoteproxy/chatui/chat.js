@@ -1288,7 +1288,10 @@ function applyHistory(res) {
   loaded = true;
   // A pending message that has grown late needs its note though nothing
   // in the answer changed.
-  if (mergeMessages(messages, items) || restart || lateCount() !== lateShown) render(first);
+  const merged = mergeMessages(messages, items);
+  // An answer from before a clear may come after the list that says so.
+  const dropped = dropBefore(messages, chat.room.starts);
+  if (merged || dropped || restart || lateCount() !== lateShown) render(first);
   queueReplies(chat, fresh);
 }
 

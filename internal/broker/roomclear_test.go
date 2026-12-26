@@ -178,6 +178,19 @@ func TestFreshenKeepsAClear(t *testing.T) {
 	}
 }
 
+// A queue file with no message time goes by the time it was queued.
+func TestClearHistoryOldQueueFile(t *testing.T) {
+	at := time.Now()
+	m := queuedMsg{QueuedAt: at, Room: &queuedRoom{}}
+	if !m.postedAt().Equal(at) {
+		t.Fatalf("no time: %v", m.postedAt())
+	}
+	m.Room.Time = at.Add(-time.Second)
+	if !m.postedAt().Equal(m.Room.Time) {
+		t.Fatalf("with a time: %v", m.postedAt())
+	}
+}
+
 // With the chat server not taking the record, the clear stands here: nothing
 // old is shown, and the room says it waits.
 func TestClearHistoryPending(t *testing.T) {

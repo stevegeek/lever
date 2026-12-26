@@ -14,6 +14,10 @@ version bump moves the block under the new version heading.
   instance's entry in the hub's config, and the hub's origin in `remote.hub_origins` on the instance. The
   browser loads it from the instance with your login there; to type, the link to the instance's own page
   stays beside it. `lever doctor` has a `remote frames` row.
+- **A hub can wake an instance whose host sleeps.** Set `wake: {command: [...], min_interval: 5m}` on the
+  instance's entry in `chat.serve.instances`: the hub runs the command when a message waits for one of its
+  agents and the instance is not connected, at most once per `min_interval`. No shell runs it, and it learns
+  nothing of the message. `lever doctor` has a `wake commands` row with each last run.
 
 - **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3
   minutes; the audit log says so too.

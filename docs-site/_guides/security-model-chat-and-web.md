@@ -71,6 +71,11 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   (10 s) and a cap of 8 unproved handshakes for each address, because the listener is reachable before
   any authentication. There are no connection requests and no anonymous route. Every call carries the
   protocol version, and a mismatch is refused.
+- **Wake commands** (`chat.serve.instances[].wake`, off by default) are the one program a hub runs
+  because of a message. The words come from `lever.yaml` only; there is no shell and nothing is filled in,
+  so a poster decides at most when the command runs, never what. The hub's own process runs it, not the chat
+  server, whose sandbox lets it start no program: that one says only which instance has messages waiting, and
+  `min_interval` holds whatever it says.
 - **The listen address** must be one literal address: every unspecified form and every host name is
   refused, and so is the page's own address. An agent container of an instance on the hub's host may
   reach the hub's address, as it could reach any host port; without a pinned key its handshake fails

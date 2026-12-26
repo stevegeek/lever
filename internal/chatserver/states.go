@@ -67,6 +67,8 @@ type presence struct {
 	seen   time.Time
 	at     time.Time
 	agents map[string]string
+	// unread is the messages that wait, by room (waiting.go).
+	unread map[string]waitSpan
 }
 
 func (p *presence) heard(now time.Time) {

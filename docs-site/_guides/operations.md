@@ -972,7 +972,7 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `sent-ledger/` | the text of every message lever sent to an agent, one file per recipient and kind; `message_verify` reads it | lever — each file past 1 MiB moves to `<file>.1` |
 | `chat-verified.jsonl` | which messages an agent has already verified (one use each) | lever — past 4 MiB it moves to `.1`, and only once the old `.1` is 48 h stale |
 | `chat/store/` | the local [chat server](/chat-server/)'s store: every room's record and messages, with delivery states and read marks, one directory per room | lever — each room keeps its newest 4 to 8 MiB: past 4 MiB `log.jsonl` moves to `log.jsonl.1`, and older messages are dropped |
-| `chat/format`, `chat/chat.log`, `chat/child.json` | the chat state's format (`2`), the chat server child's log and its last state | lever |
+| `chat/format`, `chat/chat.log`, `chat/child.json` | the chat state's format (`2`), the chat server child's log and its last state; on a hub with [wake commands](/hub/#waking-an-instance-that-sleeps) also `chat/wakes.json`, the last run of each | lever |
 | `chat.sock`, `chat.sock.lock` | the local chat server's socket (0600) and the lock the broker holds while it runs; the broker is its only client | lever |
 | `chat-records/own/`, `chat-records/joined/` | the signed records of this instance's rooms (the truth; the server holds a copy) and the last verified record of each room of another owner it reads | lever — at most 512 own rooms live and retired together (at most 256 retired); own deleted rooms kept 30 days, others' 7 days |
 | `chat-operator-seen.json` | the ids of other instances' messages counted as an operator's, so none is delivered twice | lever — each kept 20 minutes |

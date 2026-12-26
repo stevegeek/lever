@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -11,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/backend"
+	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
@@ -275,5 +278,53 @@ func TestCheckHubOrigins(t *testing.T) {
 	app.Remote.BaseURL = "https://front.example.com/s/lab"
 	if r := checkHubOrigins(app); r.fix == "" || !strings.Contains(r.detail, "has a path") {
 		t.Fatalf("path: %+v", r)
+	}
+}
+
+// The wake commands row: none without a command, then each last run, and a
+// warning for one that failed (not one the hub's stop cut short).
+func TestCheckWakes(t *testing.T) {
+	st, now := state.ForConfig(t.TempDir()), time.Now().UTC()
+	in := config.ChatServeInstance{Instance: "22222222-2222-4222-8222-222222222222", Name: "lab"}
+	app := func() *config.App {
+		return &config.App{Hub: &config.Hub{}, Chat: config.Chat{Serve: &config.ChatServe{Instances: []config.ChatServeInstance{in}}}}
+	}
+	if r := checkWakes(app(), st, now); r.name != "" {
+		t.Fatalf("none: %+v", r)
+	}
+	in.Wake = &config.ChatWake{Command: []string{"/bin/true"}}
+	if r := checkWakes(app(), st, now); !r.ok || r.fix != "" || r.detail != "lab: not run yet" {
+		t.Fatalf("not run: %+v", r)
+	}
+	if err := os.MkdirAll(st.ChatDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		wake brokerctl.Wake
+		warn bool
+		want string
+	}{
+		{brokerctl.Wake{At: now, OK: true, Result: "exit 0"}, false, "exit 0"},
+		{brokerctl.Wake{At: now, Result: brokerctl.WakeStopped}, false, "stopped with the hub"},
+		{brokerctl.Wake{At: now, Result: "exit status 7"}, true, "exit status 7"},
+		{brokerctl.Wake{At: now, Result: brokerctl.WakeRunning}, false, "running"},
+		{brokerctl.Wake{At: now.Add(-time.Hour), Result: brokerctl.WakeRunning}, false, "the hub stopped before it ended"},
+	} {
+		b, err := json.Marshal(map[string]brokerctl.Wake{in.Instance: c.wake})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(st.ChatWakes(), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := checkWakes(app(), st, now); (r.fix != "") != c.warn || !strings.HasSuffix(r.detail, " UTC, "+c.want) {
+			t.Errorf("%+v: %+v", c.wake, r)
+		}
+	}
+	if err := os.WriteFile(st.ChatWakes(), []byte("{no"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkWakes(app(), st, now); r.fix == "" {
+		t.Fatalf("malformed: %+v", r)
 	}
 }

@@ -590,6 +590,14 @@ func (s *swapClient) States(ctx context.Context, req chatserver.StatesRequest) (
 	return c.States(ctx, req)
 }
 
+func (s *swapClient) Status(ctx context.Context) (chatserver.Status, error) {
+	c, err := s.get()
+	if err != nil {
+		return chatserver.Status{}, err
+	}
+	return c.Status(ctx)
+}
+
 func (s *swapClient) Mark(ctx context.Context, room string, mark chatclient.Mark) error {
 	c, err := s.get()
 	if err != nil {

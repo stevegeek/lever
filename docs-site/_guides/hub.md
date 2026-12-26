@@ -99,7 +99,7 @@ remote:
   by (a tailnet or LAN address). On a loopback address `lever doctor` warns: the agent containers of
   an instance on the same host may reach it (they still fail the handshake without a pinned key).
 - **`chat.serve.instances`**: at least 1 and at most 64 (an empty list fails the load), each with its card and fingerprint, an optional `name` (the
-  hub's label for it on its page), an optional `url` (its own page, below), an optional `frames` (below) and an optional `quota`
+  hub's label for it on its page), an optional `url` (its own page, below), an optional `frames` (below), an optional `wake` ([below](#waking-an-instance-that-sleeps)) and an optional `quota`
   ([quotas](/chat-server/#on-the-hub)). This list is the only way in: there are no connection requests.
 - **`remote`** must be enabled. Only `enabled`, `port`, `base_url`, `allowed_users`,
   `identity_header`, `bind` and `push` are allowed; every other key (`files`, `voice`,
@@ -213,6 +213,60 @@ remote:
 - An agent instance's page does the same with `chat.instances[].frames`. A hub has no agents, so
   `remote.hub_origins` is refused on it.
 - What a frame can and cannot do: [the security model](/security-model-chat-and-web/).
+
+### Waking an instance that sleeps
+
+An instance on a host that suspends gets no messages until something wakes that host. Give its entry a
+`wake` command, and the hub runs it when a message waits:
+
+```yaml
+# the hub's lever.yaml
+chat:
+  serve:
+    instances:
+      - instance: "<id>"
+        card: lab.card.json
+        fingerprint: "<fp>"
+        name: lab
+        wake:
+          command: [/usr/local/bin/wake-host, lab]
+          min_interval: 5m          # the default; 1m to 24h
+```
+
+- **When it runs.** A message for an agent of that instance has waited 15 seconds, unread, and the instance
+  has not called the chat server for a minute. A running instance calls at least every 30 seconds. So the
+  command runs about 20 seconds after a message to a host that has been asleep, and up to a minute later
+  when the host has only just gone to sleep. A message to people only, or to agents of other instances,
+  wakes nothing.
+- **How often.** At most once per `min_interval`, counted from the start of the last run (over a restart of
+  the hub too), and never while a run is still going. If the message still waits after that, the command
+  runs again, until the last message is 10 minutes old. So with a `min_interval` above 10 minutes, a
+  message that comes soon after a run may expire with no other run. A restart of the hub forgets which
+  messages wait: one stored just before it wakes nothing until the next message.
+- **What it is.** One program by its absolute path, and its arguments, as `lever.yaml` has them. No shell
+  runs it and nothing is filled in, so write the instance's name yourself. It learns nothing of the message,
+  the room or who wrote. It runs as the hub's user in `/`, with `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`,
+  `TMPDIR` and `TZ` of the hub's environment, and is stopped after 30 seconds.
+  What it leaves in the background is ended with it.
+- **Who can cause it.** Anyone who can post to an agent of that instance, so make the command harmless to
+  repeat.
+- **Delivery does not change.** The message waits on the server, and an instance that first sees it more
+  than 10 minutes late marks it expired and does not deliver it. The host must be up by then.
+
+Let the command ask a service that may wake the host, rather than have the hub do it. For example, a
+script, owned by root and not writable by the hub:
+
+```sh
+#!/bin/sh
+# /usr/local/bin/wake-host <name>
+exec /usr/bin/curl -fsS --max-time 20 -X POST "http://127.0.0.1:9120/wake/$1"
+```
+
+The [systemd unit](#the-unit) below confines this command as it does the hub: it cannot gain rights (no
+`sudo`), write outside the state directory or see `/home`.
+
+Each run and how it ended is in `broker.log`, without the command's output. `lever doctor` has a `wake
+commands` row with the last run of each, and warns when it failed.
 
 ### Notifications
 

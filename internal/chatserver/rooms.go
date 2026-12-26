@@ -404,6 +404,7 @@ func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *
 		return
 	}
 	s.guestCount(rv, who, int64(size))
+	s.noteWaiting(who, stored)
 	rel := rv.relative(stored)
 	if rel.Seq == 0 {
 		// A replay of a post stored before the caller's current bound (a
@@ -460,7 +461,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	keep := readable(rv, who.Instance)
+	keep, began := readable(rv, who.Instance), s.now()
 	msgs := []msgstore.Message{}
 	more := false
 	forward := after != 0 && before == 0
@@ -478,6 +479,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 			storeErr(w, "history", err)
 			return
 		}
+		ten.presence.readRoom(rv.id, began)
 		for i := range msgs {
 			msgs[i] = rv.relative(msgs[i])
 		}

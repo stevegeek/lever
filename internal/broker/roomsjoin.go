@@ -546,8 +546,17 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			if self, ok := rec.Entry(r.cfg.Self); ok {
 				note := func(kind string, sps []identity.PartySpan) {
 					for _, sp := range sps {
-						k := spanKey(ids.Party{Kind: kind, Instance: r.cfg.Self, Name: sp.Name}, sp.Since)
+						party := ids.Party{Kind: kind, Instance: r.cfg.Self, Name: sp.Name}
+						k := spanKey(party, sp.Since)
 						held[k] = true
+						if floor != nil && first[k].IsZero() {
+							// Moved up by a raised cut: seen since it first was.
+							for _, was := range floor.PartySpans(party) {
+								if sp.Span.CarriedFrom(was, rec.Cut) {
+									first[k] = first[spanKey(party, was.Since)]
+								}
+							}
+						}
 						if sp.Open() && first[k].IsZero() {
 							first[k] = signedNow(now)
 						}
@@ -639,6 +648,12 @@ func (r *recordRooms) setJoined(next *joinedSnap) {
 		}
 	}
 	for _, k := range next.keys {
+		if prev != nil {
+			if old := prev.rooms[k]; old != nil && old.rec != nil && next.rooms[k].rec != nil && next.rooms[k].rec.Cut.After(old.rec.Cut) {
+				// Its owner cleared the history: the page reads it again.
+				r.b.publishChat(ChatEvent{Kind: "message", Room: next.rooms[k].id, FromKind: partySystem})
+			}
+		}
 		if jr := next.rooms[k]; len(jr.agents) > 0 && !was[k] {
 			r.b.audit("rooms", "broker", "allow", "chat rooms: joined "+foreignRoomName(jr.id)+" of instance "+jr.owner, "agents", strings.Join(jr.agents, ","))
 		}

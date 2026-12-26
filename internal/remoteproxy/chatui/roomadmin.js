@@ -80,6 +80,12 @@ export const PENDING = 'Saved on this instance. Waiting for the chat server to t
 export const KEPT = 'Saved on this instance, but the chat server refused it: nobody can post in this room until the chat server takes it. lever doctor on this instance says why.';
 // AHEAD is the delete's question once the chat server said it is ahead.
 export const AHEAD = 'The chat server holds a newer version of this room than this instance. Delete it anyway? It is deleted on the chat server too, with all its messages, whatever that newer version holds. This cannot be undone.';
+// CLEAR_FACTS is what Clear history's question says besides.
+export const CLEAR_FACTS = [
+  'Messages still waiting for an agent are dropped, not delivered.',
+  'Agents keep what they have already read in their own sessions.',
+  'The host keeps copies of delivered messages in its delivery log for at least two days.',
+];
 export const SPAWN_WORDS = {
   'bad-request': 'the request was not understood',
   'bad-task': 'the task holds a control or hidden character, or starts like a flag',
@@ -853,6 +859,28 @@ async function members(opener) {
   render();
 }
 
+// Clear history: asks first, for any room lever says this login may clear.
+function clearHistory(opener) {
+  const r = room;
+  if (!r || !r.canClear) return;
+  const v = dialog('Clear history', opener);
+  const what = r.agent ? `your chat with ${r.agent}` : r.shape === 'group' && r.name ? `# ${r.name}` : 'this room';
+  const ul = make('ul', 'dlgfacts');
+  ul.append(...CLEAR_FACTS.map((t) => make('li', '', t)));
+  v.body.append(make('p', 'dlgnote', `Remove every message in ${what}, for everyone in it? This cannot be undone.`), ul);
+  const no = button('Keep it', '', v.close);
+  const yes = button('Clear history', 'danger', () => void change(v, { path: `${roomPath(r.id)}/clear`, body: {} }, 'Not cleared', (answer) => {
+    askOpen({});
+    if (answer && answer.pending === true) {
+      yes.hidden = true;
+      no.textContent = 'Close';
+    } else v.close();
+  }, true));
+  v.row.append(no, yes);
+  v.d.showModal();
+  no.focus();
+}
+
 // + Start an agent: a template, a task, a label and a memory size; and,
 // opened from a page room, whether to add the agent to it as well.
 async function startAgent(opener) {
@@ -1004,7 +1032,7 @@ function renderList() {
 let roomKey = '';
 
 function renderRoom() {
-  const key = isOperator() && room ? `${room.id} ${room.source} ${room.canChange}` : '';
+  const key = isOperator() && room ? `${room.id} ${room.source} ${room.canChange} ${room.canClear}` : '';
   if (key === roomKey) return;
   roomKey = key;
   roomBox ||= make('div', 'adminbox');
@@ -1018,6 +1046,11 @@ function renderRoom() {
     } else if (room.source === 'retired') {
       kids.push(make('span', 'slotnote', 'Retired: read only'));
     }
+    // A room of two has no members panel: agentpanel.js offers it there.
+    if (room.canClear) {
+      const b = button('Clear history', 'slotbtn', () => clearHistory(b));
+      kids.push(b);
+    }
   }
   place(roomBox, 'roomslot', kids);
 }
@@ -1030,6 +1063,11 @@ if (page) document.addEventListener('lever:agents', (ev) => {
   const d = ev && ev.detail;
   who = { login: d ? oneLine(d.login, 200) : '', tier: d && TIERS.has(str(d.tier)) ? d.tier : '' };
   renderList();
+});
+
+// Agent details of a room of two asks for its Clear history.
+if (page) document.addEventListener('lever:clear-history', (ev) => {
+  if (isOperator()) clearHistory(ev && ev.detail ? ev.detail.opener : null);
 });
 
 if (page) document.addEventListener('lever:room', (ev) => {

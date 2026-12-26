@@ -485,10 +485,11 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\('href', p\)`:      1,
 		`const p = terminalPath\(name\)`: 1,
 		"return NAME\\.test\\(str\\(name\\)\\) \\? under\\(`/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}`\\) : '';": 1,
-		`dispatchEvent\(`: 3,
-		`document\.dispatchEvent\(new CustomEvent\('lever:view', \{ detail: \{ view: 'chat' \} \}\)\)`: 1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`:                           1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:                                 1,
+		`dispatchEvent\(`: 4,
+		`document\.dispatchEvent\(new CustomEvent\('lever:view', \{ detail: \{ view: 'chat' \} \}\)\)`:          1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`:                                    1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:clear-history', \{ detail: \{ opener: from \} \}\)\)`: 1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:                                          1,
 		`\bfetch\(`: 1,
 		`fetch\(under\(agentPath\(me\.name, 'live'\)\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
 		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                            0,
@@ -535,7 +536,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`'/lever/api/rooms/instances'`:                                          1, // the new-room form's other instances, on a hub
 		`'/lever/api/templates'`:                                                1,
 		`'/lever/api/agents'`:                                                   1,
-		"`\\$\\{roomPath\\(":                                                    4, // members, members/remove, name (rename), and the members add after a start
+		"`\\$\\{roomPath\\(":                                                    5, // members, members/remove, name (rename), clear, and the members add after a start
 		`roomPath\(r\.id\), forced \? \{ method: 'DELETE', headers: \{ Accept: 'application/json', 'Content-Type': 'application/json' \}, body: JSON\.stringify\(\{ force: true \}\) \} : \{ method: 'DELETE' \}\)`: 1,
 		`method: 'DELETE'`:        2, // the two halves of that one call
 		`body: JSON\.stringify\(`: 1, // force only; every other body goes through postJSON

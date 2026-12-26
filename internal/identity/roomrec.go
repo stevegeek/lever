@@ -116,6 +116,14 @@ type Span struct {
 	Until time.Time
 }
 
+// CarriedFrom reports whether s is old moved up by a raised cut: the
+// record's cut is where s starts, and old held that instant. The party was
+// a member all along, so what it had read, or may read, does not start
+// again.
+func (s Span) CarriedFrom(old Span, cut time.Time) bool {
+	return s.Since.Equal(cut) && old.Since.Before(cut) && (old.Open() || old.Until.After(cut))
+}
+
 // Open reports whether the span has no end.
 func (s Span) Open() bool { return s.Until.IsZero() }
 

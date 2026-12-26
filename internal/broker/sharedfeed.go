@@ -330,6 +330,9 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		if !b.roomq().May(to, rooms.Post, key) {
 			return "the recipient is no longer a member of the room"
 		}
+		if b.recRooms.clearedSince(id, m.Time) {
+			return clearedWhy
+		}
 		return ""
 	}, agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
 	if err != nil {

@@ -255,7 +255,7 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 	default:
 		return remoteproxy.ChatRoom{}, false
 	}
-	out := remoteproxy.ChatRoom{ID: r.ID, Shape: r.Shape, CanPost: r.CanPost, CanChange: r.CanChange,
+	out := remoteproxy.ChatRoom{ID: r.ID, Shape: r.Shape, CanPost: r.CanPost, CanChange: r.CanChange, CanClear: r.CanClear, Starts: r.Starts,
 		Contacts: r.Contacts, Unread: r.Unread, Shared: r.Shared, Members: []remoteproxy.ChatMember{}}
 	if roomName.MatchString(r.Name) {
 		out.Name = r.Name

@@ -403,16 +403,22 @@ func freshen(rec, held *identity.Record, self string, now time.Time) identity.Re
 			hm, hasEntry = held.Entry(m.Instance)
 		}
 		known := map[spanKey]bool{}
-		entryKnown := hasEntry && hm.Since.Equal(m.Since)
+		entryKnown := hasEntry && (hm.Since.Equal(m.Since) || m.Span.CarriedFrom(hm.Span, rec.Cut))
+		hold := func(kind, name string, s identity.Span) {
+			known[spanKey{kind, name, s.Since}] = true
+			if (identity.Span{Since: rec.Cut}).CarriedFrom(s, rec.Cut) {
+				known[spanKey{kind, name, rec.Cut}] = true // moved up by a raised cut
+			}
+		}
 		if entryKnown {
 			for _, k := range hm.Keys {
-				known[spanKey{"k", string(k.Key), k.Since}] = true
+				hold("k", string(k.Key), k.Span)
 			}
 			for _, a := range hm.Agents {
-				known[spanKey{"a", a.Name, a.Since}] = true
+				hold("a", a.Name, a.Span)
 			}
 			for _, p := range hm.People {
-				known[spanKey{"p", p.Name, p.Since}] = true
+				hold("p", p.Name, p.Span)
 			}
 		}
 		restartAll := false

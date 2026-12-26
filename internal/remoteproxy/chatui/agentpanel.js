@@ -560,6 +560,7 @@ function start() {
     infoname: $('infoname'),
     infosub: $('infosub'),
     infoclose: $('infoclose'),
+    infoclear: $('infoclear'),
     infonote: $('infonote'),
     facts: $('infofacts'),
     infoterm: $('infoterm'),
@@ -1054,6 +1055,8 @@ function start() {
     el.infodot.className = `mdot st-${a.state}`;
     link(el.infoterm, infoName);
     syncButtons('info', infoName);
+    // The open chat's own history, from its agent's info only.
+    el.infoclear.hidden = !(room && room.canClear === true && room.agent === infoName);
   }
 
   async function loadInfo(name) {
@@ -1188,6 +1191,12 @@ function start() {
     if (liveName) openInfo(liveName, el.about);
   });
   el.infoclose.addEventListener('click', () => closeInfo());
+  // roomadmin.js asks, and gives the focus back to what opened the info.
+  el.infoclear.addEventListener('click', () => {
+    const from = opener;
+    closeInfo();
+    document.dispatchEvent(new CustomEvent('lever:clear-history', { detail: { opener: from } }));
+  });
   // The browser's Escape closes the dialog itself.
   el.info.addEventListener('close', () => {
     if (infoName) closeInfo();

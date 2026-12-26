@@ -512,10 +512,10 @@ func (rs *recordSet) put(old, rec *identity.Record, b []byte, top uint64) error 
 		return p, ok
 	}
 	// from is the first bound of m's span and its epoch: kept while the
-	// span is the one old held open, else the room's top now, under a new
+	// span is the one old held open (moved up by a raised cut or not), else the room's top now, under a new
 	// epoch.
 	from := func(m identity.Member) (uint64, uint64) {
-		if om, ok := entryOf(old, m.Instance); ok && prev != nil && om.Open() && om.Since.Equal(m.Since) {
+		if om, ok := entryOf(old, m.Instance); ok && prev != nil && om.Open() && (om.Since.Equal(m.Since) || m.Span.CarriedFrom(om.Span, rec.Cut)) {
 			if n, ok := prev.from[m.Instance]; ok {
 				return n, prev.epoch[m.Instance]
 			}
@@ -955,15 +955,23 @@ func backdated(old, rec *identity.Record, now time.Time) string {
 		}
 		known := map[string]time.Time{} // the spans old holds: their until
 		if om, ok := entryOf(old, m.Instance); ok {
-			known[key("i", "", om.Since)] = om.Until
+			// A raised cut moves the span that holds it up to it: the same
+			// span, however long ago the cut was.
+			hold := func(kind, name string, sp identity.Span) {
+				known[key(kind, name, sp.Since)] = sp.Until
+				if (identity.Span{Since: rec.Cut}).CarriedFrom(sp, rec.Cut) {
+					known[key(kind, name, rec.Cut)] = sp.Until
+				}
+			}
+			hold("i", "", om.Span)
 			for _, k := range om.Keys {
-				known[key("k", base64.StdEncoding.EncodeToString(k.Key), k.Since)] = k.Until
+				hold("k", base64.StdEncoding.EncodeToString(k.Key), k.Span)
 			}
 			for _, a := range om.Agents {
-				known[key("a", a.Name, a.Since)] = a.Until
+				hold("a", a.Name, a.Span)
 			}
 			for _, p := range om.People {
-				known[key("p", p.Name, p.Since)] = p.Until
+				hold("p", p.Name, p.Span)
 			}
 		}
 		what := map[string]string{"i": "the entry", "k": "a key span", "a": "an agent span", "p": "a login span"}

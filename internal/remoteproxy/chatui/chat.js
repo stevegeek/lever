@@ -24,8 +24,8 @@
 //
 //   Events chat.js sends, on document:
 //     lever:room     detail: the open room ({id, name, shape, source,
-//                    shared, canPost, canChange, contacts, pending, failed,
-//                    members, agent, view, side}, plus
+//                    shared, canPost, canChange, canClear, contacts, pending,
+//                    failed, members, agent, view, side}, plus
 //                    the viewer's login and tier) or null. view is the tab
 //                    shown, 'chat' or 'terminal'; side: the members panel
 //                    holds the right-hand column. Sent when a room
@@ -143,6 +143,7 @@ import {
   historyPath as roomHistoryPath,
   inputView,
   makeCoalescer,
+  dropBefore,
   mergeMessages,
   messageLength,
   externalLink,
@@ -455,7 +456,7 @@ function managerRoom() {
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
-  const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
+  const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, canClear: r.canClear, contacts: r.contacts,
     pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, view, side: panelMode === 'side',
     login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
@@ -691,7 +692,12 @@ function render(toBottom) {
 function syncHidden() {
   const first = sortedMessages(messages)[0];
   const gap = loaded && !olderMore && (first ? first.seq > 1 : emptyMore);
-  shown(el.hiddennote, gap ? hiddenNote(roster ? roster.tier : '') : '');
+  // A room with other instances takes no line of Lever's: the page says
+  // where its history starts. Elsewhere the line that says who cleared it
+  // is the first message, and is note enough.
+  const starts = chat && chat.room.shared && chat.room.starts;
+  const cleared = first && classify(first) === 'system' && / cleared the history$/.test(first.text);
+  shown(el.hiddennote, starts && loaded && !olderMore ? `History starts ${when({ time: starts })}.` : gap && !cleared ? hiddenNote(roster ? roster.tier : '') : '');
 }
 
 function span(className, text) {
@@ -1282,8 +1288,23 @@ function applyHistory(res) {
   loaded = true;
   // A pending message that has grown late needs its note though nothing
   // in the answer changed.
-  if (mergeMessages(messages, items) || restart || lateCount() !== lateShown) render(first);
+  const merged = mergeMessages(messages, items);
+  // An answer from before a clear may come after the list that says so.
+  const dropped = dropBefore(messages, chat.room.starts);
+  if (merged || dropped || restart || lateCount() !== lateShown) render(first);
   queueReplies(chat, fresh);
+}
+
+// dropCleared takes the messages of a cleared history off the page, and
+// drops an earlier page still on its way.
+function dropCleared() {
+  if (!chat || !loaded || !dropBefore(messages, chat.room.starts)) return;
+  generation++;
+  olderMore = false;
+  emptyMore = false;
+  el.older.hidden = true;
+  render(true);
+  refreshSoon();
 }
 
 // lateCount: the marks that would read "delivery not confirmed" now.
@@ -1381,6 +1402,7 @@ function applyLists(l) {
   renderRooms();
   syncAttach();
   if (chat) applyView();
+  dropCleared();
   emitRoom();
   // A room a lever:open-room named before the list held it.
   const id = wantedRoom(openWant);

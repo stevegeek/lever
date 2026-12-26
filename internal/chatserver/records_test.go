@@ -110,6 +110,37 @@ func TestBackdatedSpanRefused(t *testing.T) {
 	f.mustPut(f.o, sign(t, f.o, f.room, 2, f.clock, rt0, ent(f.o, rt0, time.Time{}, "alpha"), me))
 }
 
+// TestRaisedCutKeepsAMembersPlace: a cut the owner raised, put an hour
+// later, is taken; the rows before it go, and a member still reads what was
+// posted between the cut and the put, under the same epoch.
+func TestRaisedCutKeepsAMembersPlace(t *testing.T) {
+	f := newRFix(t, nil)
+	f.mustPut(f.o, f.shared(1, rt0))
+	epoch := f.epochOf(f.m)
+	alpha := agentP(f.o, "alpha")
+	f.clock = rt0.Add(time.Minute)
+	f.mustPost(f.o, f.msg(f.o, f.room, alpha, nil, nil))
+	cut := rt0.Add(2 * time.Minute)
+	f.clock = cut.Add(time.Second)
+	between := f.msg(f.o, f.room, alpha, nil, nil)
+	f.mustPost(f.o, between)
+	f.clock = rt0.Add(time.Hour)
+	f.mustPut(f.o, sign(t, f.o, f.room, 2, f.clock, cut, ent(f.o, cut, time.Time{}, "alpha", "op@example.com"), ent(f.m, cut, time.Time{}, "beta")))
+	for _, who := range []*identity.Identity{f.o, f.m} {
+		if p := f.page(who, f.room); len(p.Messages) != 1 || p.Messages[0].ID != between.ID {
+			t.Fatalf("reads %+v", p.Messages)
+		}
+	}
+	if got := f.epochOf(f.m); got != epoch {
+		t.Fatalf("epoch %d, was %d", got, epoch)
+	}
+	// A span that starts at neither the cut nor now is still refused.
+	f.clock = f.clock.Add(time.Hour)
+	if a := f.put(f.o, sign(t, f.o, f.room, 3, f.clock, cut, ent(f.o, cut, time.Time{}, "alpha"), ent(f.m, cut.Add(time.Second), time.Time{}, "beta"))); a.code != 400 {
+		t.Fatalf("a moved span = %d %s", a.code, a.body)
+	}
+}
+
 // TestSystemRow (2.4): the owner's system party posts in a room with no
 // other open instance; not in a shared room, and never a member's.
 func TestSystemRow(t *testing.T) {

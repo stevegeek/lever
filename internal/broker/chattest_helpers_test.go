@@ -34,6 +34,8 @@ type fakeChat struct {
 	nmarks int
 	// postCheck, when set, may refuse a post as the server would.
 	postCheck func(m msgstore.Message) error
+	// markFail, when set, answers every mark.
+	markFail error
 }
 
 func newFakeChat(t *testing.T) *fakeChat {
@@ -135,7 +137,11 @@ func (f *fakeChat) Mark(_ context.Context, room string, mk chatclient.Mark) erro
 	}
 	f.mu.Lock()
 	f.nmarks++
+	refused := f.markFail
 	f.mu.Unlock()
+	if refused != nil {
+		return refused
+	}
 	if mk.Kind == chatserver.MarkRead {
 		return f.st.MarkRead(room, mk.Reader, mk.Upto)
 	}

@@ -303,8 +303,9 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	}
 	post := sentledger.Post{MsgID: m.ID, Room: b.roomName(key), RoomID: id}
 	answer := b.answerLine(key, to, from)
+	missed := b.missedLine(ctx, key, to, m.ID)
 	compose := func(ref string) string {
-		return refLine(marker, ref) + "\n" + info + answer + "\n" + neutraliseMarkers(m.Text)
+		return refLine(marker, ref) + "\n" + info + answer + "\n" + missed + neutraliseMarkers(m.Text)
 	}
 	// The ready check comes before the ledger: a begun send is what
 	// chat_history and message_verify take for a delivery.

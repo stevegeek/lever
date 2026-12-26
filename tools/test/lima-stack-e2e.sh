@@ -681,6 +681,15 @@ checkx "a 12,000-byte message arrives whole in the transcript" 'waitfor 45 "[ \$
 IMK="stack-e2e-interrupt-$$"
 mgr msg send --interrupt --to worker "$IMK" | tail -1 | sed 's/^/      | /'
 checkx "an interrupt arrives in the transcript" 'waitfor 45 "[ \$(txcount $IMK) -ge 1 ]"'
+# Somebody scrolled the worker's terminal: tmux is in copy mode, where Enter
+# reaches the program only once the mode is left. The transcript has a message
+# only when Claude Code took it.
+SCK="stack-e2e-scrolled-$$"
+WK tmux copy-mode -e -t lever:agent
+checkx "the worker's terminal is scrolled (tmux copy mode)" '[ "$(WK tmux display-message -p -t lever:agent "#{pane_mode}" | tr -d "\r")" = copy-mode ]'
+mgr msg send --to worker "$SCK" | tail -1 | sed 's/^/      | /'
+checkx "a message to a scrolled terminal arrives in the transcript" 'waitfor 45 "[ \$(txcount $SCK) -ge 1 ]"'
+checkx "and the terminal is out of copy mode" '[ -z "$(WK tmux display-message -p -t lever:agent "#{pane_mode}" | tr -d "\r")" ]'
 checkx "and leaves the worker's container up" 'X ps --format "{{.Names}}" | grep -qx lever--worker'
 checkx "the manager reads its inbox through the broker (notifications)" 'X exec "lever--$NAME" lever-manager msg list >/dev/null 2>&1'
 HMK="stack-e2e-host-note-$$"

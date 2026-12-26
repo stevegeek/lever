@@ -148,7 +148,8 @@ type queuedMsg struct {
 }
 
 // queuedRoom is what a queued room post carries beside its text: the room's
-// id (ids.Room, the id its rows are stored under), the stored message's id,
+// id (ids.Room, the id its rows are stored under), the stored message's id
+// and number (0 in a file of an earlier version: no missed line),
 // the sender's local party string and tier, the envelope's first line, and
 // what the sent ledger records. A queue file whose room is not a room id was
 // written by an earlier 2.0 pre-release, which kept the room's local key
@@ -156,6 +157,7 @@ type queuedMsg struct {
 type queuedRoom struct {
 	Room   string          `json:"room"`
 	MsgID  string          `json:"msg_id"`
+	Seq    uint64          `json:"seq,omitempty"`
 	From   string          `json:"from"`
 	Tier   string          `json:"tier,omitempty"`
 	Marker string          `json:"marker"`
@@ -1157,12 +1159,13 @@ func queuedLine(m queuedMsg) string {
 // queued web post's verified text.
 const queuedLinePrefix = "[lever: sent at "
 
-func queuedBody(m queuedMsg, ref string) string {
+// queuedBody is m as it is delivered; missed is missedLine's.
+func queuedBody(m queuedMsg, ref, missed string) string {
 	marker := queuedMarker(m.Kind)
 	if m.Room != nil {
 		marker = m.Room.Marker
 	}
-	return refLine(marker, ref) + "\n" + queuedLine(m) + "\n" + neutraliseMarkers(m.Body)
+	return refLine(marker, ref) + "\n" + queuedLine(m) + "\n" + missed + neutraliseMarkers(m.Body)
 }
 
 // roomState writes a queued room post's state for its recipient back to the
@@ -1378,14 +1381,18 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 			return sent
 		}
 		var post *sentledger.Post
+		missed := ""
 		if m.Room != nil {
 			p := m.Room.Post
 			post = &p
+			if key, ok := b.queuedRoomKey(m.Room.Room); ok && m.Room.Seq != 0 {
+				missed = b.missedLine(ctx, key, rooms.Agent(slug), m.Room.Seq)
+			}
 		}
 		// The policy is checked once more in the pane lock, and the wait
 		// for the lock is short: a message that cannot paste soon goes back
 		// to the queue for a later pass.
-		ref, err := b.sendRecordedPost(ctx, m.Recipient, slug, m.Kind, post, func(ref string) string { return queuedBody(m, ref) },
+		ref, err := b.sendRecordedPost(ctx, m.Recipient, slug, m.Kind, post, func(ref string) string { return queuedBody(m, ref, missed) },
 			func() string { return b.queuedStillAllowed(m) }, queuePaneWait,
 			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt && b.mayInterrupt(m.Sender, slug), Project: b.instanceProject})
 		var refused refusedAtPaste

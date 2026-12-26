@@ -208,16 +208,14 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 // webText is a web post's body after its first line: the person's text
 // without the "[lever: web chat from ...] ref=..." line the broker put
 // before it. A post that waited in the disk queue has the queue's own line
-// next ("[lever: sent at ..., queued while ...]", queuedLine); it is the
-// broker's too, and goes. The person's text cannot hold such a line:
+// next ("[lever: sent at ..., queued while ...]", queuedLine), and one
+// after messages the agent was not sent has missedLine's; they are the
+// broker's too, and go. The person's text cannot hold such a line:
 // neutraliseMarkers rewrote any "[lever:" in it. A body with no second line
 // has no text.
 func webText(body string) string {
 	_, text, _ := strings.Cut(body, "\n")
-	if line, rest, ok := strings.Cut(text, "\n"); ok && strings.HasPrefix(line, queuedLinePrefix) && strings.HasSuffix(line, "]") {
-		return rest
-	}
-	return text
+	return cutLeverLine(cutLeverLine(text, queuedLinePrefix), missedLinePrefix)
 }
 
 type verifiedEntry struct {

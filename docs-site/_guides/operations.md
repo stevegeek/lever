@@ -790,6 +790,10 @@ refused: start it first.
   kind. Under the marker lever adds `[lever: sent at TIME, queued while you were suspended]` (or
   `stopped`, or `not running`). A live send made in the 30 seconds before a queue drains can arrive
   before the older queued messages.
+- **Messages an agent was not sent.** A message addressed to others in a room reaches only them. The next
+  message lever delivers there to an agent that missed some says so on a line of its own, once for each gap:
+  `[lever: you were not sent 3 earlier messages in this room; chat_history shows what was said]`. It counts
+  what `chat_history` would show the agent, back to the last message it was sent or read, over the newest 50.
 - **Waking.** `--wake` on either send also resumes the recipient to deliver now, in the background,
   when the sender may resume it (the operator any declared worker, the manager the workers it may
   drive; a worker may wake no one, and the manager is only ever brought back by `lever up`) and

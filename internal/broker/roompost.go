@@ -259,6 +259,8 @@ type roomPost struct {
 	wake      bool
 	interrupt bool
 	notice    *postNotice // an agent sender's one failure notice; nil for a person
+	// missed is missedLine for each recipient that runs, by agent name.
+	missed map[string]string
 }
 
 // lockFor is the mutex of one key in chatLocks.
@@ -374,7 +376,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	// server or runtime holds up no room and no other post of the sender:
 	// the budgets first (cheap, and a sender past them causes no read),
 	// then the contact rules from the room's newest page, then the
-	// recipients' phases. The budgets are checked again and taken under
+	// recipients' phases and what each was not sent. The budgets are checked again and taken under
 	// the locks. The contact rules hold the agent's own lock for the room
 	// from their read until the post is stored, so two posts of one agent
 	// cannot both pass them on the same page.
@@ -390,6 +392,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 	}
 	phases := b.phases(a.Deliver)
+	missed := b.missedLines(room, a.Deliver, phases)
 	// One room's posts are stored and queued in order, and one sender's
 	// budgets are checked and taken together. Lock order: contact, room,
 	// sender.
@@ -529,8 +532,8 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		mentioned = nil // a confirmed whole-room post: it never wakes
 	}
 	p := roomPost{msg: m, key: room, sender: sender, tier: tier, mentioned: mentioned, wake: opt.wake, interrupt: opt.interrupt,
-		marker: b.roomMarker(room, sender, tier, contacts),
-		post:   sentledger.Post{MsgID: m.ID, Room: b.roomName(room), RoomID: m.Room, Contacts: contacts}}
+		marker: b.roomMarker(room, sender, tier, contacts), missed: missed,
+		post: sentledger.Post{MsgID: m.ID, Room: b.roomName(room), RoomID: m.Room, Contacts: contacts}}
 	for _, q := range a.To {
 		if h := b.roomq().Handle(q); h != "" {
 			p.post.To = append(p.post.To, h)
@@ -752,7 +755,9 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	kind := b.ledgerKind(p.sender, p.tier)
 	if running {
 		post := p.post
-		compose := func(ref string) string { return markedBody(p.marker, ref, p.msg.Text) }
+		compose := func(ref string) string {
+			return refLine(p.marker, ref) + "\n" + p.missed[to.Name] + neutraliseMarkers(p.msg.Text)
+		}
 		e, err := b.beginSend(cn, slug, kind, &post, compose)
 		if err != nil {
 			// errSentOff included: a post that cannot be recorded is not
@@ -782,7 +787,7 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	}
 	ans, err := b.enqueue(b.background(), queuedSend{caller: b.senderCN(p.sender), to: to.String(), recipientCN: cn, slug: slug,
 		kind: kind, phase: phase, body: p.msg.Text, interrupt: p.interrupt, waker: waker, wake: waker != "",
-		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post, Time: p.msg.Time}})
+		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, Seq: p.msg.Seq, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post, Time: p.msg.Time}})
 	if err != nil {
 		why := "the queue could not take it"
 		if full := (*queueFullError)(nil); errors.As(err, &full) {

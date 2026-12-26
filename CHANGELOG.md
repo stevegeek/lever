@@ -37,6 +37,8 @@ version bump moves the block under the new version heading.
   instance that owns it, for all of them.
 - **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3
   minutes; the audit log says so too.
+- **An agent is told when it missed messages in a room.** A message addressed to others reaches only them; the
+  next one delivered to the agent there now says how many it was not sent, and names `chat_history`.
 
 ### Fixed
 

@@ -19,6 +19,11 @@ version bump moves the block under the new version heading.
   agents and the instance is not connected, at most once per `min_interval`. No shell runs it, and it learns
   nothing of the message. `lever doctor` has a `wake commands` row with each last run.
 
+- **Clear a room's history.** An operator can remove every message in a room for everyone: **Clear history**,
+  in the members panel, or in Agent details for your own chat with an agent. It asks first and cannot be
+  undone. Messages waiting for a stopped agent are dropped, and a line in the room says who cleared it. Agents
+  keep what they have already read in their sessions. A room shared with other instances is cleared by the
+  instance that owns it, for all of them.
 - **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3
   minutes; the audit log says so too.
 
@@ -27,6 +32,7 @@ version bump moves the block under the new version heading.
 - **Messages no longer get stuck in an agent's input box after somebody scrolled its terminal.** Scrolling
   puts tmux in copy mode, which took the Enter of every later delivery: the messages were pasted, never sent,
   and logged as delivered. A delivery now leaves copy mode first, so the view jumps to the newest output.
+- A delivery state for a message the chat server no longer holds no longer holds up the states behind it.
 - `lever apply` restarts the chat page when a pinned instance's `url` changes; before, the page kept the old
   links until the next restart.
 

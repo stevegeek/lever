@@ -639,6 +639,12 @@ func (r *recordRooms) setJoined(next *joinedSnap) {
 		}
 	}
 	for _, k := range next.keys {
+		if prev != nil {
+			if old := prev.rooms[k]; old != nil && old.rec != nil && next.rooms[k].rec != nil && next.rooms[k].rec.Cut.After(old.rec.Cut) {
+				// Its owner cleared the history: the page reads it again.
+				r.b.publishChat(ChatEvent{Kind: "message", Room: next.rooms[k].id, FromKind: partySystem})
+			}
+		}
 		if jr := next.rooms[k]; len(jr.agents) > 0 && !was[k] {
 			r.b.audit("rooms", "broker", "allow", "chat rooms: joined "+foreignRoomName(jr.id)+" of instance "+jr.owner, "agents", strings.Join(jr.agents, ","))
 		}

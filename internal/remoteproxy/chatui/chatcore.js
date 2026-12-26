@@ -217,6 +217,9 @@ export function roomList(body) {
       label: INSTANCE.test(str(r.label)) ? r.label : '',
       canPost: r.canPost === true,
       canChange: r.canChange === true,
+      canClear: r.canClear === true,
+      // Nothing from before it is shown (a room with other instances).
+      starts: Number.isNaN(Date.parse(str(r.starts))) ? '' : r.starts,
       contacts: r.contacts === true,
       // pending: the room's latest change is saved on this instance and the
       // chat server has not taken it yet (it heals); failed: see FAILED.
@@ -501,6 +504,16 @@ export function pageRestarts(items, held, more) {
   let below = 0;
   for (const m of held.values()) if (m.seq < low && m.seq > below) below = m.seq;
   return low > below + 1;
+}
+
+// pageDrops reports whether a newest page that is the whole room (no more
+// before it) leaves out a message an earlier read gave (served, their ids):
+// the history was cleared, so what is held goes. The login's own message,
+// merged from a post's answer, is not in served until a read gives it.
+export function pageDrops(items, served, more) {
+  if (more) return false;
+  const have = new Set(items.map((m) => m.id));
+  return [...served].some((id) => !have.has(id));
 }
 
 export function messageText(m) {
@@ -997,8 +1010,8 @@ export function unresolvedNote(body) {
 // retired key's rows are not among them: they are shown as past.
 export function hiddenNote(tier) {
   return tier === 'operator'
-    ? 'Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.'
-    : 'Older messages are hidden: they were sent before you joined or before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.';
+    ? 'Older messages are hidden: they are from before the history was cleared or the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.'
+    : 'Older messages are hidden: they were sent before you joined, or before the history was cleared or the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.';
 }
 
 const SEND_WORDS = {

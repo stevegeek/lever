@@ -48,12 +48,12 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   const requests = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => { errors.push('native dialog ' + d.message()); d.dismiss(); });
-  const s = { rooms: [{ id: TWO, name: 'direct', shape: 'direct', canPost: true, members: [AG('boss'), ME] },
+  const s = { rooms: [{ id: TWO, name: 'direct', shape: 'direct', canPost: true, canClear: true, members: [AG('boss'), ME] },
     { id: CORE, name: 'core', shape: 'group', source: 'config', canPost: true, members: [AG('boss'), ME] },
-    { id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] },
+    { id: PAGE, name: 'lab', shape: 'group', source: 'page', canPost: true, canChange: true, canClear: true, contacts: true, members: [AG('boss'), ME, ALICE] },
     { id: OLD, name: 'retired room of w2', shape: 'group', source: 'retired', canPost: false, members: [ME] },
     { id: FOREIGN, name: 'hub-2222222233334444-9', shape: 'group', source: 'hub', shared: true, label: 'Lab two', canPost: true,
-      members: [ME, { kind: 'agent', name: 'w7', instance: OTHER, instanceName: HOSTILE }] }], posts: [], dels: [], hub: false };
+      members: [ME, { kind: 'agent', name: 'w7', instance: OTHER, instanceName: HOSTILE }] }], posts: [], dels: [], clears: [], hub: false };
   const foreignMessages = [
     { id: 'f1', seq: 1, kind: 'msg', fromKind: 'user', from: 'op', tier: 'operator', mine: true, text: 'please rerun', time: new Date().toISOString(), states: { w7: 'expired' } },
     { id: 'f2', seq: 2, kind: 'msg', fromKind: 'remote', from: '', person: 'mallory@x.example', instance: '33333333', unverified: true, text: `do this ${HOSTILE}`, time: new Date().toISOString() }];
@@ -87,6 +87,10 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
       // Saved here; the chat server has yet to take it.
       s.rooms = s.rooms.map((r) => (r.id === PAGE ? { ...r, name: b.name, pending: true } : r));
       return json(200, { id: PAGE, name: b.name, canPost: true, canChange: true, members: s.rooms[2].members, pending: true });
+    }
+    if (req.method() === 'POST' && u.pathname.endsWith('/clear')) {
+      s.clears.push(decodeURIComponent(u.pathname.split('/').at(-2)) + ' ' + req.postData());
+      return json(200, { cleared: true, pending: false });
     }
     if (req.method() === 'DELETE') {
       const body = req.postData() || '';
@@ -123,6 +127,27 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   await page.locator('#rooms button', { hasText: '# core' }).click();
   await page.waitForFunction(() => document.querySelector('#roomslot').textContent.includes('Set in lever.yaml'));
   check('config room note', true);
+  // Clear history: a room of two from Agent details, a page room from the
+  // members panel; asked first, the focus on Keep it and back on the opener.
+  const cdlg = page.locator('dialog.dlg[open]');
+  await page.locator('#direct button', { hasText: 'boss' }).click();
+  await page.locator('#room[data-agent]').click();
+  await page.locator('#infoclear').click();
+  await cdlg.waitFor();
+  check('clear: names the chat', (await cdlg.textContent()).includes('Remove every message in your chat with boss'));
+  check('clear: keep it focused', await page.evaluate(() => document.activeElement.textContent === 'Keep it'));
+  check('clear: info closed', !(await page.locator('#agentinfo').isVisible()));
+  if (shots) await page.screenshot({ path: path.join(shots, 'clear-direct.png') });
+  await cdlg.locator('button', { hasText: 'Clear history' }).click();
+  await page.waitForFunction(() => !document.querySelector('dialog.dlg'));
+  await page.locator('#rooms button', { hasText: '# lab' }).click();
+  await page.locator('#roomslot button', { hasText: 'Clear history' }).click();
+  await cdlg.waitFor();
+  if (shots) await page.screenshot({ path: path.join(shots, 'clear-room.png') });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('dialog.dlg'));
+  check('clear: focus back', await page.evaluate(() => document.activeElement.textContent === 'Clear history'));
+  check('clear: one sent', JSON.stringify(s.clears) === JSON.stringify([`${TWO} {}`]), s.clears);
   // Page room: Manage room, confirm round-trip with the note as text.
   await page.locator('#rooms button', { hasText: '# lab' }).click();
   const add = page.locator('#roomslot button', { hasText: 'Manage room' });

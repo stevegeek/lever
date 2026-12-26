@@ -1056,6 +1056,9 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		}
 		return ""
 	}
+	if b.recRooms.clearedSince(m.Room.Room, m.QueuedAt) {
+		return clearedWhy
+	}
 	if _, _, _, remote := sentledger.ParseRemotePersonKind(m.Room.From); remote {
 		// A pinned operator's message in a remote/ room (roomsfeed.go).
 		return b.remoteQueuedAllowed(m, m.Room.From)

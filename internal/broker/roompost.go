@@ -847,6 +847,14 @@ func (b *Broker) markState(w stateWrite) error {
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
 	err := b.chat.Mark(ctx, w.room, chatclient.Mark{Kind: chatserver.MarkDelivery, ID: w.id, Party: b.fullParty(w.to), State: w.state})
+	var ce *chatclient.Error
+	if errors.As(err, &ce) && ce.Status == http.StatusBadRequest {
+		// The room no longer holds the message (its history was cleared, or
+		// it was rotated out). No retry changes that, and a kept state holds
+		// up every state behind it.
+		b.audit("chat", "lever", "allow", "deliver "+w.id+": recording "+w.state+": dropped, the chat server refused it: "+boundedLogin(ce.Word))
+		return nil
+	}
 	if err == nil {
 		ev := ChatEvent{Kind: "delivery", Room: w.room, ID: w.id}
 		if w.from.Kind == rooms.KindUser {

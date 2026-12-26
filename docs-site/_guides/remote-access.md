@@ -989,6 +989,26 @@ been up and how many times it crashed, its rooms, its folder and whether it can 
 instance's network posture. Every value is shown as text; a value the broker does not know is a
 dash. Answers are kept for 5 seconds.
 
+### Clearing a room's history
+
+An operator can remove every message in a room: **Clear history**, in the members panel of a room, and in
+**Agent details** of your own chat with an agent (`POST /lever/api/rooms/<room>/clear`). It asks first,
+and it cannot be undone.
+
+- **It is for everyone in the room**, people and agents. The page and `chat_history` show nothing from
+  before it, and the chat server deletes the messages. If the chat server cannot be reached, they are
+  hidden at once and deleted when it is back.
+- **Messages still waiting** for a stopped agent are dropped, and an agent that sent one is told.
+- **A line in the room** says who cleared it.
+- **What it does not remove.** An agent keeps what it has already read in its own session (use **New
+  conversation** for that), files sent in the chat stay in the agent's folder, and the host keeps copies of
+  delivered messages in its delivery log for at least two days, for `message_verify`.
+- **Which rooms.** Any room this instance owns: made on the page, set in `lever.yaml`, between agents, and
+  your own chat with an agent (not another operator's). It counts as one of the 60 room changes an hour.
+- **A room shared with other instances** is cleared by the instance that owns it, for all of them. Such a
+  room takes no line from Lever, so the page shows when its history starts instead. A message from an
+  instance whose clock runs ahead may survive a clear made right after it.
+
 ### Rooms made on the page
 
 An operator can make a room on the page (**+**, then **+ New room**), add and remove its members and
@@ -1042,7 +1062,8 @@ room. The two never mix:
   alice"; not in a room with other instances, whose member list shows who joined and left when.
 - **Routes.** `GET /lever/api/rooms/candidates`, `GET /lever/api/rooms/instances` (the instances
   this one pins), `POST /lever/api/rooms`, `POST /lever/api/rooms/<room>/members`, `POST
-  /lever/api/rooms/<room>/members/remove`, `POST /lever/api/rooms/<room>/name`, `DELETE
+  /lever/api/rooms/<room>/members/remove`, `POST /lever/api/rooms/<room>/name`, `POST
+  /lever/api/rooms/<room>/clear`, `DELETE
   /lever/api/rooms/<room>`. Refusal words: `config-room` ("This room is set in lever.yaml"),
   `no-room`, `bad-name`, `name-taken`, `bad-member`, `contact-not-allowed`, `already-member`,
   `not-member`, `too-many-rooms`, `too-many-members`, `rate`, `confirm`, `not-allowed`,

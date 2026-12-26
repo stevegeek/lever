@@ -736,7 +736,7 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 /* The room and agent dialogs (roomadmin.js), operators only: + New room and
    + Start an agent in the list's + menu, Manage room or "Set in lever.yaml"
    in the members panel, and their modal dialogs. */
-.adminbox { display: flex; flex: 1; gap: 8px; align-items: center; }
+.adminbox { display: flex; flex: 1; flex-wrap: wrap; gap: 8px; align-items: center; }
 .listslot .adminbox { --text: var(--ink); --accent: var(--ink); flex-direction: column; align-items: stretch; }
 .adminbox .dashed { flex: 1; min-height: 44px; padding: 0 14px; border: 0; border-radius: 8px; text-align: start; background: transparent; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
 .adminbox .slotbtn { flex: 1; min-height: 44px; padding: 0 14px; border: 1.5px solid var(--edge); border-radius: 12px; background: transparent; color: var(--text); font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
@@ -783,6 +783,7 @@ a.extlink { color: inherit; text-decoration: underline; text-underline-offset: 2
 .dlgadd { display: flex; gap: 8px; align-items: flex-end; }
 .dlgadd .dlgfield { flex: 1; }
 .dlgask { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; }
+.dlgfacts { margin: 0; padding-inline-start: 20px; line-height: 1.5; }
 .dlgnote { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dlgrow { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .dlgask .dlgrow { margin-top: 0; }

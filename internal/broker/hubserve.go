@@ -92,6 +92,7 @@ var HubRoutes = []string{
 	"POST " + PathOperatorRoomsRemove,
 	"POST " + PathOperatorRoomsDelete,
 	"POST " + PathOperatorRoomsRename,
+	"POST " + PathOperatorRoomsClear,
 	"GET " + PathOperatorRoomsCands,
 	"GET " + PathOperatorRoomsInstances,
 }
@@ -111,6 +112,7 @@ func (b *Broker) HubOperatorHandler() http.Handler {
 		"POST " + PathOperatorRoomsRemove:   b.handleOperatorRoomsRemove,
 		"POST " + PathOperatorRoomsDelete:   b.handleOperatorRoomsDelete,
 		"POST " + PathOperatorRoomsRename:   b.handleOperatorRoomsRename,
+		"POST " + PathOperatorRoomsClear:    b.handleOperatorRoomsClear,
 		"GET " + PathOperatorRoomsCands:     b.handleOperatorRoomsCandidates,
 		"GET " + PathOperatorRoomsInstances: b.handleOperatorRoomsInstances,
 	}

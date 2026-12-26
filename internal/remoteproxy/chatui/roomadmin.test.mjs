@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, tick } from './fakebrowser.mjs';
-import { AHEAD, ASK_GUARD_MS, HOLD_MS, KEPT, PENDING, agentNames, candidatesOf, confirmOf, instancesOf, instanceText, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
+import { AHEAD, ASK_GUARD_MS, CLEAR_FACTS, HOLD_MS, KEPT, PENDING, agentNames, candidatesOf, confirmOf, instancesOf, instanceText, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
 
 // The page's clock, moved on by a test: a question's Confirm takes no click
 // in its first ASK_GUARD_MS.
@@ -81,6 +81,7 @@ function hub(over = {}) {
     if (path.endsWith('/members/remove')) return s.remove(body, path);
     if (path.endsWith('/members')) return s.add(body, path);
     if (path.endsWith('/name')) return s.rename(body, path);
+    if (path.endsWith('/clear')) return s.clear(body, path);
     if (path.endsWith('/read')) return { status: 204, body: '' };
     return { status: 200, body: { messages: [] } };
   };
@@ -746,6 +747,43 @@ test('Manage room in a shared room: other instances\' agents read-only, no local
 
 const nameBox = (d) => inputs(d, 'input').find((n) => n.type === 'text');
 const noteLine = (d) => all(d, (n) => n.tag === 'p' && n.attrs.role === 'status')[0];
+
+test('Clear history: asked first, sent once, for any room lever says may be cleared', async () => {
+  const h = hub();
+  h.s.rooms = [two('boss', TWO), { ...core, canClear: true }, pageRoom()];
+  const env = await start(h, CORE);
+  assert.match(slotText(env), /Set in lever\.yaml/);
+  await click(btn(env.els.roomslot, 'Clear history'));
+  let d = dialogOf(env);
+  assert.match(textOf(d), /Remove every message in # core, for everyone in it\? This cannot be undone\./);
+  for (const f of CLEAR_FACTS) assert.ok(textOf(d).includes(f));
+  assert.equal(env.focused(), btn(d, 'Keep it'));
+  await click(btn(d, 'Keep it'));
+  assert.equal(posts(env).length, 0);
+  // A refusal keeps the dialog; pending says so; a clear closes it.
+  await click(btn(env.els.roomslot, 'Clear history'));
+  d = dialogOf(env);
+  h.s.clear = () => refuse(503, 'unavailable');
+  await click(btn(d, 'Clear history'));
+  assert.match(textOf(errorLine(d)), /^Not cleared: /);
+  h.s.clear = () => ({ status: 200, body: { cleared: true, pending: true } });
+  await click(btn(d, 'Clear history'));
+  assert.equal(textOf(noteLine(d)), PENDING);
+  assert.equal(buttons(d).map(textOf).join(), 'Close');
+  await click(btn(d, 'Close'));
+  h.s.clear = () => ({ status: 200, body: { cleared: true, pending: false } });
+  await click(btn(env.els.roomslot, 'Clear history'));
+  await click(btn(dialogOf(env), 'Clear history'));
+  assert.equal(dialogOf(env), null);
+  const sent = posts(env, '/clear');
+  assert.equal(sent.length, 3);
+  assert.deepEqual([sent[2].path, sent[2].body], [`/lever/api/rooms/${encodeURIComponent(CORE)}/clear`, {}]);
+});
+
+test('Clear history is not offered where lever does not say so', async () => {
+  const env = await start(hub(), PAGE);
+  assert.doesNotMatch(slotText(env), /Clear history/);
+});
 
 test('Manage room: rename, checked first, the title and the list follow; refusals in words', async () => {
   const h = hub();

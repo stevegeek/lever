@@ -24,8 +24,8 @@
 //
 //   Events chat.js sends, on document:
 //     lever:room     detail: the open room ({id, name, shape, source,
-//                    shared, canPost, canChange, contacts, pending, failed,
-//                    members, agent, view, side}, plus
+//                    shared, canPost, canChange, canClear, contacts, pending,
+//                    failed, members, agent, view, side}, plus
 //                    the viewer's login and tier) or null. view is the tab
 //                    shown, 'chat' or 'terminal'; side: the members panel
 //                    holds the right-hand column. Sent when a room
@@ -144,6 +144,7 @@ import {
   inputView,
   makeCoalescer,
   mergeMessages,
+  pageDrops,
   messageLength,
   externalLink,
   peerFor,
@@ -304,6 +305,7 @@ let chat = null;
 const lastMarked = new Map(); // room id → message id marked read
 
 const messages = new Map();
+const served = new Set(); // the ids of those a history read gave
 let generation = 0; // counts restarts of the message list
 // chat.unsent: {text, key, at} for a send under way or without an answer
 // that it was stored, written before the post and kept per login and room
@@ -455,7 +457,7 @@ function managerRoom() {
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
-  const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
+  const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, canClear: r.canClear, contacts: r.contacts,
     pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, view, side: panelMode === 'side',
     login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
@@ -691,7 +693,12 @@ function render(toBottom) {
 function syncHidden() {
   const first = sortedMessages(messages)[0];
   const gap = loaded && !olderMore && (first ? first.seq > 1 : emptyMore);
-  shown(el.hiddennote, gap ? hiddenNote(roster ? roster.tier : '') : '');
+  // A room with other instances takes no line of Lever's: the page says
+  // where its history starts. Elsewhere the line that says who cleared it
+  // is the first message, and is note enough.
+  const starts = chat && chat.room.starts;
+  const cleared = first && classify(first) === 'system' && / cleared the history$/.test(first.text);
+  shown(el.hiddennote, starts && loaded && !olderMore ? `History starts ${when({ time: starts })}.` : gap && !cleared ? hiddenNote(roster ? roster.tier : '') : '');
 }
 
 function span(className, text) {
@@ -1265,9 +1272,10 @@ function applyHistory(res) {
   const more = pageMore(res.body);
   // A newest page that starts after everything held, with more before it,
   // may leave a hole: restart from it.
-  const restart = !loaded || pageRestarts(items, messages, more);
+  const restart = !loaded || pageRestarts(items, messages, more) || pageDrops(items, served, more);
   if (restart) {
     messages.clear();
+    served.clear();
     generation++;
     olderMore = more && items.length > 0;
     emptyMore = more && !items.length;
@@ -1280,6 +1288,7 @@ function applyHistory(res) {
   const fresh = restart ? [] : sortedMessages(new Map(items.filter((m) => !messages.has(m.id) &&
     classify(m) === 'agent' && m.imported !== true).map((m) => [m.id, m])));
   loaded = true;
+  for (const m of items) served.add(m.id);
   // A pending message that has grown late needs its note though nothing
   // in the answer changed.
   if (mergeMessages(messages, items) || restart || lateCount() !== lateShown) render(first);
@@ -1324,6 +1333,7 @@ async function loadOlder() {
   // log that fitted was at its end and stays there; a scroll fires no event
   // when scrollTop does not change, so pinned is measured here.
   pinned = false;
+  for (const m of items) served.add(m.id);
   mergeMessages(messages, items);
   render(false);
   el.scroll.scrollTop += el.scroll.scrollHeight - height;
@@ -2437,6 +2447,7 @@ function resetHistory() {
   speakButtons.clear();
   el.readhint.hidden = true;
   messages.clear();
+  served.clear();
   generation++;
   olderMore = false;
   emptyMore = false;

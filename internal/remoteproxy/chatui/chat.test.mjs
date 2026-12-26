@@ -3171,6 +3171,25 @@ test('delivery marks: each recipient that did not get it now, by name in a room 
   assert.match(two.rows()[0], / \/ msg 1 \/ waits until it runs$/);
 });
 
+test('a cleared history: what was held goes, and the note above says only what it must', async () => {
+  const CLEAR = msg(3, { kind: 'system', fromKind: 'system', from: '', text: 'op cleared the history' });
+  let messages = [msg(1), msg(2)];
+  const hub = hubWith({ history: () => ({ status: 200, body: { messages } }) });
+  let env = await loadChat(hub);
+  assert.equal(env.rows().length, 2);
+  messages = [CLEAR];
+  env.document.dispatchEvent(new CustomEvent('lever:reload'));
+  env.streams.at(-1).emit('reload', '{}');
+  await env.runTimers();
+  await tick(5);
+  assert.equal(env.rows().length, 1);
+  assert.match(env.rows()[0], /op cleared the history/);
+  assert.equal(env.els.hiddennote.hidden, true);
+  // A room with other instances has no such line: the page says when.
+  env = await load(hubWith({ rooms: withCore(defaultAgents, { shared: true, starts: new Date().toISOString() }), history: () => ({ status: 200, body: { messages: [] } }) }), { store: { 'lever-chat-open': CORE } });
+  assert.match(env.els.hiddennote.textContent, /^History starts \d\d:\d\d.*\.$/);
+});
+
 test('the hidden-history line: the server has older messages the page will never be given', async () => {
   // Everything is here and starts at 1: no line.
   let env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1), msg(2)] } }) }));
@@ -3178,7 +3197,7 @@ test('the hidden-history line: the server has older messages the page will never
   // The oldest given is not the first: the line, in the reader's words.
   env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(40), msg(41)] } }) }));
   assert.equal(env.els.hiddennote.hidden, false);
-  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.');
+  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they are from before the history was cleared or the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.');
   const contact = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' }), history: () => ({ status: 200, body: { messages: [msg(40, { from: 'w1' })] } }) }),
     { store: { 'lever-chat-open': R.w1 } });
   assert.match(contact.els.hiddennote.textContent, /sent before you joined/);

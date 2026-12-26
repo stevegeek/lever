@@ -436,6 +436,25 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 		"the chat server returned messages that do not verify: its store was changed by something other than lever; see the audit log")
 }
 
+// checkUnanswered warns of agents that wait at their prompt and showed no
+// reaction to a delivered message. No row when there is none, or when no
+// broker answers (the chat row says so).
+func checkUnanswered(get func(out *broker.ChatDroppedResponse) error) checkResult {
+	var resp broker.ChatDroppedResponse
+	if get == nil || get(&resp) != nil || len(resp.Unanswered) == 0 {
+		return checkResult{}
+	}
+	var who []string
+	for _, u := range resp.Unanswered[:min(len(resp.Unanswered), 10)] {
+		who = append(who, fmt.Sprintf("%s (since %s)", termsafe.Sanitize(boundedField(u.Agent)), u.Since.Local().Format(time.RFC3339)))
+	}
+	if n := len(resp.Unanswered) - len(who); n > 0 {
+		who = append(who, fmt.Sprintf("and %d more", n))
+	}
+	return warnResult("deliveries", "messages were pasted into the terminal of an agent that has not reacted: "+strings.Join(who, ", "),
+		"look at the agent (`lever attach <name>`): press Enter if the text is still in its input box")
+}
+
 // joinedDetail is the rooms of other owners the last join pass saw, per
 // pinned owner, the feed's rows of other instances not delivered, by why
 // (classes unverified and past are page-only), and the messages it never

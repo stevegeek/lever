@@ -1725,6 +1725,12 @@ To read a core, copy it out of the guest by hand (`limactl shell <vm> sudo cat
 `tmux_version` label names the Debian package version; its debug symbols are that version's
 `tmux-dbgsym` package from Debian's debug archive.
 
+**A message that was delivered and not taken.** Lever delivers a message by pasting it into the agent's
+terminal and pressing Enter. When an agent waits at its prompt and shows no reaction for 3 minutes, `lever
+doctor` warns in a `deliveries` row and the audit log has one line. Look with `lever attach <name>`: if the
+text is still in the input box, press Enter. Lever never pastes it again by itself.
+A message that arrives in the middle of a turn is not checked, and a restart of the broker clears the row.
+
 **Several attached terminals.** Each attach is a tmux client of its own size, and the agent's tmux
 session uses `window-size latest`, so a client that gets input resizes the window, and claude redraws its
 whole screen. The one 3.5a crash seen in a manager was a read past the end of a pane's grid in

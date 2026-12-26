@@ -621,6 +621,7 @@ type Broker struct {
 	activity ActivitySink
 	events   *eventLog
 	status   statusState
+	pastes   pasteWatch
 	// bgCtx is the serving context, for background work (background).
 	bgMu  sync.Mutex
 	bgCtx context.Context

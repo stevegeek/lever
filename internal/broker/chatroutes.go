@@ -71,6 +71,9 @@ type ChatDroppedResponse struct {
 	Joined    []JoinedOwner                `json:"joined,omitempty"`
 	Feed      map[string]map[string]uint64 `json:"feed,omitempty"`
 	Delivered map[string]uint64            `json:"delivered,omitempty"`
+	// Unanswered is each agent at its prompt with no reaction to a delivery
+	// (unanswered.go).
+	Unanswered []UnansweredDelivery `json:"unanswered,omitempty"`
 }
 
 // ChatOperatorRecord is the operator record's state: the ids it holds, and
@@ -764,7 +767,7 @@ func cmpDuration(d, def time.Duration) time.Duration {
 // the drop counts. It names rooms by their local key; it is read by the
 // operator's own CLI on the operator socket.
 func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Request) {
-	out := ChatDroppedResponse{On: b.chatOn() == nil, Rooms: map[string]uint64{}}
+	out := ChatDroppedResponse{On: b.chatOn() == nil, Rooms: map[string]uint64{}, Unanswered: b.pastes.list()}
 	if !out.On && b.chatWhy != nil {
 		out.Why = b.chatWhy()
 	}

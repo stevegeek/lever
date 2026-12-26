@@ -881,6 +881,8 @@ itself.
   pasted into its pane, from either queue, so no message lands in the middle of your line. After a
   release, the next delivery is pasted after whatever was left in the prompt and presses Enter: the
   page says "Anything left in the prompt is sent with the next message."
+- **A delivery leaves copy mode.** Scrolling an agent's terminal, here or in `lever attach`, puts tmux in
+  copy mode. The next message to the agent ends it, so the view jumps back to the newest output.
 - **One typist among web sessions only.** `lever attach` on the host can type at the same time, and
   deliveries do not wait for it. `lever attach --detach-others` detaches web clients too; the page
   then reconnects.

@@ -540,7 +540,7 @@ func (b *Broker) deliverRemoteOperator(ctx context.Context, fr feedRoom, inst, l
 	post := sentledger.Post{MsgID: m.ID, Room: b.roomName(fr.key), RoomID: fr.id}
 	_, err := b.enqueue(b.background(), queuedSend{caller: kind, to: to.String(), recipientCN: cn, slug: slug,
 		kind: kind, phase: phase, body: m.Text, waker: waker, wake: waker != "",
-		room: &queuedRoom{Room: fr.key, MsgID: m.ID, From: kind, Tier: rooms.TierOperator, Marker: marker, Post: post}})
+		room: &queuedRoom{Room: fr.key, MsgID: m.ID, Seq: m.Seq, From: kind, Tier: rooms.TierOperator, Marker: marker, Post: post}})
 	if err != nil {
 		b.audit("chat", "lever", "error", "room "+b.roomName(fr.key)+": queue "+m.ID+" to "+to.Name+": "+err.Error(), "delivery", msgstore.StateFailed)
 		b.setState(fr.id, m.ID, rooms.Party{}, to, msgstore.StateFailed)

@@ -148,7 +148,8 @@ type queuedMsg struct {
 }
 
 // queuedRoom is what a queued room post carries beside its text: the room's
-// id (ids.Room, the id its rows are stored under), the stored message's id,
+// id (ids.Room, the id its rows are stored under), the stored message's id
+// and number (0 in a file of an earlier version: no missed line),
 // the sender's local party string and tier, the envelope's first line, and
 // what the sent ledger records. A queue file whose room is not a room id was
 // written by an earlier 2.0 pre-release, which kept the room's local key
@@ -156,6 +157,7 @@ type queuedMsg struct {
 type queuedRoom struct {
 	Room   string          `json:"room"`
 	MsgID  string          `json:"msg_id"`
+	Seq    uint64          `json:"seq,omitempty"`
 	From   string          `json:"from"`
 	Tier   string          `json:"tier,omitempty"`
 	Marker string          `json:"marker"`
@@ -1367,8 +1369,8 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		if m.Room != nil {
 			p := m.Room.Post
 			post = &p
-			if key, ok := b.queuedRoomKey(m.Room.Room); ok {
-				missed = b.missedLine(ctx, key, rooms.Agent(slug), m.Room.MsgID)
+			if key, ok := b.queuedRoomKey(m.Room.Room); ok && m.Room.Seq != 0 {
+				missed = b.missedLine(ctx, key, rooms.Agent(slug), m.Room.Seq)
 			}
 		}
 		// The policy is checked once more in the pane lock, and the wait

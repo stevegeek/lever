@@ -2,7 +2,9 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +108,10 @@ func TestMissedMessagesQueued(t *testing.T) {
 		t.Fatalf("send %+v", out)
 	}
 	post("@assistant two", "k2")
+	// However busy the room was while it waited.
+	for range missedLook + 5 {
+		seedMsg(t, f.b, "room:core", rooms.User("op@x"), time.Now(), "@assistant", rooms.Agent("assistant"))
+	}
 	f.setPhase("scratch", "running")
 	f.b.deliverQueued(context.Background(), "scratch")
 	if got := f.told(t, "scratch", "@scratch look"); got != missedWords("1 earlier message") {
@@ -113,26 +119,89 @@ func TestMissedMessagesQueued(t *testing.T) {
 	}
 }
 
-// Past the look the count is a least number, and an agent is told nothing
-// of what was said before it could read the room.
+// Past the look the count is a least number; a room the agent is not in and
+// a server that is down give no line.
 func TestMissedMessagesBounds(t *testing.T) {
 	f := roomBroker(t, "running")
 	ctx, at := context.Background(), time.Now().Add(-time.Hour)
 	for i := range missedLook + 10 {
 		seedMsg(t, f.b, "room:core", rooms.User("op@x"), at.Add(time.Duration(i)*time.Second), "@worker", rooms.Agent("worker"))
 	}
-	n, more := f.b.missed(ctx, "room:core", rooms.Agent("scratch"), "")
-	if n < missedLook || !more {
+	n, more := f.b.missed(ctx, "room:core", rooms.Agent("scratch"), 0)
+	if n != missedLook || !more {
 		t.Fatalf("missed %d, more %v", n, more)
 	}
-	if l := f.b.missedLine(ctx, "room:core", rooms.Agent("scratch"), ""); !strings.Contains(l, " at least 5") {
+	if l := f.b.missedLine(ctx, "room:core", rooms.Agent("scratch"), 0); !strings.Contains(l, " at least 50 earlier messages ") {
 		t.Fatalf("line %q", l)
 	}
-	if l := f.b.missedLine(ctx, "room:club", rooms.Agent("assistant"), ""); l != "" {
+	if l := f.b.missedLine(ctx, "room:club", rooms.Agent("assistant"), 0); l != "" {
 		t.Fatalf("a room it is not in: %q", l)
 	}
 	chatOf(t, f.b).setFail(errors.New("down"))
-	if l := f.b.missedLine(ctx, "room:core", rooms.Agent("scratch"), ""); l != "" {
+	if l := f.b.missedLine(ctx, "room:core", rooms.Agent("scratch"), 0); l != "" {
 		t.Fatalf("with the server down: %q", l)
+	}
+}
+
+// Only what chat_history would show the agent is counted: nothing from
+// before it joined, and no contact's post while it is fenced.
+func TestMissedMessagesOnlyReadable(t *testing.T) {
+	f := roomBroker(t, "running")
+	ctx, now, scratch := context.Background(), time.Now(), rooms.Agent("scratch")
+	for i := range 3 {
+		seedMsg(t, f.b, "room:core", rooms.User("op@x"), now.Add(time.Duration(i-3)*time.Hour), "@worker", rooms.Agent("worker"))
+	}
+	f.b.joins = fixedJoins{"room:core agent:scratch": now.Add(-90 * time.Minute)}
+	if n, more := f.b.missed(ctx, "room:core", scratch, 0); n != 1 || more {
+		t.Fatalf("after the join: missed %d, more %v", n, more)
+	}
+	seedMsg(t, f.b, "room:club", rooms.User("op@x"), now.Add(-2*time.Minute), "@worker", rooms.Agent("worker"))
+	seedMsg(t, f.b, "room:club", rooms.User("c@x"), now.Add(-time.Minute), "@worker", rooms.Agent("worker"))
+	f.b.contactSession = func(string) error { return errors.New("stale") }
+	if n, _ := f.b.missed(ctx, "room:club", scratch, 0); n != 1 {
+		t.Fatalf("fenced: missed %d", n)
+	}
+	f.b.contactSession = func(string) error { return nil }
+	if n, _ := f.b.missed(ctx, "room:club", scratch, 0); n != 2 {
+		t.Fatalf("fresh: missed %d", n)
+	}
+}
+
+// A message from another instance tells of the gap before it too, once.
+func TestMissedMessagesForeign(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"scratch", "worker"}, Operators: []string{opLogin}, MaxRooms: 16})
+	ctx := context.Background()
+	raw, _ := json.Marshal(RoomCreateRequest{Login: opLogin, Name: "joint", Shared: []RoomInstance{{Instance: x.a.ID(), Agents: []string{"scratch", "worker"}}}})
+	rec := callOperator(t, x.hb, http.MethodPost, PathOperatorRoomsCreate, string(raw))
+	var joint ChatRoom
+	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &joint) != nil {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	a := x.start()
+	a.b.recRooms.joinPass(ctx)
+	a.b.roomsFeedPass(ctx)
+	// scratch answers the hub's operator: worker is not sent it.
+	if out := chatSendAs(t, a.b, "scratch", joint.ID, "@op@relay a word"); !out.OK || len(out.DeliveredTo) != 0 {
+		t.Fatalf("send %+v", out)
+	}
+	settle(a.b)
+	last := func(text, idem string) string {
+		t.Helper()
+		x.post(t, opLogin, joint.ID, text, idem)
+		a.b.roomsFeedPass(ctx)
+		settle(a.b)
+		for _, o := range a.rt.sends() {
+			if o.To == "agent:worker" && strings.HasSuffix(o.Body, "\n"+text) {
+				return o.Body
+			}
+		}
+		t.Fatalf("%q not delivered to worker: %+v", text, a.rt.sends())
+		return ""
+	}
+	if body := last("hello", "k1"); !strings.Contains(body, "\n"+missedWords("1 earlier message")+"\n") {
+		t.Fatalf("no line: %q", body)
+	}
+	if body := last("again", "k2"); strings.Contains(body, missedLinePrefix) {
+		t.Fatalf("told twice: %q", body)
 	}
 }

@@ -787,7 +787,7 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	}
 	ans, err := b.enqueue(b.background(), queuedSend{caller: b.senderCN(p.sender), to: to.String(), recipientCN: cn, slug: slug,
 		kind: kind, phase: phase, body: p.msg.Text, interrupt: p.interrupt, waker: waker, wake: waker != "",
-		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post}})
+		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, Seq: p.msg.Seq, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post}})
 	if err != nil {
 		why := "the queue could not take it"
 		if full := (*queueFullError)(nil); errors.As(err, &full) {

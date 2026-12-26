@@ -1,6 +1,7 @@
 package brokerctl
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -175,6 +176,12 @@ func remoteIdentity(app *config.App) state.RemoteIdentity {
 		}
 		id.Tree = app.Tree
 		id.LabelsFile = app.Remote.LabelsFile
+		id.HubOrigins = app.Remote.HubOrigins
+		for _, p := range app.PinnedInstances() {
+			if p.URL != "" {
+				id.Peers = append(id.Peers, fmt.Sprintf("%s %s %s frames=%v", p.Instance, p.Name, p.URL, p.Frames))
+			}
+		}
 		id.Spawned = len(app.Templates) > 0
 		if app.FilesOn() {
 			f := &state.FilesIdentity{MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),

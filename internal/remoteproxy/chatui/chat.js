@@ -148,6 +148,7 @@ import {
   externalLink,
   peerFor,
   peerLabel,
+  peerFrame,
   peerLink,
   messageText,
   oneLine,
@@ -157,6 +158,7 @@ import {
   pageRestarts,
   wakeText,
 } from './chatcore.js';
+import { showFrame } from './farview.js';
 
 const PAGE = 50; // messages per history request
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
@@ -201,6 +203,10 @@ const el = {
   tabs: $('tabs'),
   tabchat: $('tabchat'),
   tabterm: $('tabterm'),
+  fardetails: $('fardetails'),
+  farframes: $('farframes'),
+  farterm: $('farterm'),
+  farpanel: $('farpanel'),
   tabnew: $('tabnew'),
   termaway: $('termaway'),
   termawayTitle: $('termaway-title'),
@@ -313,6 +319,10 @@ let olderMore = false; // the broker holds messages older than the oldest shown
 let emptyMore = false; // the newest page came back empty, yet said there was more
 let lateShown = 0; // the messages shown with "delivery not confirmed"
 let toMeOnly = false; // the To me filter
+// The agent of another instance watched from a room of more (memberActs),
+// or null; its details beside the terminal.
+let farMember = null;
+let farDetails = false;
 let view = 'chat'; // the tab shown in a room with an agent: 'chat' or 'terminal'
 let sideOpen = kept(MEMBERS_KEY) !== '0'; // a wide screen's members column, kept on the device
 let sheetOpen = false; // the members sheet of a narrower screen, for the open room only
@@ -966,6 +976,14 @@ function memberActs(m) {
   if (p && p.note) out.push(span('peernote', p.note));
   if (p && p.chat) {
     if (!two) out.push(outLink(`Open on ${p.label}`, p.chat));
+    if (!two && peerFrame(m, roster, 'terminal')) {
+      out.push(button('Watch here', () => {
+        if (!widest.matches) toggleMembers(false); // the sheet would cover it
+        farMember = m;
+        setView('terminal');
+        el.tabterm.focus();
+      }));
+    }
     out.push(outLink('Terminal', p.terminal, ` of ${m.name} on ${p.label}`));
   }
   return out;
@@ -980,12 +998,20 @@ function tabsFor() {
   if (!chat || !roster || roster.tier !== 'operator') return '';
   const a = agentRow(chat.agent);
   if (a) return a.access === 'message' ? 'here' : '';
-  return pairAgent(chat.room, roster) ? 'away' : '';
+  return awayMember() ? 'away' : '';
+}
+
+// awayMember is the agent of another instance the Terminal tab is of: the
+// one watched while it is in the room, else the one of a chat with it alone.
+function awayMember() {
+  const m = farMember && chat.room.members.find((x) => x.kind === 'remote' && x.name === farMember.name && x.instance === farMember.instance);
+  return m || pairAgent(chat.room, roster);
 }
 
 function setView(v) {
   const was = view;
   view = tabsFor() && v === 'terminal' ? 'terminal' : 'chat';
+  if (view === 'chat') farMember = null;
   syncView();
   if (was === view) return;
   if (view === 'terminal') {
@@ -1002,7 +1028,10 @@ function setView(v) {
 
 function syncView() {
   const where = tabsFor();
-  if (!where) view = 'chat';
+  if (!where) {
+    view = 'chat';
+    farMember = null;
+  }
   const term = view === 'terminal';
   el.tabs.hidden = !where;
   for (const [tab, on] of [[el.tabchat, !term], [el.tabterm, term]]) {
@@ -1027,12 +1056,31 @@ function syncView() {
   const news = term && chat ? badgeText(chat.room.unread) : '';
   el.tabnew.replaceChildren(...(news ? [span('', news), span('sr', ' unread')] : []));
   el.termaway.hidden = !(term && where === 'away');
-  if (where !== 'away') return;
-  const m = pairAgent(chat.room, roster);
+  const m = where === 'away' ? awayMember() : null;
+  const framed = m ? peerFrame(m, roster, 'terminal') : '';
+  // A frame out of sight would keep its session.
+  if (el.termaway.hidden || !framed) {
+    showFrame(el.farterm, '', '');
+    showFrame(el.farpanel, '', '');
+  }
+  if (!m) return;
   const p = peerLink(m, roster);
   const at = p && p.chat ? p.label : m.instanceName || 'another instance';
   setText(el.termawayTitle, `${m.name}'s terminal is on ${at}`);
-  setText(el.termawayNote, p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
+  el.farframes.hidden = !framed;
+  el.fardetails.hidden = !framed;
+  if (framed) el.termaway.classList.add('framed');
+  else el.termaway.classList.remove('framed');
+  if (framed) {
+    setText(el.termawayTitle, `${m.name} on ${at}, watch only`);
+    el.fardetails.setAttribute('aria-pressed', farDetails ? 'true' : 'false');
+    el.farpanel.hidden = !farDetails;
+    if (term) {
+      showFrame(el.farterm, framed, `${m.name}'s terminal on ${at}`);
+      showFrame(el.farpanel, farDetails ? peerFrame(m, roster, 'panel') : '', `${m.name}'s details on ${at}`);
+    }
+  }
+  setText(el.termawayNote, framed ? `Empty or refused? Open it on ${at}'s own page: you sign in there.` : p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
   el.termawayOpen.hidden = !(p && p.chat);
   if (p && p.chat) el.termawayOpen.setAttribute('data-ext', p.terminal);
   else el.termawayOpen.removeAttribute('data-ext');
@@ -2419,6 +2467,7 @@ function openRoom(id) {
   closeComplete();
   if (current !== r.id) {
     view = 'chat';
+    farMember = null;
     sheetOpen = false;
     memberOpen = '';
   }
@@ -2481,6 +2530,7 @@ function closeChat() {
   setText(el.label, '');
   el.label.hidden = true;
   view = 'chat';
+  farMember = null;
   memberOpen = '';
   syncView();
   syncMembers();
@@ -3344,6 +3394,10 @@ if (typeof widest.addEventListener === 'function') {
     emitRoom();
   });
 }
+el.fardetails.addEventListener('click', () => {
+  farDetails = !farDetails;
+  syncView();
+});
 el.tabchat.addEventListener('click', () => setView('chat'));
 el.tabterm.addEventListener('click', () => setView('terminal'));
 el.tabs.addEventListener('keydown', (ev) => {

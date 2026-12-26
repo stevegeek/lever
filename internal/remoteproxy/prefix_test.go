@@ -21,13 +21,13 @@ func etagOfBody(b string) string {
 // With no prefix every answer has exactly these headers: written out, not computed from the code under test.
 func TestNoPrefixAnswersAreExact(t *testing.T) {
 	const (
-		chatCSP = "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
+		chatCSP = "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
 			"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 			"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
 		termCSP = "default-src 'none'; script-src mac.ts.net/lever/base.js mac.ts.net/lever/terminal.js mac.ts.net/lever/vendor/xterm/xterm.js; style-src mac.ts.net/lever/ 'unsafe-inline'; " +
 			"connect-src 'self' wss://mac.ts.net; img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; " +
 			"form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
-		pushCSP = "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
+		pushCSP = "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
 			"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; worker-src mac.ts.net/lever/sw.js; base-uri 'none'; " +
 			"form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types lever-sw"
 		html, js, text = "text/html; charset=utf-8", "text/javascript; charset=utf-8", "text/plain; charset=utf-8"
@@ -113,7 +113,7 @@ var badPrefixes = [][]string{
 // Under a prefix each source names <prefix>/lever/ and is as tight as it is
 // without one, the ETag is the prefix's own, and Vary says why.
 func TestPrefixPolicy(t *testing.T) {
-	const lab = "default-src 'none'; script-src mac.ts.net/s/lab/lever/agentpanel.js mac.ts.net/s/lab/lever/base.js mac.ts.net/s/lab/lever/chat.js mac.ts.net/s/lab/lever/chatcore.js mac.ts.net/s/lab/lever/roomadmin.js; style-src mac.ts.net/s/lab/lever/; connect-src 'self'; " +
+	const lab = "default-src 'none'; script-src mac.ts.net/s/lab/lever/agentpanel.js mac.ts.net/s/lab/lever/base.js mac.ts.net/s/lab/lever/chat.js mac.ts.net/s/lab/lever/chatcore.js mac.ts.net/s/lab/lever/farview.js mac.ts.net/s/lab/lever/roomadmin.js; style-src mac.ts.net/s/lab/lever/; connect-src 'self'; " +
 		"img-src mac.ts.net/s/lab/lever/; manifest-src mac.ts.net/s/lab/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
 	const term = "default-src 'none'; script-src mac.ts.net/s/lab/lever/base.js mac.ts.net/s/lab/lever/terminal.js mac.ts.net/s/lab/lever/vendor/xterm/xterm.js; style-src mac.ts.net/s/lab/lever/ 'unsafe-inline'; " +

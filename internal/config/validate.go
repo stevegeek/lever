@@ -687,6 +687,9 @@ func (a *App) validateRemote() error {
 	if err != nil || !u.IsAbs() || u.Scheme != "https" || u.Host == "" {
 		return fmt.Errorf("config: remote: base_url %q must be an absolute https URL", a.Remote.BaseURL)
 	}
+	if err := a.checkHubOrigins(); err != nil {
+		return err
+	}
 	if err := validRemoteIdentityHeader(a.EffectiveRemoteIdentityHeader()); err != nil {
 		return err
 	}

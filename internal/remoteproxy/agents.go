@@ -77,6 +77,8 @@ type Peer struct {
 	Instance string `json:"instance"`
 	Name     string `json:"name,omitempty"`
 	URL      string `json:"url"`
+	// Frames: the page may show its watch-only pages in a frame (embed.go).
+	Frames bool `json:"frames,omitempty"`
 }
 
 // filesInfo is checked by the page; the proxy checks it again.

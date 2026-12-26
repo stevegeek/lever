@@ -73,6 +73,28 @@ func TestRemoteConfigHashCoversWhatTheProxyCaptures(t *testing.T) {
 	}
 }
 
+// The proxy reads the pinned instances' addresses and the framing settings
+// at its start, so a change of any restarts it.
+func TestRemoteConfigHashCoversFraming(t *testing.T) {
+	hash := func(origins []string, pins ...config.ChatInstancePin) string {
+		return RemoteConfigHash(&config.App{Name: "a", Remote: config.Remote{Enabled: true, BaseURL: "https://h.ts.net", HubOrigins: origins},
+			Chat: config.Chat{Instances: pins}}, state.State{})
+	}
+	pin := config.ChatInstancePin{Instance: "i", Name: "lab"}
+	with, framed := pin, pin
+	with.URL, framed.URL, framed.Frames = "https://lab.example", "https://lab.example", true
+	if hash(nil) != hash(nil, pin) {
+		t.Error("a pin with no address changes the hash")
+	}
+	seen := map[string]string{}
+	for name, h := range map[string]string{"none": hash(nil), "origins": hash([]string{"https://hub.example"}), "url": hash(nil, with), "frames": hash(nil, framed)} {
+		if other, dup := seen[h]; dup {
+			t.Errorf("%s hashes as %s", name, other)
+		}
+		seen[h] = name
+	}
+}
+
 // TestRemoteIdentityMirrorsConfigRemote: a field added to config.Remote
 // without a counterpart in state.RemoteIdentity would silently escape the
 // hash, and a running proxy would keep the old value across apply.
@@ -125,10 +147,10 @@ func TestRemoteIdentityMirrorsConfigRemote(t *testing.T) {
 			t.Errorf("state.RemoteIdentity.%s is %s, config.Remote.%s is %s", f.Name, g.Type, f.Name, f.Type)
 		}
 	}
-	// Name, Backend, Workers, Tree and Spawned (templates configured).
-	const appExtras = 5
+	// Name, Backend, Workers, Tree, Spawned (templates configured) and Peers.
+	const appExtras = 6
 	if got, want := identity.NumField(), remote.NumField()-len(notProxy)+appExtras; got != want {
-		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned)", got, want)
+		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned + Peers)", got, want)
 	}
 }
 

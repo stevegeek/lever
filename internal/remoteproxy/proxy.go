@@ -11,9 +11,10 @@
 //
 // Because identity is a header the front adds, network provenance must never
 // authenticate a browser-borne cross-site request: the origin rules are
-// security, not CORS hygiene. The only cross-site request admitted is a
-// top-level load of an entry page (entryNavigation). An unconfigured
-// ServeHost fails closed.
+// security, not CORS hygiene. The only cross-site requests admitted are
+// a top-level load of an entry page (entryNavigation) and, with
+// Config.HubOrigins, a frame's load of a watch-only page (embedNavigation).
+// An unconfigured ServeHost fails closed.
 //
 // Precondition: the listener must be reachable only by the authenticating
 // front, which sets the identity header (Config.IdentityHeader) and
@@ -105,6 +106,9 @@ type Config struct {
 	// The agent list gives them to operators only: the page links an agent
 	// of one of them to its chat and terminal there.
 	Peers []Peer
+	// HubOrigins are the origins that may frame this instance's watch-only
+	// pages (remote.hub_origins, embed.go). Empty: those pages are a 404.
+	HubOrigins []string
 	// Workers is every configured worker name in config order.
 	Workers []string
 	// Spawned lists the broker's registry of agents spawned from templates
@@ -520,7 +524,7 @@ func (g *gate) admit(w http.ResponseWriter, r *http.Request, line *AuditLine, lo
 		return false
 	}
 
-	if decision, msg := checkOrigin(r, cfg.ServeHost); decision != "" {
+	if decision, msg := checkOrigin(r, cfg.ServeHost); decision != "" && !g.embedNavigation(r) {
 		if topLevelNavigation(r) {
 			g.denyNavigation(w, r, line, http.StatusForbidden, decision, msg)
 		} else {

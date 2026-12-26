@@ -336,7 +336,7 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 // row when no pin has a url. Nothing is called.
 func checkPeerAddresses(app *config.App) checkResult {
 	const name = "peer addresses"
-	var with, without []string
+	var with, without, framed []string
 	for _, p := range app.PinnedInstances() {
 		label := p.Name
 		if label == "" {
@@ -347,6 +347,9 @@ func checkPeerAddresses(app *config.App) checkResult {
 			continue
 		}
 		with = append(with, label+" "+p.URL)
+		if p.Frames {
+			framed = append(framed, label)
+		}
 	}
 	if len(with) == 0 {
 		return checkResult{}
@@ -355,7 +358,27 @@ func checkPeerAddresses(app *config.App) checkResult {
 	if len(without) > 0 {
 		detail += "; no address for " + strings.Join(without, ", ") + " (its agents show no link)"
 	}
+	if len(framed) > 0 {
+		detail += "; shows terminals in place, watch only, of " + strings.Join(framed, ", ") + " (each must list this page in its remote.hub_origins)"
+	}
 	return checkResult{name, true, termsafe.Sanitize(detail), ""}
+}
+
+// checkHubOrigins lists the pages that may frame this instance's watch-only
+// pages (remote.hub_origins). A page served under a path warns: a hub names
+// an instance by its origin only, so its frames would ask for another path.
+// No row when none is set.
+func checkHubOrigins(app *config.App) checkResult {
+	const name = "remote frames"
+	if !app.Remote.Enabled || len(app.Remote.HubOrigins) == 0 {
+		return checkResult{}
+	}
+	detail := termsafe.Sanitize("the watch-only terminal and details may be shown on " + strings.Join(app.Remote.HubOrigins, ", "))
+	if u, err := url.Parse(app.Remote.BaseURL); err == nil && strings.Trim(u.Path, "/") != "" {
+		return warnResult(name, detail+"; but remote.base_url has a path, and a hub's frame asks for "+u.Scheme+"://"+u.Host+"/lever/embed/",
+			"serve this instance at the root of a host name of its own, or remove remote.hub_origins")
+	}
+	return checkResult{name, true, detail, ""}
 }
 
 // checkChatLive asks the running broker whether chat is on, and how many

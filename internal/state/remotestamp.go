@@ -48,6 +48,11 @@ type RemoteIdentity struct {
 	// Voice: the tool's socket the proxy posts clips to
 	// and the route's limits. Omitted when off.
 	Voice *VoiceIdentity `json:",omitempty"`
+	// HubOrigins: the pages that may frame this instance's watch-only pages.
+	HubOrigins []string `json:",omitempty"`
+	// Peers: each pinned instance with a page address, its label, address and
+	// whether its pages are framed.
+	Peers []string `json:",omitempty"`
 }
 
 // VoiceIdentity is the part of remote.voice a running proxy captured. The

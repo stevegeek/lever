@@ -1146,7 +1146,7 @@ export function peerList(v) {
   for (const p of v.slice(0, PEERS_MAX)) {
     if (!p || typeof p !== 'object' || !INSTANCE_ID.test(str(p.instance)) || !PEER_ORIGIN.test(str(p.url)) || seen.has(p.instance)) continue;
     seen.add(p.instance);
-    out.push({ instance: p.instance, name: NAME.test(str(p.name)) ? p.name : '', url: p.url });
+    out.push({ instance: p.instance, name: NAME.test(str(p.name)) ? p.name : '', url: p.url, frames: p.frames === true });
   }
   return out;
 }
@@ -1172,6 +1172,16 @@ export function peerLink(m, roster) {
   if (!p) return { note: NO_PEER_ADDRESS };
   const base = `${p.url}/lever/go/${encodeURIComponent(m.name)}`;
   return { label: peerLabel(p), chat: `${base}/chat`, terminal: `${base}/terminal` };
+}
+
+// peerFrame is the address of m's watch-only page ('terminal' or 'panel') on
+// its own instance, for an operator, or '' when this instance's config does
+// not frame that one (frames).
+export function peerFrame(m, roster, what) {
+  const l = peerLink(m, roster);
+  if (!l || !l.chat || (what !== 'terminal' && what !== 'panel')) return '';
+  const p = roster.peers.find((x) => x.instance === m.instance);
+  return p.frames === true ? `${p.url}/lever/embed/${what}/${m.name}` : '';
 }
 
 // peerPage is the address of the chat page of the instance m belongs to, for

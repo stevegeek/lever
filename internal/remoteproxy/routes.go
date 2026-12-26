@@ -158,6 +158,7 @@ var chatAssets = map[string]pageAsset{
 	"/lever/base.js":               {"chatui/base.js", "text/javascript; charset=utf-8"},
 	"/lever/chat.js":               {"chatui/chat.js", "text/javascript; charset=utf-8"},
 	"/lever/chatcore.js":           {"chatui/chatcore.js", "text/javascript; charset=utf-8"},
+	"/lever/farview.js":            {"chatui/farview.js", "text/javascript; charset=utf-8"},
 	"/lever/agentpanel.js":         {"chatui/agentpanel.js", "text/javascript; charset=utf-8"},
 	"/lever/roomadmin.js":          {"chatui/roomadmin.js", "text/javascript; charset=utf-8"},
 	"/lever/icon-192.png":          {"chatui/icon-192.png", "image/png"},
@@ -238,7 +239,7 @@ func routeRows() []route {
 			g.serveLive(c.w, c.r, c.line, c.login, c.params["agent"])
 		}},
 		{method: "POST", pattern: "/lever/api/agents/{agent}/terminal", act: ActTerminal, rule: ruleJSON, serve: func(g *gate, c *call) {
-			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"])
+			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"], false)
 		}},
 		{method: "GET", pattern: "/lever/api/agents/{agent}/terminal/ws", act: ActTerminal, rule: ruleSocket, serve: func(g *gate, c *call) {
 			g.serveTerminalSocket(c.w, c.r, c.line, c.login, c.params["agent"])
@@ -268,6 +269,7 @@ func routeRows() []route {
 	for _, verb := range []string{"start", "suspend", "restart", "stop", "new-conversation"} {
 		rows = append(rows, route{method: "POST", pattern: "/lever/api/agents/{agent}/" + verb, act: ActLifecycle, rule: ruleJSON, serve: lifecycle(verb)})
 	}
+	rows = append(rows, embedRows()...)
 	for p := range chatAssets {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
 	}

@@ -36,6 +36,7 @@ import (
 
 //go:generate go run chaticons_gen.go
 //go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
+//go:embed chatui/farview.js chatui/embedterminal.html chatui/embedterm.js chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css
 //go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
@@ -61,19 +62,25 @@ const (
 // With push on, worker-src names the worker's file and Trusted Types allows exactly
 // lever-sw, whose only output is the literal worker URL, because
 // serviceWorker.register is a script-URL sink.
-func chatCSPFor(serveHost, prefix string, push bool) string {
+//
+// frames are the origins of the pinned instances whose watch-only pages this
+// page may show (Peer.Frames); with none it may frame nothing.
+func chatCSPFor(serveHost, prefix string, push bool, frames ...string) string {
 	own, img := "'self'", "'self'"
 	if cspHost(serveHost) {
 		own, img = serveHost+prefix+chatPrefix, serveHost+prefix+chatPrefix
 	}
-	worker, tt := "", "'none'"
+	worker, tt, frame := "", "'none'", ""
+	if len(frames) > 0 {
+		frame = "frame-src " + strings.Join(frames, " ") + "; "
+	}
 	if push {
 		worker, tt = "worker-src "+scriptSources(serveHost, prefix, chatSWPath)+"; ", chatSWPolicy
 	}
 	// Trusted Types with no policy allowed makes every markup or script sink
 	// throw: a second guard on the same rule.
 	return "default-src 'none'; script-src " + scriptSources(serveHost, prefix, scriptPaths(chatAssets)...) + "; style-src " + own + "; connect-src 'self'; " +
-		"img-src " + img + "; manifest-src " + own + "; " + worker + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
+		"img-src " + img + "; manifest-src " + own + "; " + frame + worker + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 		"require-trusted-types-for 'script'; trusted-types " + tt
 }
 
@@ -84,12 +91,22 @@ func chatCSPFor(serveHost, prefix string, push bool) string {
 // terminal's scripts and not the chat page's; Trusted Types still allows no policy, so no markup or script
 // sink works. connect-src names wss://<serve host> as well as 'self'.
 func terminalCSPFor(serveHost, prefix string) string {
+	return documentCSP(serveHost, prefix, terminalScripts(), "'none'", true)
+}
+
+// documentCSP is terminalCSPFor's policy for a document of these scripts that
+// ancestors may frame; inline allows xterm.js its inline styles.
+func documentCSP(serveHost, prefix string, scripts []string, ancestors string, inline bool) string {
+	style := ""
+	if inline {
+		style = " 'unsafe-inline'"
+	}
 	own, img, connect := "'self'", "'self'", "'self'"
 	if cspHost(serveHost) {
 		own, img, connect = serveHost+prefix+chatPrefix, serveHost+prefix+chatPrefix, "'self' wss://"+serveHost
 	}
-	return "default-src 'none'; script-src " + scriptSources(serveHost, prefix, terminalScripts()...) + "; style-src " + own + " 'unsafe-inline'; connect-src " + connect + "; " +
-		"img-src " + img + "; manifest-src " + own + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
+	return "default-src 'none'; script-src " + scriptSources(serveHost, prefix, scripts...) + "; style-src " + own + style + "; connect-src " + connect + "; " +
+		"img-src " + img + "; manifest-src " + own + "; base-uri 'none'; form-action 'none'; frame-ancestors " + ancestors + "; " +
 		"require-trusted-types-for 'script'; trusted-types 'none'"
 }
 
@@ -169,6 +186,8 @@ type chatPage struct {
 	files map[string]chatFile
 	// terminal is the terminal document, the same bytes for every agent.
 	terminal chatFile
+	// embeds are the framable documents by name (embed.go).
+	embeds map[string]chatFile
 
 	mu      sync.Mutex
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
@@ -179,7 +198,7 @@ type chatPage struct {
 func newChatPage(cfg Config) *chatPage {
 	p := &chatPage{files: map[string]chatFile{}}
 	add := func(route, contentType string, body []byte) { p.files[route] = newChatFile(contentType, body) }
-	for _, assets := range []map[string]pageAsset{chatAssets, terminalAssets} {
+	for _, assets := range []map[string]pageAsset{chatAssets, terminalAssets, embedAssets} {
 		for route, f := range assets {
 			body, err := chatUI.ReadFile(f.name)
 			if err != nil {
@@ -192,7 +211,24 @@ func newChatPage(cfg Config) *chatPage {
 	if err != nil {
 		panic("remoteproxy: embedded terminal document: " + err.Error())
 	}
+	// A browser keeps a stored answer's policy on a 304, so what the policy
+	// names is in the tag.
+	if frames := cfg.frameOrigins(); len(frames) > 0 {
+		f := p.files[chatPagePath]
+		f.etag = etagOf([]byte(f.etag + strings.Join(frames, " ")))
+		p.files[chatPagePath] = f
+	}
 	p.terminal = newChatFile("text/html; charset=utf-8", doc)
+	p.embeds = map[string]chatFile{}
+	for name := range embedDocs {
+		body, err := chatUI.ReadFile("chatui/embed" + name + ".html")
+		if err != nil {
+			panic("remoteproxy: embedded frame document: " + err.Error())
+		}
+		f := newChatFile("text/html; charset=utf-8", body)
+		f.etag = etagOf([]byte(f.etag + strings.Join(cfg.HubOrigins, " ")))
+		p.embeds[name] = f
+	}
 	if cfg.Push != nil {
 		body, err := chatUI.ReadFile("chatui/sw.js")
 		if err != nil {
@@ -335,7 +371,7 @@ func (g *gate) setPolicy(h http.Header, r *http.Request) {
 	csp := inertCSP
 	if g.chat != nil {
 		prefix, _ := frontPrefix(r)
-		csp = chatCSPFor(g.cfg.ServeHost, prefix, g.cfg.Push != nil && prefix == "")
+		csp = chatCSPFor(g.cfg.ServeHost, prefix, g.cfg.Push != nil && prefix == "", g.cfg.frameOrigins()...)
 		if prefix != "" {
 			h.Set("Vary", prefixHeader)
 		}

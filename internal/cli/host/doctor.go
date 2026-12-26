@@ -233,6 +233,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkRemoteExposure(app) },
 		func() checkResult { return checkChatServer(app, state) },
 		func() checkResult { return checkPeerAddresses(app) },
+		func() checkResult { return checkHubOrigins(app) },
 		func() checkResult {
 			return checkChatSandbox(app, chatserver.SandboxSupport(), brokerctl.ChatSandboxMode(), lastChatSandbox(state))
 		},

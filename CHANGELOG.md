@@ -7,6 +7,16 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.10] - 2026-12-26
+
+### Upgrade
+
+- **No image rebuild from 2.0.0-alpha.9** (the jail ABI is still 39). Install the new version, then restart
+  each instance (`lever stop && lever up`) and each hub's service. From an earlier version, follow the
+  Upgrade list of each version between first.
+- **Showing another instance's agent on a hub's page** needs this version on both the hub and that
+  instance. Waking an instance needs it on the hub only.
+
 ### Added
 
 - **A hub's page can show another instance's agent in place**: its terminal, watch only, under the Terminal
@@ -18,7 +28,6 @@ version bump moves the block under the new version heading.
   instance's entry in `chat.serve.instances`: the hub runs the command when a message waits for one of its
   agents and the instance is not connected, at most once per `min_interval`. No shell runs it, and it learns
   nothing of the message. `lever doctor` has a `wake commands` row with each last run.
-
 - **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3
   minutes; the audit log says so too.
 

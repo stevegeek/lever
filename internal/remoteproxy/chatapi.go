@@ -146,7 +146,7 @@ type ChatRoom struct {
 	// ("server-refused"), or holds a newer one ("server-ahead").
 	Pending bool   `json:"pending,omitempty"`
 	Failed  string `json:"failed,omitempty"`
-	// Starts: nothing from before it is shown (a room with other instances).
+	// Starts: nothing from before it is shown (the room was made, or its history cleared).
 	Starts *time.Time `json:"starts,omitempty"`
 }
 

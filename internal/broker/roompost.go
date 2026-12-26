@@ -782,7 +782,7 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	}
 	ans, err := b.enqueue(b.background(), queuedSend{caller: b.senderCN(p.sender), to: to.String(), recipientCN: cn, slug: slug,
 		kind: kind, phase: phase, body: p.msg.Text, interrupt: p.interrupt, waker: waker, wake: waker != "",
-		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post}})
+		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post, Time: p.msg.Time}})
 	if err != nil {
 		why := "the queue could not take it"
 		if full := (*queueFullError)(nil); errors.As(err, &full) {
@@ -1122,6 +1122,11 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 	for _, m := range msgs {
 		if m.Seq != 0 && (oldest == 0 || m.Seq < oldest) {
 			oldest = m.Seq
+		}
+	}
+	for _, m := range msgs {
+		if mi, _ := ids.MessageInstance(m.ID); mi == b.chatID.ID() && b.recRooms.clearedSince(id, m.Time) {
+			more = false // cleared, and the server has yet to delete it: nothing older is shown either
 		}
 	}
 	joined, bound := time.Time{}, false

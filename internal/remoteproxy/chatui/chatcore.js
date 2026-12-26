@@ -218,7 +218,7 @@ export function roomList(body) {
       canPost: r.canPost === true,
       canChange: r.canChange === true,
       canClear: r.canClear === true,
-      // Nothing from before it is shown (a room with other instances).
+      // Nothing from before it is shown: the room was made, or cleared, then.
       starts: Number.isNaN(Date.parse(str(r.starts))) ? '' : r.starts,
       contacts: r.contacts === true,
       // pending: the room's latest change is saved on this instance and the
@@ -506,14 +506,19 @@ export function pageRestarts(items, held, more) {
   return low > below + 1;
 }
 
-// pageDrops reports whether a newest page that is the whole room (no more
-// before it) leaves out a message an earlier read gave (served, their ids):
-// the history was cleared, so what is held goes. The login's own message,
-// merged from a post's answer, is not in served until a read gives it.
-export function pageDrops(items, served, more) {
-  if (more) return false;
-  const have = new Set(items.map((m) => m.id));
-  return [...served].some((id) => !have.has(id));
+// dropBefore removes the messages held from before starts, the time a
+// room's history was last cleared, and reports whether there was one.
+export function dropBefore(held, starts) {
+  const at = Date.parse(str(starts));
+  if (Number.isNaN(at)) return false;
+  let gone = false;
+  for (const [id, m] of held) {
+    if (Date.parse(str(m.time)) < at) {
+      held.delete(id);
+      gone = true;
+    }
+  }
+  return gone;
 }
 
 export function messageText(m) {

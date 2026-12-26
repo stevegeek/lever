@@ -62,7 +62,7 @@ func TestClearHistory(t *testing.T) {
 			if f.b.queue.count("scratch") != 1 {
 				t.Fatal("the message does not wait")
 			}
-			if r, _ := findRoom(f.roomList(t, opLogin), id); !r.CanClear || r.Starts != nil {
+			if r, _ := findRoom(f.roomList(t, opLogin), id); !r.CanClear || r.Starts == nil {
 				t.Fatalf("room %+v", r)
 			}
 			before := f.pageRec(t, id)
@@ -139,6 +139,45 @@ func TestClearHistoryRefused(t *testing.T) {
 	}
 }
 
+// A message that waits in memory for a running agent, or was read by the
+// feed, is checked again when it is pasted.
+func TestClearHistoryWaitingInMemory(t *testing.T) {
+	f := clearFixture(t)
+	key := rooms.NamedKey("core")
+	if rec := f.post(t, opLogin, key, "before", "k1"); rec.Code != http.StatusCreated {
+		t.Fatalf("post %d %s", rec.Code, rec.Body)
+	}
+	settle(f.b)
+	cn, slug, _, _ := f.b.identity("scratch")
+	d := webDelivery{slug: slug, cn: cn, gen: f.b.queueGeneration(cn, slug),
+		p: roomPost{key: key, sender: rooms.User(opLogin), tier: rooms.TierOperator, msg: msgstore.Message{Room: f.id(key), Time: time.Now()}}}
+	if why := f.b.stillDeliverable(d); why != "" {
+		t.Fatalf("before the clear: %s", why)
+	}
+	if code, _ := clearAs(t, f.b, opLogin, f.id(key)); code != http.StatusOK {
+		t.Fatalf("clear %d", code)
+	}
+	if why := f.b.stillDeliverable(d); why != clearedWhy {
+		t.Fatalf("after the clear: %q", why)
+	}
+}
+
+// A clear the server takes much later still holds the members' spans at the
+// cut, so what they said since is not lost.
+func TestFreshenKeepsAClear(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, MaxRooms: 16})
+	id := x.create(t, "joint")
+	held, err := x.hb.recRooms.record(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := cloneRecord(held)
+	raiseCut(&next, held.Time.Add(time.Second))
+	if got := freshen(&next, held, x.hub.ID(), held.Time.Add(time.Hour)); !sameContent(&next, &got) {
+		t.Fatalf("spans moved: %+v", got.Members)
+	}
+}
+
 // With the chat server not taking the record, the clear stands here: nothing
 // old is shown, and the room says it waits.
 func TestClearHistoryPending(t *testing.T) {
@@ -169,17 +208,13 @@ func TestClearHistoryPending(t *testing.T) {
 // states behind it are still written.
 func TestStateOfAMissingMessageIsDropped(t *testing.T) {
 	f := clearFixture(t)
-	f.b.chat = missingRow{f.chat}
+	f.chat.mu.Lock()
+	f.chat.markFail = &chatclient.Error{Status: http.StatusBadRequest, Word: chatserver.WordBadRequest}
+	f.chat.mu.Unlock()
 	f.b.setState(f.id(rooms.NamedKey("core")), "gone", rooms.User(opLogin), rooms.Agent("scratch"), msgstore.StateFailed)
 	if n := f.b.states.len(); n != 0 {
 		t.Fatalf("%d states kept", n)
 	}
-}
-
-type missingRow struct{ *fakeChat }
-
-func (missingRow) Mark(context.Context, string, chatclient.Mark) error {
-	return &chatclient.Error{Status: http.StatusBadRequest, Word: chatserver.WordBadRequest}
 }
 
 // On the real chat server, a room with another instance: the owner's clear
@@ -203,6 +238,7 @@ func TestClearSharedRoomOnRealServer(t *testing.T) {
 		}
 	}
 	send("before", "k1")
+	sent := time.Now()
 	settle(x.hb)
 	if code, _ := clearAs(t, af.b, opLogin, cr.ID); code != http.StatusNotFound {
 		t.Fatalf("the other instance clears it: %d", code)
@@ -216,7 +252,21 @@ func TestClearSharedRoomOnRealServer(t *testing.T) {
 	if ms, _, err := x.ch.History(ctx, cr.ID, 0, 0, 0); err != nil || len(ms) != 0 {
 		t.Fatalf("the server still holds %v (%v)", ms, err)
 	}
+	// What waited there from before the clear is dropped, by the message's
+	// own time; the worker's read bound is the clear, not this pass.
+	if r := af.b.recRooms; r.clearedSince(cr.ID, sent) {
+		t.Fatal("cleared before its join pass saw it")
+	}
+	send("between", "k3")
+	time.Sleep(10 * time.Millisecond)
 	af.b.recRooms.joinPass(ctx)
+	cut := af.b.recRooms.joinedRecord(cr.ID).Cut
+	if !af.b.recRooms.clearedSince(cr.ID, sent) || af.b.recRooms.clearedSince(cr.ID, time.Now()) {
+		t.Fatal("the other instance does not see the clear")
+	}
+	if got := af.b.recRooms.joinedBound(joinedKey(cr.ID), rooms.Agent("worker")); !got.Equal(cut) {
+		t.Fatalf("the worker reads from %v, cleared at %v", got, cut)
+	}
 	select {
 	case ev := <-events:
 		if ev.Room != cr.ID || ev.Kind != "message" {
@@ -235,7 +285,7 @@ func TestClearSharedRoomOnRealServer(t *testing.T) {
 	}
 	send("after", "k2")
 	settle(x.hb)
-	if ms, _, err := x.ch.History(ctx, cr.ID, 0, 0, 0); err != nil || len(ms) != 1 || ms[0].Text != "after" || ms[0].Seq < 2 {
+	if ms, _, err := x.ch.History(ctx, cr.ID, 0, 0, 0); err != nil || len(ms) != 2 || ms[1].Text != "after" || ms[0].Seq < 2 {
 		t.Fatalf("after the clear %+v (%v)", ms, err)
 	}
 	worker := ids.Party{Kind: ids.KindAgent, Instance: x.a.ID(), Name: "worker"}

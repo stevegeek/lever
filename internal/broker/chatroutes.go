@@ -250,9 +250,9 @@ type ChatRoom struct {
 	// refused the record) or FailureAhead (it holds a newer one).
 	Pending bool   `json:"pending,omitempty"`
 	Failed  string `json:"failed,omitempty"`
-	// Starts is the time no message shown is from before: the room's first
-	// day, or when its history was last cleared. Only a room with other
-	// instances has it: any other room has a system line instead.
+	// Starts is the time no message shown is from before: when the room was
+	// made, or its history last cleared. The page drops what it holds from
+	// before it.
 	Starts *time.Time `json:"starts,omitempty"`
 }
 
@@ -636,10 +636,8 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			cr.Members = append(cr.Members, others...)
 		}
 		cr.CanClear = b.mayClear(login, key)
-		if cr.Shared {
-			if rec, err := b.recRooms.record(cr.ID); err == nil && rec != nil {
-				cr.Starts = &rec.Cut
-			}
+		if rec, err := b.recRooms.record(cr.ID); err == nil && rec != nil {
+			cr.Starts = &rec.Cut
 		}
 		if b.recRooms.onRecords(cr.ID) {
 			if cr.Pending, cr.Failed = b.recRooms.roomMark(cr.ID); cr.Failed != "" {

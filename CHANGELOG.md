@@ -21,7 +21,7 @@ version bump moves the block under the new version heading.
 
 - **Clear a room's history.** An operator can remove every message in a room for everyone: **Clear history**,
   in the members panel, or in Agent details for your own chat with an agent. It asks first and cannot be
-  undone. Messages waiting for a stopped agent are dropped, and a line in the room says who cleared it. Agents
+  undone. Messages still waiting for an agent are dropped, and a line in the room says who cleared it. Agents
   keep what they have already read in their sessions. A room shared with other instances is cleared by the
   instance that owns it, for all of them.
 - **`lever doctor` has a `deliveries` row** when an agent at its prompt has not reacted to a message for 3

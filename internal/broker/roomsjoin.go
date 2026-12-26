@@ -546,8 +546,17 @@ func (r *recordRooms) joinPass(ctx context.Context) {
 			if self, ok := rec.Entry(r.cfg.Self); ok {
 				note := func(kind string, sps []identity.PartySpan) {
 					for _, sp := range sps {
-						k := spanKey(ids.Party{Kind: kind, Instance: r.cfg.Self, Name: sp.Name}, sp.Since)
+						party := ids.Party{Kind: kind, Instance: r.cfg.Self, Name: sp.Name}
+						k := spanKey(party, sp.Since)
 						held[k] = true
+						if floor != nil && first[k].IsZero() {
+							// Moved up by a raised cut: seen since it first was.
+							for _, was := range floor.PartySpans(party) {
+								if sp.Span.CarriedFrom(was, rec.Cut) {
+									first[k] = first[spanKey(party, was.Since)]
+								}
+							}
+						}
 						if sp.Open() && first[k].IsZero() {
 							first[k] = signedNow(now)
 						}

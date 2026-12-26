@@ -996,18 +996,22 @@ An operator can remove every message in a room: **Clear history**, in the member
 and it cannot be undone.
 
 - **It is for everyone in the room**, people and agents. The page and `chat_history` show nothing from
-  before it, and the chat server deletes the messages. If the chat server cannot be reached, they are
-  hidden at once and deleted when it is back.
-- **Messages still waiting** for a stopped agent are dropped, and an agent that sent one is told.
-- **A line in the room** says who cleared it.
+  before it, and the chat server deletes the messages. If the chat server is down, the page says
+  so and nothing is cleared; if it only fails to take the change, the messages are hidden at once and
+  deleted when it does.
+- **Messages still waiting** for an agent are dropped, and an agent that sent one is told.
+- **A line in the room** says who cleared it, and so does the audit log. The line is missing if the chat
+  server had not taken the change yet.
 - **What it does not remove.** An agent keeps what it has already read in its own session (use **New
   conversation** for that), files sent in the chat stay in the agent's folder, and the host keeps copies of
   delivered messages in its delivery log for at least two days, for `message_verify`.
 - **Which rooms.** Any room this instance owns: made on the page, set in `lever.yaml`, between agents, and
   your own chat with an agent (not another operator's). It counts as one of the 60 room changes an hour.
-- **A room shared with other instances** is cleared by the instance that owns it, for all of them. Such a
-  room takes no line from Lever, so the page shows when its history starts instead. A message from an
-  instance whose clock runs ahead may survive a clear made right after it.
+- **A room shared with other instances** is cleared by the instance that owns it, for all of them:
+  each of the others takes it within about a minute, and until then may still deliver a message that waited
+  there. Such a room takes no line from Lever, so the page shows when its history starts instead. A message from an
+  instance whose clock runs ahead may survive a clear made right after it, and one whose
+  clock runs behind cannot post until its clock passes the time of the clear.
 
 ### Rooms made on the page
 

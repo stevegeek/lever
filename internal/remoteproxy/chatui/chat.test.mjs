@@ -3171,22 +3171,27 @@ test('delivery marks: each recipient that did not get it now, by name in a room 
   assert.match(two.rows()[0], / \/ msg 1 \/ waits until it runs$/);
 });
 
-test('a cleared history: what was held goes, and the note above says only what it must', async () => {
-  const CLEAR = msg(3, { kind: 'system', fromKind: 'system', from: '', text: 'op cleared the history' });
-  let messages = [msg(1), msg(2)];
-  const hub = hubWith({ history: () => ({ status: 200, body: { messages } }) });
-  let env = await loadChat(hub);
-  assert.equal(env.rows().length, 2);
-  messages = [CLEAR];
-  env.document.dispatchEvent(new CustomEvent('lever:reload'));
-  env.streams.at(-1).emit('reload', '{}');
-  await env.runTimers();
-  await tick(5);
-  assert.equal(env.rows().length, 1);
-  assert.match(env.rows()[0], /op cleared the history/);
-  assert.equal(env.els.hiddennote.hidden, true);
+test('a cleared history: what was held goes, whatever the next page says', async () => {
+  const at = Date.now();
+  const stamp = (ms) => new Date(at + ms).toISOString();
+  const old = Array.from({ length: 60 }, (_, i) => msg(i + 1, { time: stamp(-5000) }));
+  const CLEAR = msg(61, { kind: 'system', fromKind: 'system', from: '', text: 'op cleared the history', time: stamp(1) });
+  const more = Array.from({ length: 50 }, (_, i) => msg(i + 61, { time: stamp(5) }));
+  for (const [name, after, rows] of [['the line', { messages: [CLEAR] }, 1], ['not deleted yet', { messages: [], more: true }, 0], ['a full page since', { messages: more, more: true }, 50]]) {
+    let page = { messages: old };
+    let over = {};
+    const env = await load(hubWith({ rooms: () => withCore(defaultAgents, over)(), history: () => ({ status: 200, body: page }) }), { store: { 'lever-chat-open': CORE } });
+    assert.equal(env.rows().length, 60, name);
+    page = after;
+    over = { starts: stamp(0) };
+    env.streams.at(-1).emit('reload', {});
+    await env.runTimers();
+    await tick(5);
+    assert.equal(env.rows().length, rows, name);
+    if (rows === 1) assert.equal(env.els.hiddennote.hidden, true, 'the line that says who cleared it is note enough');
+  }
   // A room with other instances has no such line: the page says when.
-  env = await load(hubWith({ rooms: withCore(defaultAgents, { shared: true, starts: new Date().toISOString() }), history: () => ({ status: 200, body: { messages: [] } }) }), { store: { 'lever-chat-open': CORE } });
+  const env = await load(hubWith({ rooms: withCore(defaultAgents, { shared: true, starts: stamp(0) }), history: () => ({ status: 200, body: { messages: [] } }) }), { store: { 'lever-chat-open': CORE } });
   assert.match(env.els.hiddennote.textContent, /^History starts \d\d:\d\d.*\.$/);
 });
 

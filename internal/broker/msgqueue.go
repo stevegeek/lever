@@ -160,6 +160,7 @@ type queuedRoom struct {
 	Tier   string          `json:"tier,omitempty"`
 	Marker string          `json:"marker"`
 	Post   sentledger.Post `json:"post"`
+	Time   time.Time       `json:"time,omitzero"` // the message's signed time (clearedSince)
 }
 
 const queuedMsgVersion = 1
@@ -1056,7 +1057,7 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		}
 		return ""
 	}
-	if b.recRooms.clearedSince(m.Room.Room, m.QueuedAt) {
+	if b.recRooms.clearedSince(m.Room.Room, m.Room.Time) {
 		return clearedWhy
 	}
 	if _, _, _, remote := sentledger.ParseRemotePersonKind(m.Room.From); remote {
@@ -1160,6 +1161,9 @@ func queuedBody(m queuedMsg, ref string) string {
 func (b *Broker) roomState(m queuedMsg, state string) {
 	if m.Room == nil || !ids.ValidRoom(m.Room.Room) || b.chatOn() != nil {
 		return
+	}
+	if b.recRooms.clearedSince(m.Room.Room, m.Room.Time) {
+		return // the message is gone, and its states with it
 	}
 	from, _ := parseLocal(m.Room.From)
 	b.setState(m.Room.Room, m.Room.MsgID, from, rooms.Agent(m.Slug), state)

@@ -131,13 +131,16 @@ func (b *Broker) dropCleared(key string) {
 	}
 }
 
-// clearedSince reports whether the own room id was cleared after at.
+// clearedSince reports whether the history of the room id was cleared after
+// a message signed at at was posted: a delivery that still waits is dropped.
+// Both are the room's own times (the server refuses a post from before the
+// cut), so it holds for a room of another owner too.
 func (r *recordRooms) clearedSince(id string, at time.Time) bool {
-	if r == nil || !r.onRecords(id) {
+	if r == nil || at.IsZero() || !r.onRecords(id) {
 		return false
 	}
 	rec, err := r.record(id)
-	return err == nil && rec != nil && rec.Owner() == r.cfg.Self && rec.Cut.After(at)
+	return err == nil && rec != nil && rec.Cut.After(at)
 }
 
 // clearStanding raises the cut of the standing room id to now, writes the

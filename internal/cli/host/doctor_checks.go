@@ -2155,7 +2155,7 @@ func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string, l
 			if room == "" {
 				room = f.ID
 			}
-			return warnResult(name, fmt.Sprintf("%s: %d room(s) whose records are not in line refuse posts (%s, %s: %s)", detail, n,
+			return warnResult(name, fmt.Sprintf("%s: %d room(s) whose records are not in line with the chat server: a post there tries to bring its room in line first, and can be refused if that fails (%s, %s: %s)", detail, n,
 				termsafe.Sanitize(boundedField(room)), termsafe.Sanitize(f.Kind), termsafe.Sanitize(boundedField(f.Error))),
 				"a room the chat server is ahead in or holds alone: `lever identity records`; the broker tries the others again")
 		}

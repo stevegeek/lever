@@ -73,12 +73,20 @@ func (r *recordRooms) reconcile(ctx context.Context) []roomFailure {
 // read) is not written: it is a failure (errServerUnknown), tried again by
 // the records loop, so nothing is signed above a server that is ahead.
 func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFailure {
+	failed, _ := r.reconcileListed(ctx, repair)
+	return failed
+}
+
+// reconcileListed is reconcilePass, and whether the server's list was read
+// whole: without it no room was compared with the server.
+func (r *recordRooms) reconcileListed(ctx context.Context, repair bool) (failed []roomFailure, listed bool) {
 	if r.set() == nil {
 		err := errors.New("no standing rooms")
 		r.fail("", err)
-		return []roomFailure{{ID: "", Err: err}}
+		// A hub: the list is for the repair alone, which reads its own.
+		return []roomFailure{{ID: "", Err: err}}, r.b.chatOn() == nil
 	}
-	list, listed := map[string]serverRec(nil), false
+	var list map[string]serverRec
 	if r.b.chatOn() == nil {
 		list, listed = r.serverList(ctx)
 	}
@@ -112,7 +120,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 	})
 	if err != nil {
 		r.fail("", err)
-		return []roomFailure{{ID: "", Err: err}}
+		return []roomFailure{{ID: "", Err: err}}, listed
 	}
 	r.ok("")
 	r.rescan()
@@ -133,7 +141,7 @@ func (r *recordRooms) reconcilePass(ctx context.Context, repair bool) []roomFail
 	if listed && repair {
 		failed = append(failed, r.repair(ctx, list)...)
 	}
-	return failed
+	return failed, listed
 }
 
 // signedFirsts replaces, in list, the triple of each standing id config
@@ -368,8 +376,11 @@ const (
 // runRecords is the records loop: one reconcile at start, a reconcile of
 // the local records only after every change of the registry (the next
 // repair puts them), a repair each recordRepairEvery, and, while
-// chat has not answered since the start or since it was last down, a look
-// each recordWaitEvery, so the first repair follows chat's start closely.
+// no pass has read the server's list since the start or since chat was last
+// down, a look after recordWaitEvery, so the first repair follows chat's
+// start closely. That wait doubles up to recordRepairEvery while chat
+// answers and its list does not read; such a pass compared nothing, so it
+// does not count for the wait below.
 // While the last reconcile had failures, the timer runs a full reconcile
 // in place of the repair once recordRetryFirst has passed, doubling the
 // wait up to recordRetryMost while one still fails (a retiring room
@@ -379,15 +390,21 @@ func (b *Broker) runRecords() {
 	defer b.recJob.Done()
 	r := b.recRooms
 	first := cmpDuration(b.recordRetry, recordRetryFirst)
-	backoff := first
-	pending := len(r.reconcile(backgroundPuts(b.background()))) > 0
+	failed, repaired := r.reconcileListed(backgroundPuts(b.background()), true)
+	repaired = repaired && b.chatOn() == nil // chat may have gone down in the pass
+	pending, backoff := len(failed) > 0, first
 	retryAt := b.now().Add(backoff)
-	repaired := b.chatOn() == nil
+	wait := recordWaitEvery
 	reconcile := func(ctx context.Context) {
-		pending = len(r.reconcile(ctx)) > 0
-		if pending {
+		failed, repaired = r.reconcileListed(ctx, true)
+		repaired = repaired && b.chatOn() == nil
+		pending = len(failed) > 0
+		switch {
+		case !repaired:
+			wait = min(2*wait, recordRepairEvery)
+		case pending:
 			backoff = min(2*backoff, recordRetryMost)
-		} else {
+		default:
 			backoff = first
 		}
 		retryAt = b.now().Add(backoff)
@@ -400,7 +417,7 @@ func (b *Broker) runRecords() {
 		if tick.IsZero() {
 			every := cmpDuration(b.recordEvery, recordRepairEvery)
 			if !repaired {
-				every = min(every, recordWaitEvery)
+				every = min(every, wait)
 			}
 			tick = time.Now().Add(every)
 		}
@@ -424,17 +441,22 @@ func (b *Broker) runRecords() {
 		case <-r.wake:
 			t.Stop()
 			reconcile(ctx)
-			if repaired = repaired && b.chatOn() == nil; !repaired {
+			if !repaired {
 				tick = time.Time{}
 			}
 		case <-t.C:
 			tick = time.Time{}
 			switch {
 			case b.chatOn() != nil:
-				repaired = false
+				repaired, wait = false, recordWaitEvery
 			case !repaired:
-				reconcile(ctx)
-				repaired = true
+				// The list alone until it reads: a pass without it would
+				// only fail, and audit, the same rooms again.
+				if _, ok := r.serverList(ctx); ok {
+					reconcile(ctx)
+				} else {
+					wait = min(2*wait, recordRepairEvery)
+				}
 			case pending && !b.now().Before(retryAt):
 				reconcile(ctx)
 			default:
@@ -465,8 +487,8 @@ type RecordFailure struct {
 
 // FailedRooms is the standing rooms whose records are failed now, sorted
 // by id; nil when the standing rooms are not on records. Doctor shows
-// them (row "chat rooms"): a post in such a room is refused until a pass
-// brings it in line, and a room whose server is ahead stays failed until
+// them (row "chat rooms"): a post in such a room tries to bring it in line
+// first, and can be refused when that fails, and a room whose server is ahead stays failed until
 // the operator's choice (lever identity records).
 func (b *Broker) FailedRooms() []RecordFailure {
 	r := b.recRooms

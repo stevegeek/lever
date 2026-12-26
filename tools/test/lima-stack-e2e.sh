@@ -1443,7 +1443,12 @@ echo "      | $ak" | cut -c1-300
 checkx "the key lists its own archive and not the operator's" '[[ "$ak" == *"\"$S3\""* && "$ak" != *"\"$S1\""* ]]'
 checkx "the key may not restore the operator's agent" 'o=$(RV "restore $S1" </dev/null); [[ "$o" == *"\"ok\":false"* ]]'
 checkx "the key may not delete the operator's archive" 'o=$(RV "archive-delete $S1" </dev/null); [[ "$o" == *"\"ok\":false"* ]] && [ -f "$INST/.lever-state/agent-archives/$S1/workspace.tar.gz" ]'
-r3=$(RV "restore $S3 again over ssh" </dev/null)
+# The command runs above may have used the 4 spawns of this minute.
+for _ in $(seq 8); do
+	r3=$(RV "restore $S3 again over ssh" </dev/null)
+	[[ "$r3" == *'"reason":"rate-limited"'* ]] || break
+	sleep 10
+done
 echo "      | $r3" | cut -c1-300
 R3=$(printf '%s' "$r3" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "the key restores its own agent ($R3)" '[[ "$R3" =~ ^s-[a-z2-7]{6}$ ]] && [ "$R3" != "$S3" ]'

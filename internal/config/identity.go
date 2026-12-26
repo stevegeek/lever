@@ -114,6 +114,8 @@ type ChatServeInstance struct {
 	// URL and Frames are as on ChatInstancePin.
 	URL    string `yaml:"url"`
 	Frames bool   `yaml:"frames"`
+	// Wake, optional, is what the hub runs when a message waits for it.
+	Wake *ChatWake `yaml:"wake"`
 
 	// card is the verified card, set at load.
 	card *identity.Card
@@ -172,7 +174,7 @@ var (
 	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join", "url", "frames"}
 	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
 	chatServeKeys    = []string{"listen", "instances"}
-	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota", "url", "frames"}
+	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota", "url", "frames", "wake"}
 	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib"}
 	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
@@ -221,6 +223,11 @@ func (s *ChatServeInstance) UnmarshalYAML(n *yaml.Node) error {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if n.Content[i].Value == "quota" {
 			if err := strictKeys(n.Content[i+1], "chat.serve.instances[].quota", chatQuotaKeys); err != nil {
+				return fmt.Errorf("config: %w", err)
+			}
+		}
+		if n.Content[i].Value == "wake" {
+			if err := strictKeys(n.Content[i+1], "chat.serve.instances[].wake", chatWakeKeys); err != nil {
 				return fmt.Errorf("config: %w", err)
 			}
 		}
@@ -446,6 +453,11 @@ func (a *App) validateChatServe() error {
 			return fmt.Errorf("%s needs card: the instance's card file (lever identity card on that instance)", what)
 		}
 		seen[in.Instance] = true
+		if in.Wake != nil {
+			if err := in.Wake.check(); err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
+		}
 		if q := in.Quota; q != nil {
 			for _, v := range []int{q.Posts, q.BytesMiB, q.Rooms, q.StoreMiB} {
 				if v < 0 || v > maxQuotaValue {

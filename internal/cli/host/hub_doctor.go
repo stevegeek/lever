@@ -1,6 +1,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -58,6 +59,7 @@ func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string,
 			return checkChatSandbox(app, chatserver.SandboxSupport(), brokerctl.ChatSandboxMode(), lastChatSandbox(st))
 		},
 		func() checkResult { return checkChatChild(app, st, processAlive) },
+		func() checkResult { return checkWakes(app, st, time.Now()) },
 		func() checkResult { return checkChatKeys(app, st) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, st)) },
 	}
@@ -180,4 +182,47 @@ func checkHubExposure(app *config.App) checkResult {
 	}
 	return checkResult{name, true, fmt.Sprintf("config: loopback-only listener (%s), identity from %s; every local user can reach a loopback port, "+
 		"so allow only the front's user to it (the hub guide's firewall rule)", app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader()), ""}
+}
+
+// checkWakes says when each wake command last ran and how that ended. No
+// row when chat.serve.instances sets none.
+func checkWakes(app *config.App, st state.State, now time.Time) checkResult {
+	const name = "wake commands"
+	var with []config.ChatServeInstance
+	if app.ServesChat() {
+		for _, in := range app.Chat.Serve.Instances {
+			if in.Wake != nil {
+				with = append(with, in)
+			}
+		}
+	}
+	if len(with) == 0 {
+		return checkResult{}
+	}
+	last, err := brokerctl.ReadWakes(st)
+	if err != nil {
+		return warnResult(name, "the last runs cannot be read: "+termsafe.Sanitize(boundedField(err.Error())), "remove "+st.ChatWakes()+": the hub writes it again")
+	}
+	var said []string
+	failed := false
+	for _, in := range with {
+		who, l := cmp.Or(in.Name, in.Instance), last[in.Instance]
+		result := l.Result
+		switch {
+		case l.At.IsZero():
+			said = append(said, who+": not run yet")
+			continue
+		case result == brokerctl.WakeRunning && now.Sub(l.At) > 2*brokerctl.WakeTimeout:
+			result = "the hub stopped before it ended"
+			failed = true
+		case result != brokerctl.WakeRunning && !l.OK:
+			failed = true
+		}
+		said = append(said, fmt.Sprintf("%s: last run %s, %s", who, l.At.Format("2006-01-02 15:04 UTC"), termsafe.Sanitize(boundedField(result))))
+	}
+	if detail := strings.Join(said, "; "); failed {
+		return warnResult(name, detail, "run the command by hand as the hub's user (wake.command in lever.yaml): its output is not kept")
+	} else {
+		return checkResult{name, true, detail, ""}
+	}
 }

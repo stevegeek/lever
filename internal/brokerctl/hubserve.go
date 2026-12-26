@@ -185,6 +185,14 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	defer daemon.RemovePIDFile(st.PID())
 	defer os.Remove(st.OperatorSock())
 
+	if chat.child != nil {
+		if w := newWaker(app, st, chat.child.client.Status, logging.New(logf, "broker")); w != nil {
+			wctx, stopWaker := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { defer close(done); w.run(wctx) }()
+			defer func() { stopWaker(); <-done }()
+		}
+	}
 	brokerDone, proxyDone := make(chan error, 1), make(chan error, 1)
 	go func() { brokerDone <- b.ServeHub(ctx, ln) }()
 	go func() { proxyDone <- proxy(ctx) }()

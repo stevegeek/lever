@@ -187,6 +187,8 @@ type Status struct {
 	// (SandboxStatus.String: "unavailable" where it has none); "" for a
 	// server that does not run as a child.
 	Sandbox string `json:"sandbox"`
+	// Waiting is each instance with messages it has not called since, by id.
+	Waiting map[string]Waiting `json:"waiting,omitempty"`
 }
 
 // RefusedKey is one key no pin lists: the hex SHA-256 of the key, how often

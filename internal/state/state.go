@@ -144,6 +144,10 @@ func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }
 // cannot write.
 func (s State) ChatChildStatus() string { return filepath.Join(s.ChatDir(), "child.json") }
 
+// ChatWakes is the last run of each wake command of a hub that serves chat
+// (chat.serve.instances[].wake), outside the store as ChatChildStatus is.
+func (s State) ChatWakes() string { return filepath.Join(s.ChatDir(), "wakes.json") }
+
 // ChatLog is the chat server child's own log, its standard output and
 // error (0600, bounded by its supervisor: at its limit it moves to
 // ChatLog()+".1"). It lies outside the store and is written by the

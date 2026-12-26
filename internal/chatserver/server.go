@@ -540,7 +540,8 @@ func protocol(next http.Handler) http.Handler {
 	})
 }
 
-// status answers GET /v1/status: the refused keys and the equal-rev count,
+// status answers GET /v1/status: the refused keys, the equal-rev count and
+// the instances with messages waiting,
 // for the supervising instance on the Unix listener only. Any other caller
 // is answered as if the route did not exist.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
@@ -552,7 +553,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, WordNotFound, "")
 		return
 	}
-	writeJSON(w, Status{Refused: s.refused.list(), EqualRev: s.equalRev.Load(), Sandbox: s.cfg.Sandbox})
+	writeJSON(w, Status{Refused: s.refused.list(), EqualRev: s.equalRev.Load(), Sandbox: s.cfg.Sandbox, Waiting: s.waiting()})
 }
 
 // refusedKeys is the last MaxRefusedKeys keys no pin lists, with counts.

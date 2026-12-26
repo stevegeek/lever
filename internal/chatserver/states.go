@@ -63,15 +63,17 @@ type StatesAnswer struct {
 // memory only: one entry of at most MaxStateAgents words for each instance
 // served.
 type presence struct {
-	mu     sync.Mutex
-	seen   time.Time
-	at     time.Time
-	agents map[string]string
+	mu   sync.Mutex
+	seen time.Time
+	// first and last are the messages since seen (waiting.go).
+	first, last time.Time
+	at          time.Time
+	agents      map[string]string
 }
 
 func (p *presence) heard(now time.Time) {
 	p.mu.Lock()
-	p.seen = now
+	p.seen, p.first, p.last = now, time.Time{}, time.Time{}
 	p.mu.Unlock()
 }
 

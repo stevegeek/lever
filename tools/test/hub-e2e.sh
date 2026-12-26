@@ -14,7 +14,8 @@
 # agent route exists; a room made through the page is a record the hub signs
 # (0600 on disk) and the server serves the member, listing the member's
 # agent; a person's post is read back on the page and by the member, signed
-# by the hub's key; the member's post shows on the hub's page, verified; an
+# by the hub's key; a message that waits for a member that does not call runs
+# its wake command, once in min_interval; the member's post shows on the hub's page, verified; an
 # unlisted agent of the member and a forged signature are refused by the
 # server; in a room with agents of two instances a plain @agent reaches the
 # one agent of that name, and a name of both is refused; a room the member owns with the hub's login is shown on the hub's
@@ -134,7 +135,7 @@ mkdir -p "$HUB"
 # hubconf <dir> [extra top-level yaml] [served]: a hub's lever.yaml that runs
 # the chat server for both stand-ins (served=none: for the second one only).
 hubconf() {
-	local served="    - { instance: \"$ID_M\", fingerprint: \"$FP_M\", card: $WORK/pins/member.card.json, name: lab }"
+	local served="    - { instance: \"$ID_M\", fingerprint: \"$FP_M\", card: $WORK/pins/member.card.json, name: lab, wake: { command: [$WORK/bin/wake, lab], min_interval: 1m } }"
 	local other="    - { instance: \"$ID_O\", fingerprint: \"$FP_O\", card: $WORK/pins/other.card.json, name: other }"
 	served="$served
 $other"
@@ -159,6 +160,10 @@ EOF
 	chmod 644 "$1/lever.yaml"
 }
 hubconf "$HUB"
+# The member's wake command: it notes each run and its arguments.
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\necho "$@" >> "%s"\n' "$WORK/woken" > "$WORK/bin/wake"
+chmod 755 "$WORK/bin/wake"
 
 # hub_start: lever hub serve in the background (HUBPID); hub_stop: SIGTERM,
 # and its exit code in HUBRC.
@@ -330,6 +335,17 @@ for line in sys.stdin:
         ok = True
 sys.exit(0 if ok else 1)' "$1"; }
 checkx "the member reads it from the server, signed by the hub's key" 'memread "$P1"'
+
+say "a message waits for the member while it does not call: its wake command runs"
+woken() { grep -cx lab "$WORK/woken" 2>/dev/null || true; }
+checkx "no run while the member called after each message" '[ "$(woken)" = 0 ]'
+c=$(post alice@example.com "$RID" "hub-e2e-wake-$$ are you there" k-wake1); show "$c"
+wake_ran() { [ "$(woken)" = 1 ]; }
+checkx "the command runs once, with the argument from lever.yaml" 'waitfor 40 wake_ran && [ "$(cat "$WORK/woken")" = lab ]'
+c=$(post alice@example.com "$RID" "hub-e2e-wake-$$ and now" k-wake2); show "$c"
+sleep 22
+checkx "a second message inside min_interval runs nothing" '[ "$(woken)" = 1 ]'
+checkx "lever doctor shows the last run" 'doctor_row "^✓ wake commands — lab: last run .* UTC, exit 0"'
 
 say "the member's agent posts; the hub's page shows it, verified"
 M1="hub-e2e-member-$$"

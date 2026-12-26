@@ -404,6 +404,7 @@ func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *
 		return
 	}
 	s.guestCount(rv, who, int64(size))
+	s.noteWaiting(who, m)
 	rel := rv.relative(stored)
 	if rel.Seq == 0 {
 		// A replay of a post stored before the caller's current bound (a

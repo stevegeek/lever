@@ -434,6 +434,7 @@ remote:
 | top level | Only `name`, `description`, `hub`, `chat` and `remote`. Any other key fails the load, naming it and its line. |
 | `name` | Required, as for any instance; it is the name on the hub's identity card, not an agent. |
 | `chat` | Exactly one of `serve` and a central `server`. With `serve`, `chat.instances` is refused. Cards are absolute after resolution (relative to `lever.yaml`), with no `..`, and not symbolic links. |
+| `chat.serve.instances[].wake` | Optional: `command`, a list of a program by its absolute path and its arguments (no shell), and `min_interval`, `1m` to `24h`, default `5m`. The hub runs it when a message waits for an agent of an instance that does not call ([waking an instance](/hub/#waking-an-instance-that-sleeps)). |
 | `chat.instances[].join` | Refused: a hub has no agents. |
 | `remote.enabled` | Must be `true`. |
 | `remote` | Only `enabled`, `port`, `base_url`, `allowed_users`, `identity_header`, `bind` and `push` ([as below](#remote), off by default; [on a hub](/hub/#notifications)). `bind` must be a loopback address (and the listener is loopback in code whatever it says). Every other key (`files`, `voice`, `room_contacts`, `labels_file`, `agent_messages`, `allow_wildcard_bind`, `trust_forwarded_host`) is refused. |

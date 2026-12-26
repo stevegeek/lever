@@ -57,7 +57,7 @@ type ChatDroppedResponse struct {
 	// config the standing rooms refused at start. "" when it has them.
 	RoomsOff string `json:"rooms_off,omitempty"`
 	// RecordFailures is the standing rooms whose records are failed now
-	// (FailedRooms); posts there are refused until a pass brings them in
+	// (FailedRooms); a post there brings its room in
 	// line.
 	RecordFailures []RecordFailure `json:"record_failures,omitempty"`
 	// RecordPuts is how many record puts this run tried in the last hour,

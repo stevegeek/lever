@@ -13,7 +13,10 @@ import (
 // knows that tmux took both, not that claude did. The sign that it did is
 // the agent's next hook report. An agent that waits at its prompt and
 // reported nothing for unansweredAfter since a paste may have the message
-// sitting unsent in its input box. That is only said, in the audit log and
+// sitting unsent in its input box. A paste during a turn is not told apart:
+// the turn's own next report counts, since claude may take a message inside a
+// turn with no report of it. The watch is in memory: a new broker starts
+// with none. That is only said, in the audit log and
 // by doctor: sending the text again could make it arrive twice.
 
 // unansweredAfter is how long after a paste an agent at its prompt may be
@@ -36,27 +39,20 @@ type pasteWatch struct {
 	now []UnansweredDelivery
 }
 
-// pasted records a delivery into slug's pane at at. It is
+// pasted records a delivery into slug's pane at at, and says whether it is
+// the first since the agent reported. It is
 // called before the paste, since the agent may report before that returns.
-func (p *pasteWatch) pasted(slug string, at time.Time) {
+func (p *pasteWatch) pasted(slug string, at time.Time) (began bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.first == nil {
 		p.first, p.said = map[string]time.Time{}, map[string]bool{}
 	}
-	if _, ok := p.first[slug]; !ok {
-		p.first[slug] = at
+	if _, ok := p.first[slug]; ok {
+		return false
 	}
-}
-
-// failed takes back what pasted recorded at at for a delivery that failed,
-// which its sender is told; an earlier one stays.
-func (p *pasteWatch) failed(slug string, at time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.first[slug].Equal(at) {
-		p.forget(slug)
-	}
+	p.first[slug] = at
+	return true
 }
 
 // answered forgets slug's deliveries: it reported, or it no longer runs.
@@ -96,7 +92,11 @@ func (b *Broker) checkUnanswered(agents []agentrt.Agent) {
 			p.forget(slug)
 			continue
 		}
-		if idle := idleAtPrompt(phase, agentrt.ActivityLabel(a.Activity)); idle == nil || !*idle || now.Sub(at) < unansweredAfter {
+		// blocked is the agent's own word at the end of a turn, and holds
+		// while it waits for the answer.
+		activity := agentrt.ActivityLabel(a.Activity)
+		idle := idleAtPrompt(phase, activity)
+		if waits := activity == agentrt.ActivityBlocked || idle != nil && *idle; !waits || now.Sub(at) < unansweredAfter {
 			continue
 		}
 		p.now = append(p.now, UnansweredDelivery{Agent: slug, Since: at})

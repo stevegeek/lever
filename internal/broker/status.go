@@ -202,8 +202,10 @@ func (b *Broker) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := b.now()
-	// Claude notifies while it waits, a message in its input box or not.
-	if rep.Event != wire.StatusEventNotification {
+	// Claude notifies while it waits, a message in its input box or not, and
+	// a session that starts reports so just before the message it was started
+	// for is pasted.
+	if rep.Event != wire.StatusEventNotification && rep.Event != wire.StatusEventSessionStart {
 		b.pastes.answered(b.recordName(caller))
 	}
 	if rep.Event == wire.StatusEventTool {

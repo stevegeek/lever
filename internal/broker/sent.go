@@ -202,11 +202,11 @@ func (b *Broker) deliver(ctx context.Context, slug string, o agentrt.MsgOpts) er
 // DELIVERY_FAILED, with fixed text: the runtime's error is never an agent's
 // to read.
 func (b *Broker) paste(ctx context.Context, slug string, o agentrt.MsgOpts) error {
-	at := b.now()
-	b.pastes.pasted(slug, at)
+	began := b.pastes.pasted(slug, b.now())
 	err := b.runtime.Message(ctx, o)
-	if err != nil {
-		b.pastes.failed(slug, at)
+	if began && err != nil && !errors.Is(err, agentrt.ErrDeliveryUnknown) {
+		// Nothing was pasted; an earlier delivery stays watched.
+		b.pastes.answered(slug)
 	}
 	if err == nil || !b.eventLogWired() {
 		return err

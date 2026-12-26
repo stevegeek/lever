@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -45,12 +46,15 @@ func TestUnansweredDelivery(t *testing.T) {
 	if pass(time.Hour) != 1 || said() != 1 {
 		t.Fatalf("an hour on: %+v, said %d times", b.pastes.list(), said())
 	}
-	// Claude's notice that it waits is no reaction; a prompt is.
-	report(`{"event":"notification"}`)
-	if pass(0) != 1 {
-		t.Fatal("a notification counts as a reaction")
+	// Claude's notice that it waits is no reaction, nor is the start of the
+	// session the message is for; a prompt is.
+	for _, event := range []string{"notification", "session_start"} {
+		report(`{"event":"` + event + `"}`)
+		if pass(0) != 1 {
+			t.Fatalf("%s counts as a reaction", event)
+		}
 	}
-	for _, event := range []string{"prompt", "tool", "stop", "session_start"} {
+	for _, event := range []string{"prompt", "tool", "stop"} {
 		report(`{"event":"` + event + `"}`)
 		if len(b.pastes.list()) != 0 || pass(time.Hour) != 0 {
 			t.Fatalf("%s does not count as a reaction", event)
@@ -69,6 +73,10 @@ func TestUnansweredDelivery(t *testing.T) {
 	if pass(0) != 1 {
 		t.Fatal("idle again, and not named")
 	}
+	agent.Activity = agentrt.ActivityBlocked
+	if pass(0) != 1 {
+		t.Fatal("an agent that waits for an answer is not named")
+	}
 	agent.StartedAt = *now
 	if pass(time.Hour) != 0 {
 		t.Fatal("a restarted agent is named")
@@ -77,5 +85,46 @@ func TestUnansweredDelivery(t *testing.T) {
 	agent.Phase = "stopped"
 	if pass(time.Hour) != 0 {
 		t.Fatal("a stopped agent is named")
+	}
+}
+
+// pasteFails fails every message with err.
+type pasteFails struct {
+	WorkerRuntime
+	err error
+}
+
+func (f pasteFails) Message(context.Context, agentrt.MsgOpts) error { return f.err }
+
+// A delivery that pasted nothing is not watched, and leaves an earlier one
+// watched; one that may have pasted is.
+func TestUnansweredFailedDelivery(t *testing.T) {
+	b, _, _, now := statusBroker(t)
+	real := b.runtime
+	paste := func(err error) {
+		b.runtime = real
+		if err != nil {
+			b.runtime = pasteFails{real, err}
+		}
+		_ = b.paste(context.Background(), "worker", agentrt.MsgOpts{To: "agent:worker", Body: "hi"})
+	}
+	watched := func() int {
+		*now = now.Add(time.Hour)
+		b.checkUnanswered([]agentrt.Agent{{Slug: "worker", Phase: "running", Activity: agentrt.ActivityIdle, ContainerStatus: "running"}})
+		return len(b.pastes.list())
+	}
+	paste(agentrt.ErrNotDelivered)
+	if watched() != 0 {
+		t.Fatal("a message that was not pasted is watched")
+	}
+	paste(fmt.Errorf("x: %w", agentrt.ErrDeliveryUnknown))
+	if watched() != 1 {
+		t.Fatal("a message that may be in the input box is not watched")
+	}
+	b.pastes.answered("worker")
+	paste(nil)
+	paste(agentrt.ErrNotReady)
+	if watched() != 1 {
+		t.Fatal("a later failure forgot the first message")
 	}
 }

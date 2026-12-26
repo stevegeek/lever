@@ -136,6 +136,7 @@ type ChatRoom struct {
 	Label     string       `json:"label,omitempty"`  // the name the server or the hub gives it
 	CanPost   bool         `json:"canPost"`
 	CanChange bool         `json:"canChange,omitempty"`
+	CanClear  bool         `json:"canClear,omitempty"` // the login may clear its history
 	Contacts  bool         `json:"contacts,omitempty"` // the room holds a contact
 	Members   []ChatMember `json:"members"`
 	Unread    int          `json:"unread,omitempty"`
@@ -145,6 +146,8 @@ type ChatRoom struct {
 	// ("server-refused"), or holds a newer one ("server-ahead").
 	Pending bool   `json:"pending,omitempty"`
 	Failed  string `json:"failed,omitempty"`
+	// Starts: nothing from before it is shown (the room was made, or its history cleared).
+	Starts *time.Time `json:"starts,omitempty"`
 }
 
 // ChatPage is one page of a room, oldest first. Read and Unread are the

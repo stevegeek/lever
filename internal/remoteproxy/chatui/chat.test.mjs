@@ -3171,6 +3171,33 @@ test('delivery marks: each recipient that did not get it now, by name in a room 
   assert.match(two.rows()[0], / \/ msg 1 \/ waits until it runs$/);
 });
 
+test('a cleared history: what was held goes, whatever the next page says', async () => {
+  const at = Date.now();
+  const stamp = (ms) => new Date(at + ms).toISOString();
+  const old = Array.from({ length: 60 }, (_, i) => msg(i + 1, { time: stamp(-5000) }));
+  const CLEAR = msg(61, { kind: 'system', fromKind: 'system', from: '', text: 'op cleared the history', time: stamp(1) });
+  const more = Array.from({ length: 50 }, (_, i) => msg(i + 61, { time: stamp(5) }));
+  for (const [name, after, rows] of [['the line', { messages: [CLEAR] }, 1], ['not deleted yet', { messages: [], more: true }, 0], ['a full page since', { messages: more, more: true }, 50]]) {
+    let page = { messages: old };
+    let over = {};
+    const env = await load(hubWith({ rooms: () => withCore(defaultAgents, over)(), history: () => ({ status: 200, body: page }) }), { store: { 'lever-chat-open': CORE } });
+    assert.equal(env.rows().length, 60, name);
+    page = after;
+    over = { starts: stamp(0) };
+    env.streams.at(-1).emit('reload', {});
+    await env.runTimers();
+    await tick(5);
+    assert.equal(env.rows().length, rows, name);
+    if (rows === 1) assert.equal(env.els.hiddennote.hidden, true, 'the line that says who cleared it is note enough');
+  }
+  // A read answered before the clear, but after the list that says so.
+  const late = await load(hubWith({ rooms: withCore(defaultAgents, { starts: stamp(0) }), history: () => ({ status: 200, body: { messages: [...old, CLEAR] } }) }), { store: { 'lever-chat-open': CORE } });
+  assert.equal(late.rows().length, 1);
+  // A room with other instances has no such line: the page says when.
+  const env = await load(hubWith({ rooms: withCore(defaultAgents, { shared: true, starts: stamp(0) }), history: () => ({ status: 200, body: { messages: [] } }) }), { store: { 'lever-chat-open': CORE } });
+  assert.match(env.els.hiddennote.textContent, /^History starts \d\d:\d\d.*\.$/);
+});
+
 test('the hidden-history line: the server has older messages the page will never be given', async () => {
   // Everything is here and starts at 1: no line.
   let env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1), msg(2)] } }) }));
@@ -3178,7 +3205,7 @@ test('the hidden-history line: the server has older messages the page will never
   // The oldest given is not the first: the line, in the reader's words.
   env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(40), msg(41)] } }) }));
   assert.equal(env.els.hiddennote.hidden, false);
-  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they are from before the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.');
+  assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they are from before the history was cleared or the room was last reopened, were signed with a key this instance has forgotten, failed their signature check, or are no longer kept.');
   const contact = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' }), history: () => ({ status: 200, body: { messages: [msg(40, { from: 'w1' })] } }) }),
     { store: { 'lever-chat-open': R.w1 } });
   assert.match(contact.els.hiddennote.textContent, /sent before you joined/);

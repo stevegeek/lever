@@ -92,7 +92,7 @@ func TestHubMuxAllowlist(t *testing.T) {
 	want := []string{
 		"GET /operator/chat/rooms", "POST /operator/chat/send", "GET /operator/chat/history", "POST /operator/chat/read",
 		"GET /operator/chat/events", "GET /operator/chat/dropped", "POST /operator/rooms/create", "POST /operator/rooms/add",
-		"POST /operator/rooms/remove", "POST /operator/rooms/delete", "POST /operator/rooms/rename", "GET /operator/rooms/candidates",
+		"POST /operator/rooms/remove", "POST /operator/rooms/delete", "POST /operator/rooms/rename", "POST /operator/rooms/clear", "GET /operator/rooms/candidates",
 		"GET /operator/rooms/instances",
 	}
 	if !slices.Equal(HubRoutes, want) {

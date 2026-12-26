@@ -31,7 +31,7 @@ const (
 	ActInfo      Action = "info"        // an agent's info
 	ActTerminal  Action = "terminal"    // the web terminal: watch and type
 	ActLifecycle Action = "lifecycle"   // start, suspend, restart, stop, new conversation
-	ActRoomEdit  Action = "rooms-admin" // make a room, add or remove a member, delete a room
+	ActRoomEdit  Action = "rooms-admin" // make a room, add or remove a member, delete a room, clear its history
 	ActSpawn     Action = "spawn"       // the template list, start an agent
 	ActFiles     Action = "files"       // the file exchange
 	ActVoice     Action = "voice"       // dictation and read-aloud
@@ -219,6 +219,7 @@ func routeRows() []route {
 		{method: "POST", pattern: "/lever/api/rooms/{room}/members", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomMember(true)},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/members/remove", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomMember(false)},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/name", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomRename},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/clear", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomClear},
 		{method: "DELETE", pattern: "/lever/api/rooms/{room}", act: ActRoomEdit, rule: ruleJSON, serve: serveRoomDelete},
 
 		// Starting an agent from a template.

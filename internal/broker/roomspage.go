@@ -465,6 +465,7 @@ type pageWant struct {
 	people []string
 	others map[string][]string
 	delete bool
+	clear  bool // the room's cut moves up to now (roomclear.go)
 }
 
 // parties is w's own members as parties, agents then people.
@@ -550,27 +551,40 @@ func (r *recordRooms) writePage(ctx context.Context, id string, pw pageWrite, ch
 		what = "tombstone"
 	}
 	r.audit(what, id, nil)
+	pending, rf := r.putChange(ctx, rec, prev == nil, done)
+	if rf != nil {
+		return nil, false, rf
+	}
+	return rec, pending, nil
+}
+
+// putChange puts rec, a change just written here, on the server, and
+// answers whether the server has yet to take it, or its refusal. done runs
+// when the change stands here: always, but for a new room (fresh) the
+// server refused, which is undone.
+func (r *recordRooms) putChange(ctx context.Context, rec *identity.Record, fresh bool, done func()) (pending bool, rf *refusal) {
+	id := rec.ID
 	_, err := r.syncOwn(ctx, id, serverRec{})
 	var refused *putRefusedError
 	switch {
 	case err == nil:
 	case errors.Is(err, errServerAhead):
 		done()
-		return nil, false, roomRefusal(http.StatusConflict, ReasonRoomServerAhead,
+		return false, roomRefusal(http.StatusConflict, ReasonRoomServerAhead,
 			"changed here; the chat server holds a newer record of this room and keeps it: run lever identity records")
-	case errors.As(err, &refused) && prev == nil && r.discardPage(id):
-		return nil, false, roomRefusal(http.StatusBadGateway, ReasonRoomServerRefused,
+	case errors.As(err, &refused) && fresh && r.discardPage(id):
+		return false, roomRefusal(http.StatusBadGateway, ReasonRoomServerRefused,
 			fmt.Sprintf("the chat server refused the room (%d %s); nothing was made", refused.Status, boundedLogin(refused.Word)))
 	case errors.As(err, &refused):
 		done()
-		return nil, false, roomRefusal(http.StatusBadGateway, ReasonRoomServerRefused,
+		return false, roomRefusal(http.StatusBadGateway, ReasonRoomServerRefused,
 			fmt.Sprintf("changed here; not on the chat server, which refused the record (%d %s)", refused.Status, boundedLogin(refused.Word)))
 	default:
 		done()
-		return rec, true, nil
+		return true, nil
 	}
 	done()
-	return rec, false, nil
+	return false, nil
 }
 
 // signPage is the local half of writePage, under pageMu: the checks,
@@ -620,6 +634,9 @@ func (r *recordRooms) signPage(id string, pw pageWrite, change func(prev *identi
 			return nil, nil, roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "an instance this one does not pin: "+strings.Join(unpinned, ", "))
 		}
 		next.Name = want.name
+		if want.clear {
+			raiseCut(&next, clearCut(prev, now))
+		}
 	}
 	w := r.write(srv)
 	w.Page, w.Now = true, now // the time the spans start at: never before cut

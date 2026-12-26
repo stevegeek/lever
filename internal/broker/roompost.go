@@ -787,7 +787,7 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	}
 	ans, err := b.enqueue(b.background(), queuedSend{caller: b.senderCN(p.sender), to: to.String(), recipientCN: cn, slug: slug,
 		kind: kind, phase: phase, body: p.msg.Text, interrupt: p.interrupt, waker: waker, wake: waker != "",
-		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, Seq: p.msg.Seq, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post}})
+		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, Seq: p.msg.Seq, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post, Time: p.msg.Time}})
 	if err != nil {
 		why := "the queue could not take it"
 		if full := (*queueFullError)(nil); errors.As(err, &full) {
@@ -852,6 +852,14 @@ func (b *Broker) markState(w stateWrite) error {
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
 	err := b.chat.Mark(ctx, w.room, chatclient.Mark{Kind: chatserver.MarkDelivery, ID: w.id, Party: b.fullParty(w.to), State: w.state})
+	var ce *chatclient.Error
+	if errors.As(err, &ce) && ce.Status == http.StatusBadRequest {
+		// The room no longer holds the message (its history was cleared, or
+		// it was rotated out). No retry changes that, and a kept state holds
+		// up every state behind it.
+		b.audit("chat", "lever", "allow", "deliver "+w.id+": recording "+w.state+": dropped, the chat server refused it: "+boundedLogin(ce.Word))
+		return nil
+	}
 	if err == nil {
 		ev := ChatEvent{Kind: "delivery", Room: w.room, ID: w.id}
 		if w.from.Kind == rooms.KindUser {
@@ -1119,6 +1127,11 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 	for _, m := range msgs {
 		if m.Seq != 0 && (oldest == 0 || m.Seq < oldest) {
 			oldest = m.Seq
+		}
+	}
+	for _, m := range msgs {
+		if mi, _ := ids.MessageInstance(m.ID); mi == b.chatID.ID() && b.recRooms.clearedSince(id, m.Time) {
+			more = false // cleared, and the server has yet to delete it: nothing older is shown either
 		}
 	}
 	joined, bound := time.Time{}, false

@@ -238,6 +238,12 @@ func (c *roomAdminClient) Rename(ctx context.Context, login, room, name string) 
 	return adminRoom(in), err
 }
 
+func (c *roomAdminClient) Clear(ctx context.Context, login, room string) (bool, error) {
+	var in broker.RoomClearResponse
+	err := c.do(ctx, http.MethodPost, broker.PathOperatorRoomsClear, broker.RoomClearRequest{Login: login, Room: room}, &in, http.StatusOK)
+	return in.Pending, err
+}
+
 func (c *roomAdminClient) Templates(ctx context.Context, login string) ([]remoteproxy.TemplateInfo, error) {
 	var resp broker.AgentListResponse
 	err := c.do(ctx, http.MethodGet, broker.PathOperatorAgentList+"?registry=1&login="+url.QueryEscape(login), nil, &resp, http.StatusOK)

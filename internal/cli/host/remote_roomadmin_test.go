@@ -33,6 +33,9 @@ func TestRoomAdminClient(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(broker.SpawnResponse{Name: "bench-2", Template: "bench", Phase: "running"})
 		case broker.PathOperatorRoomsRename:
 			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Name: "duo", Kind: "page", Source: "page", CanPost: true, CanChange: true})
+		case broker.PathOperatorRoomsClear:
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(broker.RoomClearResponse{Pending: true})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -59,6 +62,9 @@ func TestRoomAdminClient(t *testing.T) {
 	room, err := c.Rename(t.Context(), "op@x", "r1", "duo")
 	if err != nil || room.ID != "r1" || room.Name != "duo" || got["login"] != "op@x" || got["room"] != "r1" || got["name"] != "duo" {
 		t.Fatalf("rename: %+v %v body %v", room, err, got)
+	}
+	if pending, err := c.Clear(t.Context(), "op@x", "r1"); err != nil || !pending || got["login"] != "op@x" || got["room"] != "r1" {
+		t.Fatalf("clear: %v body %v", err, got)
 	}
 	res, err := c.Spawn(t.Context(), "op@x", remoteproxy.SpawnBody{Template: "bench", Task: "go"})
 	if err != nil || res.Name != "bench-2" || got["login"] != "op@x" || got["obtain"] != nil || got["by"] != nil {

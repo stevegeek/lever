@@ -165,7 +165,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 			t.Errorf("chat CSP contains %q: %s", bad, csp)
 		}
 	}
-	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js;", "style-src mac.ts.net/lever/;",
+	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js mac.ts.net/lever/sidecol.js;", "style-src mac.ts.net/lever/;",
 		"img-src mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 		"require-trusted-types-for 'script'", "trusted-types 'none'"} {
 		if !strings.Contains(csp, need) {
@@ -175,7 +175,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 	if strings.Contains(csp, "worker-src") {
 		t.Errorf("push off: the CSP names a worker source: %s", csp)
 	}
-	if want := "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
+	if want := "default-src 'none'; script-src mac.ts.net/lever/agentpanel.js mac.ts.net/lever/base.js mac.ts.net/lever/chat.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/farview.js mac.ts.net/lever/roomadmin.js mac.ts.net/lever/sidecol.js; style-src mac.ts.net/lever/; connect-src 'self'; " +
 		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"; csp != want {
 		t.Errorf("chat CSP\n got %s\nwant %s", csp, want)
@@ -412,13 +412,14 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// sender (agentHook, the keyboard's way to the info); data-ini, a
 		// writer's initials (at most two ASCII letters or digits); the tabs'
 		// fixed roles, states and ids; data-key, which the page only compares.
-		`setAttribute\(`:                                                           37, // + aria-pressed on the framed details; a peer link's href "#" and data-ext
+		`setAttribute\(`:                                                           38, // + aria-pressed on the framed details; a peer link's href "#" and data-ext
 		`setAttribute\('data-ext', p\.text\)`:                                      1,  // the address as written, read back by askExternal, which checks it with externalLink
 		`setAttribute\('data-ext', address\)`:                                      1,  // outLink's address, from its three calls below
 		`outLink\(`:                                                                4,  // the function, and:
 		`outLink\('Open page', page, `:                                             1,  // chatcore.js peerPage, from config's url
 		"outLink\\(`Open on \\$\\{p\\.label\\}`, p\\.chat\\)":                      1,  // chatcore.js peerLink, from config's url and a checked agent name
 		`outLink\('Terminal', p\.terminal, `:                                       1,
+		`setAttribute\('data-ext', s\.open\)`:                                      1, // the terminal beside the chat, the same peerLink
 		`setAttribute\('data-ext', p\.terminal\)`:                                  1, // the Terminal tab of another instance's agent, the same peerLink
 		`setAttribute\('data-ini', initials\(`:                                     2,
 		`setAttribute\('data-agent', c\.agent\)`:                                   1,
@@ -486,22 +487,34 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`const p = terminalPath\(name\)`: 1,
 		"return NAME\\.test\\(str\\(name\\)\\) \\? under\\(`/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}`\\) : '';": 1,
 		`dispatchEvent\(`: 4,
-		`document\.dispatchEvent\(new CustomEvent\('lever:view', \{ detail: \{ view: 'chat' \} \}\)\)`:          1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`:                                    1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:clear-history', \{ detail: \{ opener: from \} \}\)\)`: 1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:                                          1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:view', \{ detail: \{ view: 'chat', beside: terminal \} \}\)\)`: 1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`:                                             1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:clear-history', \{ detail: \{ opener: from \} \}\)\)`:          1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:                                                   1,
 		`\bfetch\(`: 1,
 		`fetch\(under\(agentPath\(me\.name, 'live'\)\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
 		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                            0,
 		`https?:|//[a-z]`:           0,
 		`createPolicy|trustedTypes`: 0,
-		// The one style it sets is the live panel's width, a clamped number
-		// of pixels, through the CSSOM (which style-src allows), never markup.
-		`\.style\b`: 2,
-		"style\\.setProperty\\('--livew', `\\$\\{": 2,
+		`\.style\b`:                 0,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(panel, -1)); got != want {
 			t.Errorf("agentpanel.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
+		}
+	}
+	// sidecol.js sets one style, the column's width: a clamped number of
+	// pixels, through the CSSOM (which style-src allows), never markup.
+	side, err := chatUI.ReadFile("chatui/sidecol.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for re, want := range map[string]int{
+		`\.style\b`: 1,
+		"style\\.setProperty\\('--livew', `\\$\\{w\\}px`\\)":     1,
+		`createElement|setAttribute|\bfetch\(|innerHTML|https?:`: 0,
+	} {
+		if got := len(regexp.MustCompile(re).FindAll(side, -1)); got != want {
+			t.Errorf("sidecol.js has %d of %s, want %d", got, re, want)
 		}
 	}
 	// roomadmin.js, the room and agent dialogs: plain elements with text
@@ -655,7 +668,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "agentpanel.js,apple-touch-icon.png,base.js,chat.css,chat.html,chat.js,chatcore.js,embed.css,embedpanel.html,embedpanel.js,embedterm.js,embedterminal.html,farview.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sw.js," +
+	want := "agentpanel.js,apple-touch-icon.png,base.js,chat.css,chat.html,chat.js,chatcore.js,embed.css,embedpanel.html,embedpanel.js,embedterminal.html,farview.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sidecol.js,sw.js," +
 		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)

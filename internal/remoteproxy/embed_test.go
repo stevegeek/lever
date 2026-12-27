@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,13 +23,6 @@ import (
 
 const testHubOrigin = "https://hub.example:8445"
 
-// embedFiles are every asset a framable document may load.
-func embedFiles() map[string]pageAsset {
-	out := maps.Clone(terminalAssets)
-	maps.Copy(out, embedAssets)
-	return out
-}
-
 func embedHeaders(extra ...string) []string {
 	return append([]string{"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe"}, extra...)
 }
@@ -40,7 +32,7 @@ func embedHeaders(extra ...string) []string {
 func TestEmbedDocuments(t *testing.T) {
 	p := newTermProxy(t)
 	paths := []string{"/lever/embed/terminal/w1", "/lever/embed/panel/w1"}
-	for _, path := range append([]string{"/lever/embed.css", "/lever/embedterm.js", "/lever/embedpanel.js"}, paths...) {
+	for _, path := range append([]string{"/lever/embed.css", "/lever/embedpanel.js"}, paths...) {
 		if rw := chatDo(p.g, chatOp, "GET", path); rw.Code != http.StatusNotFound {
 			t.Errorf("%s with no hub_origins: %d", path, rw.Code)
 		}
@@ -61,7 +53,7 @@ func TestEmbedDocuments(t *testing.T) {
 	}
 	// A refusal, a contact's among them, and every other answer.
 	for _, tc := range []struct{ login, path string }{{"c@x", paths[0]}, {"nobody@x", paths[0]}, {chatOp, "/lever/embed/terminal/W_1"}, {chatOp, "/lever/embed/chat/w1"},
-		{chatOp, chatPagePath}, {chatOp, "/lever/terminal/w1"}, {chatOp, "/lever/go/w1/terminal"}, {chatOp, "/lever/embedterm.js"}} {
+		{chatOp, chatPagePath}, {chatOp, "/lever/terminal/w1"}, {chatOp, "/lever/go/w1/terminal"}, {chatOp, "/lever/embedpanel.js"}, {"c@x", "/lever/own/terminal/w1"}, {chatOp, "/lever/own/terminal/W_1"}} {
 		rw := chatDo(p.g, tc.login, "GET", tc.path)
 		if !strings.Contains(rw.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || rw.Header().Get("X-Frame-Options") != "DENY" {
 			t.Errorf("%s as %s (%d) may be framed: %v", tc.path, tc.login, rw.Code, rw.Header())
@@ -109,7 +101,8 @@ func TestEmbedNavigation(t *testing.T) {
 		"the terminal":     {"GET", "/lever/terminal/w1", embedHeaders(), 403},
 		"a link":           {"GET", "/lever/go/w1/terminal", embedHeaders(), 403},
 		"the api":          {"GET", "/lever/api/agents/w1/info", embedHeaders(), 403},
-		"its script":       {"GET", "/lever/embedterm.js", embedHeaders(), 403},
+		"its script":       {"GET", "/lever/embedpanel.js", embedHeaders(), 403},
+		"own terminal":     {"GET", "/lever/own/terminal/w1", embedHeaders(), 403},
 		"no agent":         {"GET", "/lever/embed/terminal/", embedHeaders(), 403},
 		"a longer path":    {"GET", doc + "/x", embedHeaders(), 403},
 		"another document": {"GET", "/lever/embed/chat/w1", embedHeaders(), 403},
@@ -198,6 +191,90 @@ func TestWatchTicketNeverTypes(t *testing.T) {
 	}
 }
 
+// The history is an operator's, read by the pages' own origin, and a refusal
+// is the broker's.
+func TestTerminalHistory(t *testing.T) {
+	p := newTermProxy(t)
+	const path = "/lever/api/agents/w1/terminal/history"
+	rw := chatDo(p.g, chatOp, "GET", path)
+	if rw.Code != http.StatusOK || rw.Body.String() != "\x1b[31mold\x1b[0m of w1 for "+chatOp+"\n" ||
+		rw.Header().Get("Content-Type") != "text/plain; charset=utf-8" || rw.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("%d %v %q", rw.Code, rw.Header(), rw.Body)
+	}
+	if rw := chatDo(p.g, "c@x", "GET", path); rw.Code != http.StatusForbidden {
+		t.Errorf("a contact: %d", rw.Code)
+	}
+	if rw := chatDo(p.g, chatOp, "GET", path, "Origin", testHubOrigin, "Sec-Fetch-Site", "cross-site"); rw.Code != http.StatusForbidden {
+		t.Errorf("another site: %d", rw.Code)
+	}
+	p.fb.err = &TerminalError{Status: http.StatusTooManyRequests, Reason: "rate"}
+	if rw := chatDo(p.g, chatOp, "GET", path); rw.Code != http.StatusTooManyRequests {
+		t.Errorf("too many: %d", rw.Code)
+	}
+}
+
+// With remote.hub_typing the same ticket may type: the browser's messages
+// reach the broker, and the audit lines say where it came from.
+func TestHubTypingTicket(t *testing.T) {
+	p := newTermProxy(t)
+	p.g.cfg.HubOrigins, p.g.cfg.HubTyping = []string{testHubOrigin}, true
+	c, _, err := p.dial(t, "w1", termHeaders(chatOp), termProtocol, watchTicket(t, p.g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	far := p.far(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { _ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"take"}`)) }()
+	if typ, b, err := termframe.Read(far, 0); err != nil || typ != termframe.Control || string(b) != `{"type":"take"}` {
+		t.Fatalf("the broker got %q %v", b, err)
+	}
+	marked := 0
+	for _, l := range p.audit() {
+		if l.Reason == reasonHubTyping {
+			marked++
+		}
+	}
+	if marked != 2 {
+		t.Errorf("%d audit lines say hub-typing, want the ticket's and the socket's", marked)
+	}
+}
+
+// The terminal beside a chat: this origin alone may frame it, with or
+// without hub_origins, and the chat page may frame it and no other page.
+func TestOwnTerminalDocument(t *testing.T) {
+	p := newTermProxy(t)
+	for _, origins := range [][]string{nil, {testHubOrigin}} {
+		p.g.cfg.HubOrigins = origins
+		rw := chatDo(p.g, chatOp, "GET", "/lever/own/terminal/w1", "Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe")
+		csp := rw.Header().Get("Content-Security-Policy")
+		if rw.Code != http.StatusOK || rw.Header().Get("X-Frame-Options") != "SAMEORIGIN" || !strings.Contains(csp, "; frame-ancestors 'self';") {
+			t.Errorf("%v: %d %q %s", origins, rw.Code, rw.Header().Get("X-Frame-Options"), csp)
+		}
+	}
+	const src = "; frame-src " + testServeHost + "/lever/own/terminal/; "
+	page := chatDo(p.g, chatOp, "GET", chatPagePath)
+	if csp := page.Header().Get("Content-Security-Policy"); !strings.Contains(csp, src) {
+		t.Errorf("the chat page: %s", csp)
+	}
+	if rw := chatDo(p.g, chatOp, "GET", chatAgentsPath); !strings.Contains(rw.Body.String(), `"terminal":true`) {
+		t.Errorf("the agent list: %s", rw.Body)
+	}
+	if rw := chatDo(p.g, "c@x", "GET", chatAgentsPath); strings.Contains(rw.Body.String(), `"terminal"`) {
+		t.Errorf("a contact's agent list: %s", rw.Body)
+	}
+	if got := p.g.frameSources("/s/lab"); len(got) != 1 || got[0] != testServeHost+"/s/lab/lever/own/terminal/" {
+		t.Errorf("under a prefix: %v", got)
+	}
+	cfg := p.g.cfg
+	cfg.Terminal = nil
+	none := chatDo(newTestHandler(cfg), chatOp, "GET", chatPagePath)
+	if csp := none.Header().Get("Content-Security-Policy"); strings.Contains(csp, "frame-src") || none.Header().Get("ETag") == page.Header().Get("ETag") {
+		t.Errorf("no web terminal: %s", csp)
+	}
+}
+
 // A framable document's tag changes with the origins its policy names, and
 // its 304 may be framed as its 200 may.
 func TestEmbedETag(t *testing.T) {
@@ -242,7 +319,6 @@ func TestFrameSources(t *testing.T) {
 // nothing but their own reads.
 func TestEmbedScriptsReach(t *testing.T) {
 	for name, counts := range map[string]map[string]int{
-		"embedterm.js":  {`\bfetch\(`: 1, `new WebSocket\(`: 1, `/watch`: 2, `method: 'POST'`: 1},
 		"embedpanel.js": {`\bfetch\(`: 1, `new WebSocket\(`: 0, `method:`: 0},
 		"farview.js":    {`\bfetch\(`: 0, `new WebSocket\(`: 0, `'iframe'`: 1},
 	} {
@@ -269,14 +345,17 @@ func TestEmbedScriptsReach(t *testing.T) {
 
 // TestFramesInChromium runs chatui/farview.browser.mjs: a hub's page that
 // frames an instance on another site, both served by real gates, the
-// instance with its real ticket, socket and relay before a scripted broker.
+// instance with its real ticket, socket and relay before a scripted broker;
+// a second address of it allows typing from the hub's page.
 // The hub page's API is scripted in the browser.
 func TestFramesInChromium(t *testing.T) {
 	node, chrome, nodePath := playwright(t)
 	p := newTermProxy(t)
-	hubLn, farLn := listenLocal(t), listenLocal(t)
+	p2 := newTermProxy(t)
+	hubLn, farLn, typingLn := listenLocal(t), listenLocal(t), listenLocal(t)
 	_, farPort, _ := net.SplitHostPort(farLn.Addr().String())
-	hub, far := hubLn.Addr().String(), "far.test:"+farPort
+	_, typingPort, _ := net.SplitHostPort(typingLn.Addr().String())
+	hub, far, typing := hubLn.Addr().String(), "far.test:"+farPort, "far.test:"+typingPort
 
 	fc := p.g.cfg
 	fc.ServeHost = far
@@ -287,38 +366,24 @@ func TestFramesInChromium(t *testing.T) {
 	fg := newTestHandler(fc).(*gate)
 	t.Cleanup(fg.closeHijacked)
 	serveTLSAs(t, farLn, fg)
+	tc := p2.g.cfg
+	tc.ServeHost, tc.HubOrigins, tc.HubTyping = typing, fc.HubOrigins, true
+	tg := newTestHandler(tc).(*gate)
+	t.Cleanup(tg.closeHijacked)
+	serveTLSAs(t, typingLn, tg)
 
-	hc := hubConfig(t)
+	// The framing page is an agent instance's, which has terminals of its own
+	// to show too; a hub's is the same page without them.
+	hc := newTermProxy(t).g.cfg
 	hc.ServeHost = hub
-	hc.Peers = []Peer{{Instance: "22222222-2222-4222-8222-222222222222", Name: "lab", URL: "https://" + far, Frames: true}}
+	hc.Peers = []Peer{{Instance: "22222222-2222-4222-8222-222222222222", Name: "lab", URL: "https://" + far, Frames: true},
+		{Instance: "33333333-3333-4333-8333-333333333333", Name: "lab2", URL: "https://" + typing, Frames: true}}
 	serveTLSAs(t, hubLn, newTestHandler(hc))
 
-	// The broker's end: it draws, and keeps whatever comes from the page.
-	typed := make(chan string, 64)
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case c := <-p.fb.ends:
-				go func() { _ = termframe.Write(c, termframe.Output, []byte("hello from w1")) }()
-				go func() {
-					for {
-						_, b, err := termframe.Read(c, 0)
-						if err != nil {
-							return
-						}
-						typed <- string(b)
-					}
-				}()
-			}
-		}
-	}()
+	typed, typedFar := drawnBroker(t, p.fb.ends), drawnBroker(t, p2.fb.ends)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "farview.browser.mjs", "https://"+hub, chrome, "https://"+far, os.Getenv("LEVER_PLAYWRIGHT_SHOTS"))
+	cmd := exec.CommandContext(ctx, node, "farview.browser.mjs", "https://"+hub, chrome, "https://"+far, os.Getenv("LEVER_PLAYWRIGHT_SHOTS"), "https://"+typing)
 	cmd.Dir = "chatui"
 	cmd.Env = append(os.Environ(), "NODE_PATH="+nodePath, "NODE_NO_WARNINGS=1")
 	cmd.WaitDelay = 5 * time.Second
@@ -332,11 +397,50 @@ func TestFramesInChromium(t *testing.T) {
 		t.Errorf("the framed page typed %q", s)
 	default:
 	}
+	var all string
+	for len(typedFar) > 0 {
+		all += <-typedFar
+	}
+	if !strings.Contains(all, `{"type":"take"}`) || !strings.Contains(all, "typed-by-hub-page") || !strings.Contains(all, `{"type":"release"}`) {
+		t.Errorf("where typing is allowed the broker got %q", all)
+	}
 	p.fb.mu.Lock()
 	defer p.fb.mu.Unlock()
 	if !slices.Contains(p.fb.opens, chatOp+" w1") {
 		t.Errorf("opens %v", p.fb.opens)
 	}
+}
+
+// drawnBroker is the broker's end of the terminals in ends: it draws one
+// line, gives the keyboard to who asks, and keeps whatever comes from the page.
+func drawnBroker(t *testing.T, ends <-chan net.Conn) chan string {
+	typed := make(chan string, 256)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	serve := func(c net.Conn) {
+		go func() { _ = termframe.Write(c, termframe.Output, []byte("hello from w1")) }()
+		for {
+			_, b, err := termframe.Read(c, 0)
+			if err != nil {
+				return
+			}
+			typed <- string(b)
+			if string(b) == `{"type":"take"}` {
+				_ = termframe.Write(c, termframe.Control, []byte(`{"type":"state","cols":100,"rows":30,"you":true,"typist":"op"}`))
+			}
+		}
+	}
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case c := <-ends:
+				go serve(c)
+			}
+		}
+	}()
+	return typed
 }
 
 func listenLocal(t *testing.T) net.Listener {

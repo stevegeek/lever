@@ -63,6 +63,8 @@ type agentsAnswer struct {
 	// NewConversation: the page offers the manager's new conversation
 	// (operator only).
 	NewConversation bool `json:"newConversation,omitempty"`
+	// Terminal: this instance has a web terminal (operator only).
+	Terminal bool `json:"terminal,omitempty"`
 	// ChatServer is the central chat server's host, when chat is kept on
 	// one (operator only).
 	ChatServer string `json:"chatServer,omitempty"`
@@ -345,6 +347,7 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 			Uploads: !g.files.cfg.NoUploads, Shares: !g.files.cfg.NoShares}
 	}
 	ans.NewConversation = v.tier == config.TierOperator && g.cfg.NewConversation != nil
+	ans.Terminal = v.tier == config.TierOperator && g.cfg.Terminal != nil
 	if v.tier == config.TierOperator {
 		ans.ChatServer = g.cfg.ChatCentral
 		ans.Peers = slices.Clone(g.cfg.Peers)

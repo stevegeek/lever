@@ -7,13 +7,14 @@
 // or "..". So one with an empty segment ("//evil.test"), an escape ("%2f") or
 // a backslash is refused, and prefix + "/lever/..." always reads as a path on
 // the page's own origin, never as another host.
-const PAGE = /^((?:\/(?!\.{1,2}\/)[A-Za-z0-9._~-]+)*)\/lever\/(?:chat|(?:terminal|embed\/terminal|embed\/panel)\/([^/]+))$/;
+const PAGE = /^((?:\/(?!\.{1,2}\/)[A-Za-z0-9._~-]+)*)\/lever\/(?:(chat)|(terminal|own\/terminal|embed\/terminal|embed\/panel)\/([^/]+))$/;
 
-// pageAt reads a page's path: {prefix, agent}, prefix '' with none and agent
-// as a page of one agent names it (unchecked), or null for any other path.
+// pageAt reads a page's path: {prefix, page, agent}, prefix '' with none, page
+// its name ('chat', 'terminal', ...) and agent as a page of one agent names it
+// (unchecked), or null for any other path.
 export function pageAt(path) {
   const m = PAGE.exec(String(path));
-  return m ? { prefix: m[1], agent: m[2] || '' } : null;
+  return m ? { prefix: m[1], page: m[2] || m[3], agent: m[4] || '' } : null;
 }
 
 // under puts path, an absolute /lever/ path, under the page's prefix. It

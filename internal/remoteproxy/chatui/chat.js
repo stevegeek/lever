@@ -25,10 +25,11 @@
 //   Events chat.js sends, on document:
 //     lever:room     detail: the open room ({id, name, shape, source,
 //                    shared, canPost, canChange, canClear, contacts, pending,
-//                    failed, members, agent, view, side}, plus
+//                    failed, members, agent, view, side, sideTerminal}, plus
 //                    the viewer's login and tier) or null. view is the tab
 //                    shown, 'chat' or 'terminal'; side: the members panel
-//                    holds the right-hand column. Sent when a room
+//                    holds the right-hand column; sideTerminal: that
+//                    column is the agent's web terminal. Sent when a room
 //                    opens or closes, AGAIN ON EVERY LIST READ (so its
 //                    members and states stay current), and on
 //                    lever:room-request.
@@ -43,8 +44,9 @@
 //                         agent just started) opens once a list read holds
 //                         it, unless the person opens another room first.
 //     lever:reload        no detail. Reads the room and agent lists now.
-//     lever:view          detail: {view: 'chat' or 'terminal'}. Shows that tab
-//                         of the open room, where it has tabs.
+//     lever:view          detail: {view: 'chat' or 'terminal', beside}. Shows
+//                         that tab of the open room, where it has tabs;
+//                         beside true opens the terminal beside the chat.
 //     lever:room-request  no detail. Sends lever:room and lever:agents
 //                         again (a script that loaded late asks).
 
@@ -160,6 +162,7 @@ import {
   wakeText,
 } from './chatcore.js';
 import { showFrame } from './farview.js';
+import { columnWidth } from './sidecol.js';
 
 const PAGE = 50; // messages per history request
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
@@ -188,6 +191,10 @@ const UNSENT_MS = 10 * 60000;
 // longer; past UNSENT_MS the page does not send it by itself.
 const HELD_MS = 24 * 3600000;
 const TOO_OLD = { stale: true, blocked: 'it waited for more than 10 minutes' };
+const SIDE_KEY = 'lever.termside'; // localStorage: '0' when the terminal beside the chat is hidden
+// A chat stays open this long before its terminal opens beside it: going
+// through the list opens no session.
+const SIDE_WAIT_MS = 500;
 const MEMBERS_KEY = 'lever.members'; // localStorage: '0' when the members column is closed
 const STALE_NOTE = 'Not sent by itself after more than 10 minutes.';
 
@@ -210,6 +217,15 @@ const el = {
   farpanel: $('farpanel'),
   tabnew: $('tabnew'),
   termaway: $('termaway'),
+  termside: $('termside'),
+  termsideTitle: $('termside-title'),
+  termsideNote: $('termside-note'),
+  termsideHide: $('termside-hide'),
+  termsideOpen: $('termside-open'),
+  sideterm: $('sideterm'),
+  showterm: $('showterm'),
+  showtermLabel: $('showterm-label'),
+  termstrip: $('termstrip'),
   termawayTitle: $('termaway-title'),
   termawayNote: $('termaway-note'),
   termawayOpen: $('termaway-open'),
@@ -324,6 +340,10 @@ let toMeOnly = false; // the To me filter
 // or null; its details beside the terminal.
 let farMember = null;
 let farDetails = false;
+let sideTerm = kept(SIDE_KEY) !== '0'; // the terminal beside the chat shows, kept on the device
+let sideUrl = ''; // the page beside the chat, or on its way there
+let sideTimer = 0;
+const sideWidth = columnWidth(el.termside, $('termgrip'));
 let view = 'chat'; // the tab shown in a room with an agent: 'chat' or 'terminal'
 let sideOpen = kept(MEMBERS_KEY) !== '0'; // a wide screen's members column, kept on the device
 let sheetOpen = false; // the members sheet of a narrower screen, for the open room only
@@ -457,7 +477,7 @@ function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
   const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, canClear: r.canClear, contacts: r.contacts,
-    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, view, side: panelMode === 'side',
+    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, view, side: panelMode === 'side', sideTerminal: !!sideTerminal(),
     login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
@@ -1014,6 +1034,58 @@ function awayMember() {
   return m || pairAgent(chat.room, roster);
 }
 
+// sideTerminal is the web terminal a wide screen shows beside the open chat:
+// {name, at, url, note, open}, url '' while there is none to show, or null
+// where there is no such terminal.
+function sideTerminal() {
+  const where = tabsFor();
+  if (where === 'here' && roster.terminal) {
+    const a = agentRow(chat.agent);
+    const on = a.state === 'running' || a.state === 'unknown';
+    return { name: a.name, at: '', url: on ? under(`/lever/own/terminal/${a.name}`) : '', note: on ? '' : `${a.name} is ${chipText(a)}. Its terminal shows here when it runs.`, open: '' };
+  }
+  const m = where === 'away' ? pairAgent(chat.room, roster) : null;
+  const url = m ? peerFrame(m, roster, 'terminal') : '';
+  if (!url) return null;
+  const p = peerLink(m, roster);
+  return { name: m.name, at: p.label, url, note: '', open: p.terminal };
+}
+
+function syncSide() {
+  const s = view === 'chat' && widest.matches ? sideTerminal() : null;
+  const on = !!s && sideTerm;
+  el.showterm.hidden = !s;
+  expanded(el.showterm, on);
+  setText(el.showtermLabel, on ? 'Hide terminal' : 'Show terminal');
+  el.termstrip.hidden = !s || on;
+  // The live output's column may have changed the width since.
+  if (on && el.termside.hidden) sideWidth.fit();
+  el.termside.hidden = !on;
+  const url = on ? s.url : '';
+  const title = s ? `${s.name}'s terminal${s.at ? ` on ${s.at}` : ''}` : '';
+  if (url !== sideUrl) {
+    sideUrl = url;
+    clearTimeout(sideTimer);
+    showFrame(el.sideterm, '', '');
+    if (url) sideTimer = setTimeout(() => showFrame(el.sideterm, url, title), SIDE_WAIT_MS);
+  }
+  if (!on) return;
+  setText(el.termsideTitle, s.at ? `${s.name} on ${s.at}` : s.name);
+  shown(el.termsideNote, s.note);
+  // The page cannot tell whether that instance's frame loaded, so the link
+  // is always there.
+  el.termsideOpen.hidden = !s.open;
+  setText(el.termsideOpen, `Open on ${s.at}`);
+  if (s.open) el.termsideOpen.setAttribute('data-ext', s.open);
+  else el.termsideOpen.removeAttribute('data-ext');
+}
+
+function showSide(on) {
+  sideTerm = on;
+  keep(SIDE_KEY, on ? '1' : '0');
+  syncSide();
+}
+
 function setView(v) {
   const was = view;
   view = tabsFor() && v === 'terminal' ? 'terminal' : 'chat';
@@ -1033,6 +1105,11 @@ function setView(v) {
 }
 
 function syncView() {
+  syncTabs();
+  syncSide();
+}
+
+function syncTabs() {
   const where = tabsFor();
   if (!where) {
     view = 'chat';
@@ -1078,7 +1155,7 @@ function syncView() {
   if (framed) el.termaway.classList.add('framed');
   else el.termaway.classList.remove('framed');
   if (framed) {
-    setText(el.termawayTitle, `${m.name} on ${at}, watch only`);
+    setText(el.termawayTitle, `${m.name} on ${at}`);
     el.fardetails.setAttribute('aria-pressed', farDetails ? 'true' : 'false');
     el.farpanel.hidden = !farDetails;
     if (term) {
@@ -3413,9 +3490,19 @@ if (typeof widest.addEventListener === 'function') {
   widest.addEventListener('change', () => {
     sheetOpen = false;
     syncMembers();
+    syncView();
     emitRoom();
   });
 }
+el.showterm.addEventListener('click', () => showSide(!sideTerm));
+el.termsideHide.addEventListener('click', () => {
+  showSide(false);
+  el.showterm.focus();
+});
+el.termstrip.addEventListener('click', () => {
+  showSide(true);
+  el.termsideHide.focus();
+});
 el.fardetails.addEventListener('click', () => {
   farDetails = !farDetails;
   syncView();
@@ -3428,7 +3515,11 @@ el.tabs.addEventListener('keydown', (ev) => {
   setView(view === 'chat' ? 'terminal' : 'chat');
   (view === 'chat' ? el.tabchat : el.tabterm).focus();
 });
-document.addEventListener('lever:view', (ev) => setView(ev && ev.detail && ev.detail.view));
+document.addEventListener('lever:view', (ev) => {
+  const d = (ev && ev.detail) || {};
+  if (d.beside === true) showSide(true);
+  setView(d.view);
+});
 // The + menu of the list: its buttons are roomadmin.js's.
 function newMenu(open, refocus) {
   expanded(el.newmenu, open);
@@ -3601,9 +3692,9 @@ function askExternal(href) {
 }
 // A click, Enter on the focused link, Ctrl+click and a middle click (auxclick)
 // all reach the dialog; the link has no address of its own to open.
-// The links to another instance's page (outLink, #termaway) too.
+// The links to another instance's page (outLink, #termaway, #termside) too.
 for (const type of ['click', 'auxclick']) {
-  for (const where of [el.list, el.members, el.termaway]) {
+  for (const where of [el.list, el.members, el.termaway, el.termside]) {
     where.addEventListener(type, (e) => {
       const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
       if (!a) return;

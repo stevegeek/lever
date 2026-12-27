@@ -10,47 +10,69 @@ import (
 // place: that instance serves two small documents that exist only to be
 // framed, and only when remote.hub_origins names who may (Config.HubOrigins).
 //
-//   - /lever/embed/terminal/{agent}: the agent's screen, watch only. Its
-//     ticket (/watch) opens a socket on which nothing the browser sends
-//     reaches the broker (relayTerminal).
+//   - /lever/embed/terminal/{agent}: the agent's screen. Its ticket (/watch)
+//     opens a socket on which nothing the browser sends reaches the broker
+//     (relayTerminal), unless this instance allows typing from those pages
+//     (Config.HubTyping).
 //   - /lever/embed/panel/{agent}: the agent's state, usage and file names.
 //
-// Neither has a control: a script on the framing page could cover the frame
-// and lead a click into it. Each has one link, to the instance's own page in
-// a new tab. The person signs in at this instance as on every page of it; the
-// framing page gets no data and no session, and the frames read no message,
-// no query and no fragment from it.
+// A script on the framing page could cover the frame and lead a click into
+// it, so without HubTyping neither has a control, only a link to the
+// instance's own page in a new tab. The person signs in at this instance as
+// on every page of it; the framing page gets no data and no session, and the
+// frames read no message, no query and no fragment from it.
+//
+// The chat page shows this instance's own terminals beside a chat the same
+// way: /lever/own/terminal/{agent} is the same document, framed by this
+// origin only, with a ticket that may type.
 //
 // Every other answer keeps frame-ancestors 'none' and X-Frame-Options DENY,
-// a refusal of these two included.
+// a refusal of these included.
 
-const embedPrefix = "/lever/embed/"
+const (
+	embedPrefix       = "/lever/embed/"
+	ownTerminalPrefix = "/lever/own/terminal/"
+)
 
-// reasonWatchOnly marks, in the audit log, a ticket and a socket that only
-// watch.
-const reasonWatchOnly = "watch-only"
+// What the audit log says of a hub page's ticket and socket: one that only
+// watches, and one that may type.
+const (
+	reasonWatchOnly = "watch-only"
+	reasonHubTyping = "hub-typing"
+)
 
 // embedDocs are the framable documents, by name, with the scripts each
 // loads; the document is chatui/embed<name>.html.
 var embedDocs = map[string][]string{
-	"terminal": {"/lever/base.js", "/lever/embedterm.js", "/lever/vendor/xterm/xterm.js"},
+	"terminal": terminalScripts(),
 	"panel":    {"/lever/base.js", "/lever/embedpanel.js"},
 }
 
-// embedAssets are the framable documents' own files.
+// embedAssets are the details document's own files; the terminal's are
+// terminalAssets.
 var embedAssets = map[string]pageAsset{
 	"/lever/embed.css":     {"chatui/embed.css", "text/css; charset=utf-8"},
-	"/lever/embedterm.js":  {"chatui/embedterm.js", "text/javascript; charset=utf-8"},
 	"/lever/embedpanel.js": {"chatui/embedpanel.js", "text/javascript; charset=utf-8"},
 }
 
 func embedRows() []route {
 	on := func(g *gate, _ string) bool { return len(g.cfg.HubOrigins) > 0 }
 	rows := []route{
-		{method: "GET", pattern: embedPrefix + "terminal/{agent}", act: ActTerminal, on: on, serve: serveEmbed("terminal")},
-		{method: "GET", pattern: embedPrefix + "panel/{agent}", act: ActInfo, on: on, serve: serveEmbed("panel")},
+		{method: "GET", pattern: embedPrefix + "terminal/{agent}", act: ActTerminal, on: on, serve: func(g *gate, c *call) {
+			g.serveEmbed(c, "terminal", g.cfg.HubOrigins...)
+		}},
+		{method: "GET", pattern: embedPrefix + "panel/{agent}", act: ActInfo, on: on, serve: func(g *gate, c *call) {
+			g.serveEmbed(c, "panel", g.cfg.HubOrigins...)
+		}},
 		{method: "POST", pattern: "/lever/api/agents/{agent}/watch", act: ActTerminal, rule: ruleJSON, on: on, serve: func(g *gate, c *call) {
-			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"], true)
+			mark := reasonWatchOnly
+			if g.cfg.HubTyping {
+				mark = reasonHubTyping
+			}
+			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"], mark)
+		}},
+		{method: "GET", pattern: ownTerminalPrefix + "{agent}", act: ActTerminal, serve: func(g *gate, c *call) {
+			g.serveEmbed(c, "terminal", "'self'")
 		}},
 	}
 	for p := range embedAssets {
@@ -63,15 +85,17 @@ func embedRows() []route {
 
 // serveEmbed answers a framable document: the one answer that names who may
 // frame it.
-func serveEmbed(name string) func(g *gate, c *call) {
-	return func(g *gate, c *call) {
-		c.line.Agent = c.params["agent"]
-		prefix, _ := frontPrefix(c.r)
-		// frame-ancestors decides; X-Frame-Options cannot name an origin.
+func (g *gate) serveEmbed(c *call, name string, ancestors ...string) {
+	c.line.Agent = c.params["agent"]
+	prefix, _ := frontPrefix(c.r)
+	// frame-ancestors decides; X-Frame-Options cannot name an origin.
+	if slices.Equal(ancestors, []string{"'self'"}) {
+		c.w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	} else {
 		c.w.Header().Del("X-Frame-Options")
-		g.serveFile(c.w, c.r, c.line, g.chat.embeds[name],
-			documentCSP(g.cfg.ServeHost, prefix, embedDocs[name], strings.Join(g.cfg.HubOrigins, " "), name == "terminal"))
 	}
+	g.serveFile(c.w, c.r, c.line, g.chat.embeds[name],
+		documentCSP(g.cfg.ServeHost, prefix, embedDocs[name], strings.Join(ancestors, " "), name == "terminal"))
 }
 
 // embedNavigation admits the load of a framable document into a frame of
@@ -98,6 +122,21 @@ func embedPage(p string) bool {
 	name, agent, _ := strings.Cut(rest, "/")
 	_, known := embedDocs[name]
 	return ok && known && agentNameRE.MatchString(agent)
+}
+
+// frameSources are what the chat page may frame, for its policy: this
+// instance's own terminals when it has any, and the pinned instances whose
+// framable pages it shows.
+func (g *gate) frameSources(prefix string) []string {
+	out := g.cfg.frameOrigins()
+	if g.cfg.Terminal != nil {
+		own := "'self'"
+		if cspHost(g.cfg.ServeHost) {
+			own = g.cfg.ServeHost + prefix + ownTerminalPrefix
+		}
+		out = append([]string{own}, out...)
+	}
+	return out
 }
 
 // frameOrigins are the pinned instances whose framable pages this page may

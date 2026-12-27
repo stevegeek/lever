@@ -148,6 +148,18 @@ func TestProbeErrorClass(t *testing.T) {
 	}
 }
 
+// CaptureHistory keeps the colours and the pane's own rows.
+func TestAgentProbeCaptureHistory(t *testing.T) {
+	var calls []string
+	out, err := AgentProbe{R: codeRunner{proc.Result{Stdout: "\x1b[31mred\x1b[0m\n"}, &calls}}.CaptureHistory(context.Background(), "lever--worker", 2000)
+	if err != nil || out != "\x1b[31mred\x1b[0m\n" {
+		t.Fatalf("CaptureHistory = %q, %v", out, err)
+	}
+	if len(calls) != 1 || !strings.Contains(calls[0], "podman exec --user lever lever--worker tmux capture-pane -p -e -t lever:agent -S -2000") {
+		t.Fatalf("calls %q", calls)
+	}
+}
+
 // CapturePane runs one fixed tmux command as the agent user, under its own deadline
 // and a 1 MiB output cap; its failures are classed with no container text.
 func TestAgentProbeCapturePane(t *testing.T) {

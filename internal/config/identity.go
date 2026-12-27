@@ -552,6 +552,9 @@ const (
 // checkHubOrigins checks remote.hub_origins: each an https origin as a
 // pin's url is, once, and not this instance's own page.
 func (a *App) checkHubOrigins() error {
+	if a.Remote.HubTyping && len(a.Remote.HubOrigins) == 0 {
+		return fmt.Errorf("config: remote.hub_typing needs remote.hub_origins: the pages that may type in this instance's terminals")
+	}
 	if n := len(a.Remote.HubOrigins); n > MaxHubOrigins {
 		return fmt.Errorf("config: remote.hub_origins lists %d origins; at most %d", n, MaxHubOrigins)
 	}

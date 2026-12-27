@@ -150,6 +150,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		ChatCentral:     remoteChatCentral(app),
 		Peers:           remotePeers(app),
 		HubOrigins:      slices.Clone(app.Remote.HubOrigins),
+		HubTyping:       app.Remote.HubTyping,
 		Workers:         remoteWorkers(app),
 		Spawned:         remoteSpawned(app, st),
 		SpawnedRecord:   remoteSpawnedRecord(app, st),

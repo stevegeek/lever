@@ -4,14 +4,7 @@ import { load, sseStream, tick } from './fakebrowser.mjs';
 import {
   DASH,
   LIVE_BUFFER_MAX,
-  LIVE_CHAT_MIN,
   LIVE_DOCK_KEY,
-  LIVE_W_DEFAULT,
-  LIVE_W_KEY,
-  LIVE_W_MIN,
-  clampLiveWidth,
-  saveLiveWidth,
-  savedLiveWidth,
   LIVE_SHORT_MS,
   POLL_DEADLINE_MS,
   queuedText,
@@ -34,6 +27,7 @@ import {
   terminalPath,
   verbsFor,
 } from './agentpanel.js';
+import { LIVE_CHAT_MIN, LIVE_W_DEFAULT, LIVE_W_KEY, LIVE_W_MIN, clampLiveWidth, savedLiveWidth, saveLiveWidth } from './sidecol.js';
 
 // ---- the pure parts ------------------------------------------------------
 

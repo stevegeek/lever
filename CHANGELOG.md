@@ -7,6 +7,29 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **An agent's terminal beside its chat.** On a wide screen (1100px and up) an operator has the real terminal
+  in a column on the right of the chat, and can type in it. Drag its edge for the width; **Hide** folds it to
+  a strip. Both are kept per device. It shows for this instance's agents, and for those of an instance the
+  page shows in place (`frames: true`). The Terminal tab stays.
+- **Typing in a terminal shown on a hub's page**, off by default: set `remote.hub_typing: true` with
+  `remote.hub_origins` on the instance. Read
+  "Typing from the hub's page" in the hub guide first: whoever controls the hub's page could trick you into
+  typing there. `lever doctor` says when it is on.
+- **Scroll back in the web terminal.** The wheel up, or **Scroll back**, shows up to 2,000 rows that left the
+  screen, with their colours. It works while watching, and moves nobody else's screen.
+
+### Changed
+
+- A login may open 20 web terminals a minute, up from 6: each chat opened on a wide screen opens one.
+
+### Fixed
+
+- **A message dated ahead no longer silences a room's notifications.** The page remembered the newest message by
+  its sender's clock, so one from an instance whose clock runs fast (up to 10 minutes) held back the notifications
+  for those after it. It goes by the chat server's order now.
+
 ## [2.0.0-alpha.10] - 2026-12-26
 
 ### Upgrade
@@ -901,7 +924,6 @@ version bump moves the block under the new version heading.
 - **`spawn --obtain` keeps the model grant** (T2032). On an `api-key` instance, an agent spawned
   with `--obtain` lost the `llm.generate` grant lever adds to its template, so it could not call
   its model unless the spawner named it too. It is now always kept; naming it is harmless.
-
 
 ## [2.0.0-alpha.2] - 2026-12-14
 
@@ -3448,7 +3470,6 @@ version bump moves the block under the new version heading.
 - **Jail ABI 5, unchanged.** Only host code changed: no agent image rebuild. Run `lever apply`
   after upgrading; it restarts the broker, which `manager.daily_reset` needs. `ssh.enabled` has no
   effect until lever pins a scion with the conduit controls.
-
 
 ## [0.41.1] - 2026-10-15
 

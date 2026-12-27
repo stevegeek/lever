@@ -1,6 +1,9 @@
 // The terminal document's script (stage 4, 4.4): one agent's tmux pane,
 // drawn by the vendored xterm.js (window.Terminal, loaded before this module).
 //
+// The same script runs the page (terminal.html) and the document of a frame
+// (embedterminal.html; see start).
+//
 // The page opens in Watch. A session is two steps: POST
 // /lever/api/agents/{agent}/terminal answers {ticket, cols, rows}; then a
 // WebSocket to .../terminal/ws offers the protocols "lever-term.v1" and the
@@ -52,6 +55,10 @@
 // never connects by itself while hidden. A 401 stops: the person signs in
 // again.
 //
+// The live screen holds no history: tmux keeps it. Scroll back (the button, or
+// the wheel up) reads it, GET .../terminal/history, and draws it over the
+// screen in a terminal of its own; the session goes on below.
+//
 // The server decides who types (it drops input from a session without the
 // keyboard); the page's Watch only mirrors it. Everything the server sends is
 // written as text or into xterm.js; no markup is built from it.
@@ -83,6 +90,8 @@ const hiddenGrace = 30000;
 // the button is enabled, so a click meant for something else, or a page
 // that moves the button under the pointer, does not take the keyboard.
 const clickGuard = 700;
+// The history's rows; the server sends at most as many.
+const pastRows = 2000;
 const agentRE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const ticketRE = /^[A-Za-z0-9_-]{16,128}$/;
 const maxHandle = 64;
@@ -178,13 +187,24 @@ const watchBanner = 'Watch only: your keys go nowhere. Start typing to take the 
 const typingBanner = 'You hold the keyboard. What you type goes to the agent\'s tmux pane. Watch or Detach gives it back.';
 
 function start() {
-  const $ = (id) => document.getElementById(id);
+  // A frame's document has fewer parts than the page: one it lacks is an
+  // element nobody sees.
+  const $ = (id) => document.getElementById(id) || document.createElement('span');
   const el = {
     title: $('title'), back: $('back'), status: $('status'), type: $('type'), detach: $('detach'), banner: $('banner'),
     note: $('note'), term: $('term'), keys: $('keys'), agent: $('s-agent'), typing: $('s-typing'), watching: $('s-watching'),
-    size: $('s-size'), since: $('s-since'), tmux: $('tmuxkeys'), attach: $('attach'),
+    size: $('s-size'), since: $('s-since'), tmux: $('tmuxkeys'), attach: $('attach'), open: $('open'), history: $('history'), past: $('past'), pastTerm: $('pastterm'), live: $('live'),
   };
   const agent = agentFromPath(location.pathname);
+  // framed: the document in a frame, beside a chat of this instance or on a
+  // hub's page (hub). A hub's page could cover the frame or move the focus
+  // into it. So there the server says whether it may type, the first click
+  // after the focus comes never takes the keyboard, and the keyboard goes
+  // back when the focus leaves.
+  const page = (pageAt(location.pathname) || {}).page;
+  const hub = page === 'embed/terminal';
+  const framed = hub || page === 'own/terminal';
+  let mayType = !hub;
   const note = (text) => {
     el.note.textContent = text;
     el.note.hidden = !text;
@@ -198,15 +218,17 @@ function start() {
     return;
   }
   document.title = agent + ' · terminal';
-  el.title.textContent = 'Terminal · ' + agent;
+  el.title.textContent = agent + ' · terminal';
   el.agent.textContent = agent;
   el.attach.textContent = 'lever attach ' + agent;
   el.back.setAttribute('href', under('/lever/chat#agent=' + agent));
+  el.open.setAttribute('href', under(hub ? '/lever/go/' + agent + '/terminal' : '/lever/terminal/' + agent));
+  el.open.hidden = false;
 
   // 4.4's settings: links do nothing, no window reports (the default), no
   // proposed API, 1,000 lines, the system's monospace, no addon. Title
   // changes and the bell are not listened to.
-  const term = new Terminal({
+  const look = {
     cols: 80,
     rows: 24,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
@@ -215,8 +237,10 @@ function start() {
     allowProposedApi: false,
     disableStdin: true,
     cursorBlink: false,
+    theme: framed ? { background: '#0e1819' } : {},
     linkHandler: { activate() {}, allowNonHttpProtocols: false },
-  });
+  };
+  const term = new Terminal(look);
   term.open(el.term);
 
   // mode: 'connecting', 'watch', 'typing', 'paused' (closed while the tab
@@ -242,6 +266,8 @@ function start() {
   let lastActive = -Infinity;
   // Start typing ignores clicks until then.
   let guardUntil = 0;
+  // On a hub's page: the focus came, and no click on Start typing since.
+  let cold = hub;
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const encoder = new TextEncoder();
 
@@ -263,14 +289,18 @@ function start() {
     const closed = mode === 'stopped' || mode === 'paused';
     term.options.disableStdin = !typing;
     el.keys.hidden = !(typing && coarse);
-    el.banner.hidden = closed;
-    el.banner.textContent = typing ? typingBanner : watchBanner;
+    el.banner.hidden = closed || (framed && mode === 'connecting');
+    el.banner.textContent = !framed ? (typing ? typingBanner : watchBanner)
+      : typing ? 'Your keys go to the agent. Messages to it wait until you stop.'
+        : mayType ? 'Watch only until you start typing.' : 'Watch only: this instance does not allow typing from this page.';
+    el.open.textContent = mayType ? 'Open in a tab' : 'Open in a tab to type';
     el.status.className = 'status ' + (mode === 'watch' || typing ? 'live' : closed ? 'off' : '');
     el.status.textContent = { connecting: 'Connecting', watch: 'Watching, live', typing: 'Typing', paused: 'Paused', stopped: 'Closed' }[mode];
-    el.type.textContent = typing ? 'Watch' : closed ? 'Reconnect' : mode === 'watch' && takePending ? 'Asking…' : 'Start typing';
+    el.type.textContent = typing ? (framed ? 'Stop typing' : 'Watch') : closed ? 'Reconnect' : mode === 'watch' && takePending ? 'Asking…' : 'Start typing';
     const disabled = mode === 'connecting' || (mode === 'watch' && takePending);
     if (el.type.disabled && !disabled) guardUntil = Date.now() + clickGuard;
     el.type.disabled = disabled;
+    el.type.hidden = !mayType && !closed;
     el.detach.hidden = mode === 'stopped';
     // tmux keys are per session and only for the one who types.
     el.tmux.disabled = !typing;
@@ -310,6 +340,7 @@ function start() {
     const next = fitFontSize(fs, screen.offsetWidth, screen.offsetHeight, el.term.clientWidth - padW, el.term.clientHeight - padH);
     if (Math.abs(next - fs) >= 0.25) {
       term.options.fontSize = next;
+      if (past && past !== true) past.options.fontSize = next;
       if (tries > 1) requestAnimationFrame(() => fit(tries - 1));
     }
   };
@@ -322,6 +353,7 @@ function start() {
       cols = c;
       rows = r;
       term.resize(c, r);
+      backToLive();
       requestAnimationFrame(() => fit());
     }
     el.size.textContent = c + ' × ' + r;
@@ -345,6 +377,104 @@ function start() {
     lastActive = now;
     control({ type: 'active' });
   };
+
+  // ---- scroll back ----
+  // past is the history's terminal while it shows, true while it is read.
+  let past = null;
+  // reads counts them: a read that was given up finds itself stale.
+  let reads = 0;
+  const backToLive = () => {
+    if (!past) return;
+    reads++;
+    if (past !== true) past.dispose();
+    past = null;
+    el.past.hidden = true;
+    el.history.disabled = false;
+    // The history or a button had the focus: the keys go to the agent again.
+    if (mode === 'typing') term.focus();
+  };
+  const scrollBack = async (lines) => {
+    if (past) return;
+    past = true;
+    const my = ++reads;
+    el.history.disabled = true;
+    let text;
+    try {
+      const r = await fetch(under('/lever/api/agents/' + agent + '/terminal/history'), { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(ticketWait) });
+      if (r.status !== 200) throw new Error(String(r.status));
+      text = await r.text();
+    } catch (e) {
+      if (my !== reads) return;
+      backToLive();
+      note(e && e.message === '429' ? 'Too many reads of the history. Wait a minute.' : 'The history could not be read.');
+      return;
+    }
+    if (my !== reads) return;
+    el.past.hidden = false;
+    past = new Terminal({ ...look, cols: term.cols, rows: term.rows, fontSize: term.options.fontSize, scrollback: pastRows, convertEol: true });
+    past.open(el.pastTerm);
+    const shown = past;
+    // No cursor: this is not the screen that takes keys.
+    past.write('\x1b[?25l' + text.replace(/\n$/, ''), () => {
+      if (past === shown) past.scrollLines(-lines);
+    });
+  };
+  const pastEnd = () => past && past !== true && past.buffer.active.viewportY >= past.buffer.active.baseY;
+  el.history.addEventListener('click', () => scrollBack(Math.max(1, term.rows - 2)));
+  el.live.addEventListener('click', backToLive);
+  // The wheel would reach tmux, which scrolls the pane for everyone.
+  el.term.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.deltaY < 0) scrollBack(3);
+  }, { capture: true, passive: false });
+  // The wheel and a finger scroll anywhere in the box, which can be taller
+  // than the rows drawn. moved holds the part of a row not yet scrolled.
+  let moved = 0;
+  let touchY = 0;
+  const drag = (px) => {
+    if (!past || past === true) return;
+    const screen = el.pastTerm.querySelector('.xterm-screen');
+    moved += px / ((screen && screen.offsetHeight / past.rows) || 16);
+    const n = Math.trunc(moved);
+    moved -= n;
+    if (n) past.scrollLines(n);
+  };
+  el.pastTerm.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.deltaY > 0 && pastEnd()) backToLive();
+    else drag(e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY);
+  }, { capture: true, passive: false });
+  el.pastTerm.addEventListener('touchstart', (e) => {
+    touchY = e.touches[0].clientY;
+  }, { passive: true });
+  el.pastTerm.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    drag(touchY - e.touches[0].clientY);
+    touchY = e.touches[0].clientY;
+  }, { passive: false });
+  // While the history shows, Page Up and Page Down move it and Escape closes
+  // it, and none of them reaches the agent. Any other key is meant for the
+  // live screen, which comes back.
+  document.addEventListener('keydown', (e) => {
+    if (!past || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+    // A copy from the history, say.
+    if ((e.ctrlKey || e.metaKey) && e.target && el.past.contains(e.target)) return;
+    if (past === true) {
+      if (e.key !== 'PageUp' && e.key !== 'PageDown') backToLive();
+      return;
+    }
+    if (e.key === 'PageUp' || e.key === 'PageDown') past.scrollPages(e.key === 'PageUp' ? -1 : 1);
+    else {
+      // The focused button's own keys.
+      if (e.target === el.live && (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab')) return;
+      backToLive();
+      if (e.key !== 'Escape') return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
 
   // Keys and xterm.js's own answers reach the socket only while typing.
   term.onData((d) => {
@@ -383,6 +513,7 @@ function start() {
     const b = e.target && e.target.closest ? e.target.closest('button') : null;
     const key = b && b.getAttribute('data-key');
     if (!key || mode !== 'typing') return;
+    backToLive();
     active();
     if (key === 'ctrl') {
       setCtrl(!ctrl);
@@ -499,7 +630,7 @@ function start() {
     const limit = new AbortController();
     const wait = setTimeout(() => limit.abort(), ticketWait);
     try {
-      r = await fetch(under('/lever/api/agents/' + agent + '/terminal'), {
+      r = await fetch(under('/lever/api/agents/' + agent + (hub ? '/watch' : '/terminal')), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
@@ -528,7 +659,9 @@ function start() {
         stop('You may not open this terminal.');
         return;
       case 409:
-        stop('The agent is not running. Start it from the chat, then Reconnect.');
+        stop(framed ? 'The agent is not running.' : 'The agent is not running. Start it from the chat, then Reconnect.');
+        // In a frame it comes back with the agent.
+        if (framed) schedule(retryDelays.at(-1));
         return;
       case 501:
         stop('This agent has no web terminal here. On the host, run: lever attach ' + agent);
@@ -542,6 +675,7 @@ function start() {
       retry('The terminal did not open.');
       return;
     }
+    if (hub) mayType = body.typing === true;
     setSize(size(body.cols), size(body.rows));
     let sock;
     try {
@@ -610,7 +744,12 @@ function start() {
 
   el.type.addEventListener('click', () => {
     if (mode === 'watch') {
-      if (takePending || Date.now() < guardUntil) return;
+      if (!mayType || takePending) return;
+      if (cold || Date.now() < guardUntil) {
+        cold = false;
+        if (hub) note('Press Start typing once more to take the keyboard.');
+        return;
+      }
       note('');
       setPending(true);
       control({ type: 'take' });
@@ -630,9 +769,24 @@ function start() {
     setTmux(on);
     control({ type: 'tmux-keys', on });
   });
+  // Beside this instance's own chat, the click that brings the focus into the
+  // frame is the person's.
   window.addEventListener('focus', () => {
-    guardUntil = Date.now() + clickGuard;
+    if (!framed || hub) guardUntil = Date.now() + clickGuard;
+    cold = hub;
   });
+  if (hub) {
+    window.addEventListener('blur', () => {
+      if (takePending) {
+        // An answer that still comes finds no one asking, and is released.
+        setPending(false);
+      } else if (mode === 'typing') {
+        control({ type: 'release' });
+        setMode('watch');
+        note('You left the terminal, so the keyboard was released. ' + releaseNote);
+      }
+    });
+  }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       clearTimeout(hideTimer);

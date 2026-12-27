@@ -255,7 +255,7 @@ func TestCheckPeerAddresses(t *testing.T) {
 		t.Fatalf("instance: %+v", r)
 	}
 	app.Chat.Instances[0].Frames = true
-	if r := checkPeerAddresses(app); !strings.Contains(r.detail, "watch only, of lab (") {
+	if r := checkPeerAddresses(app); !strings.Contains(r.detail, "shows terminals in place of lab (") {
 		t.Fatalf("frames: %+v", r)
 	}
 	hub := &config.App{Hub: &config.Hub{}, Chat: config.Chat{Serve: &config.ChatServe{Instances: []config.ChatServeInstance{{Instance: b, URL: "https://b.example.com:8445"}}}}}
@@ -272,8 +272,12 @@ func TestCheckHubOrigins(t *testing.T) {
 		t.Fatalf("none: %+v", r)
 	}
 	app.Remote.HubOrigins = []string{"https://hub.example.com"}
-	if r := checkHubOrigins(app); !r.ok || r.fix != "" || !strings.Contains(r.detail, "https://hub.example.com") {
+	if r := checkHubOrigins(app); !r.ok || r.fix != "" || !strings.Contains(r.detail, "https://hub.example.com") || !strings.Contains(r.detail, "watch only") {
 		t.Fatalf("one: %+v", r)
+	}
+	app.Remote.HubTyping = true
+	if r := checkHubOrigins(app); !r.ok || strings.Contains(r.detail, "watch only") || !strings.Contains(r.detail, "with typing") {
+		t.Fatalf("typing: %+v", r)
 	}
 	app.Remote.BaseURL = "https://front.example.com/s/lab"
 	if r := checkHubOrigins(app); r.fix == "" || !strings.Contains(r.detail, "has a path") {

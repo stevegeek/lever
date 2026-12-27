@@ -73,6 +73,7 @@ type fakeTermExec struct {
 
 func (f *fakeTermExec) exec() *TerminalExec {
 	return &TerminalExec{
+		History: func(context.Context, string, int) (string, error) { return "old rows\n", nil },
 		Container: func(_ context.Context, agent string) (string, error) {
 			f.mu.Lock()
 			gate := f.gate
@@ -393,20 +394,56 @@ func TestTerminalTicketStep(t *testing.T) {
 	f.x.mu.Lock()
 	f.x.notRunning = false
 	f.x.mu.Unlock()
-	// Six opens a minute for one login.
-	// Three went above (scratch, the manager, the one not running).
-	codes := []int{}
-	for range 4 {
-		codes = append(codes, callOperator(t, f.b, http.MethodPost, PathOperatorAgentsTerminal, termBody(opLogin, "worker")).Code)
-	}
-	if codes[0] != http.StatusOK || codes[1] != http.StatusOK || codes[2] != http.StatusOK || codes[3] != http.StatusTooManyRequests {
-		t.Fatalf("open limit: %v", codes)
+	// The opens a minute of one login, over its agents. Three went above
+	// (scratch, the manager, the one not running).
+	for i := 3; i <= termOpensLogin; i++ {
+		want := http.StatusOK
+		if i == termOpensLogin {
+			want = http.StatusTooManyRequests
+		}
+		if rec := callOperator(t, f.b, http.MethodPost, PathOperatorAgentsTerminal, termBody(opLogin, []string{"worker", "scratch"}[i%2])); rec.Code != want {
+			t.Fatalf("open %d: %d, want %d", i+1, rec.Code, want)
+		}
 	}
 	if rec := callOperator(t, f.b, http.MethodPost, PathOperatorAgentsTerminal, termBody(secondOp, "worker")); rec.Code != http.StatusOK {
 		t.Fatalf("another login: %d", rec.Code)
 	}
 	if f.x.count() != 0 {
 		t.Fatal("the ticket step started an exec")
+	}
+}
+
+// The history has the terminal's checks, and a limit of its own.
+func TestTerminalHistory(t *testing.T) {
+	f := termBroker(t)
+	read := func(login, agent string) *httptest.ResponseRecorder {
+		return callOperator(t, f.b, http.MethodPost, PathOperatorAgentsHistory, termBody(login, agent))
+	}
+	if rec := read(opLogin, "worker"); rec.Code != http.StatusOK || rec.Body.String() != "old rows\n" {
+		t.Fatalf("history: %d %q", rec.Code, rec.Body)
+	}
+	if rec := read(contactLogin, "worker"); rec.Code != http.StatusForbidden {
+		t.Errorf("a contact: %d", rec.Code)
+	}
+	if rec := read(opLogin, "nobody"); rec.Code != http.StatusNotFound {
+		t.Errorf("no such agent: %d", rec.Code)
+	}
+	for i := 1; i < termHistoryLogin; i++ {
+		if rec := read(opLogin, "worker"); rec.Code != http.StatusOK {
+			t.Fatalf("read %d: %d", i+1, rec.Code)
+		}
+	}
+	// One at a time for a login.
+	f.b.term.reading[secondOp] = true
+	if rec := read(secondOp, "worker"); rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonTermBusy {
+		t.Errorf("two at once: %d", rec.Code)
+	}
+	delete(f.b.term.reading, secondOp)
+	if rec := read(opLogin, "worker"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("one more: %d", rec.Code)
+	}
+	if rec := read(secondOp, "worker"); rec.Code != http.StatusOK {
+		t.Errorf("another login: %d", rec.Code)
 	}
 }
 

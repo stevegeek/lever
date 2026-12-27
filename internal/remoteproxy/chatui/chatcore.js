@@ -1131,6 +1131,8 @@ export function agentList(body) {
     tier: body.tier === 'operator' ? 'operator' : 'contact',
     // The server offers it to the operator only, and refuses anyone else.
     newConversation: body.tier === 'operator' && body.newConversation === true,
+    // terminal: this instance has a web terminal (operator only).
+    terminal: body.tier === 'operator' && body.terminal === true,
     // chatServer: the central chat server's host (operator only), shown as
     // text; '' for local chat.
     chatServer: body.tier === 'operator' ? oneLine(str(body.chatServer), 255) : '',
@@ -1192,7 +1194,7 @@ export function peerLink(m, roster) {
   return { label: peerLabel(p), chat: `${base}/chat`, terminal: `${base}/terminal` };
 }
 
-// peerFrame is the address of m's watch-only page ('terminal' or 'panel') on
+// peerFrame is the address of m's framable page ('terminal' or 'panel') on
 // its own instance, for an operator, or '' when this instance's config does
 // not frame that one (frames).
 export function peerFrame(m, roster, what) {

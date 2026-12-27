@@ -21,50 +21,14 @@
 // package enforces this.
 
 import { under } from './base.js';
+import { columnWidth } from './sidecol.js';
 import { NAME, api, chipText, oneLine, postJSON, shown, str } from './chatcore.js';
 
 export const VERBS = ['start', 'suspend', 'restart', 'stop', 'new-conversation'];
 export const VERB_LABEL = { start: 'Start', suspend: 'Suspend', restart: 'Restart', stop: 'Stop', 'new-conversation': 'New conversation' };
 
-// The width of the live panel on a wide screen (the right-hand column) is
-// the reader's to set: a grip on its left edge drags it, the arrow keys move
-// it, and the choice lasts on the device. It keeps at least LIVE_CHAT_MIN px
-// for the chat and never goes under LIVE_W_MIN, so a narrower window shrinks
-// it to fit and a wider one gets the saved width back.
 // LIVE_DOCK_KEY: '1' while the reader keeps the panel beside the chat.
 export const LIVE_DOCK_KEY = 'lever.livedock';
-export const LIVE_W_KEY = 'lever.livewidth';
-export const LIVE_W_MIN = 320;
-export const LIVE_W_DEFAULT = 448; // 28rem, the width before it could be set
-export const LIVE_CHAT_MIN = 420;
-export const LIVE_W_STEP = 24;
-
-// clampLiveWidth is w kept between LIVE_W_MIN and what leaves the chat its
-// share of a viewport vw px wide; a non-number is the default.
-export function clampLiveWidth(w, vw) {
-  const n = Number(w);
-  const max = Math.max(LIVE_W_MIN, Math.floor(Number(vw) || 0) - LIVE_CHAT_MIN);
-  const v = Number.isFinite(n) && n > 0 ? Math.round(n) : LIVE_W_DEFAULT;
-  return Math.min(Math.max(v, LIVE_W_MIN), max);
-}
-
-// savedLiveWidth reads the stored width, 0 when none (or no storage).
-export function savedLiveWidth(storage) {
-  try {
-    const n = Number(storage.getItem(LIVE_W_KEY));
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  } catch {
-    return 0;
-  }
-}
-
-export function saveLiveWidth(storage, w) {
-  try {
-    storage.setItem(LIVE_W_KEY, String(Math.round(w)));
-  } catch {
-    // no storage: the width lasts until the page is closed
-  }
-}
 
 export function agentPath(name, rest) {
   return `/lever/api/agents/${encodeURIComponent(str(name))}/${rest}`;
@@ -741,7 +705,8 @@ function start() {
     if (room && room.view === 'terminal' && agentOf(room.agent)) return 'fill';
     // A chat with no agent of this instance never has one's output beside it.
     if (room && !(room.members || []).some((m) => m && m.kind === 'agent')) return '';
-    return docked && wide.matches && !(room && room.side) ? 'dock' : '';
+    // The web terminal has that place where there is one (chat.js).
+    return docked && wide.matches && !(room && (room.side || room.sideTerminal)) ? 'dock' : '';
   }
 
   function wantLive() {
@@ -911,75 +876,13 @@ function start() {
     el.agent.value = liveName;
   }
 
-  // ---- the panel's width ---------------------------------------------------
-
-  // The width the chat and the column share: the chat pane's, which is the
-  // window less the room list on a wide screen.
-  const availW = () => (el.live.parentElement && el.live.parentElement.clientWidth) || window.innerWidth;
-  let liveW = savedLiveWidth(store());
-  let sizing = false; // a drag is on: syncLive keeps the class
-  function setLiveWidth(w, keep) {
-    liveW = clampLiveWidth(w, availW());
-    el.live.style.setProperty('--livew', `${liveW}px`);
-    el.grip.ariaValueNow = String(liveW);
-    el.grip.ariaValueMin = String(LIVE_W_MIN);
-    el.grip.ariaValueMax = String(clampLiveWidth(1e6, availW()));
-    if (keep) saveLiveWidth(store(), liveW);
-  }
-  // The saved width is clamped to the window each time, not overwritten: a
-  // narrow window shrinks the panel and a wide one gets the choice back.
-  function fitLiveWidth() {
-    el.live.style.setProperty('--livew', `${clampLiveWidth(liveW || LIVE_W_DEFAULT, availW())}px`);
-  }
-  if (el.grip) {
-    setLiveWidth(liveW || LIVE_W_DEFAULT, false);
-    let from = null;
-    el.grip.addEventListener('pointerdown', (e) => {
-      if (e.button !== undefined && e.button !== 0) return;
-      from = { x: e.clientX, w: clampLiveWidth(liveW || LIVE_W_DEFAULT, availW()) };
-      if (el.grip.setPointerCapture) el.grip.setPointerCapture(e.pointerId);
-      sizing = true;
-      el.live.classList.add('sizing');
-      e.preventDefault();
-    });
-    el.grip.addEventListener('pointermove', (e) => {
-      if (from) setLiveWidth(from.w + (from.x - e.clientX), false);
-    });
-    const end = () => {
-      if (!from) return;
-      from = null;
-      sizing = false;
-      el.live.classList.remove('sizing');
-      setLiveWidth(liveW, true);
-    };
-    el.grip.addEventListener('pointerup', end);
-    el.grip.addEventListener('pointercancel', end);
-    el.grip.addEventListener('lostpointercapture', end);
-    el.grip.addEventListener('keydown', (e) => {
-      const d = { ArrowLeft: LIVE_W_STEP, ArrowRight: -LIVE_W_STEP }[e.key];
-      if (d) {
-        setLiveWidth(clampLiveWidth(liveW || LIVE_W_DEFAULT, availW()) + d, true);
-      } else if (e.key === 'Home') {
-        setLiveWidth(LIVE_W_MIN, true);
-      } else if (e.key === 'End') {
-        setLiveWidth(1e6, true);
-      } else if (e.key === 'Escape' || e.key === 'Enter') {
-        setLiveWidth(LIVE_W_DEFAULT, true);
-      } else {
-        return;
-      }
-      e.preventDefault();
-    });
-    el.grip.addEventListener('dblclick', () => setLiveWidth(LIVE_W_DEFAULT, true));
-    window.addEventListener('resize', () => {
-      fitLiveWidth();
-      el.grip.ariaValueMax = String(clampLiveWidth(1e6, availW()));
-    });
-  }
+  const width = columnWidth(el.live, el.grip);
 
   function syncLive() {
     const list = agents();
     const where = mode();
+    // The terminal's column may have changed the width since.
+    if (where === 'dock' && el.live.hidden) width.fit();
     el.live.hidden = !where;
     if (el.live.hidden) {
       stopLive();
@@ -998,7 +901,7 @@ function start() {
     renderOptions();
     const a = agentOf(liveName);
     el.dot.className = `mdot st-${a ? a.state : 'unknown'}`;
-    el.live.className = `live ${where}${sizing ? ' sizing' : ''}`;
+    el.live.className = `live ${where}${width.sizing() ? ' sizing' : ''}`;
     el.agent.hidden = where === 'fill';
     // The Terminal tab's panel, or a column of its own.
     for (const [k, v] of where === 'fill' ? [['role', 'tabpanel'], ['aria-labelledby', 'tabterm']] : [['role', ''], ['aria-labelledby', '']]) {
@@ -1172,18 +1075,21 @@ function start() {
   });
   // From the tab to beside the chat, and from there away.
   el.toggle.addEventListener('click', () => {
-    docked = mode() === 'fill';
-    try {
-      store().setItem(LIVE_DOCK_KEY, docked ? '1' : '0');
-    } catch {
-      // no storage: the choice lasts until the page is closed
+    const terminal = !!(room && room.sideTerminal);
+    if (!terminal) {
+      docked = mode() === 'fill';
+      try {
+        store().setItem(LIVE_DOCK_KEY, docked ? '1' : '0');
+      } catch {
+        // no storage: the choice lasts until the page is closed
+      }
     }
     if (gone && gone.name === liveName) gone = null;
     refused = '';
-    document.dispatchEvent(new CustomEvent('lever:view', { detail: { view: 'chat' } }));
+    document.dispatchEvent(new CustomEvent('lever:view', { detail: { view: 'chat', beside: terminal } }));
     syncAll();
     // Closed, the button is gone.
-    const to = docked ? null : [$('tabterm'), $('showmembers'), el.more].find(shows);
+    const to = docked || terminal ? null : [$('tabterm'), $('showmembers'), el.more].find(shows);
     if (to) to.focus();
   });
   if (typeof wide.addEventListener === 'function') wide.addEventListener('change', () => syncAll());

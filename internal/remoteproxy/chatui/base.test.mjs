@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { pageAt, under } from './base.js';
 
 test('the prefix is what stands before /lever/ in the page\'s own path', () => {
-  assert.deepEqual(pageAt('/lever/chat'), { prefix: '', agent: '' });
-  assert.deepEqual(pageAt('/s/a-1/lever/chat'), { prefix: '/s/a-1', agent: '' });
-  assert.deepEqual(pageAt('/s/a.b_c~d/lever/terminal/w1'), { prefix: '/s/a.b_c~d', agent: 'w1' });
-  assert.deepEqual(pageAt('/lever/embed/terminal/w1'), { prefix: '', agent: 'w1' });
-  assert.deepEqual(pageAt('/s/a/lever/embed/panel/w1'), { prefix: '/s/a', agent: 'w1' });
-  assert.deepEqual(pageAt('/lever/x/lever/chat'), { prefix: '/lever/x', agent: '' }, 'the last /lever/ is the page\'s');
-  assert.deepEqual(pageAt('/..a/lever/chat'), { prefix: '/..a', agent: '' });
+  assert.deepEqual(pageAt('/lever/chat'), { prefix: '', page: 'chat', agent: '' });
+  assert.deepEqual(pageAt('/s/a-1/lever/chat'), { prefix: '/s/a-1', page: 'chat', agent: '' });
+  assert.deepEqual(pageAt('/s/a.b_c~d/lever/terminal/w1'), { prefix: '/s/a.b_c~d', page: 'terminal', agent: 'w1' });
+  assert.deepEqual(pageAt('/lever/embed/terminal/w1'), { prefix: '', page: 'embed/terminal', agent: 'w1' });
+  assert.deepEqual(pageAt('/s/a/lever/own/terminal/w1'), { prefix: '/s/a', page: 'own/terminal', agent: 'w1' });
+  assert.deepEqual(pageAt('/s/a/lever/embed/panel/w1'), { prefix: '/s/a', page: 'embed/panel', agent: 'w1' });
+  assert.deepEqual(pageAt('/lever/x/lever/chat'), { prefix: '/lever/x', page: 'chat', agent: '' }, 'the last /lever/ is the page\'s');
+  assert.deepEqual(pageAt('/..a/lever/chat'), { prefix: '/..a', page: 'chat', agent: '' });
 });
 
 // Read as a URL, each of these would send a prefixed path to another host,

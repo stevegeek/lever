@@ -186,8 +186,9 @@ these hold:
   [spawned agents and stable links](#spawned-agents-and-stable-links)).
 
 None of these pages changes anything on `GET`, and every answer to them forbids framing
-(`frame-ancestors 'none'` and `X-Frame-Options: DENY`); only the two watch-only pages of
-`remote.hub_origins` may be framed, by the origins it lists. The chat page marks no room read until the
+(`frame-ancestors 'none'` and `X-Frame-Options: DENY`); only the two pages of
+`remote.hub_origins` may be framed, by the origins it lists, and the terminal beside a chat, by this
+origin. The chat page marks no room read until the
 user taps or types on it, so a link that opens it clears no unread badge. Every other cross-site
 request stays refused: any `/lever/api/` route, every write, the terminal's socket, frames and
 subresources. When the proxy refuses a top-level page load, it answers a small HTML page with an
@@ -404,7 +405,8 @@ also share the browser's storage. Drafts, unsent messages and the open room are 
 those of two instances' own rooms do not mix. A room both instances are in has one id: in one tab, a
 draft or an unsent message of it can show, and be sent, through the other instance. These settings
 are shared: the read-aloud voice, "Send dictation at once" and
-"Read new replies aloud" of a login, the live panel's width and whether it is beside the chat, and
+"Read new replies aloud" of a login, the width of the column beside the chat, whether the live
+output and the terminal are there, and
 whether a room's members are open.
 
 ### Worked example: exe.dev
@@ -626,10 +628,18 @@ the right, open until you close it (kept in the browser, per device); on a small
 chat. Each instance's agents are under its name. Click an agent for Chat, Terminal and Details, as far as
 each applies. An operator's Manage room is there too.
 
-On a wide screen, **Show beside the chat** on the Terminal tab puts the live output in a column on the
-right of the chat, until you close it. In a group room the Members column takes its place while it is
-open. Drag the strip on the column's left edge to make it wider or narrower (or focus it and use the
-arrow keys; Home and End jump to the narrowest and widest, Enter or a double click resets it). Both
+On a wide screen (1100px and up) an operator also has the agent's [terminal](#the-terminal) in a column
+on the right of its chat. **Hide** or **Hide terminal** folds it to a thin strip, and **Show terminal**
+brings it back. It opens in Watch half a second after the chat does; **Start typing** takes the keyboard.
+While it is hidden, or another tab of the browser is in front for 30 seconds, it keeps no session. An
+agent of another instance has the same column if its page [shows in place](/hub/#an-agents-terminal-in-place).
+
+In a group room, and on an instance with no web terminal (OrbStack), the column can hold the
+[live output](#the-live-output) instead: **Show beside the chat** on the Terminal tab puts it there, until
+you close it. In a group room the Members column takes its place while it is open.
+
+Drag the strip on the column's left edge to make it wider or narrower (or focus it and use the
+arrow keys; Home and End jump to the narrowest and widest, Enter or a double click resets it). These
 choices are kept in the browser, per device. The chat always keeps at least 420px, so a narrower window
 shrinks the column and a wider one gives your width back.
 
@@ -840,8 +850,8 @@ resume the manager's `lever-manager agent resume` runs (ticket staging included)
 
 ### The live output
 
-An operator's page shows an agent's screen, live, on the **Terminal** tab of the chat with it, or in a
-column beside the chat on a wide screen. The page reads it only while it shows. It is text, without colour, and follows the agent's Claude
+An operator's page shows an agent's screen, live, on the **Terminal** tab of the chat with it, or, where
+the terminal itself is not there, in a column beside the chat on a wide screen. The page reads it only while it shows. It is text, without colour, and follows the agent's Claude
 Code pane. It sends no key; for that, open the [terminal](#the-terminal).
 
 - **How the pane is read.** The broker runs one fixed `tmux capture-pane` in the agent's container,
@@ -881,7 +891,11 @@ itself.
   pasted into its pane, from either queue, so no message lands in the middle of your line. After a
   release, the next delivery is pasted after whatever was left in the prompt and presses Enter: the
   page says "Anything left in the prompt is sent with the next message."
-- **A delivery leaves copy mode.** Scrolling an agent's terminal, here or in `lever attach`, puts tmux in
+- **Scroll back.** Turn the wheel up on the terminal, or press **Scroll back**, to read what left the
+  screen: up to 2,000 rows, with their colours, as they were at that moment. It works in Watch too, and
+  nobody else's screen moves. Page Up, Page Down, the wheel and a finger move in it. **Back to live**,
+  Escape, or scrolling past the end closes it; any other key closes it and goes to the terminal as usual.
+- **A delivery leaves copy mode.** Scrolling in `lever attach`, or with tmux's keys, puts tmux in
   copy mode. The next message to the agent ends it, so the view jumps back to the newest output.
 - **One typist among web sessions only.** `lever attach` on the host can type at the same time, and
   deliveries do not wait for it. `lever attach --detach-others` detaches web clients too; the page
@@ -923,14 +937,17 @@ How it is built, and its limits:
   Input is at most 64 KiB a second: past it the broker reads more slowly, and never drops a byte.
   Output is at most 256 KiB a second averaged over 5 seconds: past it the session closes with the
   reason `too fast`. At most 2 sessions for each login and agent, 4 for each agent and 8 for the
-  instance (429 `busy`); at most 6 opens a minute for each login and 12 for each agent (429
-  `rate`). A session lives 60 minutes, then the page opens a new one in Watch, which checks the
+  instance (429 `busy`); at most 20 opens a minute for each login and 12 for each agent, and
+  30 reads of the history a minute for each login (429 `rate`), one at a time (429 `busy`). A session lives 60 minutes, then the page opens a new one in Watch, which checks the
   login again. A ping every 30 seconds; no answer for 90 seconds closes it.
-- **Watching from a hub's page.** With `remote.hub_origins` set, a hub's page can show this terminal in
-  place, watch only ([how](/hub/#an-agents-terminal-in-place)). It counts in the limits above.
+- **Beside the chat.** The column is a frame of `/lever/own/terminal/<name>`, a smaller document with the
+  same script and policy, which only this origin may frame. xterm.js still never runs in the chat page.
+- **On a hub's page.** With `remote.hub_origins` set, a hub's page can show this terminal in place: to
+  watch, and with `remote.hub_typing` to type ([how](/hub/#an-agents-terminal-in-place)). It counts in the
+  limits above.
 - **Audit.** The broker writes one line for each open, take, release and close, with the login,
-  the agent, the session and counts (input frames, input bytes, output bytes). **What was typed and
-  what was shown are never recorded**, in any log. The proxy writes one line for the WebSocket, not
+  the agent, the session and counts (input frames, input bytes, output bytes). Reading the history writes one line too. **What was
+  typed and what was shown are never recorded**, in any log. The proxy writes one line for the WebSocket, not
   one per frame, so the log holds no timing of keys either.
 
 ### The buttons

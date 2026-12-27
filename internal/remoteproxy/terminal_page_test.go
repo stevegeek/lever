@@ -178,7 +178,8 @@ func TestTerminalDocument(t *testing.T) {
 }
 
 // The terminal's script writes text only, as the chat page's does; it
-// builds no element and requests only its two routes.
+// builds no element but the stand-in for one a frame's document lacks, and
+// requests only its own routes.
 func TestTerminalPageHasNoMarkupSink(t *testing.T) {
 	js, err := chatUI.ReadFile("chatui/terminal.js")
 	if err != nil {
@@ -188,20 +189,25 @@ func TestTerminalPageHasNoMarkupSink(t *testing.T) {
 		t.Errorf("terminal.js contains %q: it writes text only", m)
 	}
 	for re, want := range map[string]int{
-		`createElement`:                  0,
-		`createPolicy|trustedTypes`:      0,
-		`setAttribute\(`:                 2,
-		`setAttribute\('aria-pressed', `: 1,
+		`createElement`: 1,
+		`document\.getElementById\(id\) \|\| document\.createElement\('span'\)`: 1,
+		`createPolicy|trustedTypes`: 0,
+		`setAttribute\(`:            3,
+		`el\.open\.setAttribute\('href', under\(hub \? '/lever/go/' \+ agent \+ '/terminal' : '/lever/terminal/' \+ agent\)\)`: 1,
+		`setAttribute\('aria-pressed', `:                                 1,
 		`setAttribute\('href', under\('/lever/chat#agent=' \+ agent\)\)`: 1,
-		`\bfetch\(`: 1,
-		`fetch\(under\('/lever/api/agents/' \+ agent \+ '/terminal'\), `: 1,
+		`\bfetch\(`: 2,
+		`fetch\(under\('/lever/api/agents/' \+ agent \+ \(hub \? '/watch' : '/terminal'\)\), `: 1,
+		`fetch\(under\('/lever/api/agents/' \+ agent \+ '/terminal/history'\), `:               1,
+		// It takes nothing from a page that frames it, and sends it nothing.
+		`postMessage|'message'|location\.(search|hash)|document\.referrer|window\.(parent|top|opener|name)|sessionStorage`: 0,
 		`new WebSocket\(`: 1,
 		`new WebSocket\('wss://' \+ location\.host \+ under\('/lever/api/agents/' \+ agent \+ '/terminal/ws'\), \[PROTOCOL, ticket\]\)`: 1,
-		`\.\s*open\s*\(`:      1, // term.open, xterm.js's
+		`\.\s*open\s*\(`:      2, // term.open and past.open, xterm.js's
 		`\.input\(`:           1, // the key bar, through xterm.js
 		`\.paste\(`:           1, // a cleaned paste, through xterm.js
-		`\.write\(`:           1, // the pane's output, into xterm.js
-		`textContent\s*=`:     12,
+		`\.write\(`:           2, // the pane's output and its history, into xterm.js
+		`textContent\s*=`:     13,
 		`localStorage|cookie`: 0,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {

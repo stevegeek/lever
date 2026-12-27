@@ -42,6 +42,9 @@ type TerminalBackend interface {
 	Ticket(ctx context.Context, login, agent string) (cols, rows int, err error)
 	// Open opens the session: a stream of termframe frames.
 	Open(ctx context.Context, login, agent string) (io.ReadWriteCloser, error)
+	// History is what scrolled off the agent's pane, then its screen, with
+	// colour sequences.
+	History(ctx context.Context, login, agent string) ([]byte, error)
 }
 
 // TerminalError is the broker's refusal: its status and its reason word.
@@ -79,8 +82,10 @@ const DecisionDenyTerminal Decision = "deny-terminal"
 type termTicket struct {
 	login, agent string
 	until        time.Time
-	// watch: the socket only watches (embed.go).
-	watch bool
+	// mark is what the audit log says of a framed page's session (embed.go):
+	// reasonWatchOnly, whose socket only watches, or reasonHubTyping; "" for
+	// this instance's own pages.
+	mark string
 }
 
 // termState is the gate's tickets and open sockets.
@@ -104,7 +109,7 @@ func (t *termState) clock() time.Time {
 }
 
 // mintTerminalTicket issues a ticket for login and agent: once, 30 s.
-func (g *gate) mintTerminalTicket(login, agent string, watch bool) string {
+func (g *gate) mintTerminalTicket(login, agent, mark string) string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	k := base64.RawURLEncoding.EncodeToString(b)
@@ -130,20 +135,19 @@ func (g *gate) mintTerminalTicket(login, agent string, watch bool) string {
 		}
 		delete(t.tickets, oldest)
 	}
-	t.tickets[k] = termTicket{login: login, agent: agent, until: now.Add(termTicketTTL), watch: watch}
+	t.tickets[k] = termTicket{login: login, agent: agent, until: now.Add(termTicketTTL), mark: mark}
 	return k
 }
 
 // spendTerminalTicket spends ticket whatever the outcome, and reports
-// whether it was unused, in time, and for this login and agent, and whether
-// it is for watching only.
-func (g *gate) spendTerminalTicket(ticket, login, agent string) (ok, watch bool) {
+// whether it was unused, in time, and for this login and agent, and its mark.
+func (g *gate) spendTerminalTicket(ticket, login, agent string) (ok bool, mark string) {
 	t := &g.term
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	tk, found := t.tickets[ticket]
 	delete(t.tickets, ticket)
-	return found && ticket != "" && tk.login == login && tk.agent == agent && t.clock().Before(tk.until), tk.watch
+	return found && ticket != "" && tk.login == login && tk.agent == agent && t.clock().Before(tk.until), tk.mark
 }
 
 // ticketFrom reads Sec-WebSocket-Protocol: exactly lever-term.v1 and one
@@ -188,9 +192,9 @@ func terminalRefusal(err error) (int, string) {
 	return http.StatusBadGateway, "unavailable"
 }
 
-// serveTerminalTicket answers step 1; watch, for a session that can never
-// type.
-func (g *gate) serveTerminalTicket(w http.ResponseWriter, r *http.Request, line *AuditLine, login, agent string, watch bool) {
+// serveTerminalTicket answers step 1. With mark reasonWatchOnly the session
+// can never type.
+func (g *gate) serveTerminalTicket(w http.ResponseWriter, r *http.Request, line *AuditLine, login, agent, mark string) {
 	line.Agent = agent
 	refuse := func(status int, word string) {
 		line.Reason = word
@@ -211,14 +215,37 @@ func (g *gate) serveTerminalTicket(w http.ResponseWriter, r *http.Request, line 
 		refuse(http.StatusBadGateway, "unavailable")
 		return
 	}
-	if watch {
-		line.Reason = reasonWatchOnly
-	}
+	line.Reason = mark
 	g.answerChatJSON(w, r, line, DecisionAllow, http.StatusOK, struct {
 		Ticket string `json:"ticket"`
 		Cols   int    `json:"cols"`
 		Rows   int    `json:"rows"`
-	}{g.mintTerminalTicket(login, agent, watch), cols, rows})
+		// Typing: the session may ask for the keyboard.
+		Typing bool `json:"typing"`
+	}{g.mintTerminalTicket(login, agent, mark), cols, rows, mark != reasonWatchOnly})
+}
+
+// serveTerminalHistory answers the pane's history, for a page to scroll back
+// in. It is read apart from the session, so one that only watches has it too
+// and nobody else's screen moves.
+func (g *gate) serveTerminalHistory(w http.ResponseWriter, r *http.Request, line *AuditLine, login, agent string) {
+	line.Agent = agent
+	refuse := func(status int, word string) {
+		line.Reason = word
+		g.answerWakeJSON(w, r, line, DecisionDenyTerminal, status, map[string]string{"error": word})
+	}
+	if g.cfg.Terminal == nil {
+		refuse(http.StatusNotImplemented, "not-built")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), termBrokerWait)
+	defer cancel()
+	text, err := g.cfg.Terminal.History(ctx, login, agent)
+	if err != nil {
+		refuse(terminalRefusal(err))
+		return
+	}
+	g.answerChat(w, line, DecisionAllow, http.StatusOK, func() { w.Header().Set("Cache-Control", "no-store") }, text, r)
 }
 
 // serveTerminalSocket answers step 2.
@@ -246,9 +273,9 @@ func (g *gate) serveTerminalSocket(w http.ResponseWriter, r *http.Request, line 
 		return
 	}
 	ticket, ok := ticketFrom(r)
-	watch := false
+	mark := ""
 	if ok {
-		ok, watch = g.spendTerminalTicket(ticket, login, agent)
+		ok, mark = g.spendTerminalTicket(ticket, login, agent)
 	}
 	if !ok {
 		refuse(http.StatusForbidden, DecisionDenyTerminal, "ticket")
@@ -295,9 +322,7 @@ func (g *gate) serveTerminalSocket(w http.ResponseWriter, r *http.Request, line 
 	}
 	c.SetReadLimit(termReadLimit)
 	line.Decision, line.Status = DecisionAllow, http.StatusSwitchingProtocols
-	if watch {
-		line.Reason = reasonWatchOnly
-	}
+	line.Reason = mark
 	g.audit(*line)
 
 	relay := &termRelay{cancel: cancel}
@@ -317,7 +342,7 @@ func (g *gate) serveTerminalSocket(w http.ResponseWriter, r *http.Request, line 
 		delete(g.term.open, relay)
 		g.term.mu.Unlock()
 	}()
-	g.relayTerminal(ctx, c, stream, watch)
+	g.relayTerminal(ctx, c, stream, mark == reasonWatchOnly)
 }
 
 // relayTerminal carries frames between the browser's socket and the

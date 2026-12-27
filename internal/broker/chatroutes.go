@@ -87,8 +87,9 @@ type ChatOperatorRecord struct {
 // The operator-socket routes of the live panel, the terminal, agent info,
 // lifecycle and page rooms. Each checks the operator tier itself.
 const (
-	PathOperatorAgentsLive     = "/operator/agents/live"      // panewatch.go
-	PathOperatorAgentsTerminal = "/operator/agents/terminal"  // terminal.go
+	PathOperatorAgentsLive     = "/operator/agents/live"     // panewatch.go
+	PathOperatorAgentsTerminal = "/operator/agents/terminal" // terminal.go
+	PathOperatorAgentsHistory  = "/operator/agents/terminal/history"
 	PathOperatorAgentsInfo     = "/operator/agents/info"      // operator_info.go
 	PathOperatorWorkerRestart  = "/operator/worker/restart"   // operator_lifecycle.go
 	PathOperatorManagerLine    = "/operator/manager/line"     // operator_lifecycle.go

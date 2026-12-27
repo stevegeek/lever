@@ -1,4 +1,4 @@
-/* The terminal document (terminal.html). Colours follow chat.css. */
+/* The terminal documents (terminal.html, embedterminal.html). Colours follow chat.css. */
 :root {
   --bg: #f3f7f6;
   --panel: #ffffff;
@@ -102,6 +102,10 @@ header button:disabled { opacity: .5; cursor: default; }
   border-radius: 10px;
   background: var(--screen);
 }
+/* What scrolled off the screen, over it (terminal.js, scrollBack). */
+.termbox { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; }
+.past { position: absolute; inset: 0; display: flex; }
+.past button { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); height: 38px; padding: 0 16px; border: 0; border-radius: 19px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; box-shadow: 0 2px 10px rgb(0 0 0 / .5); cursor: pointer; }
 .secret { margin: 0; font-size: 12px; color: var(--muted); }
 .keys {
   display: grid;
@@ -137,9 +141,18 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .switch { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 13px; }
 /* A phone: the screen and the key bar only; the panel and the subtitle go. */
 @media (max-width: 719.98px) {
-  .panel, .sub { display: none; }
+  .panel, .sub, .wide { display: none; }
+  .back { font-size: 0; }
   header { gap: 8px; padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
   header button { height: 36px; padding: 0 10px; font-size: 14px; }
   .screen { padding: 6px; gap: 4px; }
   .term { padding: 4px; border-radius: 6px; }
 }
+/* In a frame, beside a chat or on a hub's page (embedterminal.html). */
+.framed { height: 100%; }
+.framed header { padding: 6px 12px; gap: 10px; }
+.framed .status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.framed .open { color: var(--accent); font-size: 13px; }
+.framed header button { height: 34px; padding: 0 12px; font-size: 13px; }
+.framed .banner, .framed .note { padding: 6px 12px; font-size: 12px; }
+.framed .screen { min-height: 0; padding: 8px; gap: 6px; }

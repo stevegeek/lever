@@ -30,7 +30,7 @@ async function until(f, ms = 5000) {
 }
 
 const ROOM = '11111111-2222-4333-8444-555555555555.r' + '0'.repeat(31) + '1';
-const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation: false, terminal: true, agents: [
+const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation: false, terminal: false, agents: [
   { name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'idle' },
 ] };
 const rooms = { rooms: [{ id: ROOM, name: 'direct', shape: 'direct', canPost: true,
@@ -69,7 +69,7 @@ await page.goto(`${base}${AT}/`);
 const doc = await ctx.request.get(`${base}${AT}/lever/chat`);
 const csp = doc.headers()['content-security-policy'];
 check('the policy names this prefix\'s files and nothing wider', ['style-src', 'img-src', 'manifest-src'].every((d) => csp.includes(`${d} ${host}${AT}/lever/;`)) &&
-  csp.includes(`script-src ${['agentpanel', 'base', 'chat', 'chatcore', 'farview', 'roomadmin'].map((f) => `${host}${AT}/lever/${f}.js`).join(' ')};`) && !csp.includes('nonce'), csp);
+  csp.includes(`script-src ${['agentpanel', 'base', 'chat', 'chatcore', 'farview', 'roomadmin', 'sidecol'].map((f) => `${host}${AT}/lever/${f}.js`).join(' ')};`) && !csp.includes('nonce'), csp);
 check('/ leads to the chat page under the prefix', page.url() === `${origin}${AT}/lever/chat`, page.url());
 check('the page starts and lists its room', await until(async () => (await page.textContent('#direct')).includes('w1')));
 check('its stylesheet applies', await page.evaluate(() => [...document.styleSheets].some((s) => s.href.endsWith('/s/one/lever/chat.css') && s.cssRules.length > 10)));

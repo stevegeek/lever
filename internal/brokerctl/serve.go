@@ -407,6 +407,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 			d.Terminal = &broker.TerminalExec{
 				Container: pr.LiveContainer,
 				Size:      probe.TermSize,
+				History:   probe.CaptureHistory,
 				Attach:    runner.Attach,
 				Hangup:    probe.HangupClient,
 			}

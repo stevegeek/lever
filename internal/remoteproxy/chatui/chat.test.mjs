@@ -3813,6 +3813,60 @@ test('an agent of a framed instance: its terminal shows in place when asked for,
   assert.equal(frame('farpanel'), undefined);
 });
 
+test('beside the chat on a wide screen: the terminal of an agent here, and of a framed instance', async () => {
+  const OTHER_ID = '22222222-3333-4444-8555-666666666666';
+  const w9 = { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' };
+  const joint = { id: rid(60), name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [ME(), w9] };
+  const peers = [{ instance: OTHER_ID, name: 'lab', url: 'https://lab.example.com', frames: true }];
+  let state = 'running';
+  let terminal = true;
+  const agents = () => roster([BOSS({ state }), A('w1')], { peers, terminal });
+  const hub = hubWith({ agents, rooms: () => roomsAnswer([...roomsFor(agents()), joint]) });
+  const env = await load(hub);
+  const src = () => env.els.sideterm.children[0]?.attrs.src;
+  const shows = (id) => !env.els[id].hidden;
+  await env.clickRoom('boss');
+  assert.ok(shows('termside'));
+  assert.equal(src(), undefined, 'not before the chat has stayed open');
+  await env.runTimers();
+  assert.equal(src(), '/lever/own/terminal/boss');
+  const frame = env.els.sideterm.children[0];
+  await env.poll();
+  assert.equal(env.els.sideterm.children[0], frame, 'a list read leaves it alone');
+  // Hidden, it keeps no session, and the choice is the device's.
+  env.els['termside-hide'].dispatch('click');
+  assert.deepEqual([shows('termside'), shows('termstrip'), src(), env.local['lever.termside']], [false, true, undefined, '0']);
+  assert.equal(env.els['showterm-label'].textContent, 'Show terminal');
+  env.els.termstrip.dispatch('click');
+  await env.runTimers();
+  assert.equal(src(), '/lever/own/terminal/boss');
+  // The Terminal tab has the whole chat.
+  env.els.tabterm.dispatch('click');
+  assert.deepEqual([shows('termside'), shows('termstrip'), shows('showterm'), src()], [false, false, false, undefined]);
+  env.els.tabchat.dispatch('click');
+  await env.runTimers();
+  assert.equal(src(), '/lever/own/terminal/boss');
+  state = 'suspended';
+  await env.poll();
+  assert.equal(src(), undefined);
+  assert.equal(env.els['termside-note'].textContent, 'boss is asleep. Its terminal shows here when it runs.');
+  // Another instance's.
+  await env.clickRoom('w9');
+  await env.runTimers();
+  assert.equal(src(), 'https://lab.example.com/lever/embed/terminal/w9');
+  assert.equal(env.els['termside-title'].textContent, 'w9 on lab');
+  assert.equal(env.els['termside-open'].attrs['data-ext'], 'https://lab.example.com/lever/go/w9/terminal');
+  // No web terminal here: nothing of it shows.
+  terminal = false;
+  state = 'running';
+  await env.poll();
+  await env.clickRoom('boss');
+  assert.deepEqual([shows('termside'), shows('termstrip'), shows('showterm')], [false, false, false]);
+  const phone = await load(hub, { narrow: true, store: { 'lever-chat-open': rid(60) } });
+  await phone.runTimers();
+  assert.deepEqual([phone.els.termside.hidden, phone.els.showterm.hidden, phone.els.sideterm.children.length], [true, true, 0]);
+});
+
 test('Watch here shows an agent of a larger room in place; it goes with the member, its mark or the setting', async () => {
   const OTHER_ID = '22222222-3333-4444-8555-666666666666';
   const w = (name, more) => ({ kind: 'agent', name, instance: OTHER_ID, instanceName: 'Lab two', ...more });

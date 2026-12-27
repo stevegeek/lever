@@ -638,7 +638,12 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
    pane as the server last read it; greyed when it is not the pane now. */
 .live { display: flex; flex-direction: column; min-height: 0; background: #0e1819; color: #e9f1f0; --line: #34484a; --muted: #a3b5b4; --text: #e9f1f0; --panel: #0e1819; --bg: #0e1819; --chip: #1b2a2c; --bad: #f2867f; --ok: #6fdc95; --warn: #f2c46f; --accent: #5fc7bf; }
 .live.fill { flex: 1; }
-.livegrip { display: none; }
+.livegrip, .termside, .termstrip { display: none; }
+.termside { --line: #34484a; --muted: #a3b5b4; --text: #e9f1f0; --panel: #0e1819; --accent: #5fc7bf; flex-direction: column; min-height: 0; background: #0e1819; color: var(--text); }
+.termsidehead { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 4px 12px; border-bottom: 1px solid var(--line); }
+.termsidehead h2 { flex: 1; min-width: 0; margin: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.termsidenote { margin: 0; padding: 6px 12px; font-size: 12px; color: var(--muted); }
+.termside .farbox { border: 0; border-radius: 0; min-height: 0; }
 .livehead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 56px; border-bottom: 1px solid var(--line); padding: 4px max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left)); }
 .livename { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
 .livelink {
@@ -722,16 +727,19 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
   #composer { grid-column: 1; grid-row: 8; }
   #termaway, #live.fill { grid-column: 1; grid-row: 5 / 9; }
   .memberpanel { position: static; grid-column: 2; grid-row: 1 / 9; width: 19rem; height: auto; max-height: none; min-height: 0; border-left: 1px solid var(--line); }
-  #live.dock { position: relative; grid-column: 2; grid-row: 1 / 9; width: var(--livew, 28rem); border-left: 1px solid var(--line); }
+  #live.dock, .termside { position: relative; grid-column: 2; grid-row: 1 / 9; width: var(--livew, 28rem); border-left: 1px solid var(--line); }
+  .termside { display: flex; }
+  .termstrip { display: block; grid-column: 2; grid-row: 1 / 9; width: 34px; padding: 14px 0; border: 0; border-left: 1px solid var(--line); background: #0e1819; color: #e9f1f0; font: inherit; font-size: 13px; writing-mode: vertical-rl; text-align: start; cursor: pointer; }
+  .termstrip:hover, .termstrip:focus-visible { background: #1b2a2c; }
   /* The grip: a strip on the column's left edge. Dragging it left widens
      the column; the choice is kept on the device (agentpanel.js). */
-  #live.dock .livegrip { display: block; position: absolute; z-index: 2; top: 0; bottom: 0; left: -4px; width: 9px; cursor: col-resize; touch-action: none; }
+  #live.dock .livegrip, .termside .livegrip { display: block; position: absolute; z-index: 2; top: 0; bottom: 0; left: -4px; width: 9px; cursor: col-resize; touch-action: none; }
   #live.dock .livewhen { order: 1; flex: 1 0 100%; }
   #live.dock .livelink { padding: 0 9px; font-size: 13px; }
   #live.dock #liveagent { max-width: 7rem; }
-  .livegrip:hover, .livegrip:focus-visible, #live.sizing .livegrip { background: var(--accent); opacity: .35; outline: none; }
-  #live.sizing { user-select: none; }
-  #live.sizing #livetext { pointer-events: none; }
+  .livegrip:hover, .livegrip:focus-visible, .sizing .livegrip { background: var(--accent); opacity: .35; outline: none; }
+  .sizing { user-select: none; }
+  .sizing #livetext, .sizing iframe { pointer-events: none; }
 }
 /* The room and agent dialogs (roomadmin.js), operators only: + New room and
    + Start an agent in the list's + menu, Manage room or "Set in lever.yaml"

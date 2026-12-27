@@ -35,6 +35,9 @@ import (
 //   - with "Upgrade: lever-term", the session: the checks again, the session
 //     caps, then the exec, a 101, and termframe frames both ways.
 //
+// PathOperatorAgentsHistory (POST, the same body and checks) answers what
+// scrolled off the pane, and its screen, as the terminal draws them.
+//
 // Each session is its own `podman exec -t … tmux attach` (jail.Attach). It
 // opens in Watch: input from a session that does not hold its agent's
 // keyboard is dropped and counted. What is typed and what is shown are
@@ -77,6 +80,9 @@ type TerminalExec struct {
 	Size func(ctx context.Context, container string) (cols, rows int, err error)
 	// Attach starts the exec (jail.Runner.Attach).
 	Attach func(ctx context.Context, container string, rows, cols int) (*jail.Stream, error)
+	// History is the pane's history and screen, with colours
+	// (jail.AgentProbe.CaptureHistory).
+	History func(ctx context.Context, container string, rows int) (string, error)
 	// Hangup sends SIGHUP to the tmux client in the container
 	// (jail.AgentProbe.HangupClient).
 	Hangup func(ctx context.Context, container string, pid int) error
@@ -92,8 +98,9 @@ const (
 	termPerLoginAgent = 2
 	termPerAgent      = 4
 	termPerInstance   = 8
-	termOpensLogin    = 6  // ticket steps a minute, for one login
+	termOpensLogin    = 20 // ticket steps a minute, for one login: each chat opened on a wide screen is one
 	termOpensAgent    = 12 // ticket steps a minute, for one agent
+	termHistoryLogin  = 30 // history reads a minute, for one login
 	termLife          = 60 * time.Minute
 	termKeyIdle       = 10 * time.Minute // the keyboard, with no {"type":"active"}
 	termKeyLimit      = 60 * time.Minute // the keyboard, in any case
@@ -200,6 +207,10 @@ type terminals struct {
 	pending map[string]int
 
 	openLogin, openAgent *rateWindow
+	history              *rateWindow // history reads by login
+	// reading: the logins with a history read under way, one each: an answer
+	// is up to jail.HistoryOutputLimit in memory.
+	reading map[string]bool
 	// Tests' seams: the clock, the loop's tick, the size poll, the rates.
 	now       func() time.Time
 	tick      time.Duration
@@ -213,7 +224,7 @@ type terminals struct {
 func newTerminals(x *TerminalExec) *terminals {
 	ts := &terminals{exec: x, agents: map[string]*termAgent{}, pending: map[string]int{},
 		pasting: map[string]int{}, typed: map[string]int{},
-		openLogin: newRateWindow(termOpensLogin), openAgent: newRateWindow(termOpensAgent),
+		openLogin: newRateWindow(termOpensLogin), openAgent: newRateWindow(termOpensAgent), history: newRateWindow(termHistoryLogin), reading: map[string]bool{},
 		now: time.Now, tick: termTick, sizeEvery: termSizeEvery, inRate: termInputRate, outRate: termOutputRate}
 	ts.cond = sync.NewCond(&ts.mu)
 	return ts
@@ -286,12 +297,67 @@ func (b *Broker) keyboardFree(agent string) <-chan struct{} {
 }
 
 func (b *Broker) handleOperatorAgentsTerminal(w http.ResponseWriter, r *http.Request) {
-	var req TerminalRequest
+	ts, req, actor, ok := b.terminalAllowed(w, r)
+	if !ok {
+		return
+	}
+	if !headerHasToken(r.Header, "Connection", "upgrade") || !strings.EqualFold(r.Header.Get("Upgrade"), TermUpgrade) {
+		b.terminalTicket(w, r, ts, req, actor)
+		return
+	}
+	b.terminalSession(w, r, ts, req, actor)
+}
+
+func (b *Broker) handleOperatorAgentsHistory(w http.ResponseWriter, r *http.Request) {
+	ts, req, actor, ok := b.terminalAllowed(w, r)
+	if !ok {
+		return
+	}
+	if !ts.history.allow(strings.ToLower(req.Login), ts.now()) {
+		refuse(w, ReasonTermRate, "too many history reads; wait a minute", http.StatusTooManyRequests)
+		return
+	}
+	login := strings.ToLower(req.Login)
+	ts.mu.Lock()
+	busy := ts.reading[login]
+	if !busy {
+		ts.reading[login] = true
+	}
+	ts.mu.Unlock()
+	if busy {
+		refuse(w, ReasonTermBusy, "a history read is under way", http.StatusTooManyRequests)
+		return
+	}
+	defer func() {
+		ts.mu.Lock()
+		delete(ts.reading, login)
+		ts.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(r.Context(), termExecWait)
+	defer cancel()
+	container, _, _, ok := b.termTarget(ctx, w, ts, req, actor)
+	if !ok {
+		return
+	}
+	text, err := ts.exec.History(ctx, container, jail.MaxPaneRows)
+	if err != nil {
+		b.audit("terminal", actor, "error", "history "+req.Agent+": "+jail.ProbeErrorClass(err))
+		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
+		return
+	}
+	b.audit("terminal", actor, "allow", "history "+req.Agent)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, text)
+}
+
+// terminalAllowed reads the request and decides whether its login may see
+// its agent's terminal, or answers the refusal.
+func (b *Broker) terminalAllowed(w http.ResponseWriter, r *http.Request) (_ *terminals, req TerminalRequest, actor string, ok bool) {
 	if err := decodeStrict(w, r, smallBodyLimit, &req); err != nil {
 		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
 		return
 	}
-	actor := chatActor(req.Login)
+	actor = chatActor(req.Login)
 	if req.Login == "" || b.roomq().Tier(req.Login) != rooms.TierOperator {
 		b.audit("terminal", actor, "deny", "open: not an operator")
 		refuse(w, ReasonTermNotAllowed, "not allowed", http.StatusForbidden)
@@ -310,11 +376,7 @@ func (b *Broker) handleOperatorAgentsTerminal(w http.ResponseWriter, r *http.Req
 		refuse(w, ReasonNotBuilt, "no web terminal on this backend", http.StatusNotImplemented)
 		return
 	}
-	if !headerHasToken(r.Header, "Connection", "upgrade") || !strings.EqualFold(r.Header.Get("Upgrade"), TermUpgrade) {
-		b.terminalTicket(w, r, ts, req, actor)
-		return
-	}
-	b.terminalSession(w, r, ts, req, actor)
+	return ts, req, actor, true
 }
 
 // terminalTicket is the ticket step.

@@ -178,11 +178,14 @@ its page offers the terminal, files, activity and lifecycle buttons as usual.
 
 ### An agent's terminal in place
 
-With `frames: true` on a pin that has a `url`, the page also shows that instance's agents in place, to
-**watch only**. In a chat with one agent of it, the **Terminal** tab shows the agent's screen, and
+With `frames: true` on a pin that has a `url`, the page also shows that instance's agents in place. In a
+chat with one agent of it, a wide screen has the agent's terminal in a column
+[beside the chat](/remote-access/#the-chat-page), and the **Terminal** tab shows it full size, where
 **Details** adds its state, model, context, tokens today, restarts and the files you exchanged with it.
-In a room with more members, **Watch here** under the agent's name does the same. You cannot type there:
-**Open terminal** stays beside it and leads to the instance's own page, where you can.
+In a room with more members, **Watch here** under the agent's name does the same.
+
+It is **watch only** unless the instance also sets `hub_typing` ([below](#typing-from-the-hubs-page)). A
+link beside it leads to the instance's own page, where you can always type.
 
 Both sides must agree, and both are off by default:
 
@@ -198,6 +201,7 @@ chat:
 # the instance's lever.yaml
 remote:
   hub_origins: ["https://relay.example.com"]   # the hub's page, exactly
+  # hub_typing: true                           # also type from there; read the risk below first
 ```
 
 - The browser loads the frame from the instance itself, with **your login there**. The hub carries none of
@@ -211,8 +215,19 @@ remote:
 - The instance must be served at the root of its host name: `url` has no path. Its `lever doctor` has a
   `remote frames` row that lists the origins and warns about a path.
 - An agent instance's page does the same with `chat.instances[].frames`. A hub has no agents, so
-  `remote.hub_origins` is refused on it.
+  `remote.hub_origins` and `remote.hub_typing` are refused on it.
 - What a frame can and cannot do: [the security model](/security-model-chat-and-web/).
+
+#### Typing from the hub's page
+
+`remote.hub_typing: true` in the **instance's** `lever.yaml` lets you type in its terminals from the pages
+in `hub_origins`. The hub cannot turn it on. Press **Start typing**; the first click after you come from the
+chat only selects the terminal, so press it twice. Click anywhere else and the keyboard is given back.
+
+**The risk.** Whoever controls the hub's page decides what is drawn around and over the frame. They cannot
+read the terminal or send a key to it themselves, but they could trick you into clicking and typing in it
+when you think you are doing something else. A key in an agent's terminal can run anything in its
+container. Turn it on only if you trust the hub's host as much as the instance's own.
 
 ### Waking an instance that sleeps
 

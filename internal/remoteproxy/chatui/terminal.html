@@ -22,6 +22,7 @@
     <p class="sub">The agent's tmux pane in its container. Every session is in the audit log.</p>
   </div>
   <span id="status" class="status" role="status">Connecting</span>
+  <button id="history" type="button" title="Scroll back">Scroll<span class="wide"> back</span></button>
   <button id="type" type="button" class="primary" disabled>Start typing</button>
   <button id="detach" type="button">Detach</button>
 </header>
@@ -29,7 +30,7 @@
 <p id="note" class="note" role="status" hidden></p>
 <div class="main">
   <div class="screen">
-    <div id="term" class="term"></div>
+    <div class="termbox"><div id="term" class="term"></div><div id="past" class="past" hidden><div id="pastterm" class="term"></div><button id="live" type="button">Back to live</button></div></div>
     <div id="keys" class="keys" role="toolbar" aria-label="Keys the phone keyboard has no key for" hidden>
       <button type="button" data-key="esc">Esc</button>
       <button type="button" data-key="ctrl" aria-pressed="false">Ctrl</button>

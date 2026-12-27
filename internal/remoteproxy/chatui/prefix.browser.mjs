@@ -30,7 +30,7 @@ async function until(f, ms = 5000) {
 }
 
 const ROOM = '11111111-2222-4333-8444-555555555555.r' + '0'.repeat(31) + '1';
-const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation: false, terminal: true, agents: [
+const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation: false, terminal: false, agents: [
   { name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'idle' },
 ] };
 const rooms = { rooms: [{ id: ROOM, name: 'direct', shape: 'direct', canPost: true,

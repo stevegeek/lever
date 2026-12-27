@@ -298,7 +298,7 @@ keeps the instance local.
   login's writes, and its reads of rooms and history, are bounded in number at once, and those reads
   in rate.
 - **Headers.** Every answer, a refusal before any route included, carries a Content-Security-Policy,
-  `nosniff`, `X-Frame-Options: DENY` (but for the two pages a hub may frame, below),
+  `nosniff`, `X-Frame-Options: DENY` (but for the pages that may be framed, below),
   `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`. `script-src` names each script file of the page, so an
   answer of the API or a downloaded file cannot be loaded as a script.
 - **No forwarding.** The proxy answers every request itself and has no forwarding code.
@@ -323,18 +323,31 @@ keeps the instance local.
   a test fails on any outside URL in a page asset.
 - **Pages a hub may frame.** `remote.hub_origins` (off by default, at most 4 exact origins) adds two
   documents, `/lever/embed/terminal/<agent>` and `/lever/embed/panel/<agent>`, for operators only. They
-  alone name those origins in `frame-ancestors`; every other page, a refusal of these two included, keeps
-  `'none'`, and every other answer `X-Frame-Options: DENY`. The request check admits their load from another site only as a
+  alone name those origins in `frame-ancestors`; every other page but the next item's, a refusal of these
+  two included, keeps `'none'`, and every other answer `X-Frame-Options: DENY`. The request check admits their load from another site only as a
   plain `GET` navigation into an `iframe`. A framing page can cover a frame and lead a click into it, so
-  neither page has a control, only a link to this instance's own page in a new tab. The terminal's session is watch only **on the
+  neither page can type or change anything: their links lead to this instance's own page in a new tab, and
+  Scroll back only reads. The terminal's session is watch only **on the
   server**: its ticket marks the WebSocket, and the proxy drops everything the browser sends on it, keys and
   requests for the keyboard alike. The frames take no message, query or fragment from the page around
   them, and that page cannot read them: another origin. So a hub that is taken over can show you a false
   picture beside the frame, but cannot read or type in your terminal through it. The audit log marks these
   sessions `watch-only`.
-- **What a page frames.** `frame-src` names only the pinned instances with `frames: true`. The frame is
-  sandboxed: it cannot move or replace the page around it, and gets no device permission. It loads only when
-  you ask for it. An instance you frame can draw what it likes in its own box, a false sign-in form
+- **Typing from a hub's page.** `remote.hub_typing` (off by default; needs `hub_origins`; set on the
+  instance, never by the hub) gives the framed terminal a ticket that may type. A hub that is taken over
+  still cannot read the terminal or send a key, but **it could trick you into it**: cover the frame, put its
+  button under your pointer, or move the focus there while you type. Three things make that harder, none
+  makes it impossible: the first click after the focus arrives never takes the keyboard, the keyboard
+  is given back when the focus leaves, and the page never takes it by itself. The audit log marks these
+  sessions `hub-typing`.
+- **The terminal beside a chat.** `/lever/own/terminal/<agent>` may be framed by this origin only
+  (`frame-ancestors 'self'`), and is an operator's only. It may type, as the terminal page may: a script
+  that ran on this origin could already open one. It is a document apart, so the chat page's policy gains
+  one `frame-src` and nothing else.
+- **What a page frames.** `frame-src` names this instance's own terminals and the pinned instances with
+  `frames: true`. The frame is
+  sandboxed: it cannot move or replace the page around it, and gets no device permission. A wide screen
+  loads it when you open a chat with that agent, unless you hid the column; otherwise it loads when you ask. An instance you frame can draw what it likes in its own box, a false sign-in form
   included: sign in only in a tab of its own.
 - **A front's path prefix.** With `X-Forwarded-Prefix: /s/lab` from the
   [front](/remote-access/#under-a-path-prefix), every source of the pages' policies that names

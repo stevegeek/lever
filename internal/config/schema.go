@@ -387,10 +387,14 @@ type Remote struct {
 	// refused. Off by default: anything that reaches the listener directly
 	// can set that header.
 	TrustForwardedHost bool `yaml:"trust_forwarded_host"`
-	// HubOrigins are the pages that may show this instance's watch-only
-	// terminal and agent details in a frame (https://<host>[:<port>]). Empty,
+	// HubOrigins are the pages that may show this instance's terminal, watch
+	// only, and agent details in a frame (https://<host>[:<port>]). Empty,
 	// the default: those two pages do not exist. Refused on a hub.
 	HubOrigins []string `yaml:"hub_origins"`
+	// HubTyping lets a page of HubOrigins type in that terminal. Off by
+	// default: whoever takes over such a page could lead a person's clicks and
+	// keys into the terminal.
+	HubTyping bool `yaml:"hub_typing"`
 	// LabelsFile is a tree-relative JSON file the manager writes, mapping
 	// agent names to labels for the chat page. It is jail-written data: read
 	// with no symlink on the path, bounded, and only ever shown as text.

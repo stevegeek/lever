@@ -154,6 +154,7 @@ type pageAsset struct{ name, contentType string }
 // chatAssets are the page's embedded files by route.
 var chatAssets = map[string]pageAsset{
 	chatPagePath:                   {"chatui/chat.html", "text/html; charset=utf-8"},
+	"/lever/sidecol.js":            {"chatui/sidecol.js", "text/javascript; charset=utf-8"},
 	"/lever/chat.css":              {"chatui/chat.css", "text/css; charset=utf-8"},
 	"/lever/base.js":               {"chatui/base.js", "text/javascript; charset=utf-8"},
 	"/lever/chat.js":               {"chatui/chat.js", "text/javascript; charset=utf-8"},
@@ -240,7 +241,10 @@ func routeRows() []route {
 			g.serveLive(c.w, c.r, c.line, c.login, c.params["agent"])
 		}},
 		{method: "POST", pattern: "/lever/api/agents/{agent}/terminal", act: ActTerminal, rule: ruleJSON, serve: func(g *gate, c *call) {
-			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"], false)
+			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"], "")
+		}},
+		{method: "GET", pattern: "/lever/api/agents/{agent}/terminal/history", act: ActTerminal, serve: func(g *gate, c *call) {
+			g.serveTerminalHistory(c.w, c.r, c.line, c.login, c.params["agent"])
 		}},
 		{method: "GET", pattern: "/lever/api/agents/{agent}/terminal/ws", act: ActTerminal, rule: ruleSocket, serve: func(g *gate, c *call) {
 			g.serveTerminalSocket(c.w, c.r, c.line, c.login, c.params["agent"])

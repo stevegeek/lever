@@ -5,15 +5,40 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
-<title>Terminal, watch only</title>
+<title>Terminal</title>
 <link rel="stylesheet" href="../../vendor/xterm/xterm.css">
-<link rel="stylesheet" href="../../embed.css">
+<link rel="stylesheet" href="../../terminal.css">
 <script src="../../vendor/xterm/xterm.js" defer></script>
-<script type="module" src="../../embedterm.js"></script>
+<script type="module" src="../../terminal.js"></script>
 </head>
-<body>
-<header><span id="status" class="status" role="status"></span><a id="open" target="_blank" rel="noopener noreferrer" href="#" hidden></a></header>
+<body class="framed">
+<p class="unloaded">This terminal cannot load its files at this address.</p>
+<div class="app" hidden>
+<header>
+  <span id="status" class="status" role="status">Connecting</span>
+  <a id="open" class="open" target="_blank" rel="noopener noreferrer" href="#" hidden></a>
+  <button id="history" type="button" title="Scroll back">Scroll back</button>
+  <button id="type" type="button" class="primary" disabled hidden>Start typing</button>
+</header>
+<p id="banner" class="banner"></p>
 <p id="note" class="note" role="status" hidden></p>
-<div id="term" class="term"></div>
+<div class="screen">
+  <div class="termbox"><div id="term" class="term"></div><div id="past" class="past" hidden><div id="pastterm" class="term"></div><button id="live" type="button">Back to live</button></div></div>
+  <div id="keys" class="keys" role="toolbar" aria-label="Keys the phone keyboard has no key for" hidden>
+    <button type="button" data-key="esc">Esc</button>
+    <button type="button" data-key="ctrl" aria-pressed="false">Ctrl</button>
+    <button type="button" data-key="tab">Tab</button>
+    <button type="button" data-key="up" aria-label="Up">&#8593;</button>
+    <button type="button" data-key="down" aria-label="Down">&#8595;</button>
+    <button type="button" data-key="stab" aria-label="Shift Tab">&#8679;Tab</button>
+    <button type="button" data-key="cc" aria-label="Control C">^C</button>
+    <button type="button" data-key="left" aria-label="Left">&#8592;</button>
+    <button type="button" data-key="right" aria-label="Right">&#8594;</button>
+    <button type="button" data-key="enter" aria-label="Enter">&#9166;</button>
+    <button type="button" data-key="tmux" aria-pressed="false" aria-label="Pass tmux keys">tmux</button>
+  </div>
+  <p class="secret">Never type a secret here: the agent owns this screen and can draw a false prompt.</p>
+</div>
+</div>
 </body>
 </html>

@@ -13,7 +13,7 @@
 // authenticate a browser-borne cross-site request: the origin rules are
 // security, not CORS hygiene. The only cross-site requests admitted are
 // a top-level load of an entry page (entryNavigation) and, with
-// Config.HubOrigins, a frame's load of a watch-only page (embedNavigation).
+// Config.HubOrigins, a frame's load of a framable page (embedNavigation).
 // An unconfigured ServeHost fails closed.
 //
 // Precondition: the listener must be reachable only by the authenticating
@@ -106,9 +106,12 @@ type Config struct {
 	// The agent list gives them to operators only: the page links an agent
 	// of one of them to its chat and terminal there.
 	Peers []Peer
-	// HubOrigins are the origins that may frame this instance's watch-only
+	// HubOrigins are the origins that may frame this instance's framable
 	// pages (remote.hub_origins, embed.go). Empty: those pages are a 404.
 	HubOrigins []string
+	// HubTyping lets a page of HubOrigins type in the framed terminal
+	// (remote.hub_typing); without it that terminal is watch only.
+	HubTyping bool
 	// Workers is every configured worker name in config order.
 	Workers []string
 	// Spawned lists the broker's registry of agents spawned from templates

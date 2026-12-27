@@ -105,6 +105,41 @@ func TestOperatorTerminalClient(t *testing.T) {
 	}
 }
 
+// History carries the broker's text, and its refusal.
+func TestOperatorTerminalHistory(t *testing.T) {
+	dir, err := os.MkdirTemp("", "lt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+broker.PathOperatorAgentsHistory, func(w http.ResponseWriter, r *http.Request) {
+		var req broker.TerminalRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Agent != "w1" {
+			w.Header().Set(broker.ReasonHeader, "no-agent")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, "old rows for "+req.Login)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	o := operatorTerminal{sock: ln.Addr().String()}
+	if b, err := o.History(context.Background(), "op@x", "w1"); err != nil || string(b) != "old rows for op@x" {
+		t.Fatalf("%q %v", b, err)
+	}
+	var te *remoteproxy.TerminalError
+	if _, err := o.History(context.Background(), "op@x", "w2"); !errors.As(err, &te) || te.Status != http.StatusNotFound {
+		t.Fatalf("no agent: %v", err)
+	}
+}
+
 // chainCID is the fake container of the chain test.
 const chainCID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 

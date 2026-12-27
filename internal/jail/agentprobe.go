@@ -200,6 +200,9 @@ const PaneOutputLimit = 1 << 20
 // MaxPaneRows bounds how far back into the pane's history a capture starts.
 const MaxPaneRows = 2000
 
+// HistoryOutputLimit caps one CaptureHistory, whose colours make it longer.
+const HistoryOutputLimit = 4 << 20
+
 // ErrNotRunning is an exec into a container that exists but does not run.
 var ErrNotRunning = errors.New("the container is not running")
 
@@ -209,16 +212,27 @@ var ErrNotRunning = errors.New("the container is not running")
 // sequences. The text is the agent's own: the caller cleans it before
 // anyone reads it. No error carries text from the container.
 func (p AgentProbe) CapturePane(ctx context.Context, ref string, rows int) (string, error) {
+	return p.capture(ctx, ref, rows, PaneOutputLimit, "-J")
+}
+
+// CaptureHistory is CapturePane as a terminal draws it: with the colours
+// (-e), and wrapped rows left as the pane shows them. The pane is not
+// touched: tmux's own copy mode would move it for everyone who watches.
+func (p AgentProbe) CaptureHistory(ctx context.Context, ref string, rows int) (string, error) {
+	return p.capture(ctx, ref, rows, HistoryOutputLimit, "-e")
+}
+
+func (p AgentProbe) capture(ctx context.Context, ref string, rows, limit int, flag string) (string, error) {
 	if err := checkRef(ref); err != nil {
 		return "", fmt.Errorf("capturing the agent's pane: %w", err)
 	}
 	if rows < 1 || rows > MaxPaneRows {
 		return "", fmt.Errorf("capturing the agent's pane: rows %d is not within 1 to %d", rows, MaxPaneRows)
 	}
-	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, PaneOutputLimit), agentExecTimeout)
+	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, limit), agentExecTimeout)
 	defer cancel()
 	res, err := runGuestBounded(ctx, p.R, "podman", "exec", "--user", AgentUser, ref,
-		"tmux", "capture-pane", "-p", "-J", "-t", AttachSession+":agent", "-S", "-"+strconv.Itoa(rows))
+		"tmux", "capture-pane", "-p", flag, "-t", AttachSession+":agent", "-S", "-"+strconv.Itoa(rows))
 	if err != nil {
 		if !errors.Is(err, proc.ErrOutputLimit) && notRunning(res.Stderr) {
 			return "", fmt.Errorf("capturing the agent's pane in %s: %w", ref, ErrNotRunning)

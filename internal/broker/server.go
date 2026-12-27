@@ -189,6 +189,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
 	// The web terminal (terminal.go): the ticket step, and the session upgraded.
 	mux.HandleFunc("POST "+PathOperatorAgentsTerminal, b.handleOperatorAgentsTerminal)
+	mux.HandleFunc("POST "+PathOperatorAgentsHistory, b.handleOperatorAgentsHistory)
 	// The page's restart and info modal (operator_lifecycle.go,
 	// operator_info.go); the page's other lifecycle verbs come on the worker
 	// routes above, with the login (pageOr).

@@ -12,6 +12,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -38,12 +39,12 @@ func (o operatorTerminal) transport() *http.Transport {
 	}
 }
 
-func (o operatorTerminal) request(ctx context.Context, login, agent string) (*http.Request, error) {
+func (o operatorTerminal) request(ctx context.Context, path, login, agent string) (*http.Request, error) {
 	body, err := json.Marshal(broker.TerminalRequest{Login: login, Agent: agent})
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, udsURL+broker.PathOperatorAgentsTerminal, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, udsURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,7 @@ func terminalRefused(resp *http.Response) error {
 }
 
 func (o operatorTerminal) Ticket(ctx context.Context, login, agent string) (int, int, error) {
-	req, err := o.request(ctx, login, agent)
+	req, err := o.request(ctx, broker.PathOperatorAgentsTerminal, login, agent)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -80,8 +81,26 @@ func (o operatorTerminal) Ticket(ctx context.Context, login, agent string) (int,
 	return size.Cols, size.Rows, nil
 }
 
+func (o operatorTerminal) History(ctx context.Context, login, agent string) ([]byte, error) {
+	req, err := o.request(ctx, broker.PathOperatorAgentsHistory, login, agent)
+	if err != nil {
+		return nil, err
+	}
+	tr := o.transport()
+	defer tr.CloseIdleConnections()
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, terminalRefused(resp)
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, jail.HistoryOutputLimit))
+}
+
 func (o operatorTerminal) Open(ctx context.Context, login, agent string) (io.ReadWriteCloser, error) {
-	req, err := o.request(ctx, login, agent)
+	req, err := o.request(ctx, broker.PathOperatorAgentsTerminal, login, agent)
 	if err != nil {
 		return nil, err
 	}

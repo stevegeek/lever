@@ -240,6 +240,9 @@ func TestEveryAnswerIsHardened(t *testing.T) {
 		t.Helper()
 		for k, want := range map[string]string{"Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff",
 			"X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"} {
+			if want == "DENY" && name == "GET "+ownTerminalPrefix+"{agent}" {
+				want = "SAMEORIGIN" // the terminal beside a chat
+			}
 			if got := h.Values(k); !slices.Equal(got, []string{want}) {
 				t.Errorf("%s: %s = %q, want %q", name, k, got, want)
 			}
@@ -289,8 +292,8 @@ func TestScriptSourcesAreThePagesScripts(t *testing.T) {
 	}{
 		"chatui/chat.html":          {chatCSPFor("mac.ts.net", "", true), "/lever", chatAssets},
 		"chatui/terminal.html":      {terminalCSPFor("mac.ts.net", ""), "/lever/terminal", terminalAssets},
-		"chatui/embedterminal.html": {documentCSP("mac.ts.net", "", embedDocs["terminal"], "https://hub.example", true), "/lever/embed/terminal", embedFiles()},
-		"chatui/embedpanel.html":    {documentCSP("mac.ts.net", "", embedDocs["panel"], "https://hub.example", false), "/lever/embed/panel", embedFiles()},
+		"chatui/embedterminal.html": {documentCSP("mac.ts.net", "", embedDocs["terminal"], "https://hub.example", true), "/lever/embed/terminal", terminalAssets},
+		"chatui/embedpanel.html":    {documentCSP("mac.ts.net", "", embedDocs["panel"], "https://hub.example", false), "/lever/embed/panel", embedAssets},
 	} {
 		b, err := chatUI.ReadFile(doc)
 		if err != nil {

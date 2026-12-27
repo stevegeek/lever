@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -35,8 +36,8 @@ import (
 // page.
 
 //go:generate go run chaticons_gen.go
-//go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
-//go:embed chatui/farview.js chatui/embedterminal.html chatui/embedterm.js chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css
+//go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/sidecol.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
+//go:embed chatui/farview.js chatui/embedterminal.html chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css
 //go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
@@ -63,8 +64,8 @@ const (
 // lever-sw, whose only output is the literal worker URL, because
 // serviceWorker.register is a script-URL sink.
 //
-// frames are the origins of the pinned instances whose watch-only pages this
-// page may show (Peer.Frames); with none it may frame nothing.
+// frames are the sources the page may show in a frame (frameSources); with
+// none it may frame nothing.
 func chatCSPFor(serveHost, prefix string, push bool, frames ...string) string {
 	own, img := "'self'", "'self'"
 	if cspHost(serveHost) {
@@ -213,9 +214,9 @@ func newChatPage(cfg Config) *chatPage {
 	}
 	// A browser keeps a stored answer's policy on a 304, so what the policy
 	// names is in the tag.
-	if frames := cfg.frameOrigins(); len(frames) > 0 {
+	if frames := cfg.frameOrigins(); len(frames) > 0 || cfg.Terminal != nil {
 		f := p.files[chatPagePath]
-		f.etag = etagOf([]byte(f.etag + strings.Join(frames, " ")))
+		f.etag = etagOf([]byte(fmt.Sprint(f.etag, cfg.Terminal != nil, frames)))
 		p.files[chatPagePath] = f
 	}
 	p.terminal = newChatFile("text/html; charset=utf-8", doc)
@@ -371,7 +372,7 @@ func (g *gate) setPolicy(h http.Header, r *http.Request) {
 	csp := inertCSP
 	if g.chat != nil {
 		prefix, _ := frontPrefix(r)
-		csp = chatCSPFor(g.cfg.ServeHost, prefix, g.cfg.Push != nil && prefix == "", g.cfg.frameOrigins()...)
+		csp = chatCSPFor(g.cfg.ServeHost, prefix, g.cfg.Push != nil && prefix == "", g.frameSources(prefix)...)
 		if prefix != "" {
 			h.Set("Vary", prefixHeader)
 		}

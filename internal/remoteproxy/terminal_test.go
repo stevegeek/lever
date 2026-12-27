@@ -47,6 +47,15 @@ func (f *fakeTermBroker) Ticket(_ context.Context, login, agent string) (int, in
 	return f.cols, f.row, nil
 }
 
+func (f *fakeTermBroker) History(_ context.Context, login, agent string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []byte("\x1b[31mold\x1b[0m of " + agent + " for " + login + "\n"), nil
+}
+
 func (f *fakeTermBroker) Open(_ context.Context, login, agent string) (io.ReadWriteCloser, error) {
 	f.mu.Lock()
 	onOpen := f.onOpen

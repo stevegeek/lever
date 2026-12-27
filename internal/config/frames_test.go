@@ -34,6 +34,24 @@ func TestHubOrigins(t *testing.T) {
 	}
 }
 
+// remote.hub_typing is off unless set, and needs a page to type from.
+func TestHubTyping(t *testing.T) {
+	c := serverCard(t, identity.KindServer)
+	load := func(rest string) (*App, error) {
+		return LoadNoHostChecks(hubConfig(t, c, "", "", "remote:\n  enabled: true\n  base_url: \"https://demo.example.com\"\n  allowed_users: [op@example.com]\n"+rest))
+	}
+	const origins = "  hub_origins: [\"https://hub.example.com\"]\n"
+	if app, err := load(origins); err != nil || app.Remote.HubTyping {
+		t.Fatalf("off: %v", err)
+	}
+	if app, err := load(origins + "  hub_typing: true\n"); err != nil || !app.Remote.HubTyping {
+		t.Fatalf("on: %v", err)
+	}
+	if _, err := load("  hub_typing: true\n"); err == nil || !strings.Contains(err.Error(), "needs remote.hub_origins") {
+		t.Fatalf("no origins: %v", err)
+	}
+}
+
 // frames on a pin needs its url, and is bounded.
 func TestPinFrames(t *testing.T) {
 	c := serverCard(t, identity.KindServer)

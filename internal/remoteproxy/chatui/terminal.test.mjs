@@ -33,6 +33,9 @@ class Node {
   closest() {
     return this;
   }
+  contains(n) {
+    return !!n && n.inside === this.id;
+  }
 }
 
 let loads = 0;
@@ -53,6 +56,7 @@ async function load({ path = '/lever/terminal/w1', server, coarse = false, visib
   env.click = (id) => $(id).fire('click');
   const doc = new Node('document');
   globalThis.document = Object.assign(doc, { title: '', getElementById: $, visibilityState: visibility });
+  env.document = doc;
   // env.show sets the tab's visibility, as the browser does.
   env.show = (v) => {
     doc.visibilityState = v;
@@ -93,6 +97,7 @@ async function load({ path = '/lever/terminal/w1', server, coarse = false, visib
     const a = answer(++calls);
     if (a.hold) await a.hold;
     if (a.down) throw new TypeError('network');
+    if (a.text !== undefined) return { status: a.status, text: async () => a.text };
     return { status: a.status, json: async () => (a.body === undefined ? Promise.reject(new Error('no body')) : a.body) };
   };
   globalThis.WebSocket = class {
@@ -148,8 +153,18 @@ async function load({ path = '/lever/terminal/w1', server, coarse = false, visib
       this.cols = c;
       this.rows = r;
     }
-    write(d) {
-      this.written.push(Array.from(d));
+    write(d, then) {
+      this.written.push(typeof d === 'string' ? d : Array.from(d));
+      if (then) then();
+    }
+    dispose() {
+      this.disposed = true;
+    }
+    scrollLines(n) {
+      (this.scrolled ||= []).push(n);
+    }
+    scrollPages(n) {
+      (this.paged ||= []).push(n);
     }
     focus() {
       this.focused++;
@@ -252,7 +267,7 @@ test('a session opens in Watch, with the ticket in the protocols only', async ()
   assert.equal(env.text('status'), 'Watching, live');
   assert.equal(env.text('type'), 'Start typing');
   assert.equal(env.term.options.disableStdin, true);
-  assert.equal(env.text('title'), 'Terminal · w1');
+  assert.equal(env.text('title'), 'w1 · terminal');
   assert.equal(env.text('s-agent'), 'w1');
   assert.equal(env.text('attach'), 'lever attach w1');
   assert.equal(env.els.back.attrs.href, '/lever/chat#agent=w1');
@@ -829,4 +844,150 @@ test('under a front\'s path prefix the ticket, the socket and the way back stay 
   assert.equal(env.els.back.attrs.href, '/s/one/lever/chat#agent=w1');
   const bad = await load({ path: '//evil.test/lever/terminal/w1' });
   assert.equal(bad.fetches.length, 0);
+});
+
+const ticket = (over) => ({ status: 200, body: { ticket: 'T'.repeat(43), cols: 120, rows: 37, ...over } });
+
+test('beside a chat of this instance it types as the page does, and the first click counts', async () => {
+  const env = await load({ path: '/s/a/lever/own/terminal/w1' });
+  assert.equal(env.fetches[0].url, '/s/a/lever/api/agents/w1/terminal');
+  assert.equal(env.els.open.attrs.href, '/s/a/lever/terminal/w1');
+  env.ws().open();
+  env.clock += 1000;
+  env.window.fire('focus');
+  env.click('type');
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
+  assert.equal(env.text('status'), 'Typing');
+  assert.equal(env.text('type'), 'Stop typing');
+  env.window.fire('blur');
+  assert.equal(env.text('status'), 'Typing', 'the chat beside it may take the focus');
+});
+
+test('on a hub\'s page it only watches, unless the server allows typing there', async () => {
+  for (const typing of [undefined, false, 'true']) {
+    const env = await load({ path: '/lever/embed/terminal/w1', server: () => ticket({ typing }) });
+    assert.equal(env.fetches[0].url, '/lever/api/agents/w1/watch');
+    env.ws().open();
+    env.clock += 1000;
+    assert.equal(env.els.type.hidden, true);
+    assert.equal(env.els.open.textContent, 'Open in a tab to type');
+    assert.equal(env.els.open.attrs.href, '/lever/go/w1/terminal');
+    env.click('type');
+    assert.deepEqual(env.ws().controls(), []);
+  }
+});
+
+test('typing on a hub\'s page takes a second click, and ends when the focus leaves', async () => {
+  const env = await load({ path: '/lever/embed/terminal/w1', server: () => ticket({ typing: true }) });
+  env.ws().open();
+  env.clock += 1000;
+  assert.equal(env.els.type.hidden, false);
+  env.window.fire('focus');
+  // However long ago the page moved the focus here.
+  env.clock += 60000;
+  env.click('type');
+  assert.deepEqual(env.ws().controls(), []);
+  assert.match(env.text('note'), /once more/);
+  env.clock += 700;
+  env.click('type');
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
+  assert.equal(env.text('status'), 'Typing');
+  env.window.fire('blur');
+  assert.equal(env.text('status'), 'Watching, live');
+  assert.deepEqual(env.ws().controls(), [{ type: 'take' }, { type: 'release' }]);
+  // An answer that comes after the focus left takes nothing.
+  env.clock += 1000;
+  env.click('type');
+  env.window.fire('blur');
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
+  assert.equal(env.text('status'), 'Watching, live');
+  assert.deepEqual(env.ws().controls().slice(2), [{ type: 'take' }, { type: 'release' }]);
+});
+
+test('in a frame a stopped agent is asked for again', async () => {
+  let n = 0;
+  const env = await load({ path: '/lever/own/terminal/w1', server: () => (++n === 1 ? { status: 409, body: {} } : ticket()) });
+  assert.equal(env.text('note'), 'The agent is not running.');
+  assert.equal(await env.runTimer(), 30000);
+  assert.equal(env.sockets.length, 1);
+});
+
+test('scroll back shows the history over the live screen, and sends nothing', async () => {
+  const env = await load({ server: (n) => (n === 1 ? ticket() : { status: 200, text: 'old\nnew\n' }) });
+  env.ws().open();
+  const wheel = env.els.term.fire('wheel', { deltaY: -100 });
+  assert.equal(wheel.stopped, true, 'tmux would scroll the pane for everyone');
+  await flush();
+  assert.equal(env.fetches[1].url, '/lever/api/agents/w1/terminal/history');
+  const [, past] = env.terms;
+  assert.equal(env.els.past.hidden, false);
+  assert.deepEqual(past.written, ['\x1b[?25lold\nnew']);
+  assert.deepEqual(past.scrolled, [-3]);
+  // The live screen goes on below.
+  env.ws().onmessage({ data: new ArrayBuffer(2) });
+  assert.equal(env.term.written.length, 1);
+  const key = (k) => env.document.fire('keydown', { key: k });
+  assert.equal(key('PageUp').stopped, true);
+  assert.deepEqual(past.paged, [-1]);
+  key('Shift');
+  assert.equal(env.els.past.hidden, false);
+  // The wheel past its end, Escape (which the agent does not get), the
+  // button, and any other key (which it does) bring the live screen back.
+  past.buffer = { active: { viewportY: 5, baseY: 9 } };
+  env.els.pastterm.fire('wheel', { deltaY: 10 });
+  assert.equal(env.els.past.hidden, false);
+  past.buffer.active.viewportY = 9;
+  env.els.pastterm.fire('wheel', { deltaY: 10 });
+  assert.equal(env.els.past.hidden, true);
+  assert.equal(past.disposed, true);
+  for (const [close, stopped] of [[() => key('Escape'), true], [() => key('a'), undefined], [() => env.click('live'), undefined]]) {
+    env.click('history');
+    await flush();
+    assert.equal(env.els.past.hidden, false);
+    assert.equal(close().stopped, stopped);
+    assert.equal(env.els.past.hidden, true);
+  }
+  assert.deepEqual(env.ws().sent, []);
+});
+
+test('a history that cannot be read says so, and can be asked for again', async () => {
+  const env = await load({ server: (n) => (n === 1 ? ticket() : { status: n === 2 ? 429 : 502, text: '' }) });
+  env.ws().open();
+  env.click('history');
+  await flush();
+  assert.match(env.text('note'), /Too many/);
+  env.click('history');
+  await flush();
+  assert.equal(env.text('note'), 'The history could not be read.');
+  assert.equal(env.terms.length, 1);
+  assert.equal(env.els.history.disabled, false);
+});
+
+test('while typing, a key with Ctrl closes the history and goes to the agent; a copy from it does not', async () => {
+  const env = await typing({ server: (n) => (n === 1 ? ticket() : { status: 200, text: 'old\n' }) });
+  const ctrlC = (inside) => env.document.fire('keydown', { key: 'c', ctrlKey: true, target: { inside } });
+  env.click('history');
+  await flush();
+  const focused = env.term.focused;
+  env.document.fire('keydown', { key: 'c', ctrlKey: true, target: { inside: 'past' } });
+  assert.equal(env.els.past.hidden, false);
+  assert.equal(ctrlC().stopped, undefined);
+  assert.equal(env.els.past.hidden, true);
+  assert.equal(env.term.focused, focused + 1, 'the live screen has the keys again');
+});
+
+test('a key while the history is read gives the read up, and it never shows', async () => {
+  let go;
+  const hold = new Promise((r) => { go = r; });
+  const env = await typing({ server: (n) => (n === 1 ? ticket() : n === 2 ? { hold, down: true } : { status: 200, text: 'old\n' }) });
+  env.click('history');
+  env.document.fire('keydown', { key: 'a' });
+  // A second read shows; the first one's failure leaves it alone.
+  env.click('history');
+  await flush();
+  assert.equal(env.els.past.hidden, false);
+  go();
+  await flush();
+  assert.equal(env.els.past.hidden, false);
+  assert.equal(env.els.note.hidden, true);
 });

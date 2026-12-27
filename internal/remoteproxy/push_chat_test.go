@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -269,6 +270,47 @@ func TestCheckRoomTheLoginMayNotRead(t *testing.T) {
 	if err := e.p.check(context.Background(), "c@x", roomCW1, nil, false, nil); !errors.Is(err, errCheck) {
 		t.Fatalf("a failed read: %v, want errCheck", err)
 	}
+}
+
+// A message's time is its sender's word: one dated ahead does not silence
+// the ones after it, and nothing pushes twice, after a restart, once the
+// marked message is gone, or when the server shows older rows again.
+func TestCheckGoesByTheServersOrder(t *testing.T) {
+	e := newTriggerEnv(t)
+	e.p.store.Add(chatOp, sub("op"))
+	e.p.store.SetMark(chatOp, roomCore, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
+	step := func(what string, pushes int, ms ...ChatMessage) {
+		t.Helper()
+		last := ms[len(ms)-1]
+		e.now = e.now.Add(2 * time.Minute) // past the room's slot
+		for range 2 {
+			e.chat.setPage(chatOp, roomCore, unread(ms...))
+			if err := e.p.check(context.Background(), chatOp, roomCore, &last, false, nil); err != nil || len(e.fs.all()) != pushes {
+				t.Fatalf("%s: %d pushes, want %d (%v)", what, len(e.fs.all()), pushes, err)
+			}
+		}
+	}
+	ahead := agentPost("m1", t0.Add(12*time.Minute))
+	m2, m3, m4 := agentPost("m2", t0.Add(3*time.Minute)), agentPost("m3", t0.Add(5*time.Minute)), agentPost("m4", t0.Add(9*time.Minute))
+	step("one dated ahead", 1, ahead)
+	step("an honest one after it", 2, ahead, m2)
+	step("one more", 3, ahead, m2, m3)
+	// The proxy starts again on the stored marks.
+	again, err := OpenPushStore(filepath.Dir(e.p.store.path), []string{chatOp, "c@x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.p.store = again
+	step("after a restart", 3, ahead, m2, m3)
+	// The marked message is gone: what is older does not push again.
+	step("older rows, renumbered", 3, agentPost("m0", t0.Add(-time.Minute)), m2)
+	// A mark on a message dated ahead that is then cleared away.
+	e.p.store.SetMark(chatOp, roomCore, nextMark(PushMark{}, agentPost("m9", e.now.Add(10*time.Minute)), t0.Add(8*time.Minute)))
+	step("after a clear", 4, m4)
+	// A backdated message pushes, and the mark's time stays: with that message
+	// gone, the one before it is not new again.
+	step("a backdated one", 5, m4, agentPost("m5", t0))
+	step("which then goes", 5, m4)
 }
 
 func TestCheckCatchUp(t *testing.T) {

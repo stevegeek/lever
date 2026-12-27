@@ -7,6 +7,12 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A message dated ahead no longer silences a room's notifications.** The page remembered the newest message by
+  its sender's clock, so one from an instance whose clock runs fast (up to 10 minutes) held back the notifications
+  for those after it. It goes by the chat server's order now.
+
 ## [2.0.0-alpha.10] - 2026-12-26
 
 ### Upgrade

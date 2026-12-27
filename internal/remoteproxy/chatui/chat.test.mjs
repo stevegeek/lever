@@ -3762,20 +3762,23 @@ test('a person of another instance shows with its login, and the operator note o
 
 test('a chat with one agent of another instance: under Direct by the agent\'s name, with its instance, tabs and the unverified mark', async () => {
   const OTHER_ID = '22222222-3333-4444-8555-666666666666';
+  const PAIR = `${OTHER_ID}.r${'60'.padStart(32, '0')}`; // owned by the agent's instance
   const generated = 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef';
-  const joint = { id: rid(60), name: generated, shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true,
+  const joint = { id: PAIR, name: generated, shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true,
     members: [ME(), { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' }] };
   // With a second agent, or a name someone gave it, it is a room.
   const three = { ...joint, id: rid(61), members: [...joint.members, { kind: 'agent', name: 'w8', instance: OTHER_ID, instanceName: 'Lab two' }] };
   const named = { ...joint, id: rid(62), name: 'plans' };
+  // Owned by a third instance, which reads along: a room too.
+  const third = { ...joint, id: rid(63), label: 'Lab three' };
   const bad = { ...msg(2), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9', unverified: true };
   const good = { ...msg(3), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9 again' };
   const peers = [{ instance: OTHER_ID, name: 'lab', url: 'https://lab.example.com' }];
-  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint, three, named]), history: () => ({ status: 200, body: { messages: [bad, good] } }) }),
-    { store: { 'lever-chat-open': rid(60) } });
+  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint, three, named, third]), history: () => ({ status: 200, body: { messages: [bad, good] } }) }),
+    { store: { 'lever-chat-open': PAIR } });
   const heads = (list) => env.els[list].children.map((li) => li.children[0].children[1].children.filter((c) => c.className !== 'rtime').map((c) => c.textContent));
   assert.deepEqual(heads('direct').at(-1), ['w9', 'Lab two']);
-  assert.deepEqual(heads('rooms'), [[`# ${generated}`, 'Joint plans'], ['# plans', 'Joint plans']]);
+  assert.deepEqual(heads('rooms'), [[`# ${generated}`, 'Joint plans'], ['# plans', 'Joint plans'], [`# ${generated}`, 'Lab three']]);
   assert.equal(env.els.room.textContent, 'w9');
   assert.equal(env.els.room.attrs['data-agent'], undefined, 'no hook to this page\'s agent tools');
   assert.equal(env.els.memberline.textContent, 'Lab two');
@@ -3804,10 +3807,11 @@ test('a chat with one agent of another instance: under Direct by the agent\'s na
 
 test('an agent of a framed instance: its terminal shows in place when asked for, the link stays, and nothing loads before', async () => {
   const OTHER_ID = '22222222-3333-4444-8555-666666666666';
+  const PAIR = `${OTHER_ID}.r${'60'.padStart(32, '0')}`; // owned by the agent's instance
   const w9 = { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' };
-  const joint = { id: rid(60), name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [ME(), w9] };
+  const joint = { id: PAIR, name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [ME(), w9] };
   const peers = [{ instance: OTHER_ID, name: 'lab', url: 'https://lab.example.com', frames: true }];
-  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]) }), { store: { 'lever-chat-open': rid(60) } });
+  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1')], { peers }), rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]) }), { store: { 'lever-chat-open': PAIR } });
   const frame = (box) => env.els[box].children[0];
   assert.equal(frame('farterm'), undefined, 'nothing loads before the person asks');
   env.els.tabterm.dispatch('click');
@@ -3829,8 +3833,9 @@ test('an agent of a framed instance: its terminal shows in place when asked for,
 
 test('beside the chat on a wide screen: the terminal of an agent here, and of a framed instance', async () => {
   const OTHER_ID = '22222222-3333-4444-8555-666666666666';
+  const PAIR = `${OTHER_ID}.r${'60'.padStart(32, '0')}`; // owned by the agent's instance
   const w9 = { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' };
-  const joint = { id: rid(60), name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [ME(), w9] };
+  const joint = { id: PAIR, name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint plans', canPost: true, members: [ME(), w9] };
   const peers = [{ instance: OTHER_ID, name: 'lab', url: 'https://lab.example.com', frames: true }];
   let state = 'running';
   let terminal = true;
@@ -3876,7 +3881,7 @@ test('beside the chat on a wide screen: the terminal of an agent here, and of a 
   await env.poll();
   await env.clickRoom('boss');
   assert.deepEqual([shows('termside'), shows('termstrip'), shows('showterm')], [false, false, false]);
-  const phone = await load(hub, { narrow: true, store: { 'lever-chat-open': rid(60) } });
+  const phone = await load(hub, { narrow: true, store: { 'lever-chat-open': PAIR } });
   await phone.runTimers();
   assert.deepEqual([phone.els.termside.hidden, phone.els.showterm.hidden, phone.els.sideterm.children.length], [true, true, 0]);
 });

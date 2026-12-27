@@ -289,13 +289,14 @@ test('toHint: an @ is said first in a room with other people, and another instan
   const one = { shape: 'group', name: 'lunch', canPost: true, members: [{ kind: 'agent', name: 'boss' }, reader, { kind: 'user', handle: 'alice', tier: 'contact' }] };
   assert.equal(toHint(one, who, 'hello'), 'Goes to boss.');
   assert.match(toHint(one, who, '@alice lunch?'), /^With @name, only the agents you name get it/);
-  const pair = (instanceName) => ({ shape: 'group', name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', canPost: true,
+  const pair = (instanceName) => ({ id: 'i.r1', shape: 'group', name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', canPost: true,
     members: [{ kind: 'user', handle: 'op', tier: 'operator', login: 'op@x', me: true }, { kind: 'remote', name: 'boss', instance: 'i', instanceName }] });
   for (const [given, said] of [['lab', 'lab'], ['', 'another instance']]) {
     assert.equal(pairPlace(pair(given), who), said);
     assert.equal(toHint(pair(given), who, ''), `Goes to boss on ${said}. No other agent gets it.`);
     assert.equal(placeholder(pair(given), who), `Message boss on ${said}`);
   }
+  assert.equal(pairPlace({ ...pair('lab'), id: 'c.r1' }, who), '', 'a room a third instance owns is no chat with the agent alone');
 });
 
 test('members: "you", agents by name, people by handle or tier, contacts marked', () => {

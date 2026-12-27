@@ -26,6 +26,12 @@ version bump moves the block under the new version heading.
   list and how old it is.
 - A member of another instance that takes no part in a room says **not joined**, and why.
 
+### Fixed
+
+- A room that a third instance owns, with you and one agent of another instance in it, no longer shows under
+  **Direct** as if it were your chat with that agent alone. The owner of a room can read it. It shows under
+  **Rooms**, with its owner's name.
+
 ## [2.0.0-alpha.11] - 2026-12-27
 
 ### Upgrade

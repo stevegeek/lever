@@ -33,6 +33,8 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- Opening a chat puts the cursor in its message box, so you can type at once. Not on a touch screen, where the
+  keyboard would cover the chat.
 - A login may open 20 web terminals a minute, up from 6: each chat opened on a wide screen opens one.
 
 ### Fixed

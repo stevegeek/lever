@@ -809,6 +809,7 @@ function roomRow(r) {
     openWant = null; // the person's choice wins over a room still to be listed
     openRoom(r.id);
     setView('chat');
+    typeHere();
   });
   li.append(b);
   return li;
@@ -977,6 +978,7 @@ function memberActs(m) {
     openWant = null;
     openRoom(id);
     setView(tab);
+    if (typeHere()) return;
     // The pressed button went with the member list.
     const to = tabsFor() ? (view === 'chat' ? el.tabchat : el.tabterm) : el.back.offsetParent !== null ? el.back : el.text;
     to.focus();
@@ -1486,6 +1488,8 @@ function applyLists(l) {
   if (id) {
     openWant = null;
     openRoom(id);
+    // It opens late: a field the person went to meanwhile keeps the focus.
+    if (!/^(?:INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) typeHere();
   }
 }
 
@@ -2605,6 +2609,15 @@ function openRoom(id) {
   void refresh();
 }
 
+// typeHere puts the cursor in the message box of a chat the person chose, and
+// says whether it did. Not on a touch screen: its keyboard would cover the
+// chat.
+function typeHere() {
+  if (!chat || view !== 'chat' || el.form.hidden || el.text.disabled || !window.matchMedia('(pointer: fine)').matches) return false;
+  el.text.focus();
+  return true;
+}
+
 // openAgentRoom opens the login's room of two with agent name (a
 // notification, a /lever/go link).
 function openAgentRoom(name) {
@@ -3247,6 +3260,7 @@ function onWorkerMessage(ev) {
   if (room && roomById(room)) {
     openRoom(room);
     setView('chat');
+    typeHere();
   }
   else if (name && roster) openAgentRoom(name);
   onAct();
@@ -3393,6 +3407,7 @@ document.addEventListener('lever:open-room', (ev) => {
     openWant = null;
     if (id !== current) openRoom(id);
     setView('chat');
+    typeHere();
     return;
   }
   openWant = { ...w, at: Date.now(), reads: 0 };

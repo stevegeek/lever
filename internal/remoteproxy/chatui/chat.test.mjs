@@ -1631,6 +1631,20 @@ test('a notification tap opens the agent named in the hash, only if listed', asy
   assert.equal(env.els.room.textContent, 'Chat');
 });
 
+test('opening a chat puts the cursor in its message box, but not on a touch screen', async () => {
+  const env = await load(hubWith(), {});
+  env.els.back.focus();
+  await openRow(env, 'w1');
+  assert.equal(env.focused(), env.els.text);
+  await openRow(env, 'boss');
+  assert.equal(env.focused(), env.els.text);
+  env.pointerFine = false;
+  env.els.back.focus();
+  await openRow(env, 'w1');
+  assert.equal(env.els.room.textContent, 'w1');
+  assert.equal(env.focused(), env.els.back, 'the on-screen keyboard stays away');
+});
+
 test('a message from the worker opens a listed agent', async () => {
   const env = await load(pushHub(), { push: {} });
   env.swMessage({ agent: 'w1' });

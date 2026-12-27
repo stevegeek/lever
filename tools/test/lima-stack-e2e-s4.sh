@@ -539,6 +539,11 @@ c3=$(wscode "$OPERATOR" "$ORIGIN" "$TK"); c4=$(wscode "$OPERATOR" "$ORIGIN" "$TK
 checkx "the ticket upgrades once ($c3), and a used ticket is refused ($c4)" '[ "$c3" = 101 ] && [ "$c4" = 403 ]'
 code=$(areq "$CONTACT" POST /lever/api/agents/worker3/terminal '{}'); c5=$(wscode "$CONTACT" "$ORIGIN" "$TK"); c6=$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/terminal/worker3")
 checkx "a contact gets 403 on the ticket route ($code), the socket ($c5) and the document ($c6)" '[ "$code" = 403 ] && [ "$c5" = 403 ] && [ "$c6" = 403 ]'
+code=$(areq "$OPERATOR" GET /lever/api/agents/worker3/terminal/history)
+checkx "scroll back answers the pane's history, the typed text in it ($code)" '[ "$code" = 200 ] && grep -qF "typed$TAG" "$WORK/areq.out"'
+checkx "and leaves the pane out of tmux's copy mode" '[ -z "$(PA exec --user lever lever--worker3 tmux display-message -p -t lever:agent "#{pane_mode}" | tr -d "\r")" ]'
+code=$(areq "$CONTACT" GET /lever/api/agents/worker3/terminal/history)
+checkx "a contact gets 403 on it ($code)" '[ "$code" = 403 ]'
 sleep 5
 tlog=$(tail -n +$((n_audit0 + 1)) "$BLOG" | grep 'op=terminal')
 aud=$(python3 -c 'import re, sys

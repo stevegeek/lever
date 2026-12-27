@@ -45,6 +45,7 @@ const stored = [{ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'w1', 
 const posts = [];
 let away = false;
 let loseAnswer = false;
+let lists = 0;
 async function api(route) {
   const req = route.request();
   const path = new URL(req.url()).pathname;
@@ -61,7 +62,11 @@ async function api(route) {
   }
   if (away) return route.abort('connectionrefused');
   if (path === '/lever/api/agents') return json(agents);
-  if (path === '/lever/api/rooms') return json(rooms);
+  if (path === '/lever/api/rooms') {
+    await json(rooms);
+    lists++;
+    return undefined;
+  }
   if (path === '/lever/api/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'retry: 60000\n\n' });
   if (path.endsWith('/messages')) return json({ messages: stored });
   if (path.endsWith('/read')) return route.fulfill({ status: 204, body: '' });
@@ -78,11 +83,15 @@ async function open(viewport, storage) {
     if (kept) for (const [k, v] of Object.entries(kept)) sessionStorage.setItem(k, v);
   }, storage);
   const page = await ctx.newPage();
+  lists = 0;
   await page.clock.install();
   page.on('pageerror', (e) => errors.push(e.message));
   await page.route(`${origin}/lever/api/**`, api);
   await page.goto(`${base}/lever/chat#room=${ROOM}`);
   await until(() => page.isEnabled('#text'));
+  // The scripted events stream ends at once, so the page reads its list again
+  // a random moment later. Let it, or a network lost just then shows there first.
+  if (!(await until(() => lists >= 2))) throw new Error('the page did not read its list again');
   // Every text the status line takes, in turn.
   await page.evaluate(() => {
     window.__says = [];

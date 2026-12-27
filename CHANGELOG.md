@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.11] - 2026-12-27
+
+### Upgrade
+
+- **No image rebuild from 2.0.0-alpha.10** (the jail ABI is still 39). Install the new version, then restart
+  each instance (`lever stop && lever up`) and each hub's service. From an earlier version, follow the
+  Upgrade list of each version between first.
+- **Another instance's terminal beside its chat on a hub's page, and typing in it,** need this version on both
+  the hub and that instance. Add `remote.hub_typing` only after the instance's upgrade: an older version
+  refuses a config with it.
+
 ### Added
 
 - **An agent's terminal beside its chat.** On a wide screen (1100px and up) an operator has the real terminal
@@ -22,6 +33,8 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- Opening a chat puts the cursor in its message box, so you can type at once. Not on a touch screen, where the
+  keyboard would cover the chat.
 - A login may open 20 web terminals a minute, up from 6: each chat opened on a wide screen opens one.
 
 ### Fixed

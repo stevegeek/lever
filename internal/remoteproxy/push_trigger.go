@@ -20,6 +20,8 @@ import (
 // instance in a shared room counts too), unread, and newer than
 // the mark of the last decision. Only a member has a read mark and an
 // unread count, so a room an operator reads but is not in never pushes.
+// Newer is the page's order, the chat server's: a message's time is its
+// sender's word, and one dated ahead must not silence those after it.
 // The mark is stored before the push goes out, so a restart never sends one
 // message twice. Imported rows and system lines never push.
 
@@ -69,9 +71,32 @@ func (g *gate) pushHistory(ctx context.Context, login, room string) (ChatPage, e
 
 var errNoChat = errors.New("no chat backend")
 
-func newerRow(at time.Time, id string, than time.Time, thanID string) bool {
-	c := at.Compare(than)
-	return c > 0 || c == 0 && id > thanID
+// pastMark is, for each message of a page, whether it came after mark: its
+// place is after the marked message's. When the page no longer holds that
+// one (the room was cleared, or more than a page came since), its time is
+// after the mark's, which nextMark never sets ahead of the clock. The order is
+// the chat server's word: one that renumbers old messages can make them push
+// again, within the limit of each room.
+func pastMark(msgs []ChatMessage, mark PushMark) []bool {
+	at := slices.IndexFunc(msgs, func(m ChatMessage) bool { return m.ID == mark.ID })
+	past := make([]bool, len(msgs))
+	for i, m := range msgs {
+		past[i] = at >= 0 && i > at || at < 0 && m.Time.After(mark.At)
+	}
+	return past
+}
+
+// nextMark is the mark on m that follows was, decided now: its time never
+// goes back, nor past now.
+func nextMark(was PushMark, m ChatMessage, now time.Time) PushMark {
+	at := m.Time
+	if at.Before(was.At) {
+		at = was.At
+	}
+	if at.After(now) {
+		at = now
+	}
+	return PushMark{ID: m.ID, At: at}
 }
 
 // setForeign keeps the rooms of another owner of login's last room list,
@@ -151,7 +176,7 @@ var errCheck = errors.New("push check: no decision")
 // later check (the trailing push); nil: none.
 func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage, catchUp bool, schedule func(room string, after time.Duration)) error {
 	mark, had := p.store.Mark(login, room)
-	if last != nil && had && !newerRow(last.Time, last.ID, mark.At, mark.ID) {
+	if last != nil && had && last.ID == mark.ID {
 		return nil
 	}
 	page, err := p.g.pushHistory(ctx, login, room)
@@ -172,10 +197,14 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 		return nil
 	}
 	newest := page.Messages[len(page.Messages)-1]
-	if had && !newerRow(newest.Time, newest.ID, mark.At, mark.ID) {
+	if !had {
+		mark = PushMark{} // every message is past it
+	}
+	past := pastMark(page.Messages, mark)
+	if !slices.Contains(past, true) {
 		return nil
 	}
-	next := PushMark{ID: newest.ID, At: newest.Time}
+	next := nextMark(mark, newest, p.now())
 	unopened := p.unopened(login, room)
 	if catchUp && (!had || unopened || p.now().Sub(newest.Time) > pushCatchUp) {
 		_ = p.store.SetMark(login, room, next)
@@ -192,10 +221,7 @@ func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage,
 	handle := p.g.cfg.Handles[login]
 	for i := len(page.Messages) - 1; i > read; i-- {
 		m := page.Messages[i]
-		if had && !newerRow(m.Time, m.ID, mark.At, mark.ID) {
-			break
-		}
-		if pushesFor(m, handle) {
+		if past[i] && pushesFor(m, handle) {
 			hit = &m
 			break
 		}

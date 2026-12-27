@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -42,6 +43,9 @@ type SpawnShape struct {
 	EgressClosed bool
 	// Input: the workspace's InputDir is mounted read-only.
 	Input bool
+	// Conversation, when set, is a gzip tar for the agent's
+	// .claude/projects, which its first start continues.
+	Conversation io.Reader
 }
 
 // OOMRuntime is a runtime that knows which agents' containers the memory
@@ -63,11 +67,20 @@ type ShapedRuntime interface {
 	EgressState(agent, containerID string) (closed, sealed bool, err error)
 }
 
-var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input")
+var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input or a conversation")
 
 // startSpawned starts a new spawned agent with spec's shape.
 func (b *Broker) startSpawned(ctx context.Context, spec WorkerSpec, o agentrt.StartOpts) error {
-	if sh := (SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input}); sh != (SpawnShape{}) {
+	sh := SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input}
+	if spec.conversation != nil {
+		rc, err := spec.conversation()
+		if err != nil {
+			return fmt.Errorf("opening the conversation to continue: %w", err)
+		}
+		defer rc.Close()
+		sh.Conversation = rc
+	}
+	if sh != (SpawnShape{}) {
 		sr, ok := b.runtime.(ShapedRuntime)
 		if !ok {
 			return errNoShapedRuntime
@@ -194,6 +207,8 @@ type WorkerSpec struct {
 	Input bool
 	// spawned is set by the registry for an agent spawned from a template.
 	spawned bool
+	// conversation is spawnExtras.conversation, for the first start only.
+	conversation func() (io.ReadCloser, error)
 }
 
 // workerSpec returns the spec of a worker that may be driven: a config

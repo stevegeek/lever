@@ -25,6 +25,16 @@ version bump moves the block under the new version heading.
   instance offers only the agents its `join` admits. For one that is not connected, the page shows its last
   list and how old it is.
 - A member of another instance that takes no part in a room says **not joined**, and why.
+- **`lever agent restore --continue`** goes on with the destroyed agent's last conversation, in place of a new
+  one that reads the old transcript. Only into the agent's own template, and only from the operator's CLI. Lever
+  puts that one transcript in the new agent's home and nothing else; with none that can be continued, the
+  restore is refused before anything is made.
+
+### Changed
+
+- **`lever agent restore` keeps the links of the workspace that stay inside it**, such as those in
+  `node_modules/.bin`. Absolute links, links that leave the workspace or lead to a path lever keeps for itself,
+  hard links and special files are still skipped and counted.
 
 ## [2.0.0-alpha.11] - 2026-12-27
 

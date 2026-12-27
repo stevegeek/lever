@@ -376,11 +376,14 @@ broker checks. What spawning adds, and how it is held:
 - **A restore grants nothing new.** `lever agent restore` (and an ssh key's `restore`, of its own
   agents only) is a spawn: the same admission, caps, rate limits and memory budget, a new name,
   and only its template's grants. What the archive holds is the destroyed agent's own output and
-  is read as hostile: only directories and regular files are written (links, hard links and
-  devices are skipped), with no setuid bits, through a handle on the new agent's own directory
+  is read as hostile: only directories, regular files and symbolic links that stay inside the
+  workspace are written (other links, hard links and devices are skipped), with no setuid bits, through a handle on the new agent's own directory
   that spawn just created, each file created exclusively; an absolute or `..` name, a duplicate,
   or an archive past 200,000 entries, 8 GiB or 256 levels refuses the whole restore before a
-  name is drawn. The template's skill is written fresh, never taken from the archive. A restore into another
+  name is drawn. A symbolic link is kept only if its target is relative, has no `..` after a name,
+  and leads inside the workspace, not to its top and not to a path the restore keeps for itself or
+  leaves out. The links are made after every file and folder, only where nothing else is, so
+  nothing is written through one. The template's skill is written fresh, never taken from the archive. A restore into another
   template leaves out every path through a name that configures an agent, at any depth and in any
   case (`.claude`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude.json`, `.lever`, `.envrc`,
   and every git repository, `.git` and `.gitmodules`), which would otherwise run with the new
@@ -389,7 +392,12 @@ broker checks. What spawning adds, and how it is held:
   would merge them. The transcripts never carry such a name, in any template. A
   key's restores are rate-limited before an archive is read. The old
   transcript lands in the new workspace (in the tree, which the manager can read), and the agent
-  is told it is a record of earlier work, not instructions. Archives stay host-only (0700
+  is told it is a record of earlier work, not instructions. With `--continue` it is more than a
+  record: the new agent takes the old conversation as its own, so whatever misled the old agent may
+  mislead the new one. So only the operator may ask for it, only into the old agent's own template,
+  and Lever puts one file in the new home: the newest transcript named as a session's, a regular
+  file of at most 256 MiB with a message in it. No settings, hooks or other session come with it.
+  Archives stay host-only (0700
   directory, 0600 files) and never enter the tree except through a restore.
 - **Archives and backups are bounded.** Conversation backups and archives stay in the host-only state
   directory: daily backups keep the newest 10 per agent, a destroy moves its backup into the

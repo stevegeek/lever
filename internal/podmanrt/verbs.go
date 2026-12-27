@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/cmdrun"
+	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/wire"
@@ -277,6 +279,9 @@ type Shape struct {
 	EgressClosed bool
 	// Input: Record.Input is set. InputDir is already in the workspace.
 	Input bool
+	// Conversation, when set, is a gzip tar for the agent's
+	// .claude/projects: its first start continues it.
+	Conversation io.Reader
 }
 
 // StartShaped is StartKind with sh.
@@ -292,7 +297,41 @@ func (r *Runtime) StartShaped(ctx context.Context, o agentrt.StartOpts, kind str
 	if err := r.checkStartable(rec); err != nil {
 		return err
 	}
-	return r.createAgent(ctx, rec, o.Instructions, o.Task)
+	if sh.Conversation == nil {
+		return r.createAgent(ctx, rec, o.Instructions, o.Task)
+	}
+	return r.createContinued(ctx, rec, o.Instructions, o.Task, sh.Conversation)
+}
+
+// createContinued is createAgent for an agent whose first start continues
+// conversation, put into its new home before anything runs there. On a
+// failure that leaves no record the home is removed again.
+func (r *Runtime) createContinued(ctx context.Context, rec Record, instructions, task string, conversation io.Reader) error {
+	made := false
+	err := r.create(ctx, rec, func() error {
+		if err := r.writeInstructions(rec.Name, instructions); err != nil {
+			return err
+		}
+		made = true
+		home, err := jail.EnsureAgentHome(ctx, r.c.Runner, homesRoot(r.c), rec.Name)
+		if err != nil {
+			return fmt.Errorf("podmanrt: %w", err)
+		}
+		if home != homeDir(r.c, rec.Name) {
+			return fmt.Errorf("podmanrt: the home of %q is not at the expected path", rec.Name)
+		}
+		g := convbackup.Guest{R: r.c.Runner, Agent: rec.Name, Home: home}
+		if err := g.Replace(ctx, conversation, rec.StartID); err != nil {
+			return fmt.Errorf("podmanrt: the conversation of %q: %w", rec.Name, err)
+		}
+		return r.launch(ctx, rec, ModeContinue, task)
+	})
+	if err != nil && made {
+		if _, ok, gerr := r.Record(rec.Name); gerr == nil && !ok {
+			err = errors.Join(err, jail.RemoveAgentHome(cleanupCtx(ctx), r.c.Runner, homesRoot(r.c), rec.Name))
+		}
+	}
+	return err
 }
 
 // createAgent is create for an agent: its instructions, then a fresh

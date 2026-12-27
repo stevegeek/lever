@@ -259,7 +259,9 @@ and tokens can never name another agent.
   holds the old files, and the old transcripts are in `.lever/conversation/s-k3f7qa/`, which its
   task tells it to read. This is how to give a session more memory: destroy it, then restore it
   with a bigger `--memory`. The new agent starts a fresh Claude Code conversation and catches up
-  from the transcript; it gets only its template's grants. Note that the transcripts are then in
+  from the transcript; with `--continue` it goes on with the old agent's last conversation instead,
+  in the same template only. Either way it gets only its template's grants. Relative links that stay
+  inside the workspace are kept (`node_modules/.bin`); the rest are skipped and counted. Note that the transcripts are then in
   the tree, where the manager can read them, like the rest of the workspace.
 - **An agent refused after a reboot ("its device number changed").** A spawned agent's record
   names the directory spawn created for it, so that a workspace the manager swaps for another is

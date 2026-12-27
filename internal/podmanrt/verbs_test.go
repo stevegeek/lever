@@ -156,6 +156,9 @@ func stepOf(argv []string) string {
 		}
 		return argv[1]
 	}
+	if argv[0] == "bash" && slices.Contains(argv, "lever-session") {
+		return "conversation"
+	}
 	if argv[0] == "sh" && len(argv) > 2 {
 		s := argv[2]
 		switch {
@@ -230,6 +233,8 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		} else {
 			c.state = "running"
 		}
+		return proc.Result{}, nil
+	case "conversation":
 		return proc.Result{}, nil
 	case "stop":
 		if c := g.byID(argv[len(argv)-1]); c != nil {

@@ -184,7 +184,7 @@ func (r brokerRuntime) StartSpawned(ctx context.Context, o agentrt.StartOpts) er
 
 // StartSpawnedShaped creates a spawned agent with sh.
 func (r brokerRuntime) StartSpawnedShaped(ctx context.Context, o agentrt.StartOpts, sh broker.SpawnShape) error {
-	return r.StartShaped(ctx, o, podmanrt.KindSpawned, podmanrt.Shape{EgressClosed: sh.EgressClosed, Input: sh.Input})
+	return r.StartShaped(ctx, o, podmanrt.KindSpawned, podmanrt.Shape{EgressClosed: sh.EgressClosed, Input: sh.Input, Conversation: sh.Conversation})
 }
 
 // StartCommand creates and starts a command run.

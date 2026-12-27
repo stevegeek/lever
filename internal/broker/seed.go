@@ -19,8 +19,11 @@ import (
 // Seeding a restored agent's workspace from an archive. The archive holds
 // what a destroyed agent wrote, so it is read as hostile, by these rules:
 //
-//   - only directories and regular files are written; symbolic and hard
-//     links, devices, FIFOs and anything else are skipped (and counted);
+//   - only directories, regular files and, with seedOpts.Links, symbolic
+//     links that stay inside (seedLinks) are written; other links, devices,
+//     FIFOs and anything else are skipped (and counted);
+//   - every link is made after the last file and directory, only where
+//     nothing else is, so nothing is ever written through one;
 //   - every name must be a clean relative path: absolute names, ".." and
 //     "." components, empty components and over-long names refuse the whole
 //     archive;
@@ -69,6 +72,7 @@ func seedRefused(format string, args ...any) error {
 type seedStats struct {
 	Files   int
 	Dirs    int
+	Links   int
 	Skipped int
 	Bytes   int64
 	// Newest is the .jsonl file with the latest modification time (a
@@ -86,6 +90,9 @@ type seedOpts struct {
 	// skill, which spawn already wrote, and lever's own transcript folder.
 	Skip   func(name string) bool
 	Limits seedLimits
+	// Links keeps the symbolic links that stay inside (seedLinks); false
+	// skips every one.
+	Links bool
 }
 
 // seedCheck reads the gzip tar src whole and refuses it as seedTar would,
@@ -95,13 +102,14 @@ func seedCheck(ctx context.Context, src io.Reader, o seedOpts) (seedStats, error
 }
 
 // seedTar reads the gzip tar src and, with dir set, writes its directories
-// and regular files under dir/o.Prefix. With dir nil it only checks.
+// and regular files, then its links, under dir/o.Prefix. With dir nil it
+// only checks.
 func seedTar(ctx context.Context, src io.Reader, dir *os.Root, o seedOpts) (seedStats, error) {
 	var st seedStats
-	lim := o.Limits
-	if lim.MaxBytes <= 0 {
-		lim = defaultSeedLimits
+	if o.Limits.MaxBytes <= 0 {
+		o.Limits = defaultSeedLimits
 	}
+	lim := o.Limits
 	zr, err := gzip.NewReader(src)
 	if err != nil {
 		return st, seedRefused("not a gzip stream: %v", err)
@@ -114,6 +122,7 @@ func seedTar(ctx context.Context, src io.Reader, dir *os.Root, o seedOpts) (seed
 	seen := map[string]bool{}
 	files := map[string]bool{}
 	parents := map[string]bool{}
+	var links []seedLink
 	var skippedBytes, nameBytes int64
 	entries := 0
 	if dir != nil && o.Prefix != "" {
@@ -145,12 +154,20 @@ func seedTar(ctx context.Context, src io.Reader, dir *os.Root, o seedOpts) (seed
 		switch h.Typeflag {
 		case tar.TypeDir, tar.TypeReg, tar.TypeRegA: //nolint:staticcheck // TypeRegA is what old tars write
 		default:
-			// Links, devices, FIFOs: never written. Their data, if any, still
-			// passes through the decompressor, so it counts.
+			// Links (but for those kept for the end), devices, FIFOs: never
+			// written. Their data, if any, still passes through the
+			// decompressor, so it counts.
 			if h.Size < 0 || h.Size > lim.MaxBytes || skippedBytes+h.Size > lim.MaxBytes {
 				return st, seedRefused("more than %d bytes in all", lim.MaxBytes)
 			}
 			skippedBytes += h.Size
+			if h.Typeflag == tar.TypeSymlink && o.Links && o.keepsLink(name, h.Linkname) {
+				if nameBytes += int64(len(name) + len(h.Linkname)); nameBytes > seedMaxNameBytes {
+					return st, seedRefused("more than %d MiB of names", seedMaxNameBytes>>20)
+				}
+				links = append(links, seedLink{name, h.Linkname})
+				continue
+			}
 			st.Skipped++
 			continue
 		}
@@ -159,7 +176,7 @@ func seedTar(ctx context.Context, src io.Reader, dir *os.Root, o seedOpts) (seed
 		}
 		// Keyed without case: on a case-insensitive host (macOS) "a" and
 		// "A" are one file, and the second would fail mid-seed.
-		key := strings.ToLower(name)
+		key := foldName(name)
 		if seen[key] {
 			return st, seedRefused("%q appears twice (names are compared without case)", name)
 		}
@@ -222,7 +239,102 @@ func seedTar(ctx context.Context, src io.Reader, dir *os.Root, o seedOpts) (seed
 	} else if n > seedMaxTrailer {
 		return st, seedRefused("more than %d bytes after the end of the archive", seedMaxTrailer)
 	}
-	return st, nil
+	err = seedLinks(ctx, dir, o, links, seen, files, parents, &st)
+	return st, err
+}
+
+// seedLink is a symbolic link kept until every file is written.
+type seedLink struct{ name, target string }
+
+// seedMaxTarget bounds a link's target: macOS takes no longer one.
+const seedMaxTarget = 1023
+
+// foldName is name for a comparison without case: through upper case, as a
+// case-insensitive host also reads "\u017f" as "s".
+func foldName(name string) string { return strings.ToLower(strings.ToUpper(name)) }
+
+// keepsLink reports whether the link name -> target may be written. The
+// target is relative and climbs only at its front (linkStaysInside), and
+// where it leads, read from the link's own directory, is inside the
+// workspace, not its top, and not a path Skip leaves out.
+//
+// This holds for the resolved target too, through any chain of links. A
+// link's own directory is a real one (seedLinks), so the climb is over real
+// directories; the rest only descends, and a link met on the way leads
+// again to a place this check passed. No chain reaches lever's own paths:
+// only the folders above them hold them, and a link to one of those, or to
+// the top, is not kept.
+func (o seedOpts) keepsLink(name, target string) bool {
+	if len(target) > seedMaxTarget || strings.ContainsRune(target, 0) || !utf8.ValidString(target) || !utf8.ValidString(name) {
+		return false
+	}
+	// "./x" is "x", as ln -s often writes it.
+	if !linkStaysInside(name, strings.TrimPrefix(target, "./")) {
+		return false
+	}
+	to := path.Join(path.Dir(name), target)
+	return to != "." && (o.Skip == nil || !o.Skip(name) && !o.Skip(to))
+}
+
+// seedLinks makes the links, once all else is written. One whose name is
+// taken, has an entry beneath it, or lies beneath a file is skipped. With
+// dir set, every link's folder is made before the first link, and Symlink
+// replaces nothing, so no link's folder is ever another link.
+func seedLinks(ctx context.Context, dir *os.Root, o seedOpts, links []seedLink, seen, files, parents map[string]bool, st *seedStats) error {
+	for _, l := range links {
+		for p := path.Dir(foldName(l.name)); p != "." && !parents[p]; p = path.Dir(p) {
+			if len(parents) >= o.Limits.MaxEntries {
+				return seedRefused("more than %d folders", o.Limits.MaxEntries)
+			}
+			parents[p] = true
+		}
+	}
+	taken := func(key string) bool {
+		if seen[key] || parents[key] {
+			return true
+		}
+		for p := path.Dir(key); p != "."; p = path.Dir(p) {
+			if files[p] {
+				return true
+			}
+		}
+		return false
+	}
+	kept := links[:0]
+	for _, l := range links {
+		key := foldName(l.name)
+		if taken(key) {
+			st.Skipped++
+			continue
+		}
+		seen[key] = true
+		kept = append(kept, l)
+	}
+	if dir == nil {
+		st.Links = len(kept)
+		return nil
+	}
+	for _, l := range kept {
+		if d := path.Dir(l.name); d != "." {
+			if err := dir.MkdirAll(path.Join(o.Prefix, d), 0o755); err != nil {
+				return fmt.Errorf("%s: %w", l.name, err)
+			}
+		}
+	}
+	for _, l := range kept {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch err := dir.Symlink(l.target, path.Join(o.Prefix, l.name)); {
+		case errors.Is(err, fs.ErrExist):
+			st.Skipped++ // the host merged two names foldName keeps apart
+		case err != nil:
+			return fmt.Errorf("%s: %w", l.name, err)
+		default:
+			st.Links++
+		}
+	}
+	return nil
 }
 
 // seedReader bounds and cancels the decompressed stream.

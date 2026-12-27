@@ -118,12 +118,18 @@ func TestAgentRestoreArchivesAndDelete(t *testing.T) {
 	t.Chdir(dir)
 	rec := startResumeUDS(t, dir, map[string]canned{
 		broker.PathOperatorAgentArchives:      archivesWith,
-		broker.PathOperatorAgentRestore:       {body: `{"name":"s-new234","template":"review","phase":"running","memory":"16GiB","restored":{"from":"s-gone01","files":3,"skipped":1,"transcripts":".lever/conversation/s-gone01"}}`},
+		broker.PathOperatorAgentRestore:       {body: `{"name":"s-new234","template":"review","phase":"running","memory":"16GiB","restored":{"from":"s-gone01","files":3,"links":2,"skipped":1,"transcripts":".lever/conversation/s-gone01","continued":true}}`},
 		broker.PathOperatorAgentArchiveDelete: {body: `{"name":"s-gone01","freed_bytes":3072}`},
 	})
 	root := func() *stubBackend { return &stubBackend{runner: proc.NewFakeRunner()} }
 	out, err := clitest.Exec(t, stubRoot(root()), "agent", "restore", "s-gone01", "--template", "review", "--memory", "16GiB")
 	if err != nil || !strings.Contains(out, "agent s-new234 restored from s-gone01 into template review with 16GiB of memory") || !strings.Contains(out, "transcripts in .lever/conversation/s-gone01") {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if !strings.Contains(out, "seeded 3 file(s) and 2 link(s), skipped 1 link(s)") || !strings.Contains(out, "it continues the old conversation") {
+		t.Fatalf("%s", out)
+	}
+	if out, err := clitest.Exec(t, stubRoot(root()), "agent", "restore", "s-gone01", "--continue"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	out, err = clitest.Exec(t, stubRoot(root()), "agent", "archives")
@@ -144,6 +150,7 @@ func TestAgentRestoreArchivesAndDelete(t *testing.T) {
 	}
 	want := []string{
 		broker.PathOperatorAgentRestore + ` {"archive":"s-gone01","template":"review","memory":"16GiB"}`,
+		broker.PathOperatorAgentRestore + ` {"archive":"s-gone01","continue":true}`,
 		broker.PathOperatorAgentArchives + " ",
 		broker.PathOperatorAgentArchiveDelete + ` {"name":"s-gone01"}`,
 	}

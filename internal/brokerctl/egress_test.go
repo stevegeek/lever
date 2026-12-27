@@ -18,7 +18,10 @@ import (
 
 // createRunner answers a start's guest calls up to podman create, which it
 // records and fails.
-type createRunner struct{ create []string }
+type createRunner struct {
+	create       []string
+	conversation string
+}
 
 func (c *createRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
 	return c.RunStdin(ctx, nil, env, name, args...)
@@ -28,12 +31,16 @@ func (c *createRunner) RunIn(ctx context.Context, _ string, env map[string]strin
 	return c.RunStdin(ctx, nil, env, name, args...)
 }
 
-func (c *createRunner) RunStdin(_ context.Context, _ io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
+func (c *createRunner) RunStdin(_ context.Context, stdin io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
 	argv := append([]string{name}, args...)
 	if name == "timeout" {
 		argv = args[2:]
 	}
 	switch {
+	case argv[0] == "bash":
+		b, _ := io.ReadAll(stdin)
+		c.conversation = string(b)
+		return proc.Result{}, nil
 	case argv[0] == "podman" && argv[1] == "create":
 		c.create = argv
 		return proc.Result{Code: 125}, errors.New("exit status 125")
@@ -53,7 +60,8 @@ func (c *createRunner) RunStdin(_ context.Context, _ io.Reader, _ map[string]str
 func TestSpawnShapeReachesPodman(t *testing.T) {
 	stubGuestHome(t)
 	const capDrop, inputMount = "--cap-drop=all", ",dst=/workspace/input,ro"
-	for _, sh := range []broker.SpawnShape{{}, {EgressClosed: true}, {Input: true}, {EgressClosed: true, Input: true}} {
+	for _, sh := range []broker.SpawnShape{{}, {EgressClosed: true}, {Input: true}, {EgressClosed: true, Input: true},
+		{Conversation: strings.NewReader("transcript")}} {
 		run := &createRunner{}
 		st := state.ForConfig(t.TempDir())
 		id, err := st.EnsureInstanceID()
@@ -78,6 +86,9 @@ func TestSpawnShapeReachesPodman(t *testing.T) {
 		}
 		if got := strings.Contains(strings.Join(run.create, " "), inputMount); got != sh.Input {
 			t.Errorf("%+v: the input in podman's argv = %v", sh, got)
+		}
+		if got := run.conversation == "transcript"; got != (sh.Conversation != nil) {
+			t.Errorf("%+v: the conversation put in the home = %q", sh, run.conversation)
 		}
 	}
 }

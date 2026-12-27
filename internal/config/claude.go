@@ -18,9 +18,12 @@ type ClaudeSettings struct {
 	// AutoCompactWindow is Claude Code's CLAUDE_CODE_AUTO_COMPACT_WINDOW, in
 	// tokens.
 	AutoCompactWindow int `yaml:"auto_compact_window"`
+	// OwnHooks lets the agent run Claude Code hooks beside lever's. Unset:
+	// true for the manager, false for a worker or a template's agent.
+	OwnHooks *bool `yaml:"own_hooks" json:",omitempty"`
 }
 
-var claudeSettingKeys = []string{"auto_compact_window"}
+var claudeSettingKeys = []string{"auto_compact_window", "own_hooks"}
 
 // UnmarshalYAML is strict, unlike the rest of the config.
 func (c *ClaudeSettings) UnmarshalYAML(n *yaml.Node) error {
@@ -37,8 +40,11 @@ func (c *ClaudeSettings) UnmarshalYAML(n *yaml.Node) error {
 	return n.Decode((*plain)(c))
 }
 
-func claudeFor(s ClaudeSettings, note string, statusLineOff bool) *wire.Claude {
-	c := &wire.Claude{AutoCompactWindow: s.AutoCompactWindow, AfterCompactNote: note, StatusLineOff: statusLineOff}
+func claudeFor(s ClaudeSettings, note string, statusLineOff, ownHooks bool) *wire.Claude {
+	c := &wire.Claude{AutoCompactWindow: s.AutoCompactWindow, AfterCompactNote: note, StatusLineOff: statusLineOff, ManagedHooksOnly: !ownHooks}
+	if s.OwnHooks != nil {
+		c.ManagedHooksOnly = !*s.OwnHooks
+	}
 	if c.IsZero() {
 		return nil
 	}
@@ -54,18 +60,18 @@ func (a *App) StatusLineOn() bool {
 // ManagerClaude is the manager's Claude Code config for its bootstrap
 // envelope; nil when none is set.
 func (a *App) ManagerClaude() *wire.Claude {
-	return claudeFor(a.Manager.ClaudeSettings, a.Manager.AfterCompactNote, !a.StatusLineOn())
+	return claudeFor(a.Manager.ClaudeSettings, a.Manager.AfterCompactNote, !a.StatusLineOn(), true)
 }
 
 // WorkerClaude is worker g's Claude Code config. The window and the note are
 // g's own, not inherited from the manager: they describe one agent's work.
 // The status line is the instance's.
 func (a *App) WorkerClaude(g Worker) *wire.Claude {
-	return claudeFor(g.ClaudeSettings, g.AfterCompactNote, !a.StatusLineOn())
+	return claudeFor(g.ClaudeSettings, g.AfterCompactNote, !a.StatusLineOn(), false)
 }
 
 func validateClaude(who string, s ClaudeSettings, note string) error {
-	if err := claudeFor(s, note, false).Validate(); err != nil {
+	if err := claudeFor(s, note, false, true).Validate(); err != nil {
 		return fmt.Errorf("config: %s: %w", who, err)
 	}
 	return nil

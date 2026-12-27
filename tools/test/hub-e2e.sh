@@ -265,6 +265,20 @@ say "a room made on the page, with the member's agent"
 # roombody <name> <other login>: a room with the member's planner and both
 # people of the hub.
 roombody() { python3 -c 'import json, sys; print(json.dumps({"name": sys.argv[1], "people": [sys.argv[2]], "shared": [{"instance": sys.argv[3], "agents": ["planner"]}]}))' "$1" "$2" "$ID_M"; }
+out=$(J alice@example.com POST /lever/api/rooms "$(roombody e2e-room bob@example.com)"); show "$out"
+checkx "no room is made with an agent of an instance that sent no list (unchecked)" '[[ "$out" == *409 && "$out" == *unchecked* ]]'
+out=$(sp -offer "helper=idle" -to-instance "$ID_H"); show "$out"
+# listed <instance> <agent> <state>: the hub's form lists that agent, as connected.
+listed() { H alice@example.com GET /lever/api/rooms/instances | python3 -c 'import json, sys
+for x in json.load(sys.stdin)["instances"]:
+    if x["id"] == sys.argv[1] and x.get("fresh") and any(a["name"] == sys.argv[2] and a["state"] == sys.argv[3] for a in x.get("offered", [])):
+        sys.exit(0)
+sys.exit(1)' "$1" "$2" "$3"; }
+checkx "the page lists the agent the member offers" 'waitfor 40 listed "$ID_M" helper idle'
+out=$(J alice@example.com POST /lever/api/rooms "$(roombody e2e-room bob@example.com)"); show "$out"
+checkx "a name the member does not offer is refused (not-offered)" '[[ "$out" == *not-offered* ]]'
+out=$(sp -offer "planner=idle" -to-instance "$ID_H"); show "$out"
+checkx "the page lists its new offer" 'waitfor 40 listed "$ID_M" planner idle'
 out=$(J alice@example.com POST /lever/api/rooms "$(roombody e2e-room bob@example.com)")
 c=${out##*$'\n'}; out=${out%$'\n'*}; show "$c $out"
 RID=$(printf '%s' "$out" | jf 'd.get("id", "")')
@@ -385,6 +399,9 @@ out=$(sp -put-room -agents planner -with-card "$WORK/pins/hub.card.json" -with-k
 checkx "and a record that lists the hub under another key (403)" '[[ "$out" == *"403"* ]]'
 
 say "a room with agents of two instances: a plain @agent reaches the one of that name"
+out=$("$SHAREDPOST" -state "$OTH" -url "https://127.0.0.1:$CP" -server-card "$WORK/pins/relay.card.json" -offer "planner=idle,scout=asleep" -to-instance "$ID_H" 2>&1); show "$out"
+checkx "the other learns no offer made to the hub" '[[ "$out" == *instances* && "$out" != *planner* ]]'
+checkx "the page lists the other's agents" 'waitfor 40 listed "$ID_O" scout asleep'
 out=$(J alice@example.com POST /lever/api/rooms "$(python3 -c 'import json, sys; print(json.dumps({"name": "e2e-mention", "shared": [{"instance": sys.argv[1], "agents": ["planner"]}, {"instance": sys.argv[2], "agents": ["planner", "scout"]}]}))' "$ID_M" "$ID_O")")
 NRID=$(printf '%s\n' "$out" | head -1 | jf 'd.get("id", "")')
 checkx "a room with the member's planner and the other's planner and scout" '[ -n "$NRID" ]'
@@ -415,6 +432,19 @@ checkx "her page shows it as said to her, with no delivery to an agent" 'waitfor
 N5="hub-e2e-reply-agent-$$"
 out=$(sp -room "$NRID" -from-agent planner -to-instance "$ID_O" -to-agent scout -text "@scout $N5"); to=$(rowto "$N5"); show "$out $to"
 checkx "and an answer to the other's scout is addressed to it alone" '[[ "$out" == posted* ]] && [ "$to" = "agent:$ID_O/scout" ]'
+
+say "a member whose instance no longer has the agent reads as not joined"
+out=$(sp -offer "helper=idle" -to-instance "$ID_H"); show "$out"
+# njoin <word>: alice's list says that of the member's planner.
+njoin() { H alice@example.com GET /lever/api/rooms | python3 -c 'import json, sys
+for r in json.load(sys.stdin)["rooms"]:
+    for m in r["members"]:
+        if r["id"] == sys.argv[1] and m.get("instance") == sys.argv[2] and m.get("name") == "planner":
+            sys.exit(0 if m.get("notJoined", "") == sys.argv[3] else 1)
+sys.exit(1)' "$NRID" "$ID_M" "${1:-}"; }
+checkx "it says so" 'waitfor 40 njoin no-agent'
+out=$(sp -offer "planner=idle" -to-instance "$ID_H" -room "$NRID"); show "$out"
+checkx "and no more once the agent takes part" 'waitfor 40 njoin'
 
 say "the page shows the state another instance reports for its agent"
 # statenow <state>: alice's list has the member's planner in that state.

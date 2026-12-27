@@ -437,6 +437,22 @@ func (c *Client) States(ctx context.Context, req chatserver.StatesRequest) (chat
 	return ans, err
 }
 
+// Offers makes this instance's offers, which replace the ones before, and
+// reads those made to it (chatserver.OffersRequest).
+func (c *Client) Offers(ctx context.Context, req chatserver.OffersRequest) (chatserver.OffersAnswer, error) {
+	var ans chatserver.OffersAnswer
+	check := func() error {
+		for inst, o := range ans.Instances {
+			if !ids.ValidInstance(inst) || o.Age < 0 || !o.Offer.Valid() {
+				return fmt.Errorf("%w: an offer out of bounds", ErrBreach)
+			}
+		}
+		return nil
+	}
+	err := c.call(ctx, http.MethodPost, "/v1/offers", req, &ans, check)
+	return ans, err
+}
+
 // RoomTriple is one room of the list (chatserver.RoomTriple).
 type RoomTriple = chatserver.RoomTriple
 

@@ -458,6 +458,14 @@ RB=$(remote_of "${ID[B]}")
 echo "      | B's remote/ room $RB"
 
 say "the hub makes a room with an agent of each instance"
+# offers <instance id> <agent>: the hub's page lists exactly that agent of it.
+offers() { opsock H "http://lever/operator/rooms/instances?login=$OPERATOR" | python3 -c 'import json, sys
+for x in json.load(sys.stdin)["instances"]:
+    if x["id"] == sys.argv[1]:
+        sys.exit(0 if x.get("fresh") and [a["name"] for a in x.get("offered") or []] == [sys.argv[2]] else 1)
+sys.exit(1)' "$1" "$2"; }
+checkx "the hub lists A's ann, the one agent its join admits" 'waitfor 30 offers "${ID[A]}" ann'
+checkx "and B's bob" 'waitfor 30 offers "${ID[B]}" bob'
 body=$(python3 -c 'import json, sys; print(json.dumps({"login": sys.argv[1], "name": "hubroom", "people": [sys.argv[2]], "shared": [{"instance": sys.argv[3], "agents": ["ann"]}, {"instance": sys.argv[4], "agents": ["bob"]}]}))' "$OPERATOR" "$OTHER" "${ID[A]}" "${ID[B]}")
 out=$(opsock H -w '\n%{http_code}' -X POST http://lever/operator/rooms/create -d "$body")
 code=${out##*$'\n'}
@@ -617,6 +625,8 @@ checkx "with the right pin again B joins the room again" 'waitfor 60 b_in'
 
 say "a third member the hub adds, which B does not pin, makes B leave the room"
 body=$(python3 -c 'import json, sys; print(json.dumps({"login": sys.argv[1], "room": sys.argv[2], "instance": sys.argv[3], "agents": ["cat"]}))' "$OPERATOR" "$HRID" "$ID_C")
+sp "$WORK/c/.lever-state" -offer cat=idle -to-instance "$ID_H" >/dev/null
+waitfor 30 offers "$ID_C" cat
 out=$(opsock H -w '\n%{http_code}' -X POST http://lever/operator/rooms/add -d "$body"); echo "      | ${out:0:200}" | tr '\n' ' '; echo
 ac=${out##*$'\n'}
 checkx "the hub adds C (served, pinned by neither A nor B) ($ac)" '[[ "$ac" == 20[02] ]]'

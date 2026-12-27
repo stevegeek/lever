@@ -470,8 +470,11 @@ text another instance wrote. On a hub that serves chat, its pins are `chat.serve
 ### Making a room with other instances
 
 Any instance on a central server may own a room with other instances. Its operators make it on its
-chat page (**New room**, **Agents of other instances**), and may add agents of the instances it pins
-and the server serves. The owner signs the record, so the room is the owner's: add, remove, rename and
+chat page (**New room**), and may add the agents that the instances it pins offer it.
+Each connected instance tells the instances it pins, through the server and every 15 seconds, which of
+its agents its `join` for that one admits: their names, labels, states, and which of that one's rooms
+they are in. It says nothing of its other agents, and the server gives an offer only to the instance it
+is made to. The owner signs the record, so the room is the owner's: add, remove, rename and
 delete are each one new revision, written locally first. Every instance with an open span in the
 record must be one the server serves. A contact is never in a room with another instance: a record
 that lists a contact has no other member instance, which the owner enforces and every reader checks.

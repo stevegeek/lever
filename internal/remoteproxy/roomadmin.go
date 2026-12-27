@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/stevegeek/lever/internal/config"
 )
@@ -154,14 +155,25 @@ type RoomInstances struct {
 }
 
 // RoomInstanceInfo is one instance: its id, the name it gives itself,
-// its key's fingerprint, whether chat.instances pins that key here, and
-// the agents of it the server's rooms already name (suggestions).
+// its key's fingerprint, whether chat.instances pins that key here, the
+// agents it offers this instance's rooms, and when it said so last (nil:
+// it never did). Fresh says it is connected now.
 type RoomInstanceInfo struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name,omitempty"`
-	Fingerprint string   `json:"fingerprint"`
-	Pinned      bool     `json:"pinned"`
-	Agents      []string `json:"agents"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name,omitempty"`
+	Fingerprint string         `json:"fingerprint"`
+	Pinned      bool           `json:"pinned"`
+	Offered     []OfferedAgent `json:"offered,omitempty"`
+	OfferedAt   *time.Time     `json:"offeredAt,omitempty"`
+	Fresh       bool           `json:"fresh,omitempty"`
+}
+
+// OfferedAgent is one agent an instance offers: its name, its label there
+// ("" for none) and what it does (working, idle, asleep or stopped).
+type OfferedAgent struct {
+	Name  string `json:"name"`
+	Label string `json:"label,omitempty"`
+	State string `json:"state"`
 }
 
 // RoomCandidates is who an operator may add.
@@ -187,7 +199,7 @@ var roomWords = map[int][]string{
 	http.StatusForbidden:  {"not-allowed", "contact-not-allowed"},
 	http.StatusNotFound:   {"no-room"},
 	http.StatusConflict: {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm",
-		"server-ahead", "too-many-deleted"},
+		"server-ahead", "too-many-deleted", "not-offered", "unchecked"},
 	http.StatusTooManyRequests: {"rate"},
 	http.StatusBadGateway:      {"server-refused"},
 }

@@ -1067,10 +1067,14 @@ room. The two never mix:
 - **Limits.** 64 page rooms, 64 members a room, 60 changes an hour for each login. Operators only,
   checked in the proxy and again in the broker. No agent can make or change a room, and no contact.
 - **Rooms with agents of other instances**, on a [central chat server](/chat-server/#central) only.
-  The new-room form gains **Agents of other instances**: pick an instance this one pins
-  (`chat.instances`; on a hub, `chat.serve.instances`), shown by its local name, and type the names of
-  its agents; at most 7 other instances of 8 agents each. Such a room may hold this instance's agents
-  and operators too, never a contact. The other instances' agents are shown as members. Whether they
+  The new-room form lists the agents of each instance this one pins (`chat.instances`; on a hub,
+  `chat.serve.instances`), by label and name, with what each does now: tick the ones to add, at most 8
+  agents each of 7 other instances. **Chat** beside an agent opens your direct chat with it and makes no
+  room. The list is what that instance offers: the agents its `join` lets into rooms made here, and no
+  others. A room cannot be made with a name that is not in it. While the instance is not connected the
+  form shows its last list and how old it is; before its first list, no agent of it can be picked.
+  Such a room may hold this instance's agents and operators too, never a contact. The other instances' agents are shown as members; one that takes no part
+  (its instance has no such agent any more, or has not let it in) says **not joined**. Whether they
   take part is their instance's word: its pin of this one needs a `join` block that lists them
   ([joining another instance's rooms](/chat-server/#joining-another-instances-rooms)). A message of
   another instance whose key this instance never pinned is marked unverified. With no other instance
@@ -1086,7 +1090,8 @@ room. The two never mix:
   /lever/api/rooms/<room>/members/remove`, `POST /lever/api/rooms/<room>/name`, `POST
   /lever/api/rooms/<room>/clear`, `DELETE
   /lever/api/rooms/<room>`. Refusal words: `config-room` ("This room is set in lever.yaml"),
-  `no-room`, `bad-name`, `name-taken`, `bad-member`, `contact-not-allowed`, `already-member`,
+  `no-room`, `bad-name`, `name-taken`, `bad-member`, `contact-not-allowed`, `not-offered` (the instance offers
+  no agent of that name), `unchecked` (it has not sent its list yet), `already-member`,
   `not-member`, `too-many-rooms`, `too-many-members`, `rate`, `confirm`, `not-allowed`,
   `unavailable`, `server-refused` (the chat server refused the record), `server-ahead` (the chat
   server holds a newer record of the room: see [records after a

@@ -532,7 +532,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`createElement\(tag\)`:                         1,
 		`createTextNode\(`:                             1,
 		`\bfetch\(`:                                    0, // chatcore.js's api helper
-		`setAttribute\(`:                               7,
+		`setAttribute\(`:                               8,
 		`setAttribute\('aria-labelledby', id\)`:        1,
 		`setAttribute\('role', 'alert'\)`:              2,
 		`setAttribute\('role', 'status'\)`:             1, // a change the chat server has yet to take
@@ -540,16 +540,17 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\('aria-describedby', hint\.id\)`: 1,
 		`setAttribute\('aria-label', isMe\(m\)`:        1,
 		`dispatchEvent\(`:                              1,
-		`document\.dispatchEvent\(new CustomEvent\(name, \{ detail \}\)\)`:      1,
-		`detail\.room \|\| detail\.agent \? 'lever:open-room' : 'lever:reload'`: 1,
-		`innerText|outerText|\.html\b`:                                          0,
-		`'/lever/api/[^']*'`:                                                    6, // each named below
-		`'/lever/api/rooms'`:                                                    1,
-		`'/lever/api/rooms/candidates'`:                                         2,
-		`'/lever/api/rooms/instances'`:                                          1, // the new-room form's other instances, on a hub
-		`'/lever/api/templates'`:                                                1,
-		`'/lever/api/agents'`:                                                   1,
-		"`\\$\\{roomPath\\(":                                                    5, // members, members/remove, name (rename), clear, and the members add after a start
+		`document\.dispatchEvent\(new CustomEvent\(name, \{ detail, cancelable: true \}\)\)`: 1,
+		"setAttribute\\('aria-label', `Chat with ":                                           1,
+		`detail\.room \|\| detail\.agent \? 'lever:open-room' : 'lever:reload'`:              1,
+		`innerText|outerText|\.html\b`:                                                       0,
+		`'/lever/api/[^']*'`:                                                                 6, // each named below
+		`'/lever/api/rooms'`:                                                                 1,
+		`'/lever/api/rooms/candidates'`:                                                      2,
+		`'/lever/api/rooms/instances'`:                                                       1, // the new-room form's other instances, on a hub
+		`'/lever/api/templates'`:                                                             1,
+		`'/lever/api/agents'`:                                                                1,
+		"`\\$\\{roomPath\\(":                                                                 5, // members, members/remove, name (rename), clear, and the members add after a start
 		`roomPath\(r\.id\), forced \? \{ method: 'DELETE', headers: \{ Accept: 'application/json', 'Content-Type': 'application/json' \}, body: JSON\.stringify\(\{ force: true \}\) \} : \{ method: 'DELETE' \}\)`: 1,
 		`method: 'DELETE'`:        2, // the two halves of that one call
 		`body: JSON\.stringify\(`: 1, // force only; every other body goes through postJSON

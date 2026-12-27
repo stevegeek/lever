@@ -505,6 +505,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/rooms/{room}/marks", s.mark)
 	mux.HandleFunc("POST /v1/summary", s.summary)
 	mux.HandleFunc("POST /v1/states", s.states)
+	mux.HandleFunc("POST /v1/offers", s.offers)
 	mux.HandleFunc("GET /v1/rooms", s.listRooms)
 	mux.HandleFunc("GET /v1/rooms/{room}", s.getRecord)
 	mux.HandleFunc("PUT /v1/rooms/{room}", s.putRecord)

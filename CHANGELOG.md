@@ -7,6 +7,20 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **A room with agents of another instance** can be made, or get a new agent of it, only once that
+  instance runs this version and has connected: its agents are now picked from the list it sends, and a name
+  it has not offered is refused. The chat server needs this version too. Rooms that exist are not touched.
+
+### Added
+
+- **Pick another instance's agents from a list.** New room shows the agents each pinned instance offers, by
+  label and state, in place of typed names, and **Chat** beside one opens the direct chat with it. An
+  instance offers only the agents its `join` admits. For one that is not connected, the page shows its last
+  list and how old it is.
+- A member of another instance that takes no part in a room says **not joined**, and why.
+
 ## [2.0.0-alpha.11] - 2026-12-27
 
 ### Upgrade

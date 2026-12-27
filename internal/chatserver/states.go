@@ -69,6 +69,9 @@ type presence struct {
 	agents map[string]string
 	// unread is the messages that wait, by room (waiting.go).
 	unread map[string]waitSpan
+	// offers is the offers it made last, by instance (offers.go).
+	offeredAt time.Time
+	offers    map[string]Offer
 }
 
 func (p *presence) heard(now time.Time) {

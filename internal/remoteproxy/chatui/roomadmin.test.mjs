@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, tick } from './fakebrowser.mjs';
-import { AHEAD, ASK_GUARD_MS, CLEAR_FACTS, HOLD_MS, KEPT, PENDING, agentNames, candidatesOf, confirmOf, instancesOf, instanceText, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
+import { AHEAD, ASK_GUARD_MS, CLEAR_FACTS, HOLD_MS, KEPT, PENDING, candidatesOf, confirmOf, instancesOf, offerLine, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
 
 // The page's clock, moved on by a test: a question's Confirm takes no click
 // in its first ASK_GUARD_MS.
@@ -643,41 +643,43 @@ test('the members list is not drawn again while a pointer is down, nor just afte
 const OTHER = '22222222-3333-4444-8555-666666666666';
 const THIRD = '33333333-4444-4555-8666-777777777777';
 const FP = '0123456789abcdef0123456789abcdef';
+const AT = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
 const instances = { instances: [
-  { id: OTHER, name: 'Lab two', fingerprint: FP, pinned: true, agents: ['w1', 'w2'] },
+  { id: OTHER, name: 'Lab two', fingerprint: FP, pinned: true, offeredAt: AT, fresh: true, offered: [{ name: 'w1', label: 'Site editor', state: 'asleep' }, { name: 'w2', state: 'working' }] },
   // A hostile name: markup, a direction override. Shown as text, or not at all.
-  { id: THIRD, name: '<img src=x onerror=alert(1)>‮', fingerprint: 'fedcba9876543210fedcba9876543210', pinned: false, agents: ['<b>', 'w3'] },
+  { id: THIRD, name: '<img src=x onerror=alert(1)>‮', fingerprint: 'fedcba9876543210fedcba9876543210', pinned: false, offeredAt: AT, offered: [{ name: '<b>', state: 'idle' }, { name: 'w3', label: 'a‮b', state: '<i>' }] },
   { id: 'not-an-id', name: 'x', fingerprint: FP },
   { id: OTHER, name: 'twice', fingerprint: FP },
 ] };
+const setOf = (d, legend) => all(d, (n) => n.tag === 'fieldset').find((f) => textOf(f.children[0]) === legend);
 
-test('the instances reader: ids and fingerprints checked, a hostile name left out, picker text', () => {
+test('the instances reader: ids and fingerprints checked, a hostile name left out, what each list is worth', () => {
   const xs = instancesOf(instances);
   assert.deepEqual(xs, [
-    { id: OTHER, name: 'Lab two', fingerprint: FP, pinned: true, agents: ['w1', 'w2'] },
-    { id: THIRD, name: '', fingerprint: 'fedcba9876543210fedcba9876543210', pinned: false, agents: ['w3'] },
+    { id: OTHER, name: 'Lab two', fingerprint: FP, pinned: true, at: AT, fresh: true, agents: [{ name: 'w1', label: 'Site editor', state: 'asleep' }, { name: 'w2', label: '', state: 'working' }] },
+    { id: THIRD, name: '', fingerprint: 'fedcba9876543210fedcba9876543210', pinned: false, at: AT, fresh: false, agents: [{ name: 'w3', label: xs[1].agents[0].label, state: '' }] },
   ]);
-  assert.equal(instanceText(xs[0]), 'Lab two · 0123 4567 … · pinned');
-  assert.equal(instanceText(xs[1]), 'unnamed instance · fedc ba98 … · not pinned');
+  assert.ok(!xs[1].agents[0].label.includes('‮'));
   assert.equal(instancesOf({ rooms: [] }), null);
-  assert.deepEqual(agentNames(' w1, w2 w1 '), ['w1', 'w2']);
-  assert.equal(agentNames('w1 W2'), null);
-  assert.equal(agentNames('a b c d e f g h i'), null);
-  assert.deepEqual(membersOf([{ kind: 'agent', name: 'w1', instance: OTHER, instanceName: '<b>x</b>' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' },
+  const now = Date.now();
+  assert.equal(offerLine(xs[0], now), 'Only agents that Lab two lets into rooms made here are listed.');
+  assert.equal(offerLine({ ...xs[0], fresh: false }, now), 'Lab two is not connected. This list is from 3 h ago. A message wakes it, if the hub can wake it.');
+  assert.match(offerLine({ ...xs[0], agents: [] }, now), /^Lab two lets none of its agents into rooms made here/);
+  assert.match(offerLine(instancesOf({ instances: [{ id: OTHER, name: 'Lab two', fingerprint: FP, pinned: true }] })[0], now), /^Lab two has not sent its list yet/);
+  assert.match(offerLine(xs[1], now), /^That instance is not pinned here/);
+  assert.deepEqual(membersOf([{ kind: 'agent', name: 'w1', instance: OTHER, instanceName: '<b>x</b>', notJoined: '<b>' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two', notJoined: 'no-agent', state: 'unreachable' },
     { kind: 'agent', name: 'w3', instance: 'bad' }]),
-  [{ kind: 'remote', name: 'w1', instance: OTHER, instanceName: '' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' }]);
+  [{ kind: 'remote', name: 'w1', instance: OTHER, instanceName: '', state: '', notJoined: '' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two', state: 'unreachable', notJoined: 'no-agent' }]);
 });
 
-test('+ New room on an instance that pins no other instance shows no picker', async () => {
+test('+ New room on an instance that pins no other instance shows no list of one', async () => {
   const env = await start(hub());
   await click(btn(env.els.listslot, '+ New room'));
   const d = dialogOf(env);
-  assert.equal(inputs(d, 'select').length, 0);
-  const box = all(d, (n) => n.tag === 'fieldset').find((f) => textOf(f.children[0]) === 'Agents of other instances');
-  assert.ok(box && box.hidden && box.children.length === 1);
+  assert.deepEqual(all(d, (n) => n.tag === 'legend').map(textOf), ['Agents', 'People']);
 });
 
-test('+ New room on a hub: an instance picked with typed agents makes a shared room of people only', async () => {
+test('+ New room on a hub: agents ticked in an instance\'s list make a shared room of people only', async () => {
   const h = hub({ instances: () => ({ status: 200, body: instances }) });
   h.s.create = (body) => {
     h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, shape: 'group', source: 'page', shared: true, canPost: true, canChange: true, members: [ME] }];
@@ -686,39 +688,64 @@ test('+ New room on a hub: an instance picked with typed agents makes a shared r
   const env = await start(h);
   await click(btn(env.els.listslot, '+ New room'));
   const d = dialogOf(env);
-  const [pick] = inputs(d, 'select');
-  // Each instance by name (a hostile one by none), short fingerprint, pin.
-  assert.deepEqual(pick.children.map((o) => [o.value, textOf(o)]), [[OTHER, 'Lab two · 0123 4567 … · pinned'], [THIRD, 'unnamed instance · fedc ba98 … · not pinned']]);
+  assert.equal(inputs(d, 'input').filter((n) => n.type === 'text').length, 1, 'no name of an agent is typed');
   assert.equal(all(d, (n) => /onerror|‮/.test(n.text || '')).length, 0, 'the hostile name is nowhere');
-  const [name, agents] = inputs(d, 'input').filter((n) => n.type === 'text');
-  name.value = 'joint';
-  pick.value = THIRD;
-  pick.dispatch('change');
-  await tick(5);
-  assert.ok(all(d, (n) => n.text === 'Key fingerprint fedc ba98 7654 3210 fedc ba98 7654 3210: not pinned here: a room can hold it once chat.instances pins it.').length === 1);
-  pick.value = OTHER;
-  pick.dispatch('change');
-  // A bad agent name is refused here.
-  agents.value = 'w1 Bad!';
-  await click(btn(d, 'Add instance'));
-  assert.match(textOf(errorLine(d)), /^Not added: name 1 to 8 agents/);
-  // The local agents and the contact cannot be picked once an instance is.
-  const boxes = checks(d);
-  boxes[0].checked = true; // boss
-  agents.value = 'w1, w2';
-  await click(btn(d, 'Add instance'));
-  assert.deepEqual(all(d, (n) => n.className === 'dlgname').map(textOf), ['Lab two: w1, w2']);
-  assert.deepEqual(boxes.map((b) => b.disabled), [true, true, false, true]);
-  assert.equal(boxes[0].checked, false);
-  // The same instance twice is refused.
-  agents.value = 'w3';
-  await click(btn(d, 'Add instance'));
-  assert.match(textOf(errorLine(d)), /already in the list/);
-  boxes[2].checked = true; // op2
+  // One not pinned here lists no agent, and shows its key.
+  const third = setOf(d, 'Agents of an unnamed instance');
+  assert.equal(checks(third).length, 0);
+  assert.ok(all(third, (n) => n.text === 'Key fingerprint fedc ba98 7654 3210 fedc ba98 7654 3210.').length === 1);
+  const lab = setOf(d, 'Agents of Lab two');
+  assert.deepEqual(all(lab, (n) => n.className === 'dlghint').map(textOf), ['Only agents that Lab two lets into rooms made here are listed.', 'asleep · w1', 'working']);
+  const far = checks(lab);
+  const local = checks(d).filter((b) => !far.includes(b));
+  local[0].checked = true; // boss
+  for (const b of far) {
+    b.checked = true;
+    b.dispatch('change');
+  }
+  // The local agents and the contact cannot be picked with them.
+  assert.deepEqual(local.map((b) => b.disabled), [true, true, false, true]);
+  assert.equal(local[0].checked, false);
+  far[1].checked = false;
+  far[1].dispatch('change');
+  local[2].checked = true; // op2
+  inputs(d, 'input').find((n) => n.type === 'text').value = 'joint';
   await click(btn(d, 'Make room'));
   const [p] = posts(env, '/lever/api/rooms');
-  assert.deepEqual(p.body, { name: 'joint', agents: [], people: ['op2@x'], shared: [{ instance: OTHER, agents: ['w1', 'w2'] }] });
+  assert.deepEqual(p.body, { name: 'joint', agents: [], people: ['op2@x'], shared: [{ instance: OTHER, agents: ['w1'] }] });
   assert.equal(dialogOf(env), null);
+});
+
+test('more than 8 agents of one instance are refused before a request', async () => {
+  const offered = Array.from({ length: 9 }, (_, i) => ({ name: `a${i}`, state: 'idle' }));
+  const env = await start(hub({ instances: () => ({ status: 200, body: { instances: [{ ...instances.instances[0], offered }] } }) }));
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  inputs(d, 'input').find((n) => n.type === 'text').value = 'joint';
+  for (const b of checks(setOf(d, 'Agents of Lab two'))) b.checked = true;
+  await click(btn(d, 'Make room'));
+  assert.equal(textOf(errorLine(d)), 'The room was not made: it may hold at most 8 agents of Lab two.');
+  assert.equal(posts(env, '/lever/api/rooms').length, 0);
+});
+
+test('Chat beside an agent of another instance opens the direct chat, and says so when there is none', async () => {
+  const h = hub({ instances: () => ({ status: 200, body: instances }) });
+  const pair = 'hub-0123456789abcdef-' + '0'.repeat(32);
+  const own = `${OTHER}.r${'0'.repeat(31)}7`;
+  const third = `${THIRD}.r${'0'.repeat(31)}8`;
+  // A third instance's room with w2 is no direct chat with it.
+  h.s.rooms = [...h.s.rooms, { id: third, name: pair, shape: 'group', source: 'hub', shared: true, canPost: true, members: [ME, { kind: 'agent', name: 'w2', instance: OTHER, instanceName: 'Lab two', state: 'idle' }] },
+    { id: own, name: pair, shape: 'group', source: 'hub', shared: true, canPost: true, members: [ME, { kind: 'agent', name: 'w1', instance: OTHER, instanceName: 'Lab two', state: 'asleep' }, { kind: 'user', login: 'op2@x', tier: 'operator' }] }];
+  const env = await start(h);
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  const [one, two] = all(setOf(d, 'Agents of Lab two'), (n) => n.tag === 'button');
+  await click(two);
+  assert.match(textOf(errorLine(d)), /^Lab two has opened no direct chat with w2\./);
+  await click(one);
+  assert.equal(dialogOf(env), null);
+  assert.equal(env.roomEvents.findLast((e) => e.type === 'lever:room' && e.detail).detail.id, own);
+  assert.equal(posts(env, '/lever/api/rooms').length, 0);
 });
 
 test('+ New room on a hub whose list cannot be read says so and still makes local rooms', async () => {
@@ -928,17 +955,4 @@ test('a retired room: labelled read only, no controls', async () => {
   const env = await start(h, PAGE);
   assert.equal(slotText(env), 'Retired: read only');
   assert.deepEqual(buttons(env.els.roomslot), []);
-});
-
-test('the picker refuses an instance that is not pinned here', async () => {
-  const env = await start(hub({ instances: () => ({ status: 200, body: instances }) }));
-  await click(btn(env.els.listslot, '+ New room'));
-  const d = dialogOf(env);
-  const [pick] = inputs(d, 'select');
-  pick.value = THIRD;
-  pick.dispatch('change');
-  inputs(d, 'input').filter((n) => n.type === 'text')[1].value = 'w1';
-  await click(btn(d, 'Add instance'));
-  assert.equal(textOf(errorLine(d)), 'Not added: that instance is not pinned here. Pin it in chat.instances first.');
-  assert.deepEqual(all(d, (n) => n.className === 'dlgname'), []);
 });

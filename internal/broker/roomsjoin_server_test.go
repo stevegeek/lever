@@ -94,6 +94,9 @@ func quietHub(t *testing.T, hub *identity.Identity, c *chatclient.Client, pins .
 		t.Fatal(err)
 	}
 	stopRecords(t, b)()
+	for _, p := range pins {
+		offered(b, p.ID, "worker", "scratch", "bot", "far-bot")
+	}
 	t.Cleanup(func() {
 		settle(b)
 		close(b.sweepStop)

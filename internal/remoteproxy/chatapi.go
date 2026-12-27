@@ -93,6 +93,9 @@ type ChatMember struct {
 	Instance     string     `json:"instance,omitempty"`
 	InstanceName string     `json:"instanceName,omitempty"`
 	Seen         *time.Time `json:"seen,omitempty"`
+	// NotJoined says that such an agent takes no part in the room: no-agent
+	// (its instance offers none of the name) or not-joined.
+	NotJoined string `json:"notJoined,omitempty"`
 }
 
 // ChatMessage is one message as the page shows it: people by handle,

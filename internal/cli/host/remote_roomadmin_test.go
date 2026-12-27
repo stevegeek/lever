@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 )
 
@@ -93,7 +95,7 @@ func TestRoomAdminClientShared(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(broker.RoomInstancesResponse{Instances: []broker.RoomInstanceView{
-				{ID: inst, Name: "Other", Fingerprint: "0123456789abcdef0123456789abcdef", Pinned: true, Agents: []string{"w1", "<b>"}},
+				{ID: inst, Name: "Other", Fingerprint: "0123456789abcdef0123456789abcdef", Pinned: true, Fresh: true, Offered: []chatserver.AgentOffer{{Name: "w1", Label: "Site\x1b[31m editor", State: chatserver.AgentIdle}, {Name: "<b>", State: chatserver.AgentIdle}, {Name: "w2", State: "<i>"}}},
 				{ID: inst, Name: "bad‮", Fingerprint: "0123456789abcdef0123456789abcdef"},
 				{ID: "x", Fingerprint: "0123456789abcdef0123456789abcdef"},
 				{ID: inst, Fingerprint: "nothex"},
@@ -122,10 +124,10 @@ func TestRoomAdminClientShared(t *testing.T) {
 	if err != nil || len(is.Instances) != 2 {
 		t.Fatalf("instances: %v %+v", err, is)
 	}
-	if a := is.Instances[0]; a.Name != "Other" || !a.Pinned || len(a.Agents) != 1 || a.Agents[0] != "w1" {
+	if a := is.Instances[0]; a.Name != "Other" || !a.Pinned || !a.Fresh || len(a.Offered) != 1 || a.Offered[0].Name != "w1" || strings.Contains(a.Offered[0].Label, "\x1b") {
 		t.Fatalf("instance %+v", a)
 	}
-	if b := is.Instances[1]; b.Name != "" || b.Pinned || len(b.Agents) != 0 {
+	if b := is.Instances[1]; b.Name != "" || b.Pinned || len(b.Offered) != 0 {
 		t.Fatalf("instance with a bad name %+v", b)
 	}
 	if _, err := c.Instances(t.Context(), "other@x"); err == nil {

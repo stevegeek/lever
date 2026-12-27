@@ -135,6 +135,7 @@ func TestRoomOnPageLateInstanceSignedAgain(t *testing.T) {
 			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
 		}
 	}
+	offered(f.b, member.ID(), "worker")
 	added := f.create(t, opLogin, "added", []string{"scratch"}, nil, false)
 	gone := f.create(t, opLogin, "gone", []string{"scratch"}, nil, false)
 	f.recs.setPutFail(unavailable)
@@ -410,6 +411,7 @@ func TestRoomOnPageContactAndUnpinnedLeave(t *testing.T) {
 	member := newInstanceKey(t)
 	f := newPageFixture(t, withPins(member.Pin()))
 	f.halt()
+	offered(f.b, member.ID(), "worker")
 	shared := RoomCreateRequest{Login: opLogin, Name: "joint", People: []string{op2Login},
 		Shared: []RoomInstance{{Instance: member.ID(), Agents: []string{"worker"}}}}
 	rec := roomsPost(t, f.b, PathOperatorRoomsCreate, shared)

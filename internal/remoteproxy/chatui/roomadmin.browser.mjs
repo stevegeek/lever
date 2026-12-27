@@ -71,7 +71,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
     if (u.pathname === '/lever/api/rooms/candidates') return json(200, { agents: [{ kind: 'agent', name: 'boss' }, { kind: 'agent', name: 'w1', label: 'docs' }], people: [ME, { ...ALICE }] });
     if (u.pathname === '/lever/api/rooms/instances') {
       if (!s.hub) return json(200, { instances: [] });
-      return json(200, { instances: [{ id: OTHER, name: 'Lab two <img src=x onerror=alert(2)>', fingerprint: '0123456789abcdef0123456789abcdef', pinned: true, agents: ['w1'] }] });
+      return json(200, { instances: [{ id: OTHER, name: 'Lab two <img src=x onerror=alert(2)>', fingerprint: '0123456789abcdef0123456789abcdef', pinned: true, fresh: true, offeredAt: new Date().toISOString(), offered: [{ name: 'w1', label: 'Site editor', state: 'asleep' }, { name: 'w2', state: 'working' }] }] });
     }
     if (u.pathname === '/lever/api/templates') return json(200, { templates: [{ name: 'bench', maxInstances: 3, instances: 1, memorySizes: [{ name: 'small', bytes: 2 ** 31 }], memoryDefault: 'small' }] });
     if (req.method() === 'POST' && u.pathname.endsWith('/members')) {
@@ -254,14 +254,13 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   await page.click('#newmenu');
   await page.locator('#listslot button', { hasText: '+ New room' }).click();
   await dlg.waitFor();
-  await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length === 1);
-  check('instance name as text', await page.evaluate(() => !document.querySelector('dialog img') && document.querySelector('dialog.dlg select option').textContent.startsWith('unnamed instance · 0123 4567')));
+  await page.waitForFunction(() => [...document.querySelectorAll('dialog.dlg legend')].some((n) => n.textContent === 'Agents of an unnamed instance'));
+  check('instance name as text', await page.evaluate(() => !document.querySelector('dialog img')));
   await dlg.locator('input[type=text]').first().fill('joint');
-  await dlg.locator('select').selectOption(OTHER);
-  await dlg.getByLabel('Its agents (names, separated by spaces)').fill('w1 w2');
-  await dlg.locator('button', { hasText: 'Add instance' }).click();
-  await page.waitForFunction(() => [...document.querySelectorAll('dialog.dlg .dlgname')].some((n) => n.textContent === 'unnamed instance: w1, w2'));
-  check('people only once shared', await page.evaluate(() => [...document.querySelectorAll('dialog.dlg input[type=checkbox]')].every((b) => b.disabled)));
+  const far = dlg.locator('.dlglist input[type=checkbox]');
+  await far.nth(0).check();
+  await far.nth(1).check();
+  check('people only once shared', await page.evaluate(() => [...document.querySelectorAll('dialog.dlg input[type=checkbox]')].every((b) => b.disabled !== !!b.closest('.dlglist'))));
   if (shots) await page.screenshot({ path: path.join(shots, 'shared.png') });
   await dlg.locator('button', { hasText: 'Make room' }).click();
   await page.waitForFunction(() => document.querySelector('#room').textContent === '# joint', null, { timeout: 8000 });

@@ -22,17 +22,16 @@ func checkWorkerSessions(app *config.App, st state.State) checkResult {
 		return checkResult{name, true, "off: " + what + " (agents mount the tree), so lever keeps no worker sessions", ""}
 	}
 	store := workersession.Store{Dir: st.WorkerSessions()}
-	var parts []string
+	var parts, full []string
 	for _, w := range app.Workers {
 		list, err := store.List(w.Name)
 		if err != nil {
 			return checkResult{name, false, "worker " + w.Name + ": " + err.Error(), "chmod 700 the directories and 600 the files under " + stateRel(st, st.WorkerSessions()) + ", or move it aside"}
 		}
-		stored, bytes, active := 0, int64(0), workersession.DefaultSession
+		stored, active := 0, workersession.DefaultSession
 		for _, i := range list {
 			if !i.Saved.IsZero() {
 				stored++
-				bytes += i.Bytes
 			}
 			if i.Active {
 				active = i.Name
@@ -41,8 +40,19 @@ func checkWorkerSessions(app *config.App, st state.State) checkResult {
 		if stored == 0 && active == workersession.DefaultSession {
 			continue
 		}
-		maxN, _, _, _ := w.SessionLimits()
-		parts = append(parts, fmt.Sprintf("%s on %s, %d of %d stored (%s)", w.Name, active, stored, maxN, archiveSize(bytes)))
+		used, err := store.Usage(w.Name)
+		if err != nil {
+			return checkResult{name, false, "worker " + w.Name + ": " + err.Error(), "see " + stateRel(st, st.WorkerSessions())}
+		}
+		lim, _ := w.SessionLimits()
+		parts = append(parts, fmt.Sprintf("%s on %s, %d of %d stored, using %s of %s", w.Name, active, stored, lim.MaxSessions, archiveSize(used), archiveSize(lim.MaxTotal)))
+		if used >= lim.MaxTotal/10*9 {
+			full = append(full, w.Name)
+		}
+	}
+	const roomFix = "a switch is refused once its save would pass max_total: delete sessions (`lever worker session delete NAME SESSION`) or raise workers[].sessions.max_total"
+	if len(full) > 0 {
+		parts = append(parts, "nearly at max_total: "+strings.Join(full, ", "))
 	}
 	left, leftBytes := leftoverSessionStores(app, st, store)
 	if len(left) > 0 {
@@ -51,8 +61,15 @@ func checkWorkerSessions(app *config.App, st state.State) checkResult {
 		if len(parts) > 0 {
 			detail = strings.Join(parts, "; ") + "; " + detail
 		}
-		return warnResult(name, detail, "they are left from a worker removed from the config while sessions were off, or from before lever removed them: delete "+
+		fix := ""
+		if len(full) > 0 {
+			fix = roomFix + "; the directories of no worker: "
+		}
+		return warnResult(name, detail, fix+"they are left from a worker removed from the config while sessions were off, or from before lever removed them: delete "+
 			stateRel(st, st.WorkerSessions())+"/<name> by hand (the broker removes a destroyed agent's with `lever agent gc`, and a removed worker's at its next start)")
+	}
+	if len(full) > 0 {
+		return warnResult(name, strings.Join(parts, "; "), roomFix)
 	}
 	if len(parts) == 0 {
 		return checkResult{name, true, "no worker has switched sessions (" + stateRel(st, st.WorkerSessions()) + "/)", ""}

@@ -716,12 +716,16 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
       sessions:
         max_sessions: 500   # a new session past this is refused (session-limit)
         max_size: 256MiB    # leaving a session larger than this (compressed) is refused; it stays on
+        max_total: 20GiB    # a switch whose save would take all the worker's sessions past this is refused
         expiry: 720h        # a session not saved for this long is deleted at the next switch
   ```
 
   These are the defaults. Delete sessions you no longer need with `lever worker session delete NAME
-  SESSION` (not the active one). `lever doctor`'s *worker sessions* row shows each worker's session
-  and count, and fails when the store is not private.
+  SESSION` (not the active one). `lever doctor`'s *worker sessions* row shows each worker's session,
+  count and disk use, warns near `max_total`, and fails when the store is not private. `max_total`
+  counts every save on disk (two of each session at most), `recovered-` and `recycled-` sessions
+  too. A worker already past it is refused before anything changes (`session-total`); when only the
+  session being left is too big for the room left, the worker stays suspended on it.
 - `export` writes the newest save: for the active session, the state at its last switch away. It
   refuses a terminal (the transcript is the agent's bytes) and a session of more than 1000
   transcripts.

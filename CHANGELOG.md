@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- A worker whose stored sessions already take more than 20 GiB cannot switch session until you delete some or
+  raise `workers[].sessions.max_total`. `lever doctor`'s *worker sessions* row shows each worker's use.
+
+### Added
+
+- **A limit on the disk space of a worker's sessions**, `workers[].sessions.max_total`, 20 GiB by default. It
+  counts every save, `recovered-` and `recycled-` sessions included. A switch that would pass it is refused
+  (`session-total`). `lever doctor` shows each worker's use and warns near the limit.
+
 ## [2.0.0-alpha.11] - 2026-12-27
 
 ### Upgrade

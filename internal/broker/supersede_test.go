@@ -327,7 +327,9 @@ func TestConfigWorkerLeavingTakesItsSessions(t *testing.T) {
 		c.Persistence.Agents.Declared = []string{"gone", "worker"}
 		c.Persistence.PersistAgents = func(AgentsState) error { return nil }
 		c.Dispatch.Sessions = WorkerSessionsConfig{Store: store, Home: func(string) SessionHome { return nil },
-			Limits: func(string) (int, int64, time.Duration) { return 500, 256 << 20, time.Hour }}
+			Limits: func(string) workersession.Limits {
+				return workersession.Limits{MaxSessions: 500, MaxSize: 256 << 20, MaxTotal: 20 << 30, Expiry: time.Hour}
+			}}
 	})
 	New(cfg)
 	if ok, _ := store.Has("gone", workersession.DefaultSession); ok {

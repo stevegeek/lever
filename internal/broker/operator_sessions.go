@@ -35,6 +35,7 @@ const (
 	ReasonActiveSession     = "active-session"     // 409 (delete): the worker is on that session
 	ReasonSessionLimit      = "session-limit"      // 409 (switch): the worker has max_sessions sessions; a new one is refused
 	ReasonSessionTooLarge   = "session-too-large"  // 409 (switch): the session being left is past max_size; the worker stays on it
+	ReasonSessionTotal      = "session-total"      // 409 (switch): saving the session being left would pass max_total
 	ReasonStopped           = "stopped"            // 409 (switch to a stored session): the worker is stopped; resume it first
 	ReasonSessionStore      = "session-store"      // 500: the host's session store is unreadable or not private
 	ReasonSessionUnsaveable = "session-unsaveable" // 409 (switch): the session being left cannot be saved (its .claude is a link); the worker is left suspended
@@ -87,7 +88,7 @@ type WorkerSessionsConfig struct {
 	// Home reaches agent's home in the jail.
 	Home func(agent string) SessionHome
 	// Limits is the worker's sessions block, defaults filled in.
-	Limits func(worker string) (maxSessions int, maxSize int64, expiry time.Duration)
+	Limits func(worker string) workersession.Limits
 	// Version is the lever version recorded with each save.
 	Version string
 }
@@ -162,7 +163,8 @@ func (b *Broker) switchSession(w http.ResponseWriter, ctx context.Context, spec 
 		return
 	}
 	store := b.sessions.Store
-	maxSessions, maxSize, expiry := b.sessions.Limits(spec.Name)
+	lim := b.sessions.Limits(spec.Name)
+	maxSessions, maxSize, expiry := lim.MaxSessions, lim.MaxSize, lim.Expiry
 	cur, switching, err := store.State(spec.Name)
 	if err != nil {
 		b.sessionStoreError(w, actor, verb, err)
@@ -248,6 +250,27 @@ func (b *Broker) switchSession(w http.ResponseWriter, ctx context.Context, spec 
 	} else if len(gone) > 0 {
 		b.audit("worker", actor, "allow", fmt.Sprintf("%s: expired %d sessions not saved for %v: %s", verb, len(gone), expiry, strings.Join(gone, ", ")))
 	}
+	// After a switch that did not finish, the home may hold the session it
+	// was installing, or part of one: saved under its own name, it can never
+	// overwrite a stored session.
+	saveAs := cur
+	if switching != "" {
+		saveAs = "recovered-" + workersession.Stamp(now)
+	}
+	if err := store.Sweep(spec.Name); err != nil {
+		b.audit("worker", actor, "error", verb+": sweep: "+err.Error())
+	}
+	kept, err := store.UsageOnSave(spec.Name, saveAs)
+	if err != nil {
+		b.sessionStoreError(w, actor, verb, err)
+		return
+	}
+	const makeRoom = "delete sessions (`lever worker session delete %s SESSION`) or raise workers[].sessions.max_total"
+	if kept >= lim.MaxTotal {
+		b.audit("worker", actor, "deny", fmt.Sprintf("%s: %d bytes stored, max_total %d", verb, kept, lim.MaxTotal))
+		refuse(w, ReasonSessionTotal, fmt.Sprintf("worker %s has %d MiB of sessions stored, its max_total is %d MiB, so session %s could not be saved; "+makeRoom+". The worker was not touched", spec.Name, kept>>20, lim.MaxTotal>>20, cur, spec.Name), http.StatusConflict)
+		return
+	}
 	suspended := false
 	switch {
 	case stopped:
@@ -299,12 +322,10 @@ func (b *Broker) switchSession(w http.ResponseWriter, ctx context.Context, spec 
 			refuse(w, ReasonSessionTooLarge, back(fmt.Sprintf("session %s is %d MiB compressed, past its max_size of %d MiB, so it was not saved and the worker not switched (start a new session with `lever worker new-session %s`, or raise workers[].sessions.max_size)", cur, len(raw)>>20, maxSize>>20, spec.Name)), http.StatusConflict)
 			return
 		}
-		// After a switch that did not finish, the home may hold the session
-		// it was installing, or part of one: saved under its own name, it
-		// can never overwrite a stored session.
-		saveAs := cur
-		if switching != "" {
-			saveAs = "recovered-" + workersession.Stamp(now)
+		if kept+int64(len(raw)) > lim.MaxTotal {
+			b.audit("worker", actor, "deny", fmt.Sprintf("%s: session %s is %d bytes compressed, with %d stored, max_total %d", verb, cur, len(raw), kept, lim.MaxTotal))
+			refuse(w, ReasonSessionTotal, back(fmt.Sprintf("saving session %s (%d MiB) would take worker %s past its max_total of %d MiB (%d MiB stored), so it was not saved and the worker not switched; "+makeRoom, cur, len(raw)>>20, spec.Name, lim.MaxTotal>>20, kept>>20, spec.Name)), http.StatusConflict)
+			return
 		}
 		m, err := store.Save(spec.Name, saveAs, strings.NewReader(raw), convbackup.Meta{Created: now.UTC(), Reason: "switch to " + req.Session, Version: b.sessions.Version})
 		if err != nil {

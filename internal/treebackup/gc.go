@@ -633,11 +633,18 @@ type bloom struct {
 	s1, s2 maphash.Seed
 }
 
-// newBloom sizes the filter for n digests at a 1% false-positive rate.
+// minBloomBits (8 KiB) keeps a small store's filter all but empty. At one
+// word, a store of a few blobs had a false positive about once in 400 runs,
+// and a blob there is a large part of the store: capEvict then left it over
+// its cap.
+const minBloomBits = 1 << 16
+
+// newBloom sizes the filter for n digests at a 1% false-positive rate, or
+// better for a small n.
 func newBloom(n int64) *bloom {
 	n = max(n, 1)
 	m := uint64(math.Ceil(-float64(n) * math.Log(0.01) / (math.Ln2 * math.Ln2)))
-	m = max(m, 64)
+	m = max(m, minBloomBits)
 	return &bloom{
 		bits: make([]uint64, (m+63)/64),
 		m:    m,

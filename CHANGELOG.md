@@ -26,6 +26,12 @@ version bump moves the block under the new version heading.
   list and how old it is.
 - A member of another instance that takes no part in a room says **not joined**, and why.
 
+### Changed
+
+- `lever worker session switch`, and **New conversation** on the page, are refused while messages wait for the
+  worker (`messages-queued`): they were sent to the conversation being left, and the next one got them.
+  `--with-queued` hands them over on purpose.
+
 ## [2.0.0-alpha.11] - 2026-12-27
 
 ### Upgrade

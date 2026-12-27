@@ -691,7 +691,9 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   they were sent to the conversation it is on, and the next one would get them. Let the worker take them
   first, or pass `--with-queued` (`"with_queued": true` on the socket) to hand them to the session it goes
   to. The count is read at the start of the switch: a message sent while it runs reaches the new session.
-  A stopped worker's messages do not refuse it, as its conversation ended with the stop.
+  So does a chat post on its way to the running worker at that moment. A stopped worker's messages do not
+  refuse it, as its conversation ended with the stop. **New conversation** on the chat page is not
+  refused: it says how many messages the new conversation gets, and asks first.
 - **Only the active session is in the worker's home.** The others are in
   `.lever-state/worker-sessions/<worker>/sessions/<session>/` (0700 directories, 0600 files, outside
   the tree, never read through a link), the newest two saves of each. A worker can write anything in

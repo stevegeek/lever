@@ -541,3 +541,19 @@ func TestSessionSwitchWithQueuedMessages(t *testing.T) {
 		}
 	}
 }
+
+// A switch that did not finish can be run again whatever waits.
+func TestSessionSwitchAgainWithQueuedMessages(t *testing.T) {
+	b, _, home, store, _ := sessionsBroker(t, agentrt.PhaseSuspended, nil)
+	b.queue = newMsgQueue(MessageQueueConfig{Dir: filepath.Join(t.TempDir(), "q")})
+	home.transcript = "{\"conv\":\"part\"}\n"
+	if err := store.BeginSwitch("worker", workersession.DefaultSession, "s2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.queue.add(context.Background(), queuedMsg{ID: "0123456789abcdef", Recipient: "worker", Slug: "worker", Sender: operatorActor, Kind: "k", Body: "x", QueuedAt: time.Now()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := switchTo(t, b, "s2"); r.code != http.StatusOK {
+		t.Fatalf("%+v", r)
+	}
+}

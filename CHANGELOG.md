@@ -28,9 +28,9 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
-- `lever worker session switch`, and **New conversation** on the page, are refused while messages wait for the
-  worker (`messages-queued`): they were sent to the conversation being left, and the next one got them.
-  `--with-queued` hands them over on purpose.
+- `lever worker session switch` is refused while messages wait for the worker (`messages-queued`, exit code
+  75): they were sent to the conversation being left, and the next one got them. `--with-queued` hands them
+  over on purpose. **New conversation** on the page still says how many it hands over, and asks first.
 
 ### Fixed
 

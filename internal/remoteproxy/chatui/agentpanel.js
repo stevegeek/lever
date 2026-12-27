@@ -289,8 +289,6 @@ function reasonText(reason, verb, a) {
       return `${n} keeps as many saved conversations as it may. \`lever worker session delete ${n} SESSION\` on the host makes room; nothing was changed.`;
     case 'session-total':
       return `${n}'s saved conversations take all the space they may, so the current one was not replaced. \`lever worker session delete ${n} SESSION\` on the host makes room.`;
-    case 'messages-queued':
-      return `Messages sent to this conversation still wait for ${n}, and a new one would get them instead; nothing was changed. Let ${n} read them first: resume it if it is suspended.`;
     case 'sessions-off':
       return `lever keeps no saved conversations on this instance, so the current one cannot be saved. ${fresh}`;
     case 'worker-cap':

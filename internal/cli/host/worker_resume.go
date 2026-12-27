@@ -33,7 +33,7 @@ const (
 	exitWorkerRefused         = 10                          // refused for good: config, identity, task or workspace; fix the cause
 	exitOperatorSocketMissing = 11                          // no broker answers on the operator socket
 	exitWorkerNotStopped      = 12                          // recycle: the worker is live; stop or suspend it first
-	exitWorkerBusy            = 75                          // another start/resume/heal is under way, too many workers run, or a recycle is rate limited: try again later
+	exitWorkerBusy            = 75                          // another start/resume/heal is under way, too many workers run, a recycle is rate limited, or messages wait before a switch: try again later
 )
 
 // The CLI's own reasons, for what it refuses before the broker answers.
@@ -46,7 +46,7 @@ const (
 // workerVerbExit maps a broker refusal reason to the command's exit code.
 func workerVerbExit(reason string) int {
 	switch reason {
-	case broker.ReasonBusy, broker.ReasonWorkerCap, broker.ReasonMemoryBusy, broker.ReasonTemplateBusy, broker.ReasonRateLimited:
+	case broker.ReasonBusy, broker.ReasonWorkerCap, broker.ReasonMemoryBusy, broker.ReasonTemplateBusy, broker.ReasonRateLimited, broker.ReasonMessagesQueued:
 		return exitWorkerBusy
 	case broker.ReasonNoRecord:
 		return exitWorkerNoRecord
@@ -63,7 +63,7 @@ func workerVerbExit(reason string) int {
 		broker.ReasonBadTask, broker.ReasonTaskTooLong, broker.ReasonTaskFixed,
 		broker.ReasonConfigFile, broker.ReasonImageUnqualified, reasonTaskFile,
 		broker.ReasonSessionsOff, broker.ReasonBadSession, broker.ReasonNoSession, broker.ReasonActiveSession,
-		broker.ReasonSessionLimit, broker.ReasonSessionTotal, broker.ReasonMessagesQueued, broker.ReasonSessionTooLarge, broker.ReasonStopped, broker.ReasonSessionUnsaveable:
+		broker.ReasonSessionLimit, broker.ReasonSessionTotal, broker.ReasonSessionTooLarge, broker.ReasonStopped, broker.ReasonSessionUnsaveable:
 		return exitWorkerRefused
 	}
 	return 1

@@ -193,8 +193,9 @@ func (b *Broker) switchSession(w http.ResponseWriter, ctx context.Context, spec 
 		return
 	}
 	// What waits was sent to the conversation being left. A stopped worker's
-	// ended with the stop.
-	if n := b.queue.count(spec.Name); n > 0 && !stopped {
+	// ended with the stop, and a switch that did not finish must be run again
+	// first of all.
+	if n := b.queue.count(spec.Name); n > 0 && !stopped && switching == "" {
 		if !req.WithQueued {
 			b.audit("worker", actor, "deny", fmt.Sprintf("%s: %d messages queued", verb, n))
 			refusePhase(w, ReasonMessagesQueued, phase, fmt.Sprintf("%d message(s) wait for worker %s and would reach session %s, not %s, which they were sent to. Let %s take them first (`lever worker resume %s` when it is suspended), or switch with --with-queued to hand them to %s. Nothing was changed", n, spec.Name, req.Session, cur, cur, spec.Name, req.Session), http.StatusConflict)

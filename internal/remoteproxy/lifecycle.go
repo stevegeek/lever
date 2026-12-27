@@ -76,7 +76,7 @@ var (
 // suspend) keeps them whatever its reason.
 var beforeChange = map[string]bool{
 	"bad-request": true, "not-a-worker": true, "revoked": true, "not-running": true, "not-asleep": true,
-	"no-record": true, "sessions-off": true, "session-limit": true, "session-total": true, "messages-queued": true, "bad-session": true,
+	"no-record": true, "sessions-off": true, "session-limit": true, "session-total": true, "bad-session": true,
 	"phase-changed": true, "already-running": true, "already-halted": true,
 }
 

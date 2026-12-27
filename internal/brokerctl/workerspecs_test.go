@@ -19,7 +19,7 @@ func TestWorkerSpecs(t *testing.T) {
 		// APIKey:false.
 		Broker: config.Broker{LLMAuth: config.LLMAuthSubscription},
 		Workers: []config.Worker{
-			{Name: "worker", Dir: "workers/worker", LLMAuth: config.LLMAuthAPIKey},
+			{Name: "worker", Dir: "workers/worker", LLMAuth: config.LLMAuthAPIKey, Egress: config.EgressClosed},
 			{Name: "helper", Dir: "workers/helper", Image: "helper:img", Model: "helper-model", InstructionsFile: "helper-manual.md", Recyclable: true, SkipRmConfirm: true,
 				ClaudeSettings: config.ClaudeSettings{AutoCompactWindow: 300000}, AfterCompactNote: "Re-read TASK.md",
 				Resources: config.Resources{Memory: "1536MiB", CPU: "500m"}},
@@ -38,6 +38,9 @@ func TestWorkerSpecs(t *testing.T) {
 	}
 	if w.SkipRmConfirm || !specs[1].SkipRmConfirm {
 		t.Fatalf("SkipRmConfirm = %v/%v, want the worker's own (false/true)", w.SkipRmConfirm, specs[1].SkipRmConfirm)
+	}
+	if !w.EgressClosed || specs[1].EgressClosed {
+		t.Fatalf("EgressClosed = %v/%v, want workers[].egress (true/false)", w.EgressClosed, specs[1].EgressClosed)
 	}
 	if w.Recyclable || !specs[1].Recyclable {
 		t.Fatalf("Recyclable = %v/%v, want workers[].recyclable (false/true)", w.Recyclable, specs[1].Recyclable)

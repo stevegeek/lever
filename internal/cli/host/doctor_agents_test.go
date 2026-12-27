@@ -41,3 +41,14 @@ func TestCheckSpawnedAgents(t *testing.T) {
 		t.Fatal("an unreadable registry passed")
 	}
 }
+
+func TestCheckWorkerEgress(t *testing.T) {
+	app := &config.App{Workers: []config.Worker{{Name: "a"}, {Name: "b"}}}
+	if r := checkWorkerEgress(app); r.name != "" {
+		t.Fatalf("%+v", r)
+	}
+	app.Workers[1].Egress = config.EgressClosed
+	if r := checkWorkerEgress(app); !r.ok || !strings.Contains(r.detail, "closed egress: b ") {
+		t.Fatalf("%+v", r)
+	}
+}

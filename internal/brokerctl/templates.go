@@ -54,6 +54,8 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		Resources:     apply.AgentResources(g.Resources),
 		MemoryBytes:   config.AgentMemoryBytes(g.Resources),
 		SkipRmConfirm: g.SkipRmConfirm,
+		// A template's agents take theirs from TemplateSpec.
+		EgressClosed: g.Egress == config.EgressClosed,
 	}
 	if shared {
 		spec.Shared = sharedMounts(app, jailMount, g.Name)

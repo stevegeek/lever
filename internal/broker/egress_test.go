@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // shapedRuntime is a runtime that starts shaped agents and keeps a record of
@@ -30,6 +32,12 @@ func (s *shapedRuntime) StartSpawnedShaped(ctx context.Context, o agentrt.StartO
 	return s.fakeRuntime.Start(ctx, o)
 }
 
+func (s *shapedRuntime) StartWorkerClosed(ctx context.Context, o agentrt.StartOpts) error {
+	s.calls = append(s.calls, "start-worker-closed")
+	s.closed[o.Worker] = true
+	return s.fakeRuntime.Start(ctx, o)
+}
+
 func (s *shapedRuntime) CloseEgress(agent string) error {
 	s.calls = append(s.calls, "close")
 	if s.closeErr == nil {
@@ -45,6 +53,11 @@ func (s *shapedRuntime) EgressState(agent, containerID string) (bool, bool, erro
 func (s *shapedRuntime) Resume(ctx context.Context, agent, project string) error {
 	s.calls = append(s.calls, "resume")
 	return s.fakeRuntime.Resume(ctx, agent, project)
+}
+
+func (s *shapedRuntime) ResumeTask(ctx context.Context, agent, project, task string) error {
+	s.calls = append(s.calls, "resume-task")
+	return s.fakeRuntime.ResumeTask(ctx, agent, project, task)
 }
 
 func closedTemplate(t *TemplateSpec) { t.EgressClosed = true }
@@ -198,5 +211,177 @@ func TestResumeKeepsOrTightensEgress(t *testing.T) {
 				t.Fatalf("%d %s, calls %q", rec.Code, rec.Body, calls)
 			}
 		})
+	}
+}
+
+// closeWorker sets workers[].egress: closed on b's worker and gives b a
+// runtime that can close one, over rt.
+func closeWorker(b *Broker, rt *fakeRuntime) *shapedRuntime {
+	spec, _ := b.workers.get("worker")
+	spec.EgressClosed = true
+	b.workers.put(spec)
+	sr := &shapedRuntime{fakeRuntime: rt, closed: map[string]bool{}, sealed: map[string]string{}}
+	b.runtime = sr
+	return sr
+}
+
+// phasesClosed is a phaseRuntime that can close a worker's record.
+type phasesClosed struct {
+	phaseRuntime
+	sr *shapedRuntime
+}
+
+func (p phasesClosed) StartSpawnedShaped(ctx context.Context, o agentrt.StartOpts, sh SpawnShape) error {
+	return p.sr.StartSpawnedShaped(ctx, o, sh)
+}
+func (p phasesClosed) StartWorkerClosed(ctx context.Context, o agentrt.StartOpts) error {
+	return p.sr.StartWorkerClosed(ctx, o)
+}
+func (p phasesClosed) CloseEgress(a string) error { return p.sr.CloseEgress(a) }
+func (p phasesClosed) EgressState(a, id string) (bool, bool, error) {
+	return p.sr.EgressState(a, id)
+}
+func (p phasesClosed) Resume(ctx context.Context, w, proj string) error {
+	p.sr.calls = append(p.sr.calls, "resume")
+	return p.phaseRuntime.Resume(ctx, w, proj)
+}
+func (p phasesClosed) ResumeTask(ctx context.Context, w, proj, task string) error {
+	p.sr.calls = append(p.sr.calls, "resume-task")
+	return p.phaseRuntime.ResumeTask(ctx, w, proj, task)
+}
+
+// Every verb that creates a closed worker's record creates it closed, and as
+// a worker's, never a spawned agent's.
+func TestAClosedWorkerIsCreatedClosed(t *testing.T) {
+	const body = `{"worker":"worker","task":"job"}`
+	for name, tc := range map[string]struct {
+		phase string
+		call  func(b *Broker) *httptest.ResponseRecorder
+	}{
+		"operator start": {"", func(b *Broker) *httptest.ResponseRecorder {
+			return callOperator(t, b, http.MethodPost, PathOperatorWorkerStart, body)
+		}},
+		"manager start": {"", func(b *Broker) *httptest.ResponseRecorder {
+			return callWorker(t, b, "/worker/start", body, "test-manager")
+		}},
+		"operator recycle": {"suspended", func(b *Broker) *httptest.ResponseRecorder {
+			return callOperator(t, b, http.MethodPost, PathOperatorWorkerRecycle, body)
+		}},
+		"manager recycle": {"stopped", func(b *Broker) *httptest.ResponseRecorder {
+			return callWorker(t, b, "/worker/recycle", body, "test-manager")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, rt, _ := operatorStartBroker(t, tc.phase, true, "")
+			sr := closeWorker(b, rt)
+			rec := tc.call(b)
+			if rec.Code != http.StatusOK || strings.Join(sr.calls, " ") != "start-worker-closed" || len(rt.started) != 1 {
+				t.Fatalf("%d %s, calls %q, started %d", rec.Code, rec.Body, sr.calls, len(rt.started))
+			}
+			// A runtime that cannot close it starts nothing.
+			b, rt, _ = operatorStartBroker(t, tc.phase, true, "")
+			closeWorker(b, rt)
+			b.runtime = rt
+			if rec := tc.call(b); rec.Code == http.StatusOK || len(rt.started) != 0 {
+				t.Fatalf("no shaped runtime: %d %s, started %d", rec.Code, rec.Body, len(rt.started))
+			}
+		})
+	}
+}
+
+// Every verb that brings a closed worker's record up closes the record
+// first, and resumes nothing when that fails.
+func TestAClosedWorkerIsResumedClosed(t *testing.T) {
+	op := func(path, body string) func(b *Broker) bool {
+		return func(b *Broker) bool { return callOperator(t, b, http.MethodPost, path, body).Code == http.StatusOK }
+	}
+	const w = `{"worker":"worker"}`
+	for name, tc := range map[string]struct {
+		phase string
+		call  func(b *Broker) bool
+		want  string
+	}{
+		"operator resume": {agentrt.PhaseSuspended, op(PathOperatorWorkerResume, w), "close resume"},
+		"operator start":  {agentrt.PhaseSuspended, op(PathOperatorWorkerStart, w), "close resume"},
+		"wake":            {agentrt.PhaseSuspended, op(PathOperatorWorkerResume, `{"for":{"worker":"worker","login":"op@x"}}`), "close resume"},
+		"restart":         {agentrt.PhaseRunning, op(PathOperatorWorkerRestart, w), "close resume"},
+		"new session":     {agentrt.PhaseRunning, op(PathOperatorWorkerNewSession, `{"worker":"worker","task":"job"}`), "close resume-task"},
+		"session switch":  {agentrt.PhaseSuspended, op(PathOperatorWorkerSessionSwitch, `{"worker":"worker","session":"s2"}`), "close resume-task"},
+		"manager resume": {agentrt.PhaseSuspended, func(b *Broker) bool {
+			return callWorker(t, b, "/worker/resume", w, "test-manager").Code == http.StatusOK
+		}, "close resume"},
+		"re-enrolment": {agentrt.PhaseRunning, func(b *Broker) bool {
+			_, ok := b.bounceForReenrol(context.Background(), "worker", "worker")
+			return ok
+		}, "close resume"},
+		// Running open when its config closed: no verb calls it running.
+		"start while running open":  {agentrt.PhaseRunning, op(PathOperatorWorkerStart, w), "close resume"},
+		"resume while running open": {agentrt.PhaseRunning, op(PathOperatorWorkerResume, w), "close resume"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, mode := range []string{"closes", "cannot be closed", "no shaped runtime"} {
+				b, pr, home, _, _ := sessionsBroker(t, tc.phase, nil)
+				setRoomsConfig(t, b, rooms.Config{Manager: b.managerSlug, Workers: []string{"worker"}, Operators: []string{"op@x"}})
+				home.transcript = "{\"conv\":\"first\"}\n"
+				sr := closeWorker(b, pr.fakeRuntime)
+				b.runtime = phasesClosed{pr, sr}
+				want, ok := tc.want, true
+				switch mode {
+				case "cannot be closed":
+					sr.closeErr = errors.New("subscription")
+					want, ok = "close", false
+				case "no shaped runtime":
+					b.runtime = pr
+					want, ok = "", false
+				}
+				if got := tc.call(b); got != ok || strings.Join(sr.calls, " ") != want {
+					t.Errorf("%s: ok %v, calls %q, want %q", mode, got, sr.calls, want)
+				}
+				if !ok && len(pr.resumed)+len(pr.resumeTasks) != 0 {
+					t.Errorf("%s: resumed open", mode)
+				}
+			}
+		})
+	}
+}
+
+// A worker proven closed is left alone while it runs, and one whose key was
+// dropped stays closed until its record is made again.
+func TestAClosedWorkerRunningOrReopened(t *testing.T) {
+	b, rt, _ := operatorStartBroker(t, agentrt.PhaseRunning, true, "")
+	sr := closeWorker(b, rt)
+	rt.staticPhases = true
+	rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: "running", ContainerStatus: "Up 1 second", ContainerID: "cid"}}
+	sr.closed["worker"], sr.sealed["worker"] = true, "cid"
+	list := func() string {
+		var got WorkerListResponse
+		if err := json.Unmarshal(callOperator(t, b, http.MethodGet, PathOperatorWorkerList, "").Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Workers[0].Egress
+	}
+	const body = `{"worker":"worker"}`
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerStart, body); rec.Code != http.StatusOK || len(sr.calls) != 0 || list() != EgressClosed {
+		t.Fatalf("%d, calls %q, listed %q", rec.Code, sr.calls, list())
+	}
+	sr.sealed["worker"] = "old"
+	if got := list(); got != EgressUnproven {
+		t.Fatalf("listed %q", got)
+	}
+	spec, _ := b.workers.get("worker")
+	spec.EgressClosed = false
+	b.workers.put(spec)
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerResume, body); rec.Code != http.StatusOK || strings.Join(sr.calls, " ") != "resume" || !sr.closed["worker"] {
+		t.Fatalf("%d, calls %q, closed %v", rec.Code, sr.calls, sr.closed)
+	}
+	if !b.llmEgressClosed("worker") {
+		t.Fatal("a closed record's model calls are not held")
+	}
+	b, rt, _ = operatorStartBroker(t, agentrt.PhaseStopped, true, "")
+	sr = closeWorker(b, rt)
+	sr.closed["worker"] = true
+	b.workers.put(spec)
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerRecycle, `{"worker":"worker","task":"job"}`); rec.Code != http.StatusOK || len(sr.calls) != 0 || len(rt.started) != 1 {
+		t.Fatalf("recycle: %d %s, calls %q", rec.Code, rec.Body, sr.calls)
 	}
 }

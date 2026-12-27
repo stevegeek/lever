@@ -117,6 +117,33 @@ discard a record (`lever worker purge NAME --force`, or `lever worker recycle NA
 need `recyclable`). `lever doctor`'s *worker recycle* row lists
 the recyclable workers.
 
+## A closed worker
+
+`egress: closed` on a worker (with `llm_auth: api-key`) seals that worker alone, beside open agents in
+the same instance:
+
+```yaml
+workers:
+  - name: reader
+    dir: workers/reader
+    llm_auth: api-key
+    egress: closed
+```
+
+- **What it reaches:** the broker, so the model, its broker tools and its messages. The chat page and its
+  terminal work, and so do shared folders, which are mounts. Grant it only tools you want it to reach out
+  through: a tool that fetches from the internet is a way out for it.
+- **What it loses:** the internet (package installs, `git` over the network), DNS, the LAN, guest services,
+  `manager.allow_ports`, and the model API's own web search, web fetch and remote MCP servers. Its container
+  has no Linux capability. A dial elsewhere fails at once.
+- **Closing a worker that exists:** add the key and run `lever apply`. A worker with `autostart` that is
+  running is started again closed, on its conversation. Any other stays as it runs until its next start or
+  resume; `lever worker resume NAME` on a running one does it now. A worker whose record was made with a subscription token is refused; recycle it.
+- **Opening it again:** dropping the key does not open the worker. Its record stays closed until it is
+  made again: `lever worker recycle NAME` or `lever worker purge NAME`, both of which end its conversation.
+- **Checking:** `lever worker list` shows each worker's egress, and doctor's *worker egress* row names the
+  workers the config closes. `unproven` is as for [a closed template](#spawned-agents)'s agent.
+
 ## Token usage
 
 Every agent's Claude API calls go through the broker, which swaps the agent's capability for the

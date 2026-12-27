@@ -284,6 +284,12 @@ type Worker struct {
 	LLMAuth          LLMAuthMode     `yaml:"llm_auth"`
 	Obtain           []Grant         `yaml:"obtain"`
 	Delegate         []DelegateGrant `yaml:"delegate"`
+	// Egress is "" or "open" (the worker reaches what the jail lets it) or
+	// "closed" (only the broker's jail port on the host alias, by rules in
+	// its own network namespace). It narrows the jail's posture and never
+	// widens it. The json tag keeps it out of brokerctl.ConfigHash while
+	// unset.
+	Egress EgressMode `yaml:"egress" json:",omitempty"`
 	// Recyclable lets the manager discard this worker's record and start it
 	// fresh with a new task; its workspace is kept. The operator's purge and
 	// recycle never need it. The json tag keeps it out of

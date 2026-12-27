@@ -25,6 +25,10 @@ version bump moves the block under the new version heading.
   instance offers only the agents its `join` admits. For one that is not connected, the page shows its last
   list and how old it is.
 - A member of another instance that takes no part in a room says **not joined**, and why.
+- **`workers[].egress: closed` seals one configured worker** to the broker, as it does for a template's agents,
+  while the rest of the instance stays open. It needs `llm_auth: api-key`. An existing worker is sealed at its
+  next start or resume. Dropping the key opens it only once its record is made again (recycle or purge).
+  `lever worker list` shows each worker's egress, and `lever doctor` names the closed ones.
 
 ## [2.0.0-alpha.11] - 2026-12-27
 

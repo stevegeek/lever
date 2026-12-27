@@ -51,10 +51,12 @@ type OOMRuntime interface {
 }
 
 // ShapedRuntime is a WorkerRuntime that can start an agent with a SpawnShape
-// and keep one closed. A spawn that needs a shape is refused on a runtime
+// and keep one closed. A start that needs a shape is refused on a runtime
 // without it.
 type ShapedRuntime interface {
 	StartSpawnedShaped(ctx context.Context, o agentrt.StartOpts, sh SpawnShape) error
+	// StartWorkerClosed creates a config worker whose record is closed.
+	StartWorkerClosed(ctx context.Context, o agentrt.StartOpts) error
 	// CloseEgress closes agent's record for its next start on. No verb
 	// opens one.
 	CloseEgress(agent string) error
@@ -65,30 +67,37 @@ type ShapedRuntime interface {
 
 var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input")
 
-// startSpawned starts a new spawned agent with spec's shape.
-func (b *Broker) startSpawned(ctx context.Context, spec WorkerSpec, o agentrt.StartOpts) error {
-	if sh := (SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input}); sh != (SpawnShape{}) {
+// startAgent starts a new worker or spawned agent with spec's shape. A
+// closed one is refused by a runtime that cannot close it, never started
+// open.
+func (b *Broker) startAgent(ctx context.Context, spec WorkerSpec, o agentrt.StartOpts) error {
+	sh := SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input}
+	if sh != (SpawnShape{}) {
 		sr, ok := b.runtime.(ShapedRuntime)
-		if !ok {
+		switch {
+		case !ok:
 			return errNoShapedRuntime
+		case spec.spawned:
+			return sr.StartSpawnedShaped(ctx, o, sh)
 		}
-		return sr.StartSpawnedShaped(ctx, o, sh)
+		return sr.StartWorkerClosed(ctx, o)
 	}
-	if ss, ok := b.runtime.(SpawnedStarter); ok {
+	if ss, ok := b.runtime.(SpawnedStarter); ok && spec.spawned {
 		return ss.StartSpawned(ctx, o)
 	}
 	return b.runtime.Start(ctx, o)
 }
 
 // unsealedRunning reports whether spec's agent, which reads running, is to be
-// closed but not known to be: its record or its template is closed, and the
+// closed but not known to be: its record or its config is closed, and the
 // container it runs in was never proven sealed. Such an agent is not
 // "already running": a resume has the runtime prove the container or start
 // it again.
 func (b *Broker) unsealedRunning(ctx context.Context, spec WorkerSpec) bool {
 	sr, ok := b.runtime.(ShapedRuntime)
-	if !ok || !spec.spawned {
-		return false
+	if !ok {
+		// The resume refuses a closed one here.
+		return spec.EgressClosed
 	}
 	closed, _, err := sr.EgressState(spec.Name, "")
 	if err == nil && !closed && !spec.EgressClosed {
@@ -106,10 +115,10 @@ func (b *Broker) unsealedRunning(ctx context.Context, spec WorkerSpec) bool {
 	return err != nil || !sealed
 }
 
-// resumeAgent is the one way the broker resumes an agent's record. A spawned
-// agent whose template is closed now has its record closed first, so it
-// starts closed however it was spawned; one whose template is no longer
-// closed keeps its record, and stays closed.
+// resumeAgent is the one way the broker resumes an agent's record. An agent
+// whose config (a worker's own, or its template) is closed now has its record
+// closed first, so it starts closed however it was created; one whose config
+// is no longer closed keeps its record, and stays closed.
 func (b *Broker) resumeAgent(ctx context.Context, name, task string) error {
 	if spec, ok := b.workers.get(name); ok && spec.EgressClosed {
 		sr, ok := b.runtime.(ShapedRuntime)
@@ -117,7 +126,7 @@ func (b *Broker) resumeAgent(ctx context.Context, name, task string) error {
 			return errNoShapedRuntime
 		}
 		if err := sr.CloseEgress(name); err != nil {
-			return fmt.Errorf("closing its egress, as its template says now: %w", err)
+			return fmt.Errorf("closing its egress, as its config says now: %w", err)
 		}
 	}
 	if task != "" {
@@ -188,7 +197,8 @@ type WorkerSpec struct {
 	// MessageMode is the record's message mode at create (agentrt.StartOpts);
 	// empty: the default.
 	MessageMode string
-	// EgressClosed is the template's egress: closed as configured now.
+	// EgressClosed is the worker's or the template's egress: closed as
+	// configured now.
 	EgressClosed bool
 	// Input: the agent was spawned with one (AgentRecord.Input).
 	Input bool
@@ -1073,11 +1083,7 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		Instructions: instructions, Volumes: volumes, Env: env,
 		Resources: spec.Resources, MessageMode: spec.MessageMode,
 	}
-	start := b.runtime.Start
-	if spec.spawned {
-		start = func(ctx context.Context, o agentrt.StartOpts) error { return b.startSpawned(ctx, spec, o) }
-	}
-	if err := start(ctx, opts); err != nil {
+	if err := b.startAgent(ctx, spec, opts); err != nil {
 		b.audit("worker", actor, "error", "start "+spec.Name+": "+err.Error())
 		if b.refuseMigrationErr(w, actor, "start", spec.Name, err) {
 			return

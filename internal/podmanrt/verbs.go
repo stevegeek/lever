@@ -270,7 +270,7 @@ func (r *Runtime) StartKind(ctx context.Context, o agentrt.StartOpts, kind strin
 	return r.StartShaped(ctx, o, kind, Shape{})
 }
 
-// Shape is what a spawned agent's record holds beyond agentrt.StartOpts,
+// Shape is what a worker's or a spawned agent's record holds beyond agentrt.StartOpts,
 // which the in-jail binaries share.
 type Shape struct {
 	// EgressClosed: Record.Egress is EgressClosed.

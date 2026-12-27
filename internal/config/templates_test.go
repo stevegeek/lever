@@ -263,3 +263,37 @@ func TestGrantValues(t *testing.T) {
 		}
 	}
 }
+
+// workers[].egress follows the rules of a template's.
+func TestWorkerEgress(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	mustWriteFile(t, key, "sk-x\n")
+	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: "+key, 1)
+	with := func(base, egress string) string {
+		return strings.Replace(base, "dir: workers/scratch}", "dir: workers/scratch, egress: "+egress+"}", 1)
+	}
+	closedJail := "egress: closed\n" + apiKey
+	for name, tc := range map[string]struct {
+		body   string
+		own    EgressMode
+		closed bool
+	}{
+		"unset, open jail":    {apiKey, "", false},
+		"open, open jail":     {with(apiKey, "open"), EgressOpen, false},
+		"closed, open jail":   {with(apiKey, "closed"), EgressClosed, true},
+		"unset, closed jail":  {closedJail, "", true},
+		"closed, closed jail": {with(closedJail, "closed"), EgressClosed, true},
+	} {
+		app := loadTemplates(t, tc.body)
+		if g := app.Workers[0]; g.Egress != tc.own || app.WorkerEgressClosed(g) != tc.closed {
+			t.Errorf("%s: egress %q, closed %v", name, g.Egress, app.WorkerEgressClosed(g))
+		}
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"open in a closed jail": {with(closedJail, "open"), "cannot widen the jail"},
+		"unknown value":         {with(apiKey, "sealed"), "want closed|open"},
+		"subscription":          {with(templateBase, "closed"), "api-key"},
+	} {
+		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
+	}
+}

@@ -40,6 +40,8 @@ Not validated:
   input have passed in a Lima VM; those of the container's capabilities, raw packets, `AF_VSOCK`, the input's
   modes and a running agent whose template closes have not been run. The ruleset itself is loaded and read back with the real
   iptables in a throwaway network namespace by the unit tests.
+- `workers[].egress: closed` in a VM. A closed worker's container is made and sealed by the same code as a closed
+  template's agent; the unit tests check that each start and resume of one goes through it.
 - The in-container claude driving a first-party tool (`/mcp/db/`) end-to-end.
 - A running session's pickup of a rotated LLM bearer token (`ANTHROPIC_AUTH_TOKEN`, api-key mode):
   `renewOnce` rewrites `settings.json`, but Claude reads it once at startup.

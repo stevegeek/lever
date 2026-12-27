@@ -21,6 +21,21 @@ func liveSpawned(st broker.AgentsState) []string {
 	return out
 }
 
+// checkWorkerEgress names the workers configured closed; no row when none is.
+func checkWorkerEgress(app *config.App) checkResult {
+	var closed []string
+	for _, g := range app.Workers {
+		if app.WorkerEgressClosed(g) {
+			closed = append(closed, g.Name)
+		}
+	}
+	if len(closed) == 0 {
+		return checkResult{}
+	}
+	return checkResult{"worker egress", true, "workers with closed egress: " + strings.Join(closed, ", ") +
+		" (`lever worker list` shows what each one runs with)", ""}
+}
+
 // checkSpawnedAgents reports the registry of spawned agents: a spawn or
 // destroy a restart left unfinished, and agents whose template is gone.
 func checkSpawnedAgents(app *config.App, st broker.AgentsState, loadErr error) checkResult {

@@ -593,7 +593,34 @@ func (a *App) validateWorker(g Worker) error {
 	if err := validateClaude(fmt.Sprintf("worker %q", g.Name), g.ClaudeSettings, g.AfterCompactNote); err != nil {
 		return err
 	}
+	if err := a.validateWorkerEgress(g); err != nil {
+		return err
+	}
 	return a.validateResources(fmt.Sprintf("worker %q", g.Name), g.Resources)
+}
+
+// WorkerEgressClosed reports whether g has no internet, by its own rules or
+// by the jail's.
+func (a *App) WorkerEgressClosed(g Worker) bool {
+	return g.Egress == EgressClosed || a.ClosedInternetEgress()
+}
+
+// validateWorkerEgress is validateTemplateEgress for a configured worker.
+func (a *App) validateWorkerEgress(g Worker) error {
+	switch g.Egress {
+	case "":
+	case EgressOpen:
+		if a.ClosedInternetEgress() {
+			return fmt.Errorf("config: worker %q sets egress: open, but the instance's egress is closed; a worker cannot widen the jail (remove the key, or open the instance and close the other workers)", g.Name)
+		}
+	case EgressClosed:
+		if a.EffectiveWorkerLLMAuth(g) != LLMAuthAPIKey {
+			return fmt.Errorf("config: worker %q sets egress: closed, which needs llm_auth: api-key: a subscription agent must reach Anthropic itself, and a closed one reaches only the broker", g.Name)
+		}
+	default:
+		return fmt.Errorf("config: worker %q egress %q invalid (want closed|open; unset follows the instance's egress)", g.Name, g.Egress)
+	}
+	return nil
 }
 
 // validateOperator checks the expiry pair even with the channel disabled, so

@@ -127,7 +127,7 @@ until it does it cannot connect.
   - *Subscription:* with open internet egress (allowed, for the model API and package installs), a
     compromised agent can leak anything in the tree, the model-API endpoint alone is a covert
     channel. Tightening this would require an egress proxy / data-loss controls not yet specified.
-  - *api-key (closed egress, the instance's or the agent's template's):* arbitrary internet egress is closed, so the only outbound path is the
+  - *api-key (closed egress, the instance's, the worker's or the agent's template's):* arbitrary internet egress is closed, so the only outbound path is the
     broker → the configured upstream (`broker.llm_upstream`, default `api.anthropic.com`; config-set, never client-controlled). That **narrows but does not eliminate** exfiltration: the
     `/llm` proxy is still a covert channel. The proxy scrubs response *headers*
     (`WWW-Authenticate`, `x-api-key`) and only ever talks to the fixed trusted upstream (no SSRF), but

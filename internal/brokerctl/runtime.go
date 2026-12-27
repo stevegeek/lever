@@ -187,6 +187,11 @@ func (r brokerRuntime) StartSpawnedShaped(ctx context.Context, o agentrt.StartOp
 	return r.StartShaped(ctx, o, podmanrt.KindSpawned, podmanrt.Shape{EgressClosed: sh.EgressClosed, Input: sh.Input})
 }
 
+// StartWorkerClosed creates a worker whose record is closed.
+func (r brokerRuntime) StartWorkerClosed(ctx context.Context, o agentrt.StartOpts) error {
+	return r.StartShaped(ctx, o, podmanrt.KindWorker, podmanrt.Shape{EgressClosed: true})
+}
+
 // StartCommand creates and starts a command run.
 func (r brokerRuntime) StartCommand(ctx context.Context, o broker.CommandStart) error {
 	mounts := make([]podmanrt.Mount, 0, len(o.Mounts))

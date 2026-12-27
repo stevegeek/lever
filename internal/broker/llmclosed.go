@@ -28,8 +28,8 @@ var closedLLMKeys = []string{
 const maxClosedLLMDepth = 256
 
 // llmEgressClosed reports whether caller's calls to the model API are held
-// to what reaches nowhere else: the jail is closed, its template is, or its
-// runtime record is (which stays closed when the template opens). A record
+// to what reaches nowhere else: the jail is closed, its config is, or its
+// runtime record is (which stays closed when the config opens). A record
 // that cannot be read counts as closed.
 func (b *Broker) llmEgressClosed(caller string) bool {
 	if b.jailClosed {

@@ -1,7 +1,9 @@
 package brokerctl
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +42,15 @@ func TestConfigHash(t *testing.T) {
 	worker.Workers[0].Dir = "workers/elsewhere"
 	if ConfigHash(worker) == ConfigHash(base) {
 		t.Fatal("changing a worker spec must change the hash")
+	}
+
+	egress := mk()
+	egress.Workers[0].Egress = config.EgressClosed
+	if ConfigHash(egress) == ConfigHash(base) {
+		t.Fatal("closing a worker must change the hash")
+	}
+	if b, err := json.Marshal(base.Workers[0]); err != nil || strings.Contains(string(b), "Egress") {
+		t.Fatalf("an unset egress is in the hash: %s, %v", b, err)
 	}
 
 	image := mk()

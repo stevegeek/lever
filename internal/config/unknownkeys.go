@@ -160,9 +160,6 @@ func unknownKey(n *yaml.Node, typ reflect.Type, who string) error {
 				continue
 			}
 			ft, ok := fields[k.Value]
-			if !ok && typ == reflect.TypeFor[Worker]() && k.Value == "egress" {
-				return fmt.Errorf("config: %s sets egress (line %d): only a template (templates[].egress) or the whole instance (the top-level egress) has one; a worker follows the instance's", who, k.Line)
-			}
 			if !ok {
 				slices.Sort(keys)
 				return fmt.Errorf("config: %s has unknown key %q (line %d); keys are %s", who, k.Value, k.Line, strings.Join(keys, ", "))

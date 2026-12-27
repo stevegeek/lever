@@ -22,7 +22,7 @@ func TestUnknownAgentKeysAreRefused(t *testing.T) {
 		"merged":             {"x-base: &b\n  egres: closed\n" + templateBase + strings.Replace(sessionTmpl, "    prefix: s\n", "    prefix: s\n    <<: *b\n", 1), `unknown key "egres"`},
 		"an alias":           {"x-list: &l\n  - {name: session, egres: closed}\n" + templateBase + "templates: *l\n", `unknown key "egres"`},
 		"worker typo":        {strings.Replace(worker, "KEY", "recycleable: true", 1), `workers[scratch] has unknown key "recycleable"`},
-		"worker egress":      {strings.Replace(worker, "KEY", "egress: closed", 1), "only a template"},
+		"worker egress":      {strings.Replace(worker, "KEY", "egres: closed", 1), `unknown key "egres"`},
 		"worker input_root":  {strings.Replace(worker, "KEY", "input_root: x", 1), `unknown key "input_root"`},
 	} {
 		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })

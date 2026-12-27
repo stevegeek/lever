@@ -787,6 +787,7 @@ a.extlink { color: inherit; text-decoration: underline; text-underline-offset: 2
 .dlghint { margin: 0; font-size: 13px; color: var(--muted); }
 .dlglist { list-style: none; margin: 0; padding: 0; }
 .dlglist li { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-height: 44px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.dlglist .dlgcheck { flex: 1; }
 .dlgname { overflow-wrap: anywhere; }
 .dlgadd { display: flex; gap: 8px; align-items: flex-end; }
 .dlgadd .dlgfield { flex: 1; }

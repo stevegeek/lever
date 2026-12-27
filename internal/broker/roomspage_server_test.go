@@ -95,6 +95,7 @@ func TestHubRoomWithAMemberInstance(t *testing.T) {
 		Shared: []RoomInstance{{Instance: newInstanceKey(t).ID(), Agents: []string{"worker"}}}}); code != http.StatusBadRequest {
 		t.Fatalf("an instance the hub does not pin: %d %s", code, body)
 	}
+	offered(b, member.ID(), "worker")
 	code, cr, body := call(PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "joint", People: []string{op2Login},
 		Shared: []RoomInstance{{Instance: member.ID(), Agents: []string{"worker"}}}})
 	if code != http.StatusCreated || !cr.Shared {
@@ -163,6 +164,7 @@ func TestHubRoomWithAMemberInstance(t *testing.T) {
 	// refuses the record at its PUT, a refusal that does not pass with
 	// time. The create is answered with the server's refusal and undone:
 	// no record here, the name free, nothing failed or counted.
+	offered(b, far.ID(), "worker")
 	raw4, _ := json.Marshal(RoomCreateRequest{Login: opLogin, Name: "far", Shared: []RoomInstance{{Instance: far.ID(), Agents: []string{"worker"}}}})
 	rec4 := callOperator(t, b, http.MethodPost, PathOperatorRoomsCreate, string(raw4))
 	if rec4.Code != http.StatusBadGateway || rec4.Header().Get(ReasonHeader) != ReasonRoomServerRefused {
@@ -228,6 +230,7 @@ func TestHubRoomLatePutsOnRealServer(t *testing.T) {
 		}
 		return cr
 	}
+	offered(b, member.ID(), "worker")
 	joint := call(PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "joint", People: []string{op2Login}}, http.StatusCreated)
 	gone := call(PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "gone"}, http.StatusCreated)
 	clk.add(11 * time.Minute)

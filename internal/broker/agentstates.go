@@ -100,9 +100,14 @@ func (b *Broker) runAgentStates() {
 	t := time.NewTicker(statesEvery)
 	defer t.Stop()
 	ask := true
+	var offered time.Time
 	for {
 		if b.chatOn() == nil {
 			b.statesPass(b.background(), ask)
+			if now := time.Now(); now.Sub(offered) >= offersEvery {
+				offered = now
+				b.offersPass(b.background())
+			}
 		}
 		select {
 		case <-b.recStop:

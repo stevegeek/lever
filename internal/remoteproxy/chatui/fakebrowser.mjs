@@ -157,7 +157,9 @@ export async function load(hub, opts = {}) {
   env.roomEvents = [];
   doc.dispatchEvent = (ev) => {
     env.roomEvents.push({ type: ev.type, detail: ev.detail });
-    doc.dispatch(ev.type, { detail: ev.detail });
+    let kept = true;
+    doc.dispatch(ev.type, { detail: ev.detail, preventDefault: () => { kept = false; } });
+    return kept;
   };
   doc.visibilityState = 'visible';
   doc.title = '';

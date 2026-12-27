@@ -43,6 +43,8 @@
 //                         room; one not in the list yet (just made, or an
 //                         agent just started) opens once a list read holds
 //                         it, unless the person opens another room first.
+//                         {agent, instance} is another instance's agent: with
+//                         no direct chat with it, the event is cancelled.
 //     lever:reload        no detail. Reads the room and agent lists now.
 //     lever:view          detail: {view: 'chat' or 'terminal', beside}. Shows
 //                         that tab of the open room, where it has tabs;
@@ -82,6 +84,7 @@ import {
   initials,
   isDirect,
   memberLine,
+  directWith,
   pairAgent,
   pairPlace,
   peerPage,
@@ -3400,6 +3403,18 @@ document.addEventListener('lever:open-room', (ev) => {
   const d = ev && ev.detail;
   const room = d && typeof d.room === 'string' ? d.room : '';
   const agent = d && typeof d.agent === 'string' ? d.agent : '';
+  if (d && d.instance !== undefined) {
+    const far = roster && directWith(rooms, d.instance, agent, roster);
+    if (!far) {
+      ev.preventDefault();
+      return;
+    }
+    openWant = null;
+    if (far.id !== current) openRoom(far.id);
+    setView('chat');
+    typeHere();
+    return;
+  }
   const w = ROOM_ID.test(room) ? { room } : AGENT_NAME.test(agent) ? { agent } : null;
   if (!w || !roster) return;
   const id = wantedRoom(w);

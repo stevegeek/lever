@@ -392,6 +392,7 @@ func (r *recordRooms) otherMembers(key string) []ChatMember {
 				if cm.State, seen = r.b.peerState(m.Instance, a.Name); !seen.IsZero() {
 					cm.Seen = &seen
 				}
+				cm.NotJoined = r.b.notJoined(rec, m.Instance, a.Name)
 				out = append(out, cm)
 			}
 		}

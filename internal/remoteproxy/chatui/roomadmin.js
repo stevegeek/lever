@@ -6,9 +6,9 @@
 // of these requests, and the proxy and the broker refuse them all the same.
 //
 // On a central chat server, + New room can also name agents of other
-// instances: an instance this one pins (chat.instances), from the list the
-// broker gives (its name, its key's fingerprint), and agent names typed by
-// the operator. Such a room holds people of this instance only. Its other
+// instances: those an instance this one pins (chat.instances) offers, from
+// the list the broker gives. No name is typed. Chat beside one opens the
+// direct chat with it, and makes no room. Such a room holds people of this instance only. Its other
 // instances' agents show read-only in Manage room.
 //
 // A change is written on this instance first, then on the chat server. An
@@ -35,7 +35,7 @@
 // by room id or by the agent of a room of two) or to read the lists again
 // (lever:reload).
 
-import { INSTANCE, INSTANCE_ID, NAME, ROOM_ID, api, errorText, oneLine, postJSON as post, roomPath, shown, str } from './chatcore.js';
+import { INSTANCE, INSTANCE_ID, NAME, NOT_JOINED, ROOM_ID, ago, api, errorText, notJoinedText, oneLine, postJSON as post, roomPath, shown, str } from './chatcore.js';
 
 const TOKEN = /^[\w.:-]{1,512}$/;
 const CONFIRM_MAX = 20000; // the broker's question, shown whole up to this (64 members' names fit)
@@ -59,6 +59,8 @@ export const ROOM_WORDS = {
   'bad-request': 'the request was not understood',
   'bad-name': 'that name is not allowed: lowercase letters, digits and dashes, starting with a letter or digit',
   'bad-member': 'that agent, person or instance may not be in this room',
+  'not-offered': 'that instance has no agent of that name for this one: open the form again for its list now',
+  unchecked: 'that instance has not sent the list of its agents yet: it must connect once',
   'not-allowed': 'only an operator may change rooms',
   'contact-not-allowed': 'that contact may not be in rooms (remote.room_contacts does not list them)',
   'no-room': 'the room is gone',
@@ -148,7 +150,8 @@ export function membersOf(list) {
   for (const m of Array.isArray(list) ? list.slice(0, 128) : []) {
     if (!m || typeof m !== 'object') continue;
     if ((m.kind === 'remote' || m.kind === 'agent' && m.instance !== undefined) && NAME.test(str(m.name))) {
-      if (INSTANCE_ID.test(str(m.instance))) out.push({ kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '' });
+      if (INSTANCE_ID.test(str(m.instance))) out.push({ kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '',
+        state: m.state === 'unreachable' ? m.state : '', notJoined: NOT_JOINED.has(str(m.notJoined)) ? m.notJoined : '' });
     } else if (m.kind === 'agent' && NAME.test(str(m.name))) out.push({ kind: 'agent', name: m.name });
     else if (m.kind === 'user') {
       out.push({ kind: 'user', login: oneLine(m.login, 200), handle: NAME.test(str(m.handle)) ? m.handle : '', tier: TIERS.has(str(m.tier)) ? m.tier : '' });
@@ -161,46 +164,40 @@ export function membersOf(list) {
 // INSTANCES_MAX how many other instances it may hold (the broker's caps).
 export const AGENTS_MAX = 8;
 export const INSTANCES_MAX = 7;
+const OFFER_STATES = new Set(['working', 'idle', 'asleep', 'stopped']);
 const FINGERPRINT = /^[0-9a-f]{32}$/;
 
 // instancesOf reads GET /lever/api/rooms/instances: each instance by its
 // id, the name it gives itself (its own word: '' when it is not plain
 // text), its key's fingerprint, whether this instance pins that key, and
-// the agent names the server's rooms already name for it. A row that does
-// not read is dropped.
+// the agents it offers (null: it never said), with when it said so and
+// whether it is connected now. A row that does not read is dropped.
 export function instancesOf(body) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.instances)) return null;
   const out = [];
   for (const x of body.instances.slice(0, 512)) {
     if (!x || !INSTANCE_ID.test(str(x.id)) || !FINGERPRINT.test(str(x.fingerprint)) || out.some((o) => o.id === x.id)) continue;
-    const agents = (Array.isArray(x.agents) ? x.agents.slice(0, 128) : []).filter((a) => NAME.test(str(a)));
-    out.push({ id: x.id, name: INSTANCE.test(str(x.name)) ? x.name : '', fingerprint: x.fingerprint, pinned: x.pinned === true, agents });
+    const known = !Number.isNaN(Date.parse(str(x.offeredAt)));
+    const agents = [];
+    for (const a of Array.isArray(x.offered) ? x.offered.slice(0, 128) : []) {
+      if (a && NAME.test(str(a.name)) && !agents.some((o) => o.name === a.name)) agents.push({ name: a.name, label: oneLine(a.label, LABEL_MAX), state: OFFER_STATES.has(str(a.state)) ? a.state : '' });
+    }
+    out.push({ id: x.id, name: INSTANCE.test(str(x.name)) ? x.name : '', fingerprint: x.fingerprint, pinned: x.pinned === true, agents: known ? agents : null, at: known ? x.offeredAt : '', fresh: known && x.fresh === true });
   }
   return out;
 }
 
 // fingerprintText groups a fingerprint by four digits, as `lever identity
-// show` prints it; short keeps the first two groups.
-export function fingerprintText(fp, short) {
-  const groups = fp.match(/.{1,4}/g) || [];
-  return short ? `${groups.slice(0, 2).join(' ')} …` : groups.join(' ');
-}
+// show` prints it.
+const fingerprintText = (fp) => (fp.match(/.{1,4}/g) || []).join(' ');
 
-// instanceText is an instance as the picker reads it: its name (or that it
-// gives none), the start of its fingerprint, and whether it is pinned here.
-export function instanceText(x) {
-  return `${x.name || 'unnamed instance'} · ${fingerprintText(x.fingerprint, true)} · ${x.pinned ? 'pinned' : 'not pinned'}`;
-}
-
-// agentNames reads the typed agent names: split on spaces and commas, each
-// an agent name, none twice, at most AGENTS_MAX; null when one is not.
-export function agentNames(text) {
-  const out = [];
-  for (const n of str(text).split(/[\s,]+/).filter(Boolean)) {
-    if (!NAME.test(n)) return null;
-    if (!out.includes(n)) out.push(n);
-  }
-  return out.length <= AGENTS_MAX ? out : null;
+// offerLine is what an instance's list is worth, above it.
+export function offerLine(x, now) {
+  const name = x.name || 'That instance';
+  if (!x.pinned) return `${name} is not pinned here: a room can hold its agents once chat.instances pins it.`;
+  if (!x.agents) return `${name} has not sent its list yet, so its agents cannot be checked. Connect it once, then pick from the list.`;
+  if (!x.fresh) return `${name} is not connected. This list is from ${ago(x.at, now)}. A message wakes it, if the hub can wake it.`;
+  return x.agents.length ? `Only agents that ${x.name || 'it'} lets into rooms made here are listed.` : `${name} lets none of its agents into rooms made here (join, in its lever.yaml).`;
 }
 
 // templatesOf reads GET /lever/api/templates.
@@ -257,12 +254,13 @@ function button(text, className, onClick) {
   return b;
 }
 
-// askOpen asks chat.js to open a room ({room} or {agent}), or with neither
-// only to read the lists again.
+// askOpen asks chat.js to open a room ({room} or {agent}, with {instance}
+// for another instance's), or with neither only to read the lists again.
+// False: there is no direct chat with that agent of another instance.
 function askOpen(detail) {
-  if (typeof CustomEvent !== 'function') return;
+  if (typeof CustomEvent !== 'function') return false;
   const name = detail.room || detail.agent ? 'lever:open-room' : 'lever:reload';
-  document.dispatchEvent(new CustomEvent(name, { detail }));
+  return document.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
 }
 
 let dialogs = 0;
@@ -461,17 +459,15 @@ async function newRoom(opener) {
   const peopleBox = make('fieldset', 'dlgset');
   peopleBox.append(make('legend', '', 'People'));
   const loading = make('p', 'dlghint', 'Loading who may join…');
-  // Agents of other instances (a hub only): shown once the server's list
-  // reads.
-  const remoteBox = make('fieldset', 'dlgset');
-  remoteBox.append(make('legend', '', 'Agents of other instances'));
+  // Agents of other instances (a hub only): shown once the list reads.
+  const remoteBox = make('div', 'dlgbody');
   remoteBox.hidden = true;
   v.body.append(field('Name', name, `dlg-name-${dialogs}`), hint, loading, agentsBox, peopleBox, remoteBox);
   v.row.append(button('Make room', 'primary', () => void submit()), button('Cancel', '', v.close));
   v.d.showModal();
   name.focus();
   const boxes = { agents: [], people: [], contacts: [] };
-  const chosen = []; // the other instances picked: {x, agents}
+  let chosen = () => []; // the other instances picked: {x, agents}
   const submit = async () => {
     const n = name.value.trim();
     if (!NAME.test(n)) {
@@ -481,7 +477,13 @@ async function newRoom(opener) {
     const agents = boxes.agents.filter((b) => b.checked).map((b) => b.value);
     const people = boxes.people.filter((b) => b.checked).map((b) => b.value);
     const body = { name: n, agents, people };
-    if (chosen.length) body.shared = chosen.map((c) => ({ instance: c.x.id, agents: c.agents }));
+    const far = chosen();
+    const over = far.find((c) => c.agents.length > AGENTS_MAX);
+    if (over || far.length > INSTANCES_MAX) {
+      v.error(over ? `The room was not made: it may hold at most ${AGENTS_MAX} agents of ${over.x.name || 'one instance'}.` : `The room was not made: it may hold agents of at most ${INSTANCES_MAX} other instances.`);
+      return;
+    }
+    if (far.length) body.shared = far.map((c) => ({ instance: c.x.id, agents: c.agents }));
     await change(v, { path: '/lever/api/rooms', body }, 'The room was not made', (r) => {
       v.close();
       askOpen(r && ROOM_ID.test(str(r.id)) ? { room: r.id } : {});
@@ -517,79 +519,53 @@ async function newRoom(opener) {
     remoteBox.append(make('p', 'dlghint', `The other instances cannot be read: ${refusalText(ires, ROOM_WORDS)}.`));
     return;
   }
-  sharedPicker(v, remoteBox, xs, chosen, () => {
+  chosen = sharedPicker(v, remoteBox, xs, (any) => {
     // A room shared with other instances holds people of this instance
     // only: no agent of it, and no contact.
     for (const b of [...boxes.agents, ...boxes.contacts]) {
-      b.disabled = chosen.length > 0;
+      b.disabled = any;
       if (b.disabled) b.checked = false;
     }
   });
 }
 
-// sharedPicker fills box with the other instances' picker: an instance, the
-// names of its agents typed (the server's rooms suggest some), Add; then
-// each instance picked, with Remove. changed runs after each pick or remove.
-function sharedPicker(v, box, xs, chosen, changed) {
-  const pick = make('select', '');
-  pick.replaceChildren(...xs.map((x) => option(x.id, instanceText(x))));
-  const keyLine = make('p', 'dlghint', '');
-  const names = make('input', '');
-  names.type = 'text';
-  names.autocomplete = 'off';
-  names.spellcheck = false;
-  names.maxLength = 600;
-  const known = make('p', 'dlghint', '');
-  const addBtn = button('Add instance', '', () => addInstance());
-  const ul = make('ul', 'dlglist');
+// sharedPicker fills box with a list for each other instance: the agents it
+// offers, each with a box to tick and Chat, which opens the direct chat with
+// it. changed runs after each tick, with whether any is on. It returns a
+// function that gives the picked ones, by instance.
+function sharedPicker(v, box, xs, changed) {
+  const lists = xs.map((x) => ({ x, boxes: [] }));
+  const chosen = () => lists.map(({ x, boxes }) => ({ x, agents: boxes.filter((b) => b.checked).map((b) => b.value) })).filter((c) => c.agents.length);
   const only = make('p', 'dlghint', 'A room shared with other instances holds people of this instance only: no agent of it and no contact. Its messages are kept on the chat server.');
   only.hidden = true;
-  box.append(field('Instance', pick, `dlg-inst-${dialogs}`), keyLine, field('Its agents (names, separated by spaces)', names, `dlg-instagents-${dialogs}`), known, addBtn, ul, only);
-  const sync = () => {
-    const x = xs.find((i) => i.id === pick.value);
-    shown(keyLine, x ? `Key fingerprint ${fingerprintText(x.fingerprint, false)}: ${x.pinned ? 'pinned here (chat.instances)' : 'not pinned here: a room can hold it once chat.instances pins it'}.` : '');
-    shown(known, x && x.agents.length ? `Its agents in the server's rooms: ${x.agents.join(', ')}.` : '');
-  };
-  const draw = () => {
-    ul.replaceChildren(...chosen.map((c, i) => {
+  for (const { x, boxes } of lists) {
+    const set = make('fieldset', 'dlgset');
+    const ul = make('ul', 'dlglist');
+    for (const a of x.pinned && x.agents ? x.agents : []) {
+      const state = a.state && !x.fresh ? `was ${a.state}` : a.state;
+      const hint = [state, a.label && a.name].filter(Boolean).join(' · ');
+      const { l, box: b } = check(a.label || a.name, a.name, hint);
+      b.addEventListener('change', () => {
+        only.hidden = !chosen().length;
+        changed(!only.hidden);
+      });
+      boxes.push(b);
+      const chat = button('Chat', '', () => {
+        if (askOpen({ agent: a.name, instance: x.id })) v.close();
+        else v.error(`${x.name || 'That instance'} has opened no direct chat with ${a.name}. Its lever.yaml says who gets one (operators, in its join for this instance).`);
+      });
+      chat.setAttribute('aria-label', `Chat with ${a.label || a.name}`);
       const li = make('li', '');
-      const text = `${c.x.name || 'unnamed instance'}: ${c.agents.join(', ')}`;
-      li.append(make('span', 'dlgname', text), button('Remove', '', () => {
-        chosen.splice(i, 1);
-        draw();
-      }));
-      return li;
-    }));
-    only.hidden = !chosen.length;
-    changed();
-  };
-  function addInstance() {
-    const x = xs.find((i) => i.id === pick.value);
-    const agents = agentNames(names.value);
-    if (!x) return;
-    if (!x.pinned) {
-      v.error('Not added: that instance is not pinned here. Pin it in chat.instances first.');
-      return;
+      li.append(l, chat);
+      ul.append(li);
     }
-    if (!agents || !agents.length) {
-      v.error(`Not added: name 1 to ${AGENTS_MAX} agents of that instance, each lowercase letters, digits and dashes.`);
-      return;
-    }
-    if (chosen.some((c) => c.x.id === x.id)) {
-      v.error('Not added: that instance is already in the list.');
-      return;
-    }
-    if (chosen.length >= INSTANCES_MAX) {
-      v.error(`Not added: a shared room holds at most ${INSTANCES_MAX} other instances.`);
-      return;
-    }
-    v.error('');
-    chosen.push({ x, agents });
-    names.value = '';
-    draw();
+    set.append(make('legend', '', `Agents of ${x.name || 'an unnamed instance'}`), make('p', 'dlghint', offerLine(x, Date.now())), ul);
+    // Its key tells an instance with no name, or one not pinned, from others.
+    if (!x.name || !x.pinned) set.append(make('p', 'dlghint', `Key fingerprint ${fingerprintText(x.fingerprint)}.`));
+    box.append(set);
   }
-  pick.addEventListener('change', sync);
-  sync();
+  box.append(only);
+  return chosen;
 }
 
 // Manage room: the page room's name, with Rename; its members, each with
@@ -697,7 +673,7 @@ async function members(opener) {
       const li = make('li', '');
       // An agent of another instance: read-only, named with its instance.
       if (m.kind === 'remote') {
-        li.append(make('span', 'dlgname', `${m.name} · ${m.instanceName || 'another instance'}`), make('span', 'dlghint', 'other instance'));
+        li.append(make('span', 'dlgname', `${m.name} · ${m.instanceName || 'another instance'}`), make('span', 'dlghint', notJoinedText(m) || 'other instance'));
         return li;
       }
       const text = m.kind === 'agent' ? m.name : isMe(m) ? 'you' : `${personName(m)}${contactMark(m)}`;

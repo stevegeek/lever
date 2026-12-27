@@ -54,10 +54,10 @@ import (
 )
 
 type opts struct {
-	stateDir, url, cardPath, room, from, toInst, toAgent, toUser, states, signer, text, verifyCard string
-	cardOut, owner, name, agents, withCard, withKeyCard, withPeople, withAgents                    string
-	rev                                                                                            uint64
-	initID, read, record, rooms, putRoom, del                                                      bool
+	stateDir, url, cardPath, room, from, toInst, toAgent, toUser, states, offer, signer, text, verifyCard string
+	cardOut, owner, name, agents, withCard, withKeyCard, withPeople, withAgents                           string
+	rev                                                                                                   uint64
+	initID, read, record, rooms, putRoom, del                                                             bool
 }
 
 func main() {
@@ -71,6 +71,7 @@ func main() {
 	flag.StringVar(&o.toAgent, "to-agent", "", "the addressed agent; none is a whole-room post with no addressee")
 	flag.StringVar(&o.toUser, "to-user", "", "the addressed person of -to-instance, by login, instead of an agent")
 	flag.StringVar(&o.states, "states", "", "report agent=state,... for this instance and print what the server says of -room")
+	flag.StringVar(&o.offer, "offer", "", "offer agent=state,... to -to-instance, as taking part in -room when it is given, and print the offers made to this instance")
 	flag.StringVar(&o.signer, "signer", "own", "own: the instance's key; stranger: a key that is not its")
 	flag.StringVar(&o.text, "text", "", "the text")
 	flag.BoolVar(&o.initID, "init", false, "make the identity if needed and print its id and fingerprint")
@@ -140,6 +141,8 @@ func run(o opts) error {
 	switch {
 	case o.states != "":
 		return states(ctx, cl, o)
+	case o.offer != "":
+		return offer(ctx, cl, o)
 	case o.read:
 		return read(ctx, cl, o)
 	case o.record:
@@ -180,6 +183,25 @@ func states(ctx context.Context, cl *chatclient.Client, o opts) error {
 		req.Agents[a] = st
 	}
 	ans, err := cl.States(ctx, req)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(ans)
+}
+
+// offer offers the agents of o.offer to o.toInst and prints the answer.
+func offer(ctx context.Context, cl *chatclient.Client, o opts) error {
+	mine := chatserver.Offer{Agents: []chatserver.AgentOffer{}}
+	var names []string
+	for _, kv := range strings.Split(o.offer, ",") {
+		a, st, _ := strings.Cut(kv, "=")
+		mine.Agents = append(mine.Agents, chatserver.AgentOffer{Name: a, State: st})
+		names = append(names, a)
+	}
+	if o.room != "" {
+		mine.Joined = map[string][]string{o.room: names}
+	}
+	ans, err := cl.Offers(ctx, chatserver.OffersRequest{Offers: map[string]chatserver.Offer{o.toInst: mine}})
 	if err != nil {
 		return err
 	}

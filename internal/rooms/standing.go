@@ -351,6 +351,10 @@ func (s *StandingSet) Joins(instance, agent string) bool {
 	return slices.Contains(s.joins[instance], agent)
 }
 
+// JoinAgents is the agents of this instance that the join of the pinned
+// instance lists now.
+func (s *StandingSet) JoinAgents(instance string) []string { return slices.Clone(s.joins[instance]) }
+
 // Spawned reports whether agent is a live, unsealed spawned agent, not the
 // manager or a config worker.
 func (s *StandingSet) Spawned(agent string) bool { return slices.Contains(s.spawned, agent) }

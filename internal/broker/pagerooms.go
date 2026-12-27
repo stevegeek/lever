@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/rooms"
@@ -99,7 +100,10 @@ func (b *Broker) pageInstanceOK(inst string, agents []string) *refusal {
 	if inst == b.chatID.ID() || !slices.Contains(b.recRooms.pinned(), inst) {
 		return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "an instance this one does not pin: "+boundedLogin(inst))
 	}
-	return checkInstanceAgents(agents)
+	if rf := checkInstanceAgents(agents); rf != nil {
+		return rf
+	}
+	return nil
 }
 
 // rateSlot is one of a login's room changes (roomChangesPerHour). It is
@@ -223,7 +227,11 @@ func (b *Broker) pageCreate(w http.ResponseWriter, r *http.Request, req RoomCrea
 			b.writeRoomRefusal(w, req.Login, "create", roomRefusal(http.StatusBadRequest, ReasonBadRequest, "bad request: an instance twice"))
 			return
 		}
-		if rf := b.pageInstanceOK(in.Instance, in.Agents); rf != nil {
+		rf := b.pageInstanceOK(in.Instance, in.Agents)
+		if rf == nil {
+			rf = b.offeredOK(in.Instance, in.Agents)
+		}
+		if rf != nil {
 			b.writeRoomRefusal(w, req.Login, "create", rf)
 			return
 		}
@@ -302,7 +310,22 @@ func (b *Broker) pageMember(w http.ResponseWriter, r *http.Request, req RoomMemb
 	}
 	id, _ := b.recRooms.keyID(key)
 	if req.Instance != "" && add {
-		if rf := b.pageInstanceOK(req.Instance, req.Agents); rf != nil {
+		rf := b.pageInstanceOK(req.Instance, req.Agents)
+		if rf == nil {
+			// The agents replace the ones it has here: only a new one is
+			// looked for in what the instance offers.
+			var fresh []string
+			rec, _ := b.recRooms.record(id)
+			for _, a := range req.Agents {
+				if rec == nil || !slices.Contains(b.recRooms.otherInstances(rec)[req.Instance], a) {
+					fresh = append(fresh, a)
+				}
+			}
+			if len(fresh) > 0 {
+				rf = b.offeredOK(req.Instance, fresh)
+			}
+		}
+		if rf != nil {
 			b.writeRoomRefusal(w, req.Login, what, rf)
 			return
 		}
@@ -537,11 +560,16 @@ func (b *Broker) orphanDelete(ctx context.Context, w http.ResponseWriter, req Ro
 // fingerprint, whether it is pinned (always: only pinned instances are
 // listed), and the agents of it this instance's rooms name.
 type RoomInstanceView struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name,omitempty"`
-	Fingerprint string   `json:"fingerprint"`
-	Pinned      bool     `json:"pinned"`
-	Agents      []string `json:"agents"`
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Fingerprint string `json:"fingerprint"`
+	Pinned      bool   `json:"pinned"`
+	// Offered is the agents the instance offers (agentoffers.go), and
+	// OfferedAt when it said so last: nil when it never did. Fresh says it is
+	// connected now.
+	Offered   []chatserver.AgentOffer `json:"offered,omitempty"`
+	OfferedAt *time.Time              `json:"offered_at,omitempty"`
+	Fresh     bool                    `json:"fresh,omitempty"`
 }
 
 // RoomInstancesResponse answers GET PathOperatorRoomsInstances.
@@ -551,38 +579,21 @@ type RoomInstancesResponse struct {
 
 // handleOperatorRoomsInstances lists, for operators only, the instances
 // this one pins (a hub's chat.serve.instances), each with the local name
-// config gives it and the agents of it this instance's rooms name.
+// config gives it and the agents it offers (agentoffers.go).
 func (b *Broker) handleOperatorRoomsInstances(w http.ResponseWriter, r *http.Request) {
 	login := r.URL.Query().Get("login")
 	if rf := b.roomOperator(login); rf != nil {
 		b.writeRoomRefusal(w, login, "instances", rf)
 		return
 	}
-	agents := map[string][]string{}
-	idList, _ := b.recRooms.pageIDs()
-	for _, id := range idList {
-		rec, err := b.recRooms.record(id)
-		if err != nil || rec == nil {
-			continue
-		}
-		for inst, as := range b.recRooms.otherInstances(rec) {
-			for _, a := range as {
-				if !slices.Contains(agents[inst], a) {
-					agents[inst] = append(agents[inst], a)
-				}
-			}
-		}
-	}
 	out := RoomInstancesResponse{Instances: []RoomInstanceView{}}
 	for _, inst := range b.recRooms.pinned() {
-		as := agents[inst]
-		slices.Sort(as)
-		if as == nil {
-			as = []string{}
-		}
 		fp := normFingerprint(identity.Fingerprint(inst, b.recRooms.trustNow().Pins[inst]))
-		out.Instances = append(out.Instances, RoomInstanceView{ID: inst, Name: safeInstanceName(b.recRooms.pins.names[inst]), Fingerprint: fp,
-			Pinned: true, Agents: as})
+		v := RoomInstanceView{ID: inst, Name: safeInstanceName(b.recRooms.pins.names[inst]), Fingerprint: fp, Pinned: true}
+		if k, ok := b.offerOf(inst); ok {
+			v.Offered, v.OfferedAt, v.Fresh = k.Offer.Agents, &k.At, b.offerFresh(k)
+		}
+		out.Instances = append(out.Instances, v)
 	}
 	writeJSON(w, out)
 }

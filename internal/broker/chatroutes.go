@@ -223,6 +223,8 @@ type ChatMember struct {
 	// last heard from.
 	State string     `json:"state,omitempty"`
 	Seen  *time.Time `json:"seen,omitempty"`
+	// NotJoined says that the agent takes no part in the room, and why.
+	NotJoined string `json:"not_joined,omitempty"`
 }
 
 // ChatRoom is one room a login may read.

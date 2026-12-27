@@ -13,10 +13,12 @@ import (
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/internal/termsafe"
 )
 
 // The remote proxy's room and start backends: the broker's page room
@@ -202,7 +204,7 @@ func (c *roomAdminClient) Member(ctx context.Context, login, room string, add bo
 
 // Instances is the broker's list of the central server's other instances,
 // listed fields only, each checked again: an instance id, a name the page
-// can show (else none), a fingerprint of 32 hex digits, agent names.
+// can show (else none), a fingerprint of 32 hex digits, agents by name and state.
 func (c *roomAdminClient) Instances(ctx context.Context, login string) (remoteproxy.RoomInstances, error) {
 	var in broker.RoomInstancesResponse
 	err := c.do(ctx, http.MethodGet, broker.PathOperatorRoomsInstances+"?login="+url.QueryEscape(login), nil, &in, http.StatusOK)
@@ -211,13 +213,13 @@ func (c *roomAdminClient) Instances(ctx context.Context, login string) (remotepr
 		if !ids.ValidInstance(x.ID) || !hexFingerprint.MatchString(x.Fingerprint) || len(out.Instances) >= maxRoomList {
 			continue
 		}
-		ri := remoteproxy.RoomInstanceInfo{ID: x.ID, Fingerprint: x.Fingerprint, Pinned: x.Pinned, Agents: []string{}}
+		ri := remoteproxy.RoomInstanceInfo{ID: x.ID, Fingerprint: x.Fingerprint, Pinned: x.Pinned, OfferedAt: x.OfferedAt, Fresh: x.Fresh}
 		if pageInstance.MatchString(x.Name) {
 			ri.Name = x.Name
 		}
-		for _, a := range x.Agents {
-			if pageName.MatchString(a) && len(ri.Agents) < maxPageNames {
-				ri.Agents = append(ri.Agents, a)
+		for _, a := range x.Offered {
+			if pageName.MatchString(a.Name) && chatserver.ValidAgentState(a.State) && len(ri.Offered) < chatserver.MaxOfferAgents {
+				ri.Offered = append(ri.Offered, remoteproxy.OfferedAgent{Name: a.Name, Label: termsafe.Sanitize(a.Label), State: a.State})
 			}
 		}
 		out.Instances = append(out.Instances, ri)

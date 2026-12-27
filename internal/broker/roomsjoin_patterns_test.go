@@ -173,6 +173,7 @@ func TestJoinPatternInTheHubsRoom(t *testing.T) {
 	f := x.start(withSession(t.TempDir(), &AgentsState{}))
 	ctx := context.Background()
 	f.putAgent("s-aaaaaa", AgentActive, time.Now())
+	offered(x.hb, x.a.ID(), "s-aaaaaa", "worker")
 	raw, _ := json.Marshal(RoomCreateRequest{Login: opLogin, Name: "joint", Shared: []RoomInstance{{Instance: x.a.ID(), Agents: []string{"s-aaaaaa", "worker"}}}})
 	rec := callOperator(t, x.hb, http.MethodPost, PathOperatorRoomsCreate, string(raw))
 	var cr ChatRoom
@@ -223,6 +224,7 @@ func TestJoinPatternSealedAgentIsOut(t *testing.T) {
 	x := newJoinFx(t, JoinPolicy{Agents: []string{"*"}, Operators: []string{opLogin}, MaxRooms: 16})
 	f := x.start(withSession(t.TempDir(), &AgentsState{}))
 	f.putAgent("s-aaaaaa", AgentActive, time.Now())
+	offered(x.hb, x.a.ID(), "s-aaaaaa", "worker")
 	raw, _ := json.Marshal(RoomCreateRequest{Login: opLogin, Name: "joint", Shared: []RoomInstance{{Instance: x.a.ID(), Agents: []string{"s-aaaaaa", "worker"}}}})
 	rec := callOperator(t, x.hb, http.MethodPost, PathOperatorRoomsCreate, string(raw))
 	var cr ChatRoom

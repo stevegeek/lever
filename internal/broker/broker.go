@@ -631,6 +631,8 @@ type Broker struct {
 	term *terminals
 	// agentWords is the other instances' agents' states (agentstates.go).
 	agentWords agentStates
+	// offers is the agents the other instances offer (agentoffers.go).
+	offers agentOffers
 }
 
 // Start starts the background work of the chat: the sweep of old pending

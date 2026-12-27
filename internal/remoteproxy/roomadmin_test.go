@@ -51,7 +51,7 @@ func (f *fakeAdmin) Member(_ context.Context, login, room string, add bool, req 
 }
 
 func (f *fakeAdmin) Instances(_ context.Context, login string) (RoomInstances, error) {
-	return RoomInstances{Instances: []RoomInstanceInfo{{ID: "i1", Name: "other", Fingerprint: "ab", Agents: []string{"w9"}}}}, f.note("instances " + login)
+	return RoomInstances{Instances: []RoomInstanceInfo{{ID: "i1", Name: "other", Fingerprint: "ab", Offered: []OfferedAgent{{Name: "w9", State: "idle"}}}}}, f.note("instances " + login)
 }
 
 func (f *fakeAdmin) Delete(_ context.Context, login, room string, force bool) error {
@@ -319,6 +319,8 @@ func TestRoomServerWordsReachThePage(t *testing.T) {
 		{Status: http.StatusBadGateway, Word: "server-refused"},
 		{Status: http.StatusConflict, Word: "server-ahead"},
 		{Status: http.StatusConflict, Word: "too-many-deleted"},
+		{Status: http.StatusConflict, Word: "not-offered"},
+		{Status: http.StatusConflict, Word: "unchecked"},
 	} {
 		if code, body := adminRefusal(ae, roomWords); code != ae.Status || body["error"] != ae.Word {
 			t.Errorf("%+v: %d %v", ae, code, body)

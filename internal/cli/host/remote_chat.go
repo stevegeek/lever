@@ -283,6 +283,9 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 				if chatserver.ValidAgentState(m.State) || m.State == broker.StateUnreachable {
 					cm.State, cm.Seen = m.State, m.Seen
 				}
+				if m.NotJoined == broker.NotJoinedNoAgent || m.NotJoined == broker.NotJoinedYet {
+					cm.NotJoined = m.NotJoined
+				}
 				out.Members = append(out.Members, cm)
 			}
 		case m.Kind == "agent" && pageName.MatchString(m.Name):

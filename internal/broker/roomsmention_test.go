@@ -32,6 +32,7 @@ func newMentionFx(t *testing.T) mentionFx {
 	ch, cls := realChatServing(t, hub, a, z)
 	hb := quietHub(t, hub, ch, a.Pin(), z.Pin())
 	af, halt := onServerIn(t, filepath.Join(t.TempDir(), "recs"), a, cls[0], func(c *Config) {
+		c.Chat.Central = true
 		c.Chat.Records.Pins = []identity.Pin{hub.Pin(), z.Pin()}
 		c.Chat.Records.PinNames = map[string]string{hub.ID(): "relay", z.ID(): "far"}
 		c.Chat.Records.Joins = map[string]JoinPolicy{hub.ID(): {Agents: []string{"worker", "scratch"}, Operators: []string{opLogin}, MaxRooms: 16}}
@@ -43,6 +44,8 @@ func newMentionFx(t *testing.T) mentionFx {
 // room is a room of the hub's with these agents of A and of Z, joined by A.
 func (x mentionFx) room(t *testing.T, name string, ofA, ofZ []string) string {
 	t.Helper()
+	offered(x.hb, x.a.ID(), ofA...)
+	offered(x.hb, x.z.ID(), ofZ...)
 	shared := []RoomInstance{{Instance: x.a.ID(), Agents: ofA}}
 	if len(ofZ) > 0 {
 		shared = append(shared, RoomInstance{Instance: x.z.ID(), Agents: ofZ})

@@ -966,8 +966,8 @@ test('a shared room: its flag, its label as text, the hub source, other instance
     { kind: 'agent', name: 'Bad', instance: OTHER }] });
   assert.deepEqual([r.source, r.shared, r.label], ['hub', true, 'Joint plans']);
   assert.deepEqual(r.members.slice(1), [
-    { kind: 'remote', name: 'w1', instance: OTHER, instanceName: 'Lab two', state: 'working', seen: '' },
-    { kind: 'remote', name: 'w2', instance: OTHER, instanceName: '', state: '', seen: '' },
+    { kind: 'remote', name: 'w1', instance: OTHER, instanceName: 'Lab two', state: 'working', seen: '', notJoined: '' },
+    { kind: 'remote', name: 'w2', instance: OTHER, instanceName: '', state: '', seen: '', notJoined: '' },
   ]);
   assert.deepEqual(r.members.slice(1).map((x) => memberName(x, roster)), ['w1 (Lab two)', 'w2 (another instance)']);
   // Not an agent of this page: no room of two, no wake, no state.
@@ -1176,6 +1176,9 @@ test('presence: the counts, who is at work, and what became of the newest messag
   assert.equal(workingLine(room({ members: [ME] }), act), '');
   assert.equal(presenceText(r.members[5], NOW), 'unreachable, last seen 6 min ago');
   assert.equal(presenceText({ state: 'unreachable', seen: '' }, NOW), 'unreachable');
+  assert.equal(presenceText({ state: '', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined: lab offers no agent with this name');
+  assert.equal(presenceText({ state: 'idle', notJoined: 'not-joined', instanceName: 'lab' }, NOW), 'not joined: lab has not let it in');
+  assert.equal(presenceText({ state: 'unreachable', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined when lab was last connected');
   const mine = (states) => messageItem({ id: 'm1', seq: 1, kind: 'msg', fromKind: 'user', from: 'op', mine: true, text: 'x', time: '2026-01-15T08:09:30Z', states });
   const said = (x) => messageItem({ id: 'm2', seq: 2, kind: 'msg', text: 'y', time: '2026-01-15T08:09:40Z', ...x });
   const lines = (ordered) => receipts(ordered, r, act, NOW, 'op').lines.map((l) => `${l.state}: ${l.text}`);

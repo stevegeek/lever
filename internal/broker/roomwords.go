@@ -46,6 +46,8 @@ const (
 	ReasonRoomConfig         = "config-room"         // 409: the room is set in lever.yaml
 	ReasonRoomBadName        = "bad-name"            // 400: the name does not match the room name rule, or is reserved
 	ReasonRoomNameTaken      = "name-taken"          // 409: a configured or page room has the name
+	ReasonRoomNotOffered     = "not-offered"         // 409: the other instance offers no agent of that name
+	ReasonRoomUnchecked      = "unchecked"           // 409: the other instance has not said which agents it offers
 	ReasonRoomBadMember      = "bad-member"          // 400: no such agent or login, or one that may not be in a room
 	ReasonRoomContactBarred  = "contact-not-allowed" // 403: a contact that remote.room_contacts does not list
 	ReasonRoomAlreadyMember  = "already-member"      // 409

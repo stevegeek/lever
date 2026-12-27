@@ -168,6 +168,9 @@ const PREVIEW_MAX = 80;
 // of another instance carries it.
 export const INSTANCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+// NOT_JOINED is why an agent of another instance takes no part in a room.
+export const NOT_JOINED = new Set(['no-agent', 'not-joined']);
+
 // member is a room member as the page shows it, or null: an agent by its
 // config name, a person by handle (none: ''), its tier, and its login only
 // when the list carries one (an operator's reading). An agent of another
@@ -178,7 +181,8 @@ function member(m, states) {
   if (m.kind === 'agent' && m.instance !== undefined) {
     if (!NAME.test(str(m.name)) || !INSTANCE_ID.test(str(m.instance))) return null;
     const r = { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '',
-      state: FAR_STATES.has(str(m.state)) ? m.state : '', seen: m.state === 'unreachable' ? str(m.seen) : '' };
+      state: FAR_STATES.has(str(m.state)) ? m.state : '', seen: m.state === 'unreachable' ? str(m.seen) : '',
+      notJoined: NOT_JOINED.has(str(m.notJoined)) ? m.notJoined : '' };
     // A row the broker marks unverified never gets a link (peerLink).
     if (m.unverified === true) r.unverified = true;
     return r;
@@ -296,6 +300,16 @@ export function pairAgent(room, roster) {
   const far = room.members.find((m) => m.kind === 'remote');
   return far && room.members.some((m) => isMe(m, roster)) ? far : null;
 }
+
+// directWith is the direct chat an agent of another instance has here: a
+// room that instance itself owns (its id says so: in a room a third one owns,
+// that one reads along), with no other agent, that the reader is in. Several
+// people may be in it. undefined when there is none.
+export const directWith = (rooms, instance, agent, roster) => rooms.find((r) => {
+  const agents = r.members.filter((m) => m.kind !== 'user');
+  return r.id.startsWith(`${instance}.`) && r.shape === 'group' && agents.length === 1
+    && agents[0].kind === 'remote' && agents[0].name === agent && agents[0].instance === instance && r.members.some((m) => isMe(m, roster));
+});
 
 // isDirect: the room belongs in the list's Direct part.
 export const isDirect = (room, roster) => room.shape !== 'group' || !!pairAgent(room, roster);
@@ -1277,8 +1291,18 @@ export function ago(iso, now) {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 
+// notJoinedText says why an agent of another instance takes no part, or ''.
+export function notJoinedText(m) {
+  if (!m.notJoined) return '';
+  const where = m.instanceName || 'its instance';
+  if (m.state === 'unreachable') return `not joined when ${where} was last connected`;
+  return m.notJoined === 'no-agent' ? `not joined: ${where} offers no agent with this name` : `not joined: ${where} has not let it in`;
+}
+
 // presenceText is a member's word in the members panel.
 export function presenceText(m, now) {
+  const out = notJoinedText(m);
+  if (out) return out;
   if (m.state !== 'unreachable') return m.state;
   const at = ago(m.seen, now);
   return at ? `unreachable, last seen ${at}` : 'unreachable';

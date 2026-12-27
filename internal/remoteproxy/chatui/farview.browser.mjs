@@ -27,7 +27,7 @@ async function until(f, ms = 8000) {
 }
 
 const LAB = '22222222-2222-4222-8222-222222222222';
-const ROOM = `11111111-2222-4333-8444-555555555555.r${'0'.repeat(31)}1`;
+const ROOM = `${LAB}.r${'0'.repeat(31)}1`;
 const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation: false, terminal: true, agents: [{ name: 'w2', role: 'worker', label: '', access: 'message', state: 'running', activity: 'idle' }], peers: [{ instance: LAB, name: 'lab', url: far, frames: true }] };
 const rooms = { rooms: [{ id: ROOM, name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, label: 'Joint', canPost: true,
   members: [{ kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }, { kind: 'agent', name: 'w1', instance: LAB, instanceName: 'Lab' }] },

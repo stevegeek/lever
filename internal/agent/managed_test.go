@@ -476,3 +476,25 @@ func TestMergeManagedSettingsStatusLine(t *testing.T) {
 		})
 	}
 }
+
+// Lever owns Claude Code's managed-hooks switch: it is set, or removed.
+func TestWriteManagedSettingsManagedHooksOnly(t *testing.T) {
+	p := managedPath(t)
+	for _, c := range []*wire.Claude{{ManagedHooksOnly: true}, nil, {ManagedHooksOnly: true}, {AutoCompactWindow: 400000}} {
+		if err := WriteManagedSettings(p, c); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		v, set := got["allowManagedHooksOnly"]
+		if want := c != nil && c.ManagedHooksOnly; set != want || (want && v != true) {
+			t.Fatalf("%+v: allowManagedHooksOnly = %v, set %v", c, v, set)
+		}
+	}
+}

@@ -36,6 +36,7 @@ const (
 	ReasonSessionLimit      = "session-limit"      // 409 (switch): the worker has max_sessions sessions; a new one is refused
 	ReasonSessionTooLarge   = "session-too-large"  // 409 (switch): the session being left is past max_size; the worker stays on it
 	ReasonSessionTotal      = "session-total"      // 409 (switch): saving the session being left would pass max_total
+	ReasonMessagesQueued    = "messages-queued"    // 409 (switch): messages for the session being left still wait
 	ReasonStopped           = "stopped"            // 409 (switch to a stored session): the worker is stopped; resume it first
 	ReasonSessionStore      = "session-store"      // 500: the host's session store is unreadable or not private
 	ReasonSessionUnsaveable = "session-unsaveable" // 409 (switch): the session being left cannot be saved (its .claude is a link); the worker is left suspended
@@ -43,10 +44,14 @@ const (
 
 // WorkerSessionRequest is the body of the session routes. Task is only for a
 // switch to a new session: the task it starts on, as for new-session.
+// WithQueued lets a switch go on while messages wait for the worker: the
+// queue is one for all its sessions, so the next session gets them.
 type WorkerSessionRequest struct {
 	Worker  string `json:"worker"`
 	Session string `json:"session"`
 	Task    string `json:"task,omitempty"`
+
+	WithQueued bool `json:"with_queued,omitempty"`
 }
 
 // WorkerSessionList answers a list: the worker's sessions, the most recently
@@ -186,6 +191,17 @@ func (b *Broker) switchSession(w http.ResponseWriter, ctx context.Context, spec 
 			writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: phase})
 		}
 		return
+	}
+	// What waits was sent to the conversation being left. A stopped worker's
+	// ended with the stop, and a switch that did not finish must be run again
+	// first of all.
+	if n := b.queue.count(spec.Name); n > 0 && !stopped && switching == "" {
+		if !req.WithQueued {
+			b.audit("worker", actor, "deny", fmt.Sprintf("%s: %d messages queued", verb, n))
+			refusePhase(w, ReasonMessagesQueued, phase, fmt.Sprintf("%d message(s) wait for worker %s and would reach session %s, not %s, which they were sent to. Let %s take them first (`lever worker resume %s` when it is suspended), or switch with --with-queued to hand them to %s. Nothing was changed", n, spec.Name, req.Session, cur, cur, spec.Name, req.Session), http.StatusConflict)
+			return
+		}
+		b.audit("worker", actor, "allow", fmt.Sprintf("%s: %d messages queued go to it", verb, n))
 	}
 	stored, err := store.Has(spec.Name, req.Session)
 	if err != nil {

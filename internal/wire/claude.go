@@ -24,6 +24,9 @@ type Claude struct {
 	// StatusLineOff leaves lever's status line (StatusLineCommand) out of
 	// the managed settings. The zero value is on, so a nil block means on.
 	StatusLineOff bool `json:"status_line_off,omitempty"`
+	// ManagedHooksOnly has Claude Code run lever's hooks only, not those the
+	// agent, its project or its plugins set (ManagedHooksOnlySetting).
+	ManagedHooksOnly bool `json:"managed_hooks_only,omitempty"`
 }
 
 const (
@@ -86,6 +89,10 @@ const ManagedSettingsPath = "/etc/claude-code/managed-settings.json"
 // ranks it above the autoCompactWindow setting, so neither /autocompact nor a
 // settings file can override it in the session.
 const AutoCompactWindowEnv = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+// ManagedHooksOnlySetting is Claude Code's switch for ManagedHooksOnly. With
+// it, Claude Code also refuses /goal and hooks modules.
+const ManagedHooksOnlySetting = "allowManagedHooksOnly"
 
 // AfterCompactHookPrefix starts the command of lever's after-compaction hook.
 // The note follows base64-encoded, so the shell that runs the hook sees only

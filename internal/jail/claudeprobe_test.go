@@ -149,3 +149,16 @@ func TestParseClaudeDeliveredStatusLine(t *testing.T) {
 		}
 	}
 }
+
+func TestParseClaudeDeliveredManagedHooksOnly(t *testing.T) {
+	want := &wire.Claude{ManagedHooksOnly: true}
+	d, err := parseClaudeDelivered(`{"allowManagedHooksOnly":true}`)
+	if err != nil || !d.Matches(want) || d.Matches(nil) || d.Describe() != "own hooks off" || DescribeClaude(want) != "own hooks off" {
+		t.Fatalf("%+v %v", d, err)
+	}
+	for _, f := range []string{`{}`, `{"allowManagedHooksOnly":false}`, `{"allowManagedHooksOnly":"true"}`} {
+		if d, err := parseClaudeDelivered(f); err != nil || d.Matches(want) || !d.Matches(nil) {
+			t.Fatalf("%s: %+v %v", f, d, err)
+		}
+	}
+}

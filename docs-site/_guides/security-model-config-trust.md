@@ -180,10 +180,14 @@ continue. What a switch installs is lever's own saved copy, unpacked as plain fi
 (no links), and a switch deletes the per-session state Claude keeps beside the transcripts (the
 prompt history included), so a session's stored record can only have changed while that session
 was the active one. This separates the conversations' records, not the worker: what the worker
-keeps across sessions (its workspace, its `~/.claude` settings, hooks, `CLAUDE.md`, commands and
-skills, `~/.claude.json`, and lever's message queue for it) is shared by all of them, so a hook or instruction one
-conversation leads it to plant runs in the others, and one session can read what readers of
-another sent it. A switch that cannot save the session it leaves fails closed: the worker stays
+keeps across sessions (its workspace, its `~/.claude` settings, `CLAUDE.md`, commands and
+skills, `~/.claude.json`, and lever's message queue for it) is shared by all of them, so an instruction one
+conversation leads it to plant reaches the others, and one session can read what readers of
+another sent it. Claude Code hooks are off for a worker
+unless you set `claude_settings.own_hooks` ([how](/operations/#claude-code-settings-and-the-after-compaction-note)), so one conversation cannot
+plant a hook for the next. That closes one way, not all: an instruction, a command or a script planted
+in the same home or workspace still reaches the others, and the switch is in a file the agent can write
+until its next start. Use a worker for each group of readers that must not affect the others. A switch that cannot save the session it leaves fails closed: the worker stays
 suspended, never put back on it. Give a worker that serves untrusted readers nothing worth taking, as for any worker.
 
 **Execution plumbing:** argv-clean, no shell injection in the hot paths; the `bash -c` scripts in

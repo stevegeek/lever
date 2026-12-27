@@ -32,7 +32,7 @@ func TestPushAndFetchMasterDefault(t *testing.T) {
 	}
 
 	for _, br := range []string{"master", "agent/m"} {
-		fr, err := p.Fetch(context.Background(), "manager", repo, br, "f.bundle")
+		fr, err := p.Fetch(context.Background(), "manager", repo, br, "f.bundle", "")
 		if err != nil {
 			t.Fatalf("fetch %s: %v", br, err)
 		}
@@ -57,7 +57,7 @@ func TestRefreshEmptyRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitT(t, r.root, "init", "--bare", "-b", "main", bare)
-	_, err := p.Fetch(context.Background(), "manager", repo, "main", "e.bundle")
+	_, err := p.Fetch(context.Background(), "manager", repo, "main", "e.bundle", "")
 	if err == nil || !strings.Contains(err.Error(), "no default branch") {
 		t.Fatalf("err = %v", err)
 	}
@@ -110,7 +110,7 @@ func TestDefaultBranchRenamed(t *testing.T) {
 			prev := []string{"release", "release/v2", "main"}[i-1]
 			gitT(t, bare, "branch", "-m", prev, def)
 		}
-		fr, err := p.Fetch(context.Background(), "manager", repo, def, "r.bundle")
+		fr, err := p.Fetch(context.Background(), "manager", repo, def, "r.bundle", "")
 		if err != nil {
 			t.Fatalf("default %s: %v", def, err)
 		}

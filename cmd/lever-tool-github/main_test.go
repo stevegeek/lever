@@ -436,6 +436,8 @@ func TestFetchBackstop(t *testing.T) {
 		{map[string]string{"repo": "stevegeek/lever", "branch": "a:b", "bundle": "m.bundle"}, false},
 		{map[string]string{"repo": "stevegeek/lever", "branch": "main", "bundle": "../m.bundle"}, false},
 		{map[string]string{"repo": "stevegeek/lever", "branch": "main", "bundle": "m.txt"}, false},
+		{map[string]string{"repo": "stevegeek/lever", "branch": "main", "bundle": "m.bundle", "have": strings.Repeat("a", 40)}, true},
+		{map[string]string{"repo": "stevegeek/lever", "branch": "main", "bundle": "m.bundle", "have": "main"}, false},
 	} {
 		if err := ops["fetch"].Backstop(captool.ValidatedContext{Operation: "fetch"}, c.args); (err == nil) != c.ok {
 			t.Errorf("%v: err %v, want ok=%v", c.args, err, c.ok)

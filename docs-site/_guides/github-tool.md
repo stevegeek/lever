@@ -232,7 +232,7 @@ rejected. The agent must use a new branch name.
 
 Without `fetch` the jail cannot see GitHub at all: when the default branch moves (a merge commit, an
 edit on GitHub, another agent's PR), the agent's PRs conflict and it cannot see why. `fetch` reads
-one branch, the default branch included (no prefix needed), and writes it as a full bundle with one ref,
+one branch, the default branch included (no prefix needed), and writes it as a bundle with one ref,
 `refs/heads/<branch>`, to `/workspace/.lever-files/github/<bundle>`, replacing any file of that
 name. The token carries only Contents: read. The result holds `sha`, `bundle`, `bytes`, and the
 command that imports it:
@@ -242,12 +242,26 @@ git fetch /workspace/.lever-files/github/origin-main.bundle +refs/heads/main:ref
 git merge origin/main   # resolve conflicts, then push as usual
 ```
 
+That first fetch holds the branch's whole history. After it, give the commit your clone already has,
+and the bundle holds only what is new:
+
+```sh
+git rev-parse origin/main      # its full id is the value of have
+```
+
+`have` must be the full id of a commit in the history of the branch you fetch. For a new branch,
+the default branch's commit you have usually is. If the branch has nothing newer, the result says so
+and no file is written. If `have` is not in its history (someone rewrote the branch), the fetch is
+refused: name an older commit, or leave `have` out. The result's `base` repeats it.
+
+Between GitHub and the host only what the mirror lacks is ever downloaded, with or without `have`.
+
 For a repository whose default branch is `master`, fetch `master` and use `master` in both places.
 
 The GitHub objects go into a temporary repository that borrows the mirror's objects; the shared
-mirror still receives only the default branch. The branch's size is estimated before the bundle is built: one over
-`-max-bundle` is refused, so a repository whose history is bigger than `-max-bundle` cannot be
-fetched at all, the default branch included. Each fetch is charged to the caller's `-import-budget`, as pushes
+mirror still receives only the default branch. The bundle's size is estimated before it is built: one over
+`-max-bundle` is refused. For a repository whose history is bigger than that, raise `-max-bundle`, or
+put a first clone in the workspace another way and use `have`. Each fetch is charged to the caller's `-import-budget`, as pushes
 are, refused ones too, which limits how fast fetching under many names can fill the disk. The audit line is `github.fetch`.
 
 **Risk:** the agent reads everything on the branch it names, including work other people pushed.

@@ -25,6 +25,9 @@ version bump moves the block under the new version heading.
   instance offers only the agents its `join` admits. For one that is not connected, the page shows its last
   list and how old it is.
 - A member of another instance that takes no part in a room says **not joined**, and why.
+- **A small `fetch` from the GitHub tool.** `have`, the id of a commit the agent's clone already has, gives a
+  bundle of only what is new since it, in place of the whole history. A repository bigger than `-max-bundle`
+  can then be fetched too, once a clone of it is in the workspace.
 
 ## [2.0.0-alpha.11] - 2026-12-27
 

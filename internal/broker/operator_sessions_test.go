@@ -122,7 +122,7 @@ func (h *fakeHome) Replace(_ context.Context, archive io.Reader, _ string) error
 	}
 }
 
-func sessionsBroker(t *testing.T, phase string, limits func() (int, int64, time.Duration)) (*Broker, phaseRuntime, *fakeHome, workersession.Store, *bytes.Buffer) {
+func sessionsBroker(t *testing.T, phase string, limits func() workersession.Limits) (*Broker, phaseRuntime, *fakeHome, workersession.Store, *bytes.Buffer) {
 	t.Helper()
 	b, rt, audit := operatorStartBroker(t, phase, false, "start task")
 	b.liveInterval = time.Millisecond
@@ -134,10 +134,12 @@ func sessionsBroker(t *testing.T, phase string, limits func() (int, int64, time.
 	home := &fakeHome{}
 	store := workersession.Store{Dir: filepath.Join(t.TempDir(), "worker-sessions")}
 	if limits == nil {
-		limits = func() (int, int64, time.Duration) { return 500, 256 << 20, 30 * 24 * time.Hour }
+		limits = func() workersession.Limits {
+			return workersession.Limits{MaxSessions: 500, MaxSize: 256 << 20, MaxTotal: 20 << 30, Expiry: 30 * 24 * time.Hour}
+		}
 	}
 	b.sessions = &WorkerSessionsConfig{Store: store, Home: func(string) SessionHome { return home },
-		Limits: func(string) (int, int64, time.Duration) { return limits() }, Version: "test"}
+		Limits: func(string) workersession.Limits { return limits() }, Version: "test"}
 	return b, pr, home, store, audit
 }
 
@@ -264,7 +266,9 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		}
 	})
 	t.Run("max sessions", func(t *testing.T) {
-		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() (int, int64, time.Duration) { return 2, 256 << 20, 30 * 24 * time.Hour })
+		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() workersession.Limits {
+			return workersession.Limits{MaxSessions: 2, MaxSize: 256 << 20, MaxTotal: 20 << 30, Expiry: 30 * 24 * time.Hour}
+		})
 		home.transcript = "x\n"
 		if r := switchTo(t, b, "a"); r.code != 200 {
 			t.Fatalf("first: %+v", r)
@@ -281,7 +285,9 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		}
 	})
 	t.Run("too large", func(t *testing.T) {
-		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() (int, int64, time.Duration) { return 10, 10, time.Hour })
+		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() workersession.Limits {
+			return workersession.Limits{MaxSessions: 10, MaxSize: 10, MaxTotal: 20 << 30, Expiry: time.Hour}
+		})
 		home.transcript = strings.Repeat("big transcript ", 100)
 		r := switchTo(t, b, "a")
 		if r.code != 409 || r.reason != ReasonSessionTooLarge || !strings.Contains(r.body, "left suspended on session default") {
@@ -293,6 +299,42 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		}
 		if ok, _ := store.Has("worker", workersession.DefaultSession); ok {
 			t.Fatal("saved past max_size")
+		}
+	})
+	t.Run("max total", func(t *testing.T) {
+		lim := workersession.Limits{MaxSessions: 10, MaxSize: 256 << 20, MaxTotal: 20 << 30, Expiry: 30 * 24 * time.Hour}
+		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() workersession.Limits { return lim })
+		home.transcript = "x\n"
+		if r := switchTo(t, b, "a"); r.code != 200 {
+			t.Fatalf("first: %+v", r)
+		}
+		used, err := store.Usage("worker")
+		if err != nil || used == 0 {
+			t.Fatalf("usage %d %v", used, err)
+		}
+		// Full already: refused before the worker is touched.
+		lim.MaxTotal = used
+		if r := switchTo(t, b, "b"); r.code != 409 || r.reason != ReasonSessionTotal || !strings.Contains(r.body, "The worker was not touched") {
+			t.Fatalf("full: %+v", r)
+		}
+		if len(rt.suspend) != 1 || home.captures != 1 {
+			t.Fatalf("touched: suspends %v captures %d", rt.suspend, home.captures)
+		}
+		// Room for less than this session: known only once it is read.
+		lim.MaxTotal = used + 10
+		home.transcript = "y\n"
+		if r := switchTo(t, b, "b"); r.code != 409 || r.reason != ReasonSessionTotal || !strings.Contains(r.body, "left suspended on session a") {
+			t.Fatalf("past: %+v", r)
+		}
+		if a, _ := store.Active("worker"); a != "a" || home.replaces != 1 {
+			t.Fatalf("changed: active %q replaces %d", a, home.replaces)
+		}
+		if ok, _ := store.Has("worker", "a"); ok {
+			t.Fatal("saved past max_total")
+		}
+		lim.MaxTotal = 20 << 30
+		if r := switchTo(t, b, "b"); r.code != 200 {
+			t.Fatalf("with room: %+v", r)
 		}
 	})
 	t.Run("replace fails before the swap", func(t *testing.T) {

@@ -546,7 +546,7 @@ func (a *App) validateWorker(g Worker) error {
 	if err := validAgentMaxOpen(fmt.Sprintf("workers[%s].agent_messages", g.Name), g.AgentMessages.MaxOpen); err != nil {
 		return err
 	}
-	if _, _, _, err := g.SessionLimits(); err != nil {
+	if _, err := g.SessionLimits(); err != nil {
 		return fmt.Errorf("config: workers[%s].sessions: %w", g.Name, err)
 	}
 	if g.Name == a.ManagerCN() {

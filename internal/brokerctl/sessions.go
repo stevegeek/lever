@@ -1,8 +1,6 @@
 package brokerctl
 
 import (
-	"time"
-
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
@@ -20,16 +18,16 @@ func WorkerSessions(app *config.App, st state.State, jr proc.Runner, homeOf func
 		Home: func(agent string) broker.SessionHome {
 			return podmanGuest(jr, homeOf, agent)
 		},
-		Limits: func(worker string) (int, int64, time.Duration) {
+		Limits: func(worker string) workersession.Limits {
 			for _, w := range app.Workers {
 				if w.Name == worker {
-					if n, size, exp, err := w.SessionLimits(); err == nil {
-						return n, size, exp
+					if l, err := w.SessionLimits(); err == nil {
+						return l
 					}
 				}
 			}
-			n, size, exp, _ := config.Worker{}.SessionLimits()
-			return n, size, exp
+			l, _ := config.Worker{}.SessionLimits()
+			return l
 		},
 		Version: version,
 	}

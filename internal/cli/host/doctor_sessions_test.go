@@ -49,6 +49,30 @@ func TestDoctorShowsLeftoverSessionStores(t *testing.T) {
 	}
 }
 
+// Doctor shows each worker's disk use, and warns near max_total.
+func TestDoctorShowsSessionUse(t *testing.T) {
+	st := state.State{Dir: t.TempDir()}
+	store := workersession.Store{Dir: st.WorkerSessions()}
+	if _, err := store.Save("regs", "a", bytes.NewReader(sessionArchive()), convbackup.Meta{Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	app := &config.App{Workers: []config.Worker{{Name: "regs"}}}
+	if r := checkWorkerSessions(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "using 1KiB of 20480.0MiB") {
+		t.Fatalf("%+v", r)
+	}
+	f, err := os.OpenFile(st.WorkerSessions()+"/regs/big", os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(19 << 30); err != nil { // sparse
+		t.Fatal(err)
+	}
+	if r := checkWorkerSessions(app, st); !strings.Contains(r.detail, "nearly at max_total: regs") || !strings.Contains(r.fix, "max_total") {
+		t.Fatalf("%+v", r)
+	}
+}
+
 // sessionArchive is a minimal conversation archive of one transcript.
 func sessionArchive() []byte {
 	var buf bytes.Buffer

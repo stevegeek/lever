@@ -9,12 +9,17 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- A worker whose stored sessions already take more than 20 GiB cannot switch session until you delete some or
+  raise `workers[].sessions.max_total`. `lever doctor`'s *worker sessions* row shows each worker's use.
 - **A room with agents of another instance** can be made, or get a new agent of it, only once that
   instance runs this version and has connected: its agents are now picked from the list it sends, and a name
   it has not offered is refused. The chat server needs this version too. Rooms that exist are not touched.
 
 ### Added
 
+- **A limit on the disk space of a worker's sessions**, `workers[].sessions.max_total`, 20 GiB by default. It
+  counts every save, `recovered-` and `recycled-` sessions included. A switch that would pass it is refused
+  (`session-total`). `lever doctor` shows each worker's use and warns near the limit.
 - **Pick another instance's agents from a list.** New room shows the agents each pinned instance offers, by
   label and state, in place of typed names, and **Chat** beside one opens the direct chat with it. An
   instance offers only the agents its `join` admits. For one that is not connected, the page shows its last

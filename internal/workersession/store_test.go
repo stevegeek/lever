@@ -221,3 +221,101 @@ func TestRemoveAndWorkers(t *testing.T) {
 		t.Fatal("a file behind a link was deleted")
 	}
 }
+
+// Usage counts every save of every session; UsageOnSave leaves out the one
+// that another save of a session would drop.
+func TestUsage(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "worker-sessions")}
+	now := time.Now()
+	usage := func() int64 {
+		t.Helper()
+		n, err := s.Usage("w")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	onSave := func(name string) int64 {
+		t.Helper()
+		n, err := s.UsageOnSave("w", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if usage() != 0 || onSave("a") != 0 {
+		t.Fatal("a worker with no store uses space")
+	}
+	save := func(name string, at time.Time) {
+		t.Helper()
+		raw := capture(t, map[string]string{"-workspace/a.jsonl": name + at.String()}, at)
+		if _, err := s.Save("w", name, bytes.NewReader(raw), convbackup.Meta{Created: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("recovered-1", now)
+	one := usage()
+	if one == 0 || onSave("recovered-1") != one || onSave("other") != one {
+		t.Fatalf("one save: %d, on save %d, %d", one, onSave("recovered-1"), onSave("other"))
+	}
+	save("recovered-1", now.Add(time.Minute))
+	save("a", now)
+	two := usage()
+	if two <= one || onSave("a") != two {
+		t.Fatalf("three saves: %d after %d", two, one)
+	}
+	if n := onSave("recovered-1"); n >= two || n <= 0 {
+		t.Fatalf("the older save still counts: %d of %d", n, two)
+	}
+}
+
+// What a save cut short left is swept once it is old, with a session that
+// holds nothing else; a session with no save that reads can be deleted.
+func TestSweepAndDeleteLeftovers(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "worker-sessions")}
+	if err := s.Sweep("w"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	raw := capture(t, map[string]string{"-workspace/a.jsonl": "x"}, now)
+	if _, err := s.Save("w", "a", bytes.NewReader(raw), convbackup.Meta{Created: now}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := s.Usage("w")
+	left := func(session, name string, at time.Time) string {
+		t.Helper()
+		dir := filepath.Join(s.sessionsDir("w"), session, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "archive"), []byte("part"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(s.sessionsDir("w"), session)
+	}
+	const tmp = ".tmp-20260101T000000Z-0123456789ab"
+	left("a", tmp, now.Add(-2*time.Hour))
+	gone := left("recovered-1", tmp, now.Add(-2*time.Hour))
+	if err := s.Sweep("w"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.Usage("w"); n != want {
+		t.Fatalf("usage %d after the sweep, want %d", n, want)
+	}
+	if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the empty session stays: %v", err)
+	}
+	broken := left("broken", "20260101T000000Z", now)
+	if err := s.Delete("w", "broken"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(broken); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("not deleted: %v", err)
+	}
+	if err := s.Delete("w", "never"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no such session: %v", err)
+	}
+}

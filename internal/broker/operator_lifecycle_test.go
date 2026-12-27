@@ -174,7 +174,9 @@ func TestPageNewConversationSavesThenRecords(t *testing.T) {
 // conversation, no new session starts and nothing is recorded. With
 // sessions off it refuses before the worker is touched.
 func TestPageNewConversationRefusedChangesNothing(t *testing.T) {
-	b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() (int, int64, time.Duration) { return 500, 16, time.Hour })
+	b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() workersession.Limits {
+		return workersession.Limits{MaxSessions: 500, MaxSize: 16, MaxTotal: 20 << 30, Expiry: time.Hour}
+	})
 	home.transcript = strings.Repeat("{\"conv\":\"big\"}\n", 100)
 	n := countSessions(b)
 	r := pageCall(t, b, PageNewConversation, `{"worker":"worker","login":"op@x"}`)
@@ -629,7 +631,9 @@ func TestPageRestartAdmitsBeforeTheSuspend(t *testing.T) {
 // session cannot be saved after the suspend, and the restart whose worker is
 // revoked meanwhile. One before any change is not.
 func TestPageRefusalAfterAChangeIsMarked(t *testing.T) {
-	b, rt, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, func() (int, int64, time.Duration) { return 500, 16, time.Hour })
+	b, rt, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, func() workersession.Limits {
+		return workersession.Limits{MaxSessions: 500, MaxSize: 16, MaxTotal: 20 << 30, Expiry: time.Hour}
+	})
 	home.transcript = strings.Repeat("{\"conv\":\"big\"}\n", 100)
 	rec := pageCallRaw(t, b, PageNewConversation, `{"worker":"worker","login":"op@x"}`)
 	if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonSessionTooLarge || rec.Header().Get(ChangedHeader) != "true" || len(rt.suspend) != 1 {

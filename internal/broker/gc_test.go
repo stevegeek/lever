@@ -102,7 +102,9 @@ func TestAgentGCRemovesStoredSessions(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	store := workersession.Store{Dir: filepath.Join(t.TempDir(), "worker-sessions")}
 	e.b.sessions = &WorkerSessionsConfig{Store: store, Home: func(string) SessionHome { return nil },
-		Limits: func(string) (int, int64, time.Duration) { return 500, 256 << 20, time.Hour }, Version: "test"}
+		Limits: func(string) workersession.Limits {
+			return workersession.Limits{MaxSessions: 500, MaxSize: 256 << 20, MaxTotal: 20 << 30, Expiry: time.Hour}
+		}, Version: "test"}
 	old := e.spawn(t, `{"template":"session"}`).Name
 	live := e.spawn(t, `{"template":"session"}`).Name
 	now := time.Now()

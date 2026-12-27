@@ -319,6 +319,10 @@ type WorkerSessions struct {
 	// switch away from a session past it is refused, and the worker stays on
 	// it.
 	MaxSize string `yaml:"max_size" json:",omitempty"`
+	// MaxTotal bounds everything stored for the worker ("20GiB"): every save
+	// of every session, recovered and recycled ones too. A switch whose save
+	// would pass it is refused.
+	MaxTotal string `yaml:"max_total" json:",omitempty"`
 	// Expiry drops a session not saved for this long (the active one never).
 	Expiry time.Duration `yaml:"expiry" json:",omitempty"`
 }

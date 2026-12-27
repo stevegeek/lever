@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,6 +60,14 @@ var ErrNotFound = errors.New("worker session not found")
 
 // Store is <state>/worker-sessions.
 type Store struct{ Dir string }
+
+// Limits bounds one worker's store.
+type Limits struct {
+	MaxSessions int           // how many sessions
+	MaxSize     int64         // one session's compressed transcripts
+	MaxTotal    int64         // everything stored for the worker (Usage)
+	Expiry      time.Duration // a session not saved for this long is deleted
+}
 
 // Info is one stored session.
 type Info struct {
@@ -318,7 +327,13 @@ func (s Store) List(worker string) ([]Info, error) {
 // refused: the worker's home holds it, so it would be saved again at the
 // next switch.
 func (s Store) Delete(worker, name string) error {
-	if _, err := s.latest(worker, name); err != nil {
+	dir := s.sessionStore(worker, name).Dir
+	if _, err := s.latest(worker, name); errors.Is(err, ErrNotFound) {
+		// No save that reads, but what is there takes space (Usage).
+		if _, serr := os.Lstat(dir); serr != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	act, err := s.Active(worker)
@@ -328,7 +343,7 @@ func (s Store) Delete(worker, name string) error {
 	if act == name {
 		return fmt.Errorf("worker sessions: %s is the session worker %s is on; switch it to another first", name, worker)
 	}
-	return removeSession(s.sessionStore(worker, name).Dir)
+	return removeSession(dir)
 }
 
 // Remove deletes everything stored for the worker (every session, and which
@@ -349,8 +364,80 @@ func (s Store) Remove(worker string, dryRun bool) (int64, error) {
 	if err := private(dir, false); err != nil {
 		return 0, err
 	}
-	var size int64
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	size, err := treeSize(dir)
+	if err != nil {
+		return 0, err
+	}
+	if dryRun {
+		return size, nil
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return 0, fmt.Errorf("worker sessions: %w", err)
+	}
+	return size, nil
+}
+
+// Usage is the bytes stored for the worker: every save of every session,
+// whatever made it. A worker with no store uses none.
+func (s Store) Usage(worker string) (int64, error) { return s.Remove(worker, true) }
+
+// Sweep removes what saves that were cut short left in the worker's
+// sessions (more than an hour ago), and session directories left empty: no
+// list shows them, and Usage counts them.
+func (s Store) Sweep(worker string) error {
+	if err := s.dirs(worker, false); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(s.sessionsDir(worker))
+	if err != nil {
+		return fmt.Errorf("worker sessions: %w", err)
+	}
+	for _, e := range ents {
+		if !ValidName(e.Name()) {
+			continue
+		}
+		st := s.sessionStore(worker, e.Name())
+		if _, err := st.Prune(math.MaxInt); err != nil {
+			return err
+		}
+		_ = os.Remove(st.Dir) // only an empty directory goes
+	}
+	return nil
+}
+
+// UsageOnSave is what Usage would be with another save of the session name,
+// that save itself not counted: Save drops the oldest past keepSaves.
+func (s Store) UsageOnSave(worker, name string) (int64, error) {
+	size, err := s.Usage(worker)
+	if err != nil || size == 0 {
+		return 0, err
+	}
+	if !ValidName(name) {
+		return 0, fmt.Errorf("worker sessions: bad session name %q", name)
+	}
+	st := s.sessionStore(worker, name)
+	list, err := st.List()
+	if errors.Is(err, fs.ErrNotExist) {
+		return size, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	for _, m := range list[min(len(list), keepSaves-1):] {
+		n, err := treeSize(st.Path(m.ID))
+		if err != nil {
+			return 0, err
+		}
+		size -= n
+	}
+	return size, nil
+}
+
+// treeSize is the bytes of the files under dir; a link in it is refused.
+func treeSize(dir string) (size int64, err error) {
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -366,16 +453,7 @@ func (s Store) Remove(worker string, dryRun bool) (int64, error) {
 		}
 		return nil
 	})
-	if err != nil {
-		return 0, err
-	}
-	if dryRun {
-		return size, nil
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		return 0, fmt.Errorf("worker sessions: %w", err)
-	}
-	return size, nil
+	return size, err
 }
 
 // Workers lists the workers that have a store directory, sorted.

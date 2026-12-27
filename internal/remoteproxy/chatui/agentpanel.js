@@ -287,6 +287,8 @@ function reasonText(reason, verb, a) {
       return `${n}'s current conversation cannot be saved (${reason}), so it was not replaced. ${fresh}`;
     case 'session-limit':
       return `${n} keeps as many saved conversations as it may. \`lever worker session delete ${n} SESSION\` on the host makes room; nothing was changed.`;
+    case 'session-total':
+      return `${n}'s saved conversations take all the space they may, so the current one was not replaced. \`lever worker session delete ${n} SESSION\` on the host makes room.`;
     case 'sessions-off':
       return `lever keeps no saved conversations on this instance, so the current one cannot be saved. ${fresh}`;
     case 'worker-cap':

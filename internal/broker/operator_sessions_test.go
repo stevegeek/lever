@@ -505,3 +505,55 @@ func TestSessionListAndExportOnTheSocket(t *testing.T) {
 		}
 	}
 }
+
+// Messages that wait were sent to the session being left: a switch is
+// refused before anything changes, unless it is asked to hand them over.
+func TestSessionSwitchWithQueuedMessages(t *testing.T) {
+	for _, tc := range []struct {
+		phase, extra string
+		code         int
+	}{
+		{agentrt.PhaseRunning, "", http.StatusConflict},
+		{agentrt.PhaseSuspended, "", http.StatusConflict},
+		{agentrt.PhaseSuspended, `,"with_queued":true`, http.StatusOK},
+		{agentrt.PhaseStopped, "", http.StatusOK},
+	} {
+		b, rt, home, store, _ := sessionsBroker(t, tc.phase, nil)
+		b.queue = newMsgQueue(MessageQueueConfig{Dir: filepath.Join(t.TempDir(), "q")})
+		home.transcript = "{\"conv\":\"first\"}\n"
+		if _, err := b.queue.add(context.Background(), queuedMsg{Slug: "worker", ID: "0123456789abcdef", Recipient: "worker", Sender: operatorActor, Kind: "k", Body: "for the first", QueuedAt: time.Now()}, ""); err != nil {
+			t.Fatal(err)
+		}
+		rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionSwitch, `{"worker":"worker","session":"s2"`+tc.extra+`}`)
+		if rec.Code != tc.code {
+			t.Fatalf("%s%s: %d %s", tc.phase, tc.extra, rec.Code, rec.Body)
+		}
+		if tc.code == http.StatusOK {
+			continue
+		}
+		active, _ := store.Active("worker")
+		if rec.Header().Get(ReasonHeader) != ReasonMessagesQueued || len(rt.suspend) != 0 || home.captures != 0 || active == "s2" {
+			t.Fatalf("%s: %s, suspends %v, captures %d, active %q", tc.phase, rec.Header().Get(ReasonHeader), rt.suspend, home.captures, active)
+		}
+		// One it is already on is no switch.
+		if r := switchTo(t, b, workersession.DefaultSession); r.code != http.StatusOK {
+			t.Fatalf("%s: the session it is on: %+v", tc.phase, r)
+		}
+	}
+}
+
+// A switch that did not finish can be run again whatever waits.
+func TestSessionSwitchAgainWithQueuedMessages(t *testing.T) {
+	b, _, home, store, _ := sessionsBroker(t, agentrt.PhaseSuspended, nil)
+	b.queue = newMsgQueue(MessageQueueConfig{Dir: filepath.Join(t.TempDir(), "q")})
+	home.transcript = "{\"conv\":\"part\"}\n"
+	if err := store.BeginSwitch("worker", workersession.DefaultSession, "s2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.queue.add(context.Background(), queuedMsg{ID: "0123456789abcdef", Recipient: "worker", Slug: "worker", Sender: operatorActor, Kind: "k", Body: "x", QueuedAt: time.Now()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := switchTo(t, b, "s2"); r.code != http.StatusOK {
+		t.Fatalf("%+v", r)
+	}
+}

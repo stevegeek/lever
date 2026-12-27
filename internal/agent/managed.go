@@ -157,6 +157,8 @@ func mergeManagedSettings(settings map[string]any, c *wire.Claude) {
 	}
 	settings["env"] = env
 	settings[DisableAgentViewSetting] = true
+	// Lever owns the key, as the switches above.
+	setOrDelete(settings, wire.ManagedHooksOnlySetting, true, c != nil && c.ManagedHooksOnly)
 
 	hooks, _ := settings["hooks"].(map[string]any)
 	if hooks == nil {

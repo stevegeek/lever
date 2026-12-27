@@ -645,7 +645,7 @@ test('a configured room: the panel shows a running agent of it, once its members
 });
 
 test('a chat with another instance\'s agent alone has no local agent\'s output beside it', async () => {
-  const PAIR = CORE;
+  const PAIR = `22222222-3333-4444-8555-666666666666.r${'0'.repeat(31)}1`; // owned by the agent's instance
   const hub = hubWith({ rooms: () => ({ status: 200, body: { rooms: [{ id: PAIR, name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, canPost: true,
     members: [ME, { kind: 'agent', name: 'boss', instance: '22222222-3333-4444-8555-666666666666', instanceName: 'lab' }] }] } }) });
   const env = await open(hub, { store: { 'lever-chat-open': PAIR } });

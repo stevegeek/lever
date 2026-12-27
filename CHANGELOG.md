@@ -32,6 +32,12 @@ version bump moves the block under the new version heading.
   worker (`messages-queued`): they were sent to the conversation being left, and the next one got them.
   `--with-queued` hands them over on purpose.
 
+### Fixed
+
+- A room that a third instance owns, with you and one agent of another instance in it, no longer shows under
+  **Direct** as if it were your chat with that agent alone. The owner of a room can read it. It shows under
+  **Rooms**, with its owner's name.
+
 ## [2.0.0-alpha.11] - 2026-12-27
 
 ### Upgrade

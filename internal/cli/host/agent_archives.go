@@ -157,7 +157,7 @@ func newAgentRestoreCmd() *cobra.Command {
 					cmd.Printf("; transcripts in %s", termsafe.Sanitize(r.Transcripts))
 				}
 				if r.Continued {
-					cmd.Printf("; it continues the old conversation")
+					cmd.Printf("; it continues the old conversation %s, last changed %s", safeToken(r.ContinuedID), r.ContinuedAt.UTC().Format("2006-01-02 15:04 UTC"))
 				}
 				cmd.Println(".")
 			}

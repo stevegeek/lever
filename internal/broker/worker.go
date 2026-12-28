@@ -1075,8 +1075,10 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		return
 	}
 	volumes, env := workerTicketVolumes(spec)
+	// A continued conversation may have loaded an older skill, so it is not
+	// recorded as begun on the one on disk: no record keeps contacts out.
 	var commit func() error
-	if b.beginSession != nil {
+	if b.beginSession != nil && spec.conversation == nil {
 		commit = b.beginSession(spec.Name)
 	}
 	// The LLM auth mode rides on APIKey: the runtime sets LEVER_LLM_AUTH on

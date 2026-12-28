@@ -123,7 +123,7 @@ func seedTar(ctx context.Context, src io.Reader, dir *os.Root, o seedOpts) (seed
 	files := map[string]bool{}
 	parents := map[string]bool{}
 	var links []seedLink
-	var skippedBytes, nameBytes int64
+	var skippedBytes, nameBytes, linkBytes int64
 	entries := 0
 	if dir != nil && o.Prefix != "" {
 		if err := dir.MkdirAll(o.Prefix, 0o755); err != nil {
@@ -162,11 +162,13 @@ func seedTar(ctx context.Context, src io.Reader, dir *os.Root, o seedOpts) (seed
 			}
 			skippedBytes += h.Size
 			if h.Typeflag == tar.TypeSymlink && o.Links && o.keepsLink(name, h.Linkname) {
-				if nameBytes += int64(len(name) + len(h.Linkname)); nameBytes > seedMaxNameBytes {
-					return st, seedRefused("more than %d MiB of names", seedMaxNameBytes>>20)
+				// Past the cap links are skipped, not refused: an archive whose
+				// files fit can always be restored.
+				if n := int64(len(name) + len(h.Linkname)); linkBytes+n <= seedMaxNameBytes {
+					linkBytes += n
+					links = append(links, seedLink{name, h.Linkname})
+					continue
 				}
-				links = append(links, seedLink{name, h.Linkname})
-				continue
 			}
 			st.Skipped++
 			continue

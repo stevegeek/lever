@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -96,7 +97,8 @@ func TestRestoreContinuesTheConversation(t *testing.T) {
 		tarEnt{name: "-workspace/.claude/settings.json", body: `{"hooks":{}}`},
 		tarEnt{name: "-other/0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5c.jsonl", body: userMsg})
 	res := e.restore(t, `{"archive":"s-oldold","continue":true,"task":"and the tests"}`)
-	if res.Restored == nil || !res.Restored.Continued || res.Restored.Links != 1 || res.Restored.Skipped != 2 {
+	if res.Restored == nil || !res.Restored.Continued || res.Restored.Links != 1 || res.Restored.Skipped != 2 ||
+		"-workspace/"+res.Restored.ContinuedID+".jsonl" != oldSession {
 		t.Fatalf("%+v", res.Restored)
 	}
 	// The transcript alone, whatever else the archive holds.
@@ -235,5 +237,18 @@ func TestTranscriptTarFillsAnEmptyHome(t *testing.T) {
 	defer rc.Close()
 	if err := g.Replace(context.Background(), rc, strings.Repeat("b", 32)); !errors.Is(err, convbackup.ErrNotSwapped) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// Links past the cap on names are skipped; the files are restored.
+func TestSeedSkipsLinksPastTheNameCap(t *testing.T) {
+	long := strings.Repeat("x", seedMaxTarget)
+	ents := []tarEnt{{name: "a", body: "a"}}
+	for i := range seedMaxNameBytes/seedMaxTarget + 1 {
+		ents = append(ents, sym(fmt.Sprintf("l%d", i), long))
+	}
+	st, err := seedCheck(context.Background(), bytes.NewReader(makeTarGz(t, ents...)), seedOpts{Limits: defaultSeedLimits, Links: true})
+	if err != nil || st.Files != 1 || st.Links == 0 || st.Skipped == 0 {
+		t.Fatalf("%+v %v", st, err)
 	}
 }

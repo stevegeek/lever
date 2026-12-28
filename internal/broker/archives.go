@@ -111,6 +111,10 @@ type RestoreInfo struct {
 	Transcript  string `json:"transcript,omitempty"`
 	// Continued: the new agent goes on with the old conversation.
 	Continued bool `json:"continued,omitempty"`
+	// ContinuedID and ContinuedAt are the continued transcript's session id
+	// and its last change.
+	ContinuedID string    `json:"continued_id,omitempty"`
+	ContinuedAt time.Time `json:"continued_at,omitzero"`
 	// Foreign: restored into another template than the old agent's.
 	Foreign bool `json:"-"`
 }
@@ -663,6 +667,8 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 			return
 		}
 		info.Continued = true
+		info.ContinuedID = strings.TrimSuffix(path.Base(old.name), ".jsonl")
+		info.ContinuedAt = old.time.UTC()
 		conversation = func() (io.ReadCloser, error) {
 			rc, err := parts.conversation.open()
 			if err != nil {
@@ -715,7 +721,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	}
 	allowed := verb + ": restoring into template " + t.Name
 	if req.Continue {
-		allowed += ", continuing its conversation"
+		allowed += ", continuing its conversation " + info.ContinuedID + " of " + info.ContinuedAt.Format(time.RFC3339)
 	}
 	b.audit("agent", actor, "allow", allowed)
 	var obtain []GrantRef

@@ -220,6 +220,7 @@ workers:
     dir: workers/worker2
     obtain: []
     resources: {memory: 1GiB}
+${W2_EGRESS:+    egress: $W2_EGRESS}
   - name: worker3
     dir: workers/worker3
     obtain: []
@@ -1125,6 +1126,35 @@ checkx "a closed agent whose rules fail does not start" '[[ "$out" == *"\"ok\":f
 checkx "and leaves no container" '! X ps -a --format "{{.Names}}" | grep -q "^lever--c-"'
 checkx "and no runtime record" '! grep -qE "\"name\": *\"c-" "$INST/.lever-state/runtime/agents.json"'
 checkx "the open agent still runs" 'X ps --format "{{.Names}}" | grep -qx "lever--$O1"'
+
+say "one closed worker beside open ones (workers[].egress)"
+w2() { (cd "$INST" && timeout 900 "$LEVER" "$@" 2>&1) | mask_secrets | tail -1 | cut -c1-200 | sed 's/^/      | /'; }
+w2egress() { (cd "$INST" && "$LEVER" worker list --json 2>/dev/null) | python3 -c 'import json,sys; d=json.load(sys.stdin); print([w.get("egress","") for w in d["workers"] if w["name"]=="worker2"][0])' 2>/dev/null; }
+printf 'Wait for a message.\n' > "$WORK/w2.md"
+if up_now worker2; then :; else w2 worker start worker2 --task-file "$WORK/w2.md"; up_now worker2 || w2 worker resume worker2; fi
+check "worker2 runs open" await_agent worker2
+rc=$(adial lever--worker2 "$NET4" 443)
+checkx "it reaches the internet ($rc)" '[ "$rc" = 0 ]'
+W2_EGRESS=closed write_config "$IMAGE_LINE"
+w2 reload
+w2 worker resume worker2
+check "closed in the config, a resume of the running worker starts it again" await_agent worker2
+closed_checks worker2 "closed worker"
+checkx "lever worker list says so ($(w2egress))" '[ "$(w2egress)" = closed ]'
+w2 worker suspend worker2
+w2 worker resume worker2
+check "it resumes" await_agent worker2
+closed_checks worker2 "closed worker after suspend and resume"
+w2 worker new-session worker2 --task-file "$WORK/w2.md"
+checkx "a new session of it is closed" 'await_agent worker2 && nsrules worker2 iptables | grep -qx -- "-P OUTPUT DROP"'
+write_config "$IMAGE_LINE"
+w2 reload
+w2 worker suspend worker2
+w2 worker resume worker2
+checkx "the key removed, its record stays closed" 'await_agent worker2 && nsrules worker2 iptables | grep -qx -- "-P OUTPUT DROP"'
+w2 worker stop worker2
+w2 worker recycle worker2 --task-file "$WORK/w2.md"
+checkx "a recycle opens it again" 'await_agent worker2 && [ "$(nsrules worker2 iptables | grep -c -- "-A ")" = 0 ] && [ "$(adial lever--worker2 "$NET4" 443)" = 0 ]'
 
 say "a spawn's input (templates[].input_root, --input)"
 mkdir -p "$INST/inputs/t-1/src" "$INST/inputs/bad"

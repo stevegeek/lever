@@ -9,6 +9,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 func TestWorkerSpecs(t *testing.T) {
@@ -54,8 +55,8 @@ func TestWorkerSpecs(t *testing.T) {
 	if c := specs[1].Claude; c == nil || c.AutoCompactWindow != 300000 || c.AfterCompactNote != "Re-read TASK.md" {
 		t.Fatalf("helper Claude = %+v", c)
 	}
-	if specs[0].Claude != nil {
-		t.Fatalf("worker Claude = %+v, want nil (none configured)", specs[0].Claude)
+	if c := specs[0].Claude; c == nil || *c != (wire.Claude{ManagedHooksOnly: true}) {
+		t.Fatalf("worker Claude = %+v, want the default (none configured)", c)
 	}
 	if w.InstructionsPath != "" {
 		t.Fatalf("worker without instructions_file must get none, got %q", w.InstructionsPath)

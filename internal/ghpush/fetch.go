@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,22 +25,28 @@ type FetchResult struct {
 	SHA    string `json:"sha"`
 	Bundle string `json:"bundle"` // path in the container
 	Bytes  int64  `json:"bytes"`
-	Usage  string `json:"usage"`
+	// Base is the commit the bundle needs in the importing clone; "" for a
+	// full bundle.
+	Base  string `json:"base,omitempty"`
+	Usage string `json:"usage"`
 }
 
 // Fetch fetches refs/heads/<branch> from GitHub with a contents: read token
-// and writes it as a full bundle (one ref, refs/heads/<branch>) to
-// BundleDir/<bundle> in the tree, replacing any file of that name. The
+// and writes it as a bundle (one ref, refs/heads/<branch>) to
+// BundleDir/<bundle> in the tree, replacing any file of that name. have ""
+// gives the whole history. have, a commit the caller's clone holds, gives only
+// what the branch adds to it; it must be in the branch's history, and must not
+// be its head (git makes no empty bundle: the answer then names no file). The
 // GitHub objects land only in a per-call repo borrowing the mirror's objects;
 // the shared mirror still receives only the default branch.
-func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle string) (res FetchResult, err error) {
+func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle, have string) (res FetchResult, err error) {
 	defer func() {
 		decision, detail := "allow", ""
 		if err != nil {
 			decision, detail = "deny", err.Error()
 		}
 		p.Log.Info("github.fetch", "caller", caller, "repo", repo, "branch", branch, "bundle", bundle,
-			"sha", res.SHA, "bytes", res.Bytes, "decision", decision, "detail", detail)
+			"base", res.Base, "sha", res.SHA, "bytes", res.Bytes, "decision", decision, "detail", detail)
 		if err != nil {
 			err = p.hidePaths(err, workspaceOf(ctx))
 		}
@@ -54,6 +61,9 @@ func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle string)
 		return FetchResult{}, err
 	}
 	if err := ValidateBundleName(bundle); err != nil {
+		return FetchResult{}, err
+	}
+	if err := ValidateHave(have); err != nil {
 		return FetchResult{}, err
 	}
 	if p.Deadline > 0 {
@@ -101,11 +111,38 @@ func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle string)
 	if err != nil {
 		return FetchResult{}, fmt.Errorf("fetched head is not a commit: %w", err)
 	}
+	sha = strings.TrimSpace(sha)
+	revs := []string{ref}
+	if have != "" {
+		if have == sha {
+			// An older bundle of that name would move the caller's branch
+			// back when imported again.
+			root, rel, err := p.bundleAt(ctx, bundle)
+			if err != nil {
+				return FetchResult{}, err
+			}
+			if err := fsutil.RemoveInTreeNoLinks(root, rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return FetchResult{}, fmt.Errorf("remove the old bundle %s: %w", bundle, err)
+			}
+			return FetchResult{Repo: repo, Branch: branch, SHA: sha, Base: have, Usage: fmt.Sprintf("git update-ref refs/remotes/origin/%s %s", branch, sha)}, nil
+		}
+		// One answer for a commit that is unknown and for one elsewhere in the
+		// repository, so a fetch does not tell which commits exist.
+		if _, err := p.Git.Run(ctx, work, RunOpts{GitDir: work}, "merge-base", "--is-ancestor", have, ref); err != nil {
+			if ctx.Err() != nil {
+				return FetchResult{}, ctx.Err()
+			}
+			return FetchResult{}, fmt.Errorf("have %s is not in the history of %s (the branch is behind it, or was rewritten); name an older commit, or leave have out for the whole history", have, branch)
+		}
+		revs = append(revs, "^"+have)
+	}
 	// Estimate before building: the bundle packs the branch's whole history,
 	// so a branch over the cap would otherwise fill the state disk first.
 	// The estimate is charged to the caller's budget up front, refused or
-	// not, so repeating a doomed fetch is not free.
-	est, err := p.Git.Run(ctx, work, RunOpts{GitDir: work}, "rev-list", "--objects", "--disk-usage", ref)
+	// not, so repeating a doomed fetch is not free. With have it can be far
+	// too low (an object kept as a difference from one the bundle leaves out is
+	// written whole), so the rest is charged once the size is known.
+	est, err := p.Git.Run(ctx, work, RunOpts{GitDir: work}, append([]string{"rev-list", "--objects", "--disk-usage"}, revs...)...)
 	if err != nil {
 		return FetchResult{}, fmt.Errorf("size of %s: %w", branch, err)
 	}
@@ -117,15 +154,20 @@ func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle string)
 		return FetchResult{}, err
 	}
 	if size > p.MaxBundle {
-		return FetchResult{}, fmt.Errorf("%s holds about %d bytes of history, over the %d byte cap; a repository bigger than -max-bundle cannot be fetched", branch, size, p.MaxBundle)
+		return FetchResult{}, fmt.Errorf("%s holds about %d bytes of history, over the %d byte cap; %s", branch, size, p.MaxBundle, overCapHint(have))
 	}
 	out := filepath.Join(tmp, "out.bundle")
-	if _, err := p.Git.Run(ctx, work, RunOpts{GitDir: work}, "bundle", "create", "--quiet", out, ref); err != nil {
+	if _, err := p.Git.Run(ctx, work, RunOpts{GitDir: work}, append([]string{"bundle", "create", "--quiet", out}, revs...)...); err != nil {
 		return FetchResult{}, fmt.Errorf("bundle create: %w", err)
 	}
 	fi, err := os.Stat(out)
 	if err != nil {
 		return FetchResult{}, err
+	}
+	if more := min(fi.Size(), p.MaxBundle) - size; more > 0 {
+		if err := p.charge(caller, more); err != nil {
+			return FetchResult{}, err
+		}
 	}
 	if fi.Size() > p.MaxBundle {
 		return FetchResult{}, fmt.Errorf("bundle of %s is %d bytes, over the %d byte cap", branch, fi.Size(), p.MaxBundle)
@@ -145,10 +187,25 @@ func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle string)
 	}
 	dst := "/workspace/" + BundleDir + "/" + bundle
 	return FetchResult{
-		Repo: repo, Branch: branch, SHA: strings.TrimSpace(sha), Bundle: dst, Bytes: fi.Size(),
+		Repo: repo, Branch: branch, SHA: sha, Base: have, Bundle: dst, Bytes: fi.Size(),
 		// "+": GitHub's branch may have been rewritten since the last fetch.
 		Usage: fmt.Sprintf("git fetch %s +%s:refs/remotes/origin/%s", dst, ref, branch),
 	}, nil
+}
+
+func overCapHint(have string) string {
+	if have != "" {
+		return "name a newer commit in have, or fetch a branch between them first"
+	}
+	return "name a commit you have in have to get only what is new"
+}
+
+// ValidateHave accepts "" or a full commit id.
+func ValidateHave(have string) error {
+	if have != "" && !shaRE.MatchString(have) {
+		return errors.New("have must be a full commit id (40 or 64 lowercase hex digits), or left out")
+	}
+	return nil
 }
 
 // ValidateFetchBranch accepts any branch name a push could make, plus main

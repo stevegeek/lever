@@ -33,12 +33,12 @@ func newWorkerSessionCmd() *cobra.Command {
 	return c
 }
 
-func sessionBody(session string, taskFile *string) func(*config.App, string) (any, error) {
+func sessionBody(session string, taskFile *string, withQueued bool) func(*config.App, string) (any, error) {
 	return func(app *config.App, worker string) (any, error) {
 		if !workersession.ValidName(session) {
 			return nil, &reasonError{broker.ReasonBadSession, fmt.Errorf("session name %q: use 1 to 64 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit", session)}
 		}
-		req := broker.WorkerSessionRequest{Worker: worker, Session: session}
+		req := broker.WorkerSessionRequest{Worker: worker, Session: session, WithQueued: withQueued}
 		if taskFile != nil && *taskFile != "" {
 			task, err := readTaskFile(app, *taskFile)
 			if err != nil {
@@ -51,7 +51,7 @@ func sessionBody(session string, taskFile *string) func(*config.App, string) (an
 }
 
 func newWorkerSessionSwitchCmd() *cobra.Command {
-	var asJSON bool
+	var asJSON, withQueued bool
 	var taskFile string
 	c := &cobra.Command{
 		Use:   "switch NAME SESSION",
@@ -61,17 +61,18 @@ func newWorkerSessionSwitchCmd() *cobra.Command {
 			"a stored session is installed alone in its home and continued; a new one starts from an empty home with --task-file's\n" +
 			"task, else the worker's task_file, as `lever worker new-session` does. Every check runs before the suspend; a failure\n" +
 			"leaves the worker suspended on the session it was on (fail closed). A stopped worker can only switch to a new\n" +
-			"session. Exit codes and --json reasons: see the CLI reference.",
+			"session. Messages still queued for the worker refuse the switch, unless --with-queued. Exit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[1]
 			return runWorkerVerb(cmd, workerVerb{name: "session switch", path: broker.PathOperatorWorkerSessionSwitch,
-				body: sessionBody(session, &taskFile),
+				body: sessionBody(session, &taskFile, withQueued),
 				say: func(worker, phase string) string {
 					return fmt.Sprintf("worker %s is %s on session %s.", worker, cmp.Or(phase, "in an unknown phase"), session)
 				}}, args[0], asJSON)
 		},
 	}
 	c.Flags().StringVar(&taskFile, "task-file", "", "a new session's task (default: the worker's task_file); ignored for a stored session")
+	c.Flags().BoolVar(&withQueued, "with-queued", false, "switch although messages wait for the worker: SESSION gets them")
 	c.Flags().BoolVar(&asJSON, "json", false, jsonFlagUsage)
 	return c
 }
@@ -85,7 +86,7 @@ func newWorkerSessionDeleteCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[1]
 			return runWorkerVerb(cmd, workerVerb{name: "session delete", path: broker.PathOperatorWorkerSessionDelete,
-				body: sessionBody(session, nil),
+				body: sessionBody(session, nil, false),
 				say:  func(worker, _ string) string { return fmt.Sprintf("deleted session %s of worker %s.", session, worker) }}, args[0], asJSON)
 		},
 	}

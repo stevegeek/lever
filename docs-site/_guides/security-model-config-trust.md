@@ -183,7 +183,10 @@ was the active one. This separates the conversations' records, not the worker: w
 keeps across sessions (its workspace, its `~/.claude` settings, hooks, `CLAUDE.md`, commands and
 skills, `~/.claude.json`, and lever's message queue for it) is shared by all of them, so a hook or instruction one
 conversation leads it to plant runs in the others, and one session can read what readers of
-another sent it. A switch that cannot save the session it leaves fails closed: the worker stays
+another sent it. Lever does not limit a worker to its own managed hooks: that would also stop the hooks
+your project sets, and would not separate the sessions, since an instruction, a command or a script
+planted in the same home or workspace does the same as a hook. Use a worker for each group of readers that
+must not affect the others. A switch that cannot save the session it leaves fails closed: the worker stays
 suspended, never put back on it. Give a worker that serves untrusted readers nothing worth taking, as for any worker.
 
 **Execution plumbing:** argv-clean, no shell injection in the hot paths; the `bash -c` scripts in

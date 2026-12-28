@@ -292,13 +292,14 @@ export function roomTitle(room, roster) {
 const GENERATED = /^hub-[0-9a-f]{16}-[0-9a-f]{32}$/;
 
 // pairAgent is the other instance's agent of a room that is a chat with it
-// alone: owned by another instance, so with no name of its own to show, with
-// one agent and the reader as its only person. The page lists such a room
+// alone: owned by that agent's instance (a third one that owned it would read
+// along), so with no name of its own to show, with one agent and the reader as
+// its only person. The page lists such a room
 // under Direct by the agent's name. null for any other room.
 export function pairAgent(room, roster) {
   if (!room || room.shape !== 'group' || !GENERATED.test(room.name) || room.members.length !== 2) return null;
   const far = room.members.find((m) => m.kind === 'remote');
-  return far && room.members.some((m) => isMe(m, roster)) ? far : null;
+  return far && str(room.id).startsWith(`${far.instance}.`) && room.members.some((m) => isMe(m, roster)) ? far : null;
 }
 
 // directWith is the direct chat an agent of another instance has here: a

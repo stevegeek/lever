@@ -233,7 +233,9 @@ func (b *Broker) pageNewConversation(w http.ResponseWriter, r *http.Request, spe
 		refuse(w, ReasonSessionStore, "the host's session store is unreadable; nothing was changed", http.StatusInternalServerError)
 		return
 	}
-	b.switchSession(w, r.Context(), spec, WorkerSessionRequest{Worker: spec.Name, Session: name}, actor, onlyIf)
+	// The page said how many messages wait and go to it, before the person
+	// confirmed.
+	b.switchSession(w, r.Context(), spec, WorkerSessionRequest{Worker: spec.Name, Session: name, WithQueued: true}, actor, onlyIf)
 }
 
 // handleOperatorWorkerRestart is the restart verb for the host's own

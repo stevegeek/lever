@@ -70,7 +70,7 @@ func TestStatusLineSwitch(t *testing.T) {
 func TestOwnHooks(t *testing.T) {
 	load := func(manager, other string) *App {
 		t.Helper()
-		app, err := LoadNoHostChecks(writeConfig(t, claudeBase+"manager: {"+manager+"}\nworkers:\n  - {name: w, dir: workers/w"+other+"}\ntemplates:\n  - {name: s, dir_root: s, resources: {memory: 2GiB}, max_instances: 1"+other+"}\n"))
+		app, err := LoadNoHostChecks(writeConfig(t, claudeBase+"manager: {"+manager+"}\nworkers:\n  - {name: w, dir: workers/w"+other+"}\ntemplates:\n  - {name: s, dir_root: s, resources: {memory: 2GiB}, max_instances: 1, max_running: 1"+other+"}\n"))
 		if err != nil {
 			t.Fatal(err)
 		}

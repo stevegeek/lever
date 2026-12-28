@@ -92,7 +92,7 @@ func Boot(ctx context.Context, c BootConfig) error {
 		// optional and must not stop the agent.
 		if err := bs.Claude.Validate(); err != nil {
 			if c.Log != nil {
-				c.Log("bootstrap claude block refused, not delivered: %v", err)
+				c.Log("bootstrap claude block refused, not delivered (the agent's own hooks run): %v", err)
 			}
 		} else {
 			claude = bs.Claude
@@ -143,7 +143,7 @@ func Boot(ctx context.Context, c BootConfig) error {
 	}
 	if bsErr != nil && c.ManagedSettingsPath != "" && c.Log != nil {
 		// No envelope means no claude block: say why lever's values go.
-		c.Log("no readable bootstrap envelope (%v); removing lever's claude settings from %s, if any (the agent-view switch is still written)", bsErr, c.ManagedSettingsPath)
+		c.Log("no readable bootstrap envelope (%v); removing lever's claude settings from %s, if any (the agent-view switch is still written; the agent's own hooks run)", bsErr, c.ManagedSettingsPath)
 	}
 	// A failed write must not stop the agent: under rootless podman the hook
 	// runs as the agent user, and an image without a writable
@@ -152,7 +152,7 @@ func Boot(ctx context.Context, c BootConfig) error {
 		if claude.IsZero() {
 			c.Log("agent-view switch not written (%v); background sessions stay possible", err)
 		} else {
-			c.Log("claude settings not delivered, nor the agent-view switch (background sessions stay possible): %v", err)
+			c.Log("claude settings not delivered, nor the agent-view switch (background sessions stay possible, and the agent's own hooks run): %v", err)
 		}
 	}
 	if c.MCPAdd == nil {

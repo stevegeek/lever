@@ -34,7 +34,7 @@ version bump moves the block under the new version heading.
 
 - A worker and a template's agent run only lever's own Claude Code hooks, so a conversation cannot plant one for
   the next. `claude_settings.own_hooks` turns an agent's own on, or the manager's off. `lever doctor`'s *claude
-  settings* row shows it.
+  settings* row shows it for the manager and the workers.
 - `lever worker session switch` is refused while messages wait for the worker (`messages-queued`, exit code
   75): they were sent to the conversation being left, and the next one got them. `--with-queued` hands them
   over on purpose. **New conversation** on the page still says how many it hands over, and asks first.

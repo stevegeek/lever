@@ -834,9 +834,12 @@ func TestFetchSinceACommit(t *testing.T) {
 	gitT(t, clone, "init", "-q", "-b", "x")
 	gitT(t, clone, "fetch", "-q", at("a.bundle"), "refs/heads/main:refs/remotes/origin/main")
 
-	// At the head already: no file, no error.
+	// At the head already: no error, and no file, not even an older one.
+	if err := os.WriteFile(at("same.bundle"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	same, err := p.Fetch(ctx, "manager", repo, "main", "same.bundle", full.SHA)
-	if err != nil || same.SHA != full.SHA || same.Bundle != "" {
+	if err != nil || same.SHA != full.SHA || same.Bundle != "" || same.Usage != "git update-ref refs/remotes/origin/main "+full.SHA {
 		t.Fatalf("%+v, %v", same, err)
 	}
 	if _, err := os.Lstat(at("same.bundle")); !errors.Is(err, os.ErrNotExist) {

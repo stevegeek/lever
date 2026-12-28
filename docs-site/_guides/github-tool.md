@@ -250,8 +250,8 @@ git rev-parse origin/main      # its full id is the value of have
 ```
 
 `have` must be the full id of a commit in the history of the branch you fetch. For a new branch,
-the default branch's commit you have usually is. If the branch has nothing newer, the result says so
-and no file is written. If `have` is not in its history (someone rewrote the branch), the fetch is
+the default branch's commit you have usually is. If the branch has nothing newer, no file is
+written (one of that name is removed), and `usage` gives the command that sets `origin/<branch>`. If `have` is not in its history (someone rewrote the branch), the fetch is
 refused: name an older commit, or leave `have` out. The result's `base` repeats it.
 
 Between GitHub and the host only what the mirror lacks is ever downloaded, with or without `have`.

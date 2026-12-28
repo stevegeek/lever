@@ -272,6 +272,9 @@ func fetchBackstop(o opts) func(captool.ValidatedContext, map[string]string) err
 		if err := ghpush.ValidateFetchBranch(a["branch"]); err != nil {
 			return err
 		}
+		if err := ghpush.ValidateHave(a["have"]); err != nil {
+			return err
+		}
 		return ghpush.ValidateBundleName(a["bundle"])
 	})
 }
@@ -440,12 +443,13 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 		},
 		ghpush.OpFetch: {
 			Name: ghpush.OpFetch,
-			Description: "read a branch from GitHub (any branch, main included) into a full git bundle at /workspace/.lever-files/github/<bundle>, " +
-				"replacing a file of that name; returns sha, bundle and the git fetch command that imports it as refs/remotes/origin/<branch>",
+			Description: "read a branch from GitHub (any branch, main included) into a git bundle at /workspace/.lever-files/github/<bundle>, " +
+				"replacing a file of that name; returns sha, bundle and the git fetch command that imports it as refs/remotes/origin/<branch>; with have, only what is new since that commit",
 			Params: []captool.ParamSpec{
 				repoParam,
 				{Name: "branch", Type: "string", Description: "branch to read, e.g. main"},
 				{Name: "bundle", Type: "string", Description: "bundle file name to write in /workspace/.lever-files/github/, e.g. origin-main.bundle"},
+				{Name: "have", Type: "string", Description: "optional: full id of a commit of that branch your clone already has (git rev-parse origin/<branch>), for a small bundle; leave out for the whole history"},
 			},
 			CaveatParam: caveat,
 			Backstop:    fetchBackstop(o),
@@ -455,7 +459,7 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 					p.Log.Warn("github.fetch refused", "caller", c.Caller, "why", err.Error(), "hint", "an older broker sends no X-Lever-Workspace: upgrade it with the tool")
 					return nil, err
 				}
-				return asResult(p.Fetch(ctx, c.Caller, a["repo"], a["branch"], a["bundle"]))
+				return asResult(p.Fetch(ctx, c.Caller, a["repo"], a["branch"], a["bundle"], a["have"]))
 			},
 		},
 		ghpush.OpPROpen: {

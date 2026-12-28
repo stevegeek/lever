@@ -19,7 +19,10 @@ import (
 
 // createRunner answers a start's guest calls up to podman create, which it
 // records and fails.
-type createRunner struct{ create []string }
+type createRunner struct {
+	create       []string
+	conversation string
+}
 
 func (c *createRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
 	return c.RunStdin(ctx, nil, env, name, args...)
@@ -29,12 +32,16 @@ func (c *createRunner) RunIn(ctx context.Context, _ string, env map[string]strin
 	return c.RunStdin(ctx, nil, env, name, args...)
 }
 
-func (c *createRunner) RunStdin(_ context.Context, _ io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
+func (c *createRunner) RunStdin(_ context.Context, stdin io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
 	argv := append([]string{name}, args...)
 	if name == "timeout" {
 		argv = args[2:]
 	}
 	switch {
+	case argv[0] == "bash":
+		b, _ := io.ReadAll(stdin)
+		c.conversation = string(b)
+		return proc.Result{}, nil
 	case argv[0] == "podman" && argv[1] == "create":
 		c.create = argv
 		return proc.Result{Code: 125}, errors.New("exit status 125")
@@ -54,7 +61,7 @@ func (c *createRunner) RunStdin(_ context.Context, _ io.Reader, _ map[string]str
 func TestSpawnShapeReachesPodman(t *testing.T) {
 	stubGuestHome(t)
 	starts := map[string]func(broker.ShapedRuntime, agentrt.StartOpts) error{}
-	for name, sh := range map[string]broker.SpawnShape{"plain": {}, "closed": {EgressClosed: true}, "input": {Input: true}, "closed, input": {EgressClosed: true, Input: true}} {
+	for name, sh := range map[string]broker.SpawnShape{"plain": {}, "closed": {EgressClosed: true}, "input": {Input: true}, "closed, input": {EgressClosed: true, Input: true}, "conversation": {Conversation: strings.NewReader("transcript")}} {
 		starts[name] = func(r broker.ShapedRuntime, o agentrt.StartOpts) error {
 			return r.StartSpawnedShaped(context.Background(), o, sh)
 		}
@@ -88,6 +95,9 @@ func TestSpawnShapeReachesPodman(t *testing.T) {
 		}
 		if got := strings.Contains(strings.Join(run.create, " "), inputMount); got != strings.HasSuffix(sh, "input") {
 			t.Errorf("%s: the input in podman's argv = %v", sh, got)
+		}
+		if got := run.conversation == "transcript"; got != (sh == "conversation") {
+			t.Errorf("%s: the conversation put in the home = %q", sh, run.conversation)
 		}
 	}
 }

@@ -94,7 +94,7 @@ func archiveSize(n int64) string {
 
 func newAgentRestoreCmd() *cobra.Command {
 	var template, label, memory, taskFile string
-	var asJSON bool
+	var cont, asJSON bool
 	c := &cobra.Command{
 		Use:   "restore ARCHIVE",
 		Args:  cobra.ExactArgs(1),
@@ -105,10 +105,12 @@ func newAgentRestoreCmd() *cobra.Command {
 			"to read the latest one. It runs under the same admission as any spawn (the template's caps and the memory\n" +
 			"budget) and gets only its template's grants. --template defaults to the old agent's, --label to its label,\n" +
 			"--memory to its size when the template still offers it. --task-file adds a task after lever's note.\n" +
-			"Links, devices, unsafe names and archives past the limits are refused or skipped; see the CLI reference.",
+			"--continue goes on with the old agent's last conversation instead of starting a new one, in its own\n" +
+			"template only. Relative links that stay inside the workspace are kept; other links, devices, unsafe names\n" +
+			"and archives past the limits are refused or skipped; see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res := agentResult{Template: template, Label: label, Memory: memory, RestoredFrom: args[0]}
-			req := broker.RestoreRequest{Archive: args[0], Template: template, Label: label, Memory: memory}
+			req := broker.RestoreRequest{Archive: args[0], Template: template, Label: label, Memory: memory, Continue: cont}
 			if taskFile != "" {
 				app, _, err := loadAppAndState(nil)
 				if err != nil {
@@ -145,11 +147,17 @@ func newAgentRestoreCmd() *cobra.Command {
 			cmd.Printf("agent %s restored from %s into template %s%s; it is %s.\n", res.Name, safeToken(args[0]), res.Template, mem, cmp.Or(res.Phase, "in an unknown phase"))
 			if r := resp.Restored; r != nil {
 				cmd.Printf("seeded %d file(s)", r.Files)
+				if r.Links > 0 {
+					cmd.Printf(" and %d link(s)", r.Links)
+				}
 				if r.Skipped > 0 {
 					cmd.Printf(", skipped %d link(s), special file(s) or lever-owned path(s)", r.Skipped)
 				}
 				if r.Transcripts != "" {
 					cmd.Printf("; transcripts in %s", termsafe.Sanitize(r.Transcripts))
+				}
+				if r.Continued {
+					cmd.Printf("; it continues the old conversation %s, last changed %s", safeToken(r.ContinuedID), r.ContinuedAt.UTC().Format("2006-01-02 15:04 UTC"))
 				}
 				cmd.Println(".")
 			}
@@ -160,6 +168,7 @@ func newAgentRestoreCmd() *cobra.Command {
 	c.Flags().StringVar(&label, "label", "", fmt.Sprintf("a title shown in lists (default: the old agent's; at most %d characters)", broker.MaxAgentLabel))
 	c.Flags().StringVar(&memory, "memory", "", "the new agent's memory limit, one of the template's memory_sizes such as 8GiB")
 	c.Flags().StringVar(&taskFile, "task-file", "", "a file holding a task added after lever's note")
+	c.Flags().BoolVar(&cont, "continue", false, "go on with the old agent's last conversation, not a new one (not with another --template)")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, template, memory, restored_from, ok, phase, reason, error, exit")
 	return c
 }

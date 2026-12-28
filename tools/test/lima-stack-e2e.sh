@@ -1438,6 +1438,24 @@ if [ -n "$TR" ]; then
 fi
 checkx "the archive stays after the restore" '[ -f "$INST/.lever-state/agent-archives/$S1/workspace.tar.gz" ]'
 checkx "the restored agent is destroyed" 'LA destroy "$R1" --stop --force --json | grep -q "\"ok\":true"'
+if [ -n "$TR" ]; then
+	# The new agent's claude goes on in the old transcript: the same session
+	# file in its home, grown past what was archived.
+	cj=$(LA restore "$S1" --continue --json)
+	echo "      | $cj" | cut -c1-300
+	R4=$(printf '%s' "$cj" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
+	checkx "restore --continue spawns a new agent ($R4)" '[[ "$R4" =~ ^s-[a-z2-7]{6}$ ]] && [ "$R4" != "$S1" ]'
+	check "it takes messages" await_agent "$R4"
+	rtx() { WP exec --user lever "lever--$R4" sh -c 'cd /home/lever/.claude/projects/-workspace && ls *.jsonl' 2>/dev/null; }
+	old=$(tar -tzf "$INST/.lever-state/agent-archives/$S1/conversation.tar.gz" 2>/dev/null | sed -n 's#^-workspace/\([0-9a-f-]*\.jsonl\)$#\1#p')
+	now=$(rtx)
+	echo "      | archived: $(echo $old); in the new home: $(echo $now)"
+	checkx "its home holds one transcript, one of the old agent's" '[ "$(printf "%s\n" "$now" | grep -c .)" = 1 ] && printf "%s\n" "$old" | grep -qxF "$now"'
+	checkx "its task lands in that transcript, and no new one is made" 'waitfor 45 "WP exec --user lever lever--$R4 grep -q \"continued from agent $S1\" /home/lever/.claude/projects/-workspace/$now" && [ "$(rtx)" = "$now" ]'
+	checkx "the continued agent is destroyed" 'LA destroy "$R4" --stop --force --json | grep -q "\"ok\":true"'
+else
+	echo "$(ts)   SKIP: restore --continue (the old agent left no transcript)"
+fi
 ak=$(RV "archives --json" </dev/null)
 echo "      | $ak" | cut -c1-300
 checkx "the key lists its own archive and not the operator's" '[[ "$ak" == *"\"$S3\""* && "$ak" != *"\"$S1\""* ]]'

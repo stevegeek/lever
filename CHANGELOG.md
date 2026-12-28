@@ -43,12 +43,22 @@ version bump moves the block under the new version heading.
   while the rest of the instance stays open. An existing worker is sealed at its
   next start or resume. Dropping the key opens it only once its record is made again (recycle or purge).
   `lever worker list` shows each worker's egress, and `lever doctor` names the closed ones.
+- **`lever agent restore --continue`** goes on with the destroyed agent's last conversation, in place of a new
+  one that reads the old transcript. Only into the agent's own template, and only from the operator's CLI. Lever
+  puts that one transcript in the new agent's home and nothing else; with none that can be continued, the
+  restore is refused before anything is made.
+- **A small `fetch` from the GitHub tool.** `have`, the id of a commit the agent's clone already has, gives a
+  bundle of only what is new since it, in place of the whole history. A repository bigger than `-max-bundle`
+  can then be fetched too, once a clone of it is in the workspace.
 
 ### Changed
 
+- **`lever agent restore` keeps the links of the workspace that stay inside it**, such as those in
+  `node_modules/.bin`. Absolute links, links that leave the workspace or lead to a path lever keeps for itself,
+  hard links and special files are still skipped and counted.
 - A worker and a template's agent run only lever's own Claude Code hooks, so a conversation cannot plant one for
   the next. `claude_settings.own_hooks` turns an agent's own on, or the manager's off. `lever doctor`'s *claude
-  settings* row shows it.
+  settings* row shows it for the manager and the workers.
 - `lever worker session switch` is refused while messages wait for the worker (`messages-queued`, exit code
   75): they were sent to the conversation being left, and the next one got them. `--with-queued` hands them
   over on purpose. **New conversation** on the page still says how many it hands over, and asks first.

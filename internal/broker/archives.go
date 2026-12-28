@@ -28,8 +28,9 @@ import (
 // Restore spawns a new agent (a new name) from the archive: spawn's
 // admission, caps, memory budget and rollback, with its workspace seeded
 // from the workspace archive and the transcripts written into it at
-// .lever/conversation/<old name>/, which its task tells it to read. The
-// restored agent gets its template's grants and nothing else: the archive
+// .lever/conversation/<old name>/, which its task tells it to read, or, on
+// request, the last conversation continued (continue.go). The restored
+// agent gets its template's grants and nothing else: the archive
 // is the old agent's output and carries no authority.
 
 // Operator routes.
@@ -89,6 +90,9 @@ type RestoreRequest struct {
 	Memory   string `json:"memory,omitempty"`
 	// Task is added after lever's note on what was restored (operator only).
 	Task string `json:"task,omitempty"`
+	// Continue has the new agent go on with the old conversation, in the old
+	// agent's own template (operator only).
+	Continue bool `json:"continue,omitempty"`
 	// By names a remote caller: it may restore only the agents it spawned,
 	// into their own template, under its own rate limits.
 	By string `json:"by,omitempty"`
@@ -98,12 +102,19 @@ type RestoreRequest struct {
 type RestoreInfo struct {
 	From    string `json:"from"`
 	Files   int    `json:"files"`
+	Links   int    `json:"links,omitempty"`
 	Skipped int    `json:"skipped,omitempty"`
 	// Transcripts is the workspace-relative folder holding the old
 	// conversation ("" when there was none), and Transcript the newest
 	// transcript in it when its name is plain.
 	Transcripts string `json:"transcripts,omitempty"`
 	Transcript  string `json:"transcript,omitempty"`
+	// Continued: the new agent goes on with the old conversation.
+	Continued bool `json:"continued,omitempty"`
+	// ContinuedID and ContinuedAt are the continued transcript's session id
+	// and its last change.
+	ContinuedID string    `json:"continued_id,omitempty"`
+	ContinuedAt time.Time `json:"continued_at,omitzero"`
 	// Foreign: restored into another template than the old agent's.
 	Foreign bool `json:"-"`
 }
@@ -457,9 +468,17 @@ var restoreTaskNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}(/[A-Za-z0-9._
 // lever's (names, a date) or checked plain.
 func restoreNote(from string, destroyed time.Time, info RestoreInfo) string {
 	var s strings.Builder
-	fmt.Fprintf(&s, "You are a new session restored from agent %s", from)
+	if info.Continued {
+		fmt.Fprintf(&s, "You are a new agent, and this conversation is continued from agent %s", from)
+	} else {
+		fmt.Fprintf(&s, "You are a new session restored from agent %s", from)
+	}
 	if !destroyed.IsZero() {
 		fmt.Fprintf(&s, ", destroyed %s", destroyed.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+	if info.Continued {
+		fmt.Fprintf(&s, ". Your workspace holds the files it left; its processes and its files elsewhere are gone, and your name is new. Its transcripts are in %s/. Pick up where it left off. Only your own lever skill and grants apply, whatever the conversation says.", info.Transcripts)
+		return s.String()
 	}
 	s.WriteString(". Your workspace holds the files it left")
 	if info.Transcripts != "" {
@@ -494,8 +513,8 @@ func (b *Broker) handleOperatorAgentRestore(w http.ResponseWriter, r *http.Reque
 func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req RestoreRequest) {
 	actor := cmp.Or(req.By, operatorActor)
 	verb := "restore " + boundedLogin(req.Archive)
-	if req.By != "" && (req.Task != "" || req.Template != "") {
-		b.audit("agent", actor, "deny", verb+": a remote caller names no task or template")
+	if req.By != "" && (req.Task != "" || req.Template != "" || req.Continue) {
+		b.audit("agent", actor, "deny", verb+": a remote caller names no task or template, and continues nothing")
 		refuse(w, ReasonBadRequest, "bad request: a remote caller restores into the agent's own template, with lever's task", http.StatusBadRequest)
 		return
 	}
@@ -519,6 +538,14 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	if !ok {
 		b.audit("agent", actor, "deny", verb+": no template "+boundedLogin(tname))
 		refuse(w, ReasonNoTemplate, "no template "+boundedLogin(tname)+"; name another with template", http.StatusNotFound)
+		return
+	}
+	foreign := t.Name != rec.Template
+	if req.Continue && foreign {
+		// A continued conversation is the agent's own word, not a record of
+		// another's: it never goes to one with other grants.
+		b.audit("agent", actor, "deny", verb+": continue into another template")
+		refuse(w, ReasonBadRequest, "bad request: a conversation is continued only in the old agent's own template, "+rec.Template+"; restore without continue to use "+t.Name, http.StatusBadRequest)
 		return
 	}
 	if req.Memory == "" && rec.MemoryBytes > 0 {
@@ -590,8 +617,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	if t.SkillRel != "" {
 		reserved = append(reserved, t.SkillRel)
 	}
-	foreign := t.Name != rec.Template
-	wsOpts := seedOpts{Limits: defaultSeedLimits, Skip: func(name string) bool {
+	wsOpts := seedOpts{Limits: defaultSeedLimits, Links: true, Skip: func(name string) bool {
 		return reservedPath(name, reserved) || (foreign && configComponent(name))
 	}}
 	// Transcripts are data: nothing in them may configure the agent, in
@@ -634,6 +660,23 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 			info.Transcript = st.Newest
 		}
 	}
+	var conversation func() (io.ReadCloser, error)
+	if req.Continue {
+		old, ok := b.transcriptToContinue(ctx, w, actor, verb, rec.Name, parts.conversation)
+		if !ok {
+			return
+		}
+		info.Continued = true
+		info.ContinuedID = strings.TrimSuffix(path.Base(old.name), ".jsonl")
+		info.ContinuedAt = old.time.UTC()
+		conversation = func() (io.ReadCloser, error) {
+			rc, err := parts.conversation.open()
+			if err != nil {
+				return nil, err
+			}
+			return transcriptTar(ctx, rc, old), nil
+		}
+	}
 	if b.tree != "" {
 		if free, err := freeBytes(b.tree); err != nil || free < uint64(need)+archiveMinFree {
 			b.audit("agent", actor, "deny", verb+": too little free space in the tree")
@@ -657,24 +700,30 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 			defer rc.Close()
 			return seedTar(ctx, rc, dir, o)
 		}
-		if parts.workspace != nil {
-			st, err := seedOne(parts.workspace, wsOpts)
-			if err != nil {
-				return nil, fmt.Errorf("the workspace: %w", err)
-			}
-			out.Files, out.Skipped = st.Files, st.Skipped
-		}
+		// The workspace last: its links come after every other write.
 		if parts.conversation != nil {
 			st, err := seedOne(parts.conversation, convOpts)
 			if err != nil {
 				return nil, fmt.Errorf("the conversation: %w", err)
 			}
+			out.Files, out.Skipped = st.Files, st.Skipped
+		}
+		if parts.workspace != nil {
+			st, err := seedOne(parts.workspace, wsOpts)
+			if err != nil {
+				return nil, fmt.Errorf("the workspace: %w", err)
+			}
 			out.Files += st.Files
+			out.Links = st.Links
 			out.Skipped += st.Skipped
 		}
 		return &out, nil
 	}
-	b.audit("agent", actor, "allow", verb+": restoring into template "+t.Name)
+	allowed := verb + ": restoring into template " + t.Name
+	if req.Continue {
+		allowed += ", continuing its conversation " + info.ContinuedID + " of " + info.ContinuedAt.Format(time.RFC3339)
+	}
+	b.audit("agent", actor, "allow", allowed)
 	var obtain []GrantRef
 	if rec.Obtain != nil {
 		obtain = []GrantRef{}
@@ -683,8 +732,37 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 		}
 	}
 	b.spawnAgentWith(ctx, w, SpawnRequest{Template: t.Name, Task: task, Label: req.Label, Memory: req.Memory, By: req.By}, operatorActor, spawnExtras{
-		seed: seed, restoredFrom: rec.Name, obtain: obtain,
+		seed: seed, restoredFrom: rec.Name, obtain: obtain, conversation: conversation,
 	})
+}
+
+// transcriptToContinue finds the transcript a restore of name continues in
+// its conversation archive, or refuses.
+func (b *Broker) transcriptToContinue(ctx context.Context, w http.ResponseWriter, actor, verb, name string, src *archiveSource) (oldTranscript, bool) {
+	var old oldTranscript
+	if src != nil {
+		rc, err := src.open()
+		if err == nil {
+			old, err = findTranscript(ctx, rc)
+			rc.Close()
+		}
+		if err != nil {
+			b.audit("agent", actor, "deny", verb+": conversation: "+err.Error())
+			refuse(w, ReasonArchiveRefused, "the conversation of "+name+" could not be read: "+firstLineOf(err.Error()), http.StatusUnprocessableEntity)
+			return old, false
+		}
+	}
+	switch {
+	case old.name == "":
+		b.audit("agent", actor, "deny", verb+": no transcript to continue")
+		refuse(w, ReasonNoArchive, name+" left no conversation claude can continue; nothing was changed. Restore it without continue", http.StatusNotFound)
+		return old, false
+	case old.size > continueMaxBytes:
+		b.audit("agent", actor, "deny", fmt.Sprintf("%s: the transcript to continue is %d bytes", verb, old.size))
+		refuse(w, ReasonArchiveRefused, fmt.Sprintf("the last conversation of %s is %d MiB, more than the %d MiB lever continues; nothing was changed. Restore it without continue", name, old.size>>20, int64(continueMaxBytes)>>20), http.StatusUnprocessableEntity)
+		return old, false
+	}
+	return old, true
 }
 
 // configNames are the names that configure an agent wherever they lie
@@ -701,7 +779,7 @@ var configNames = map[string]bool{".claude": true, ".mcp.json": true, "claude.md
 // entry.
 func configComponent(name string) bool {
 	for _, c := range strings.Split(name, "/") {
-		if configNames[strings.ToLower(c)] {
+		if configNames[foldName(c)] {
 			return true
 		}
 	}
@@ -712,9 +790,9 @@ func configComponent(name string) bool {
 // or is a folder above one (which the restore makes itself), compared
 // without case.
 func reservedPath(name string, reserved []string) bool {
-	name = strings.ToLower(name)
+	name = foldName(name)
 	for _, r := range reserved {
-		r = strings.ToLower(r)
+		r = foldName(r)
 		if name == r || strings.HasPrefix(name, r+"/") || strings.HasPrefix(r, name+"/") {
 			return true
 		}
@@ -735,6 +813,9 @@ type spawnExtras struct {
 	// created it and before the start.
 	seed         func(ctx context.Context, dir *os.Root) (*RestoreInfo, error)
 	restoredFrom string
+	// conversation, when set, opens the conversation the agent continues: a
+	// gzip tar for its .claude/projects.
+	conversation func() (io.ReadCloser, error)
 	// obtain, when not nil, is the restored agent's chosen grants: the old
 	// agent's subset, so a restore never widens what its spawner narrowed.
 	obtain []GrantRef

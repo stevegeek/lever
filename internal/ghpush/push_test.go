@@ -605,7 +605,7 @@ func TestFetchMainAndBranch(t *testing.T) {
 	commitOn(t, work, "agent/other", "o.txt")
 	gitT(t, work, "push", "origin", "agent/other")
 	for _, br := range []string{"main", "agent/other"} {
-		res, err := p.Fetch(context.Background(), "manager", repo, br, "f.bundle")
+		res, err := p.Fetch(context.Background(), "manager", repo, br, "f.bundle", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -641,11 +641,11 @@ func TestFetchRefusals(t *testing.T) {
 		{repo, "main", "../a.bundle", "bundle"},
 		{repo, "main", "a.txt", "bundle"},
 	} {
-		if _, err := p.Fetch(context.Background(), "manager", c.repo, c.branch, c.bundle); err == nil || !strings.Contains(err.Error(), c.why) {
+		if _, err := p.Fetch(context.Background(), "manager", c.repo, c.branch, c.bundle, ""); err == nil || !strings.Contains(err.Error(), c.why) {
 			t.Fatalf("%+v: got %v, want a refusal naming %q", c, err, c.why)
 		}
 	}
-	if _, err := p.Fetch(context.Background(), "manager", repo, "agent/missing", "a.bundle"); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "agent/missing", "a.bundle", ""); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("missing branch: %v", err)
 	}
 	// A planted symlink at the bundle name is replaced, never written through.
@@ -654,7 +654,7 @@ func TestFetchRefusals(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(tree, BundleDir, "s.bundle")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "s.bundle"); err != nil {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "s.bundle", ""); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(target); string(b) != "keep" {
@@ -672,14 +672,14 @@ func TestFetchChargesTheBudget(t *testing.T) {
 	p, tree, _ := newPusher(t, r)
 	p.Scoped = fixedToken("ghs_TESTTOKEN")
 	p.ImportBudget = 1
-	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle"); err == nil || !strings.Contains(err.Error(), "budget") {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle", ""); err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("fetch over the budget: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(tree, BundleDir, "a.bundle")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a refused fetch wrote a bundle: %v", err)
 	}
 	p.ImportBudget = 0 // off
-	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle"); err != nil {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle", ""); err != nil {
 		t.Fatalf("no budget: %v", err)
 	}
 }
@@ -692,14 +692,14 @@ func TestFetchRefusesOverTheCap(t *testing.T) {
 	p.Scoped = fixedToken("ghs_TESTTOKEN")
 	p.MaxBundle = 10
 	p.ImportBudget = 15
-	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle"); err == nil || !strings.Contains(err.Error(), "over the 10 byte cap") {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle", ""); err == nil || !strings.Contains(err.Error(), "over the 10 byte cap") {
 		t.Fatalf("over the cap: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(tree, BundleDir, "a.bundle")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("an over-cap fetch wrote a bundle: %v", err)
 	}
 	// 10 of the 15 bytes are spent: the next doomed try is over the budget.
-	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle"); err == nil || !strings.Contains(err.Error(), "budget") {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle", ""); err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("the refusal was not charged: %v", err)
 	}
 }
@@ -709,7 +709,7 @@ func TestFetchBundleHasOneRef(t *testing.T) {
 	r, _ := newTestRemote(t, repo)
 	p, tree, _ := newPusher(t, r)
 	p.Scoped = fixedToken("ghs_TESTTOKEN")
-	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle"); err != nil {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle", ""); err != nil {
 		t.Fatal(err)
 	}
 	heads := gitT(t, t.TempDir(), "bundle", "list-heads", filepath.Join(tree, BundleDir, "a.bundle"))
@@ -731,7 +731,7 @@ func TestFetchRefusesALinkedBundleDir(t *testing.T) {
 	if err := os.Symlink(elsewhere, dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle"); err == nil {
+	if _, err := p.Fetch(context.Background(), "manager", repo, "main", "a.bundle", ""); err == nil {
 		t.Fatal("a symlinked bundle directory was written through")
 	}
 	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
@@ -767,7 +767,7 @@ func TestBundlesLiveInTheCallersWorkspace(t *testing.T) {
 		}
 	}
 	c1, c2 := WithWorkspace(context.Background(), ws1), WithWorkspace(context.Background(), ws2)
-	if _, err := p.Fetch(c1, "s-aaaaaa", repo, "main", "f.bundle"); err != nil {
+	if _, err := p.Fetch(c1, "s-aaaaaa", repo, "main", "f.bundle", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(ws1, BundleDir, "f.bundle")); err != nil {
@@ -808,7 +808,7 @@ func TestWorkspaceSwappedForALinkIsRefused(t *testing.T) {
 	if err := os.Symlink(elsewhere, ws); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Fetch(WithWorkspace(context.Background(), ws), "s-aaaaaa", repo, "main", "f.bundle"); err == nil {
+	if _, err := p.Fetch(WithWorkspace(context.Background(), ws), "s-aaaaaa", repo, "main", "f.bundle", ""); err == nil {
 		t.Fatal("a linked workspace was written through")
 	}
 	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
@@ -816,5 +816,63 @@ func TestWorkspaceSwappedForALinkIsRefused(t *testing.T) {
 	}
 	if _, err := p.Push(WithWorkspace(context.Background(), filepath.Join(tree, "..", "x")), "s", repo, "agent/x", "x.bundle"); err == nil {
 		t.Fatal("a workspace outside the tree was accepted")
+	}
+}
+
+// have: only what the branch adds, importable by a clone that has it.
+func TestFetchSinceACommit(t *testing.T) {
+	r, work := newTestRemote(t, repo)
+	p, tree, _ := newPusher(t, r)
+	p.Scoped = fixedToken("ghs_TESTTOKEN")
+	ctx := context.Background()
+	full, err := p.Fetch(ctx, "manager", repo, "main", "a.bundle", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(name string) string { return filepath.Join(tree, BundleDir, name) }
+	clone := t.TempDir()
+	gitT(t, clone, "init", "-q", "-b", "x")
+	gitT(t, clone, "fetch", "-q", at("a.bundle"), "refs/heads/main:refs/remotes/origin/main")
+
+	// At the head already: no error, and no file, not even an older one.
+	if err := os.WriteFile(at("same.bundle"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	same, err := p.Fetch(ctx, "manager", repo, "main", "same.bundle", full.SHA)
+	if err != nil || same.SHA != full.SHA || same.Bundle != "" || same.Usage != "git update-ref refs/remotes/origin/main "+full.SHA {
+		t.Fatalf("%+v, %v", same, err)
+	}
+	if _, err := os.Lstat(at("same.bundle")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a bundle was written: %v", err)
+	}
+
+	commitOn(t, work, "agent/next", "n.txt")
+	gitT(t, work, "push", "origin", "agent/next")
+	res, err := p.Fetch(ctx, "manager", repo, "agent/next", "b.bundle", full.SHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Base != full.SHA || res.SHA != r.headSHA(t, repo, "agent/next") {
+		t.Fatalf("%+v", res)
+	}
+	gitT(t, clone, "fetch", "-q", at("b.bundle"), "refs/heads/agent/next:refs/remotes/origin/next")
+	if got := gitT(t, clone, "rev-parse", "refs/remotes/origin/next"); got != res.SHA {
+		t.Fatalf("imported %s want %s", got, res.SHA)
+	}
+	head, err := os.ReadFile(at("b.bundle"))
+	if err != nil || !strings.Contains(string(head), "\n-"+full.SHA) {
+		t.Fatalf("the bundle does not name its base (%v)", err)
+	}
+
+	// Not in the branch's history, unknown or elsewhere: one answer.
+	for _, have := range []string{strings.Repeat("a", 40), res.SHA} {
+		if _, err := p.Fetch(ctx, "manager", repo, "main", "c.bundle", have); err == nil || !strings.Contains(err.Error(), "is not in the history of main") {
+			t.Fatalf("%s: %v", have, err)
+		}
+	}
+	for _, have := range []string{"main", "--all", full.SHA[:12]} {
+		if _, err := p.Fetch(ctx, "manager", repo, "main", "c.bundle", have); err == nil || !strings.Contains(err.Error(), "full commit id") {
+			t.Fatalf("%q: %v", have, err)
+		}
 	}
 }

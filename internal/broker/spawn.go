@@ -727,6 +727,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.spawnCommandRun(ctx, cw, t, rec, spec, actor)
 	} else {
 		b.policyAdd(rec, t)
+		spec.conversation = x.conversation
 		b.startFreshWorker(ctx, cw, spec, task, false, actor)
 	}
 	if cw.code != http.StatusOK {

@@ -122,9 +122,10 @@ type Record struct {
 	// Command and Run are a command run's (KindCommand) only.
 	Command []string `json:"command,omitempty"`
 	Run     *Run     `json:"run,omitempty"`
-	// OldLLMAuth is the auth mode in a record from an older lever, which
-	// could put the subscription token in the container. Load drops it: every
-	// agent reaches the model through the broker.
+	// OldLLMAuth is the auth mode in a record from an older lever. It has no
+	// effect on a start. Load keeps only oldTokenMode, which put the
+	// subscription token in the container: it stays until that container is
+	// gone (oldtoken.go).
 	OldLLMAuth string `json:"llm_auth,omitempty"`
 }
 
@@ -232,7 +233,9 @@ func (s *Store) Load() (File, error) {
 		return File{}, fmt.Errorf("podmanrt: parse agent records %s: data after the object", s.path)
 	}
 	for i := range f.Agents {
-		f.Agents[i].OldLLMAuth = ""
+		if f.Agents[i].OldLLMAuth != oldTokenMode {
+			f.Agents[i].OldLLMAuth = ""
+		}
 		delete(f.Agents[i].Env, llmAuthEnv)
 	}
 	if err := f.check(); err != nil {

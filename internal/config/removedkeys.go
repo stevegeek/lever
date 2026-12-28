@@ -65,10 +65,11 @@ func refuseTokenInContainer(top *yaml.Node) error {
 	_, broker := keyIn(top, "broker")
 	if k, v := keyIn(manager, "credential_file"); k != nil {
 		help := fmt.Sprintf("the subscription token stays on the host. Write `oauth_token_file: %s` under broker: (the same file; its mode must be exactly 0600), and delete credential_file and every llm_auth", v.Value)
-		for _, set := range []string{"api_key_file", "oauth_token_file"} {
-			if have, _ := keyIn(broker, set); have != nil {
-				help = "delete the line, and every llm_auth: the broker pays for every agent with broker." + set
-			}
+		if have, _ := keyIn(broker, "api_key_file"); have != nil {
+			help += ". The two do not go together: to pay with the subscription, also delete broker.api_key_file; to pay with the API key, keep it and write no oauth_token_file"
+		}
+		if have, _ := keyIn(broker, "oauth_token_file"); have != nil {
+			help = "delete the line, and every llm_auth: the broker pays for every agent with broker.oauth_token_file"
 		}
 		return fmt.Errorf("config: manager.credential_file was removed (line %d): %s", k.Line, help)
 	}
@@ -100,7 +101,7 @@ func refuseLLMAuth(who string, m *yaml.Node) error {
 	}
 	help := "delete the line: every agent reaches the model through the broker, which pays with broker.api_key_file or broker.oauth_token_file"
 	if v.Value == "subscription" {
-		help = "no agent holds the subscription token any more: set broker.oauth_token_file to the token's file (from `claude setup-token`, mode 0600), and delete every llm_auth"
+		help = "no agent holds the subscription token any more: set broker.oauth_token_file to the token's file (from `claude setup-token`, mode 0600; not together with broker.api_key_file, so delete that one, or keep it to pay with the API key), and delete every llm_auth"
 	}
 	return fmt.Errorf("config: %sllm_auth was removed (line %d): %s", who, k.Line, help)
 }

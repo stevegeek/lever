@@ -499,7 +499,7 @@ template lists them (`--obtain web.search,github.read`); an entry the template d
 refused with `bad-obtain`. `--obtain none` grants none of the template's grants (the model grant is kept), and leaving `--obtain` out grants all of them; the choice, empty or not, is kept in the record across a broker restart and a restore. The choice is kept in the agent's record: a broker restart keeps it, and
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
-`delegate` grants are unchanged. On an `api-key` instance the agent keeps the `llm.generate` grant
+`delegate` grants are unchanged. The agent keeps the `llm.generate` grant
 lever adds for its model calls whatever `--obtain` names (naming it too is harmless); before
 2.0.0-alpha.3 a narrowed agent lost it and could not call its model.
 

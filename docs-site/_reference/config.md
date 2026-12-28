@@ -175,7 +175,7 @@ keys merge in.
 | `hub` | object | no | - | `hub: {}` makes this `lever.yaml` a [hub with no jail](/hub/), run by `lever hub serve`: then only `name`, `description`, `hub`, `chat` and `remote` are allowed, and the keys this table marks required are not (see below). |
 | `shared_folders` | list | no | `[]` | Opt-in tree folders that named agents mount at `/shared/<name>`, read-write for writers and read-only for readers (see below). Unset: a worker mounts only its own `dir`. |
 | `egress` | enum | no | `open` | Jail outbound network posture (`open` \| `closed`), applied jail-wide. `open`: LAN and non-allowlisted host ports dropped, public internet reachable. `closed`: catch-all DROP so the jail reaches **only** the broker port, and `/llm` refuses requests that would have the model API reach out (server-side tools, `mcp_servers`, sources by URL). One template's agents can be closed in an open instance with [`templates[].egress`](#templates). See [security-model §2.2](/security-model/jail/). |
-| `broker` | object | no | - | The host-side capability broker: LLM-auth mode, API-key file, registered tools (see below). |
+| `broker` | object | no | - | The host-side capability broker: the file that pays for the model, registered tools (see below). |
 | `security` | object | no | - | Optional image policy: registry allowlist and digest pinning (see below). |
 | `operator` | object | no | - | Optional operator-directives config: signer trust anchor, signing key, expiry policy (see below). Unset ⇒ directives disabled. |
 | `remote` | object | no | - | Optional remote-access proxy config: serve lever's chat page through an authenticating front (see below). Unset/`enabled: false` ⇒ remote access disabled. |

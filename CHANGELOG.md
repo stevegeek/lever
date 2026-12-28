@@ -18,7 +18,12 @@ version bump moves the block under the new version heading.
   3. Rebuild the agent image, then run `lever stop && lever up`. Every agent keeps its conversation and starts
      through the broker. An agent that you do not restart keeps the old token in its environment until its
      next start.
-  4. An agent could read the old token, so mint a new one with `claude setup-token` if one may have leaked.
+  4. Run `lever doctor`: its *model credential* row names agents that still run with the token inside.
+  5. The agents could read the old token, so mint a new one with `claude setup-token`, and revoke the old one in
+     your Claude account.
+- **Copy `.lever-state/runtime/agents.json` before you upgrade** if you may go back: the previous version refuses
+  the records this one writes, on every instance.
+- `broker.grant_ttl` must now be longer than 12 hours on an instance that used the subscription too.
 - **Workers and templates no longer run their own Claude Code hooks**, those in `~/.claude/settings.json`, the
   project's `.claude/` or a plugin, and Claude Code refuses `/goal` in them. Set
   `claude_settings: {own_hooks: true}` on each worker or template that needs them before you upgrade. The

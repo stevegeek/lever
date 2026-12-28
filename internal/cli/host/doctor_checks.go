@@ -1389,7 +1389,7 @@ func backendHostPort(backend string) string {
 
 // checkModelCredential verifies the file the broker pays for every agent's
 // model calls with. The detail reports size and mode only, never contents.
-func checkModelCredential(apiKeyFile, oauthTokenFile string) checkResult {
+func checkModelCredential(apiKeyFile, oauthTokenFile string, oldToken func() ([]string, error)) checkResult {
 	const name = "model credential"
 	path, mint := apiKeyFile, "write the Console key into it, then chmod 600 it"
 	read := func(p string) error { _, err := state.ReadRequiredSecret(p, "api_key_file"); return err }
@@ -1409,7 +1409,15 @@ func checkModelCredential(apiKeyFile, oauthTokenFile string) checkResult {
 	if err := read(path); err != nil {
 		return checkResult{name, false, err.Error(), mint}
 	}
-	return checkResult{name, true, fmt.Sprintf("%s (%d bytes, mode %04o; the broker reads it, no container holds it)", path, fi.Size(), fi.Mode().Perm()), ""}
+	detail := fmt.Sprintf("%s (%d bytes, mode %04o; only the broker reads it)", path, fi.Size(), fi.Mode().Perm())
+	switch old, err := oldToken(); {
+	case err != nil:
+		detail += "; not checked for containers with an older lever's token: " + firstLine(err.Error())
+	case len(old) > 0:
+		return warnResult(name, detail+"; made by an older lever and still holding the subscription token: "+strings.Join(old, ", "),
+			"start each one again (`lever stop && lever up` for the manager, `lever worker suspend NAME` then `resume` for another agent)")
+	}
+	return checkResult{name, true, detail, ""}
 }
 
 // checkMcpJsonInTree flags any .mcp.json under the host tree: Claude loads it

@@ -1,10 +1,12 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 )
@@ -44,11 +46,26 @@ func TestCheckSpawnedAgents(t *testing.T) {
 
 func TestCheckWorkerEgress(t *testing.T) {
 	app := &config.App{Workers: []config.Worker{{Name: "a"}, {Name: "b"}}}
-	if r := checkWorkerEgress(app); r.name != "" {
+	sealed := false
+	check := func() checkResult {
+		return checkWorkerEgress(context.Background(), "p", app,
+			func(context.Context, string) ([]agentrt.Agent, error) {
+				return []agentrt.Agent{{Slug: "a", ContainerID: "ca", ContainerStatus: "Up 1 minute"}, {Slug: "b", ContainerID: "cb", ContainerStatus: "Up 1 minute"}}, nil
+			},
+			func(agent, id string) (bool, bool, error) { return true, sealed && agent == "b" && id == "cb", nil })
+	}
+	if r := check(); r.name != "" {
 		t.Fatalf("%+v", r)
 	}
 	app.Workers[1].Egress = config.EgressClosed
-	if r := checkWorkerEgress(app); !r.ok || !strings.Contains(r.detail, "closed egress: b ") {
+	if r := check(); !strings.Contains(r.detail, "not known to be closed: b") || r.fix == "" {
+		t.Fatalf("running open: %+v", r)
+	}
+	sealed = true
+	if r := check(); !r.ok || r.fix != "" || !strings.HasSuffix(r.detail, "closed egress: b") {
+		t.Fatalf("sealed: %+v", r)
+	}
+	if r := checkWorkerEgress(context.Background(), "p", app, nil, nil); !strings.Contains(r.detail, "not checked") {
 		t.Fatalf("%+v", r)
 	}
 }

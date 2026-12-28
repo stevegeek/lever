@@ -370,6 +370,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	if err := pr.SweepEnvFiles(sweepCtx); err != nil {
 		slog.Warn("leftover agent env files not swept", "err", err)
 	}
+	if left, err := pr.SweepOldToken(sweepCtx); err != nil || len(left) > 0 {
+		slog.Warn("containers an older lever made still hold the subscription token: start these agents again", "agents", left, "err", err)
+	}
 	cancel()
 	// The records file's gate, per agent: no verb on an agent the upgrade
 	// from 1.x (lever-upgrade-1x import) has still to move.

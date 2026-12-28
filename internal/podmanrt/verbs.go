@@ -482,6 +482,9 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err := r.clearLeftover(ctx, rec); err != nil {
 		return err
 	}
+	if err := r.oldTokenGone(rec.Name); err != nil {
+		return err
+	}
 	ws, err := jail.ResolveInTree(ctx, r.c.Runner, r.c.Tree, rec.Workspace)
 	if err != nil {
 		return fmt.Errorf("podmanrt: workspace of %q: %w", rec.Name, err)
@@ -676,7 +679,7 @@ func (r *Runtime) stopContainer(ctx context.Context, agent string) error {
 		return err
 	}
 	if !r.ours(row) {
-		return nil
+		return r.oldTokenGone(agent)
 	}
 	if _, err := r.podman(ctx, stopCmdTimeout, agent, "stop", "--time", stopTimeout, row.ID); err != nil && !noSuchContainer(err) {
 		return err
@@ -691,7 +694,7 @@ func (r *Runtime) stopContainer(ctx context.Context, agent string) error {
 	if r.ours(again) {
 		return fmt.Errorf("podmanrt: the container of %q is still there after it was stopped and removed", agent)
 	}
-	return nil
+	return r.oldTokenGone(agent)
 }
 
 // noSuchContainer is a podman error for a container already gone. It reads

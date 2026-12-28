@@ -44,7 +44,7 @@ func TestTokenInContainerKeysFailTheLoad(t *testing.T) {
 	for _, tc := range []struct{ body, key, want string }{
 		{"manager:\n  credential_file: ~/.config/lever/oauth-token\nbroker:\n  llm_auth: subscription\n", "manager.credential_file was removed (line 5)", moved},
 		{"x: &m {credential_file: ~/.config/lever/oauth-token}\nmanager:\n  <<: *m\nbroker: {}\n", "manager.credential_file was removed (line 4)", moved},
-		{"manager:\n  credential_file: /tok\nbroker:\n  api_key_file: key\n", "manager.credential_file was removed (line 5)", "delete the line, and every llm_auth: the broker pays for every agent with broker.api_key_file"},
+		{"manager:\n  credential_file: /tok\nbroker:\n  api_key_file: key\n", "manager.credential_file was removed (line 5)", "to pay with the API key, keep it and write no oauth_token_file"},
 		{"manager: {}\nbroker:\n  llm_auth: subscription\n", "broker.llm_auth was removed (line 6)", sub},
 		{"manager: {}\nbroker:\n  llm_auth: api-key\n  api_key_file: key\n", "broker.llm_auth was removed (line 6)", apiKey},
 		{"manager:\n  llm_auth: subscription\n", "manager.llm_auth was removed (line 5)", sub},

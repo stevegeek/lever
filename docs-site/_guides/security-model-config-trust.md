@@ -202,7 +202,7 @@ manager cannot drive the container runtime, in-jail or otherwise ([§4.2](/secur
 commands (and `agent recycle`) are thin mTLS clients of the broker's `/worker/*` endpoints. Each request is authenticated
 by the manager's certificate CN and authorized against the config: only a worker **declared in the
 config** can be dispatched, and the manager passes a worker **name**, never a filesystem path — the
-broker resolves the subdirectory, image, and LLM-auth mode from the config host-side, within the
+broker resolves the subdirectory and image from the config host-side, within the
 one instance tree (there is no separate per-worker tree to mount instead). A compromised
 manager therefore cannot start an agent against an arbitrary path, widen a worker's mount beyond
 its declared subdirectory, or inject a host path; the worst it can do is (re)dispatch a worker it

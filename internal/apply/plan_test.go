@@ -27,7 +27,7 @@ func contains(haystack []string, needle string) bool {
 func TestPlanBrokerOnlyKeepsOnlyBrokerSteps(t *testing.T) {
 	app := &config.App{
 		Name: "demo", Backend: "orbstack", Tree: "/t",
-		Manager: config.Manager{Image: "img", CredentialFile: "cred"},
+		Manager: config.Manager{Image: "img"},
 		Workers: []config.Worker{{Name: "worker"}},
 		Broker:  config.Broker{JailPort: 8443, AdminPort: 8444},
 	}
@@ -124,13 +124,12 @@ func TestPlanBrokerOnlyOmitsRemoteProxyEvenWhenEnabled(t *testing.T) {
 	}
 }
 
-// The credential and agent-template steps are gone: the token goes to the
-// manager's env file at each podman start, and no agent starts from an
-// engine's templates.
+// There is no credential step, since the model credential never leaves the
+// host, and no agent-template step.
 func TestPlanHasNoCredentialOrTemplateStep(t *testing.T) {
 	app := &config.App{
 		Name: "demo", Backend: "orbstack", Tree: "/t",
-		Manager: config.Manager{Image: "img", CredentialFile: "/home/x/oauth-token"},
+		Manager: config.Manager{Image: "img"},
 	}
 	for _, k := range planStepNames(Plan(app, PlanOpts{})) {
 		if k == "credential" || k == "agent-template" {

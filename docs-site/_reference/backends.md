@@ -90,7 +90,7 @@ reaches `LEVER_EGRESS` as a new dial to the alias on a non-allowlisted port. Wit
 Under `egress: open`, lever reads the live `LIMADNS` chain at apply time (or, when it has no
 targets, the alias nameservers in `/run/systemd/resolve/resolv.conf`) and ACCEPTs exactly those
 targets ahead of the alias DROP, so the guest and every agent container resolve names through the host's own resolver (VPN and split-DNS
-included). Without that carve-out (lever < 0.22.2) a subscription-mode agent never resolved
+included). Without that carve-out (lever < 0.22.2) an agent that called the model directly never resolved
 `api.anthropic.com` and every turn ended in `Request timed out` while `lever up` and `lever doctor`
 stayed green. Under `egress: closed` DNS stays dropped by design; agents dial the broker by IP.
 `lever doctor`'s `guest DNS` row resolves a public name from inside the guest so a DNS-dead jail

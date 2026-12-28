@@ -119,14 +119,13 @@ the recyclable workers.
 
 ## A closed worker
 
-`egress: closed` on a worker (with `llm_auth: api-key`) seals that worker alone, beside open agents in
+`egress: closed` on a worker seals that worker alone, beside open agents in
 the same instance:
 
 ```yaml
 workers:
   - name: reader
     dir: workers/reader
-    llm_auth: api-key
     egress: closed
 ```
 
@@ -138,7 +137,7 @@ workers:
   has no Linux capability. A dial elsewhere fails at once.
 - **Closing a worker that exists:** add the key and run `lever apply`. A worker with `autostart` that is
   running is started again closed, on its conversation. Any other stays as it runs until its next start or
-  resume; `lever worker resume NAME` on a running one does it now. A worker whose record was made with a subscription token is refused; recycle it.
+  resume; `lever worker resume NAME` on a running one does it now.
 - **Opening it again:** dropping the key does not open the worker. Its record stays closed until it is
   made again: `lever worker recycle NAME` or `lever worker purge NAME`, both of which end its conversation.
 - **Checking:** `lever worker list` shows each worker's egress, and doctor's *worker egress* row names the
@@ -261,7 +260,7 @@ and tokens can never name another agent.
   they are in no room and message no one, not even the manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
   read their inbox, and the web page cannot chat with a sealed one. Use it for agents that report
   through a tool or a file.
-- **A closed template.** `egress: closed` (with `llm_auth: api-key`) gives each agent of the
+- **A closed template.** `egress: closed` gives each agent of the
   template a container that reaches the broker and nothing else, beside open agents in the same
   instance: no internet, DNS, LAN or guest service, and no `manager.allow_ports`. A dial
   elsewhere fails at once. The model and the broker's tools still work, so grant such a template
@@ -495,7 +494,7 @@ Nothing the caller sends reaches a shell or a flag.
 
 `--obtain` grants the new agent only some of its template's `obtain`, named `tool.op` as the
 template lists them (`--obtain web.search,github.read`); an entry the template does not grant is
-refused with `bad-obtain`. `--obtain none` grants none of the template's grants (the model grant on an api-key instance is kept), and leaving `--obtain` out grants all of them; the choice, empty or not, is kept in the record across a broker restart and a restore. The choice is kept in the agent's record: a broker restart keeps it, and
+refused with `bad-obtain`. `--obtain none` grants none of the template's grants (the model grant is kept), and leaving `--obtain` out grants all of them; the choice, empty or not, is kept in the record across a broker restart and a restore. The choice is kept in the agent's record: a broker restart keeps it, and
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
 `delegate` grants are unchanged. On an `api-key` instance the agent keeps the `llm.generate` grant
@@ -1333,7 +1332,7 @@ The code comes from the agent's side, so lever only uses it to pick one of these
 
 `lever up` and `lever apply` write the config into the manager's record before every start of a
 manager that is not running: `manager.image`, `read_only`, `shared_folders`, `resources`,
-`model`, the instructions, `llm_auth`, the skip-permissions switch and `nested_virt`. A running
+`model`, the instructions, the skip-permissions switch and `nested_virt`. A running
 manager is never changed: `lever apply` warns that the change waits for its next start. So a
 change to any of them takes effect with `lever stop && lever up`, on the same conversation.
 `--fresh` is not needed for it; use `--fresh` only for a clean home (below). The broker's own
@@ -1548,7 +1547,7 @@ and where the agent kept its settings, memory and skills. The new record gets a 
   not touch the state directory.
 
 Only the transcripts are carried over. `~/.claude.json` (the account identity, onboarding state,
-the MCP configuration lever writes when the agent boots, and in api-key mode the key) stays the
+the MCP configuration lever writes when the agent boots, and the model token) stays the
 new record's own.
 
 **Security.** A backup holds the whole conversation, with whatever secrets the agent saw. It lives
@@ -1687,11 +1686,9 @@ opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%
 - **Where it comes from.** Boot writes Claude Code's `statusLine` into the managed-settings file
   of every agent, running `/usr/local/bin/lever-agent statusline`. That command reads the JSON Claude Code gives
   it, reads `.git/HEAD` itself (it runs no `git` and makes no network call) and prints one line.
-  The 5h and 7d figures come from Claude Code when it supplies them: under
-  `llm_auth: subscription` Claude Code calls `api.anthropic.com` directly, never through the
-  gateway, and its own `rate_limits` carry them. In api-key mode with `broker.oauth_token_file`
+  The 5h and 7d figures come from Claude Code when it supplies them. With `broker.oauth_token_file`
   they come from the rate-limit headers of the agent's last model call, which the broker passes
-  through and the agent's gateway records in `/tmp/lever-ratelimits.json`. In api-key mode with
+  through and the agent's gateway records in `/tmp/lever-ratelimits.json`. With
   `broker.api_key_file` the API sends no such headers and the 5h and 7d figures are left out.
   They are the account's figures, so every agent on one account shows the same use, as of its
   own last call.
@@ -1788,8 +1785,8 @@ not been reproduced.
 
 ## Background sessions and /login
 
-**Do not use `/login` or background mode in an agent tmux.** lever supplies the agent's login
-(subscription mode) and restarts the harness with `claude --continue`; both features fight that.
+**Do not use `/login` or background mode in an agent tmux.** lever supplies the agent's model
+access and restarts the harness with `claude --continue`; both features fight that.
 
 - **Every agent reports its session start to lever.** At every start, `lever-agent boot` also
   adds a `SessionStart` hook with no matcher, `lever-agent claude-ready`, to the managed-settings
@@ -1850,8 +1847,8 @@ not been reproduced.
   (`leftArrowOpensAgents: false` in `~/.claude.json`). lever does not write it: that file is
   Claude Code's own state, which Claude rewrites while it runs, and lever does not manage it.
   The managed setting above covers the same shortcut.
-- **`/login` does nothing useful, and leaks.** In subscription mode lever gives Claude its login
-  as `CLAUDE_CODE_OAUTH_TOKEN`, which takes precedence over a stored login. `/login` in an agent
+- **`/login` does nothing useful, and leaks.** Lever points Claude at the broker with
+  `ANTHROPIC_AUTH_TOKEN`, which takes precedence over a stored login. `/login` in an agent
   writes `~/.claude/.credentials.json` into the jail, where agents can read it, and changes
   nothing. If someone ran it, delete that file.
 
@@ -2291,7 +2288,7 @@ An instance is three things on the host and one in the VM.
 
 | What | Where | Copy it | Needed to restore |
 |---|---|---|---|
-| **Config and boot files** | `lever.yaml` and every file it names at the instance root: prompts, instructions, `image_tar` archives, `templates_dir`, `image_build` contexts, and the secret files (`api_key_file`, `oauth_token_file`, `credential_file`, the operator's signing key, wherever they live) | any time: lever reads them (`lever init` and `lever apply` write only scaffolds and `.lever-state`) | **yes** |
+| **Config and boot files** | `lever.yaml` and every file it names at the instance root: prompts, instructions, `image_tar` archives, `templates_dir`, `image_build` contexts, and the secret files (`api_key_file`, `oauth_token_file`, the operator's signing key, wherever they live) | any time: lever reads them (`lever init` and `lever apply` write only scaffolds and `.lever-state`) | **yes** |
 | **State** | `.lever-state/` (below) | after `lever stop`, for a consistent copy; a copy of a running instance catches each file at its own moment (JSON files are replaced by rename, but a log being appended can end in a half line, and two files may disagree) | **yes** |
 | **The tree** | the directory `tree:` names: the agents' workspaces | `lever tree snapshot` once [`tree_backup`](#tree-backups) is on, or a copy after `lever stop` | **yes** |
 | **The VM** | the agents' homes (each conversation), the container images, podman's store | not copied: `lever up` makes it again | no; see below |

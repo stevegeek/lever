@@ -343,6 +343,7 @@ func TestBootLogsRemovalWithoutBootstrap(t *testing.T) {
 	}
 	var logs []string
 	c.Log = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	c.SettingsPath = "" // with no envelope there is no broker to ask for a model token
 	if err := os.Remove(c.BootstrapPath); err != nil {
 		t.Fatal(err)
 	}

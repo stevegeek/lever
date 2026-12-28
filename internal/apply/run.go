@@ -702,7 +702,6 @@ func managerSpec(app *config.App, jp, instructions string) ManagerSpec {
 		Image:         app.ManagerAgentImage(),
 		Model:         app.ManagerModel(),
 		Instructions:  instructions,
-		APIKey:        app.EffectiveManagerLLMAuth() == config.LLMAuthAPIKey,
 		SkipRmConfirm: app.Manager.SkipRmConfirm,
 		Resources:     AgentResources(app.Manager.Resources),
 		TreeMounts:    tree,
@@ -813,35 +812,4 @@ func JailPath(hostPath, tree, mount string) string {
 		return mount
 	}
 	return path.Join(mount, filepath.ToSlash(rel))
-}
-
-// maxCredentialBytes caps the credential file size — a token is small; a large
-// file is a sign the path points at something that isn't a credential.
-const maxCredentialBytes = 64 << 10
-
-// ReadCredential reads the subscription credential file (0600 or tighter,
-// bounded, trimmed), refusing group- or world-accessible and oversized
-// files. The podman runtime reads it at every start of a subscription-mode
-// agent, the manager included.
-func ReadCredential(path string) (string, error) { return defaultReadCred(path) }
-
-func defaultReadCred(path string) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	// Group bits count too: this is the manager's subscription LLM credential, the
-	// longest-lived secret lever handles, and every other credential is held to
-	// 0600 (lever doctor fails a group-readable one).
-	if info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("credential file %s is group- or world-accessible (%#o) — restrict it to 0600", path, info.Mode().Perm())
-	}
-	if info.Size() > maxCredentialBytes {
-		return "", fmt.Errorf("credential file %s is %d bytes — too large to be a credential", path, info.Size())
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(b)), nil
 }

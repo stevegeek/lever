@@ -767,11 +767,10 @@ func TestManagerTaskCap(t *testing.T) {
 
 func TestManagerSpecFromTheConfig(t *testing.T) {
 	app := upApp(t)
-	app.Manager.LLMAuth = config.LLMAuthAPIKey
 	app.Manager.SkipRmConfirm = true
 	app.Manager.Model = "claude-opus-4-1"
 	s := managerSpec(app, "/lever", "be good")
-	if s.Name != "hello" || !s.APIKey || !s.SkipRmConfirm || s.Instructions != "be good" || s.Model != app.ManagerModel() {
+	if s.Name != "hello" || !s.SkipRmConfirm || s.Instructions != "be good" || s.Model != app.ManagerModel() {
 		t.Fatalf("spec %+v", s)
 	}
 	if s.Image != app.ManagerAgentImage() {

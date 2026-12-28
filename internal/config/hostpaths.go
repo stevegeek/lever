@@ -129,7 +129,6 @@ func (a *App) hostPaths() []hostPath {
 		}
 		out = append(out, p)
 	}
-	add(hostPath{key: "manager.credential_file", path: a.Manager.CredentialFile, kind: hostSecret})
 	add(hostPath{key: "broker.api_key_file", path: a.Broker.APIKeyFile, kind: hostSecret})
 	add(hostPath{key: "broker.oauth_token_file", path: a.Broker.OAuthTokenFile, kind: hostSecret})
 	add(hostPath{key: "operator.signing_key", path: a.Operator.SigningKey, kind: hostSecret})

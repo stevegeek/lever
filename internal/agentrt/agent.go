@@ -483,10 +483,6 @@ type StartOpts struct {
 	// guard against .. and symlink escape, confining a worker to its own
 	// subdir. Mutually exclusive with Workspace.
 	WorkspaceSubdir string
-	// APIKey selects api-key auth: the agent's credential is the broker /llm
-	// capability token, which the broker verifies before overwriting
-	// x-api-key with the real key host-side.
-	APIKey bool
 	// MessageMode is the agent's message mode (MessageModeOwner, or empty for
 	// the default). Create-time only: the record stores it and a resume
 	// keeps it.

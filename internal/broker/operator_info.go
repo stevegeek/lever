@@ -278,7 +278,7 @@ func cleanDoing(s string) string {
 
 // usageToday reads agent's usage since local midnight from the usage
 // ledger: the context its last complete request carried, and every token
-// of the day. Both are nil with no ledger (subscription mode keeps none)
+// of the day. Both are nil with no ledger
 // or no request today.
 func (b *Broker) usageToday(agent string) (context, today *int64) {
 	if b.usage == nil || b.usage.ledger == nil || agent == "" {

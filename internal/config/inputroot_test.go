@@ -92,7 +92,7 @@ func TestInputRootRefusals(t *testing.T) {
 	key := filepath.Join(outside, "deep", "key")
 	mustWriteFile(t, key, "sk-x\n")
 	p := filepath.Join(inst, "lever.yaml")
-	mustWriteFile(t, p, strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: "+key, 1)+sessionTmpl+"    input_root: "+outside+"\n")
+	mustWriteFile(t, p, strings.Replace(templateBase, "api_key_file: key", "api_key_file: "+key, 1)+sessionTmpl+"    input_root: "+outside+"\n")
 	if _, err := LoadNoHostChecks(p); err == nil || !strings.Contains(err.Error(), "broker.api_key_file") {
 		t.Errorf("a secret below it: %v", err)
 	}

@@ -218,15 +218,17 @@ func TestListenProxyBind(t *testing.T) {
 	_ = ln.Close()
 }
 
-// writeLeverYAML defaults llm_auth to subscription so no api key file is
-// needed.
+// writeLeverYAML writes body as a lever.yaml, with a key file beside it.
 func writeLeverYAML(t *testing.T, dir, body string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(dir, "tree"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "key"), []byte("sk-test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	p := filepath.Join(dir, "lever.yaml")
-	if err := os.WriteFile(p, []byte(body+"broker:\n  llm_auth: subscription\n"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(body+"broker:\n  api_key_file: key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p

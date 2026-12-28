@@ -31,7 +31,7 @@ func testPodmanRuntime(t *testing.T) *podmanrt.Runtime {
 
 func adoptionOpts(name string) agentrt.StartOpts {
 	return agentrt.StartOpts{
-		Worker: name, Harness: "claude", Image: "lever.local/agent:1", APIKey: true,
+		Worker: name, Harness: "claude", Image: "lever.local/agent:1",
 		WorkspaceSubdir: "workers/" + name, Instructions: "be good",
 		Volumes: []agentrt.VolumeMount{{Source: "/run/user/501/lever/tickets/" + name, Target: "/run/lever", ReadOnly: true}},
 		Env:     map[string]string{agentrt.SkipPermissionsEnv: "0", "LEVER_BOOTSTRAP": "/run/lever/bootstrap.json"},

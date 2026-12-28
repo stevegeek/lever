@@ -28,7 +28,6 @@ func wiringApp(tree, signers string) *config.App {
 	return &config.App{
 		Name: "demo", Backend: "orbstack", Tree: tree,
 		Manager:  config.Manager{Image: "img"},
-		Broker:   config.Broker{LLMAuth: config.LLMAuthSubscription},
 		Operator: config.Operator{AllowedSigners: signers},
 		Workers: []config.Worker{
 			{Name: "a", Dir: "workers/a"},
@@ -55,6 +54,7 @@ func decorateForTest(t *testing.T, app *config.App, version string) (broker.Conf
 	if err != nil {
 		t.Fatalf("registry.Select: %v", err)
 	}
+	app.Broker.APIKeyFile = writeKeyFile(t, "sk-test", 0o600)
 	cfg, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
 	if err != nil {
 		t.Fatalf("BuildBroker: %v", err)

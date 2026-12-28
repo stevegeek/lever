@@ -28,7 +28,7 @@ workers:
     resources:
       cpu: 2
 broker:
-  llm_auth: subscription
+  api_key_file: key
   max_running_workers: 1
 `)
 	app, err := LoadNoHostChecks(p)
@@ -135,8 +135,8 @@ manager:
 `
 	rejectNoHost(t, base+"  resources:\n    memory: 100MiB\n", "manager resources.memory", "at least 512MiB")
 	rejectNoHost(t, base+"workers:\n  - name: w\n    dir: workers/w\n    resources:\n      cpu: lots\n", `worker "w" resources.cpu "lots" invalid`)
-	rejectNoHost(t, base+"broker:\n  llm_auth: subscription\n  max_running_workers: -1\n", "broker.max_running_workers -1 out of range")
-	rejectNoHost(t, base+"broker:\n  llm_auth: subscription\n  max_running_workers: 1001\n", "out of range")
+	rejectNoHost(t, base+"broker:\n  api_key_file: key\n  max_running_workers: -1\n", "broker.max_running_workers -1 out of range")
+	rejectNoHost(t, base+"broker:\n  api_key_file: key\n  max_running_workers: 1001\n", "out of range")
 	rejectNoHost(t, base+"guest_profile: tiny\n", `guest_profile "tiny" invalid`)
 }
 
@@ -171,7 +171,7 @@ workers:
   - name: appb
     dir: workers/appb
 broker:
-  llm_auth: subscription
+  api_key_file: key
 `)
 	app, err := LoadNoHostChecks(p)
 	if err != nil {
@@ -307,7 +307,7 @@ workers:
   - name: appb
     dir: workers/appb
 broker:
-  llm_auth: subscription
+  api_key_file: key
 `)
 	app, err := LoadNoHostChecks(p)
 	if err != nil {

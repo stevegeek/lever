@@ -903,13 +903,13 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 // stoppedResumeFix: a stopped record's next start is a new claude session.
 const stoppedResumeFix = "run `lever up` — a stopped manager starts in a new claude session; the old conversation stays in the agent home: `lever attach`, then `/resume`"
 
-// guestDNSProbeName is the name every subscription-mode agent must resolve on
-// its first turn.
+// guestDNSProbeName is a public name that always resolves.
 const guestDNSProbeName = "api.anthropic.com"
 
 // checkGuestDNS resolves a public name from inside the guest, through the
 // agents' resolver path: a guest without DNS otherwise looks healthy and idle
-// while every LLM call times out. Closed egress drops DNS by design, so the row
+// while everything an agent fetches itself times out (its model calls go to
+// the broker by IP). Closed egress drops DNS by design, so the row
 // is informational there. The probe is bounded because a dead resolver makes
 // getent wait on systemd-resolved's retries.
 func checkGuestDNS(ctx context.Context, closedEgress bool, jr proc.Runner) checkResult {
@@ -929,7 +929,7 @@ func checkGuestDNS(ctx context.Context, closedEgress bool, jr proc.Runner) check
 		why = "lookup timed out after 10s"
 	}
 	return checkResult{check, false,
-		fmt.Sprintf("the guest cannot resolve %s (%s) — an agent's every LLM call will time out while every other row stays green", guestDNSProbeName, why),
+		fmt.Sprintf("the guest cannot resolve %s (%s) — an agent's model calls still work, through the broker, but whatever it fetches itself (git, packages, web pages) will time out", guestDNSProbeName, why),
 		"in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows which DROP the lookups hit; on lima the resolver path is the LIMADNS DNAT to the host alias, which `lever apply` ACCEPTs in the open posture (lever#34) — re-run `lever apply`, then `lever up`"}
 }
 
@@ -1387,14 +1387,15 @@ func backendHostPort(backend string) string {
 	return backend
 }
 
-// checkCredentialFile verifies the subscription credential is present,
-// non-empty and not group/other-accessible. The detail reports size and mode
-// only, never contents. An unset path passes (api-key instances).
-func checkCredentialFile(path string) checkResult {
-	const name = "manager credential"
-	const mint = "mint one with `claude setup-token`, save it to the configured path, then chmod 600 it"
-	if path == "" {
-		return checkResult{name, true, "no credential_file configured", ""}
+// checkModelCredential verifies the file the broker pays for every agent's
+// model calls with. The detail reports size and mode only, never contents.
+func checkModelCredential(apiKeyFile, oauthTokenFile string) checkResult {
+	const name = "model credential"
+	path, mint := apiKeyFile, "write the Console key into it, then chmod 600 it"
+	read := func(p string) error { _, err := state.ReadRequiredSecret(p, "api_key_file"); return err }
+	if oauthTokenFile != "" {
+		path, mint = oauthTokenFile, "mint a token with `claude setup-token`, write it alone into the file, then chmod 600 it"
+		read = func(p string) error { _, err := broker.ReadOAuthToken(p); return err }
 	}
 	fi, err := os.Stat(path)
 	switch {
@@ -1402,11 +1403,13 @@ func checkCredentialFile(path string) checkResult {
 		return checkResult{name, false, path + " is missing", mint}
 	case fi.Size() == 0:
 		return checkResult{name, false, path + " is empty", mint}
-	case fi.Mode().Perm()&0o077 != 0:
-		return checkResult{name, false, fmt.Sprintf("%s has mode %04o (group/other-accessible)", path, fi.Mode().Perm()), "chmod 600 " + path}
-	default:
-		return checkResult{name, true, fmt.Sprintf("%s (%d bytes, mode %04o)", path, fi.Size(), fi.Mode().Perm()), ""}
+	case fi.Mode().Perm() != 0o600:
+		return checkResult{name, false, fmt.Sprintf("%s has mode %04o; the broker takes only 0600", path, fi.Mode().Perm()), "chmod 600 " + path}
 	}
+	if err := read(path); err != nil {
+		return checkResult{name, false, err.Error(), mint}
+	}
+	return checkResult{name, true, fmt.Sprintf("%s (%d bytes, mode %04o; the broker reads it, no container holds it)", path, fi.Size(), fi.Mode().Perm()), ""}
 }
 
 // checkMcpJsonInTree flags any .mcp.json under the host tree: Claude loads it

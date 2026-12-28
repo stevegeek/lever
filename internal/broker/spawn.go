@@ -1229,8 +1229,8 @@ func (b *Broker) policyAdd(rec AgentRecord, t TemplateSpec) {
 const maxObtainChoice = 64
 
 // ObtainNone is the one --obtain entry that asks for no tool at all: the
-// agent gets none of its template's grants (the model grant lever adds on an
-// api-key instance apart). Leaving --obtain out asks for all of them.
+// agent gets none of its template's grants (the model grant lever adds
+// apart). Leaving --obtain out asks for all of them.
 const ObtainNone = "none"
 
 // chooseObtain checks a spawn's --obtain against its template: every entry

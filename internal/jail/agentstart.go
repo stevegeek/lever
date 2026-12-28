@@ -3,9 +3,7 @@ package jail
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -13,16 +11,13 @@ import (
 )
 
 // A podman agent's start is staged in the guest by the host before every
-// podman run, in two files only the run user can reach:
+// podman run, in one file only the run user can reach:
 //
 //   - start.json, beside the enrolment ticket in the agent's ticket
 //     directory (a 0700 tmpfs directory, mounted read-only at /run/lever in
 //     the agent's container alone). It says how init starts Claude: the mode,
 //     the task, the model and the instructions. The agent can read it but
 //     never write it, so no stale task can be replayed.
-//   - <agent>.env, in $XDG_RUNTIME_DIR/lever/env, for subscription mode
-//     only: the line podman's --env-file reads the OAuth token from. It is
-//     removed right after podman run returns.
 //
 // As with the ticket, every payload rides the child's
 // stdin behind a fixed script, so it never appears on a host or guest argv.
@@ -38,11 +33,9 @@ const agentStartFile = "start.json"
 // and a task, JSON-escaped.
 const AgentStartMaxBytes = 4 << 20
 
-// agentEnvRoot must match AgentEnvFile.
+// agentEnvRoot is where an older lever staged env files holding the
+// subscription token.
 const agentEnvRoot = "$XDG_RUNTIME_DIR/lever/env"
-
-// agentEnvMaxBytes bounds the env file: a token line or two.
-const agentEnvMaxBytes = 64 << 10
 
 // agentStageTimeout bounds one staging or removal script; agentStageOutput
 // caps what it may print (a path at most).
@@ -53,27 +46,13 @@ const (
 
 const stageAgentStartScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; umask 077; d="` + workerTicketRoot + `/$1"; mkdir -p "$d" && rm -f "$d/` + agentStartFile + `" && cat > "$d/` + agentStartFile + `"`
 
-// stageAgentEnvScript prints the path it wrote, so the caller can check it
-// is the one its podman argv names.
-const stageAgentEnvScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; umask 077; d="` + agentEnvRoot + `"; mkdir -p "$d" && chmod 700 "$d" && f="$d/$1.env" && rm -f "$f" && cat > "$f" && printf '%s' "$f"`
-
-// removeAgentEnvScript confirms the file is gone, so a removal that did not
-// happen is never read as done.
-const removeAgentEnvScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; f="` + agentEnvRoot + `/$1.env"; rm -f "$f"; [ ! -e "$f" ] && [ ! -L "$f" ]`
-
-// sweepAgentEnvScript removes the whole env directory, with any env file a
-// start left when the broker died between the staging and the removal, and
-// confirms it is gone. The next staging makes it again.
+// sweepAgentEnvScript removes the whole env directory and confirms it is
+// gone.
 const sweepAgentEnvScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; d="` + agentEnvRoot + `"; rm -rf -- "$d"; [ ! -e "$d" ] && [ ! -L "$d" ]`
 
 // AgentStartFile is the guest path of agent's staged start.json.
 func AgentStartFile(uid, agent string) string {
 	return WorkerTicketDir(uid, agent) + "/" + agentStartFile
-}
-
-// AgentEnvFile is the guest path of agent's env file (subscription mode).
-func AgentEnvFile(uid, agent string) string {
-	return "/run/user/" + uid + "/lever/env/" + agent + ".env"
 }
 
 func agentStageCtx(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -99,66 +78,8 @@ func StageAgentStart(ctx context.Context, r proc.Runner, agent string, payload [
 	return nil
 }
 
-// envLineRE is one line podman's --env-file reads as KEY=VALUE: a plain
-// variable name, and a value with no control character.
-var envLineRE = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}=[^\x00-\x1f\x7f]+$`)
-
-// StageAgentEnv writes lines (KEY=VALUE lines, each ending in a newline) as
-// agent's env file, mode 0600 in a 0700 directory, and returns its guest
-// path. The secret travels on stdin only. Remove it with RemoveAgentEnv
-// right after podman run returns.
-func StageAgentEnv(ctx context.Context, r proc.Runner, agent string, lines []byte) (string, error) {
-	if err := checkWorkerName(agent); err != nil {
-		return "", fmt.Errorf("staging agent env: %w", err)
-	}
-	if err := checkEnvLines(lines); err != nil {
-		return "", fmt.Errorf("staging agent env for %q: %w", agent, err)
-	}
-	ctx, cancel := agentStageCtx(ctx)
-	defer cancel()
-	res, err := runGuestBoundedStdin(ctx, r, bytes.NewReader(lines), "sh", "-c", stageAgentEnvScript, "_", agent)
-	if err != nil {
-		return "", fmt.Errorf("staging agent env for %q in the jail: %w", agent, err)
-	}
-	p := res.Stdout
-	if !strings.HasPrefix(p, "/run/user/") || !strings.HasSuffix(p, "/lever/env/"+agent+".env") || strings.ContainsAny(p, "\n\x00") {
-		return "", fmt.Errorf("staging agent env for %q: the jail named an unexpected path", agent)
-	}
-	return p, nil
-}
-
-// checkEnvLines refuses anything but whole KEY=VALUE lines: a value with a
-// line break would add a variable, and an empty value is no credential.
-func checkEnvLines(lines []byte) error {
-	if len(lines) == 0 || len(lines) > agentEnvMaxBytes || lines[len(lines)-1] != '\n' {
-		return errors.New("env lines must be non-empty, bounded and end in a newline")
-	}
-	for _, l := range strings.Split(strings.TrimSuffix(string(lines), "\n"), "\n") {
-		if !envLineRE.MatchString(l) {
-			return errors.New("env lines must each be KEY=VALUE with no control character")
-		}
-	}
-	return nil
-}
-
-// RemoveAgentEnv deletes agent's env file and confirms it is gone. An
-// absent file is not an error.
-func RemoveAgentEnv(ctx context.Context, r proc.Runner, agent string) error {
-	if err := checkWorkerName(agent); err != nil {
-		return fmt.Errorf("removing agent env: %w", err)
-	}
-	ctx, cancel := agentStageCtx(ctx)
-	defer cancel()
-	if _, err := runGuestBounded(ctx, r, "sh", "-c", removeAgentEnvScript, "_", agent); err != nil {
-		return fmt.Errorf("removing agent env for %q in the jail: %w", agent, err)
-	}
-	return nil
-}
-
-// SweepAgentEnv deletes every agent's env file and confirms none is left.
-// The broker runs it once at start, before it serves a start: an env file
-// only lives between a start's staging and its podman create, so any there
-// then was left by a broker that stopped in between.
+// SweepAgentEnv deletes every env file an older lever left in the guest and
+// confirms none is left. The broker runs it once at start.
 func SweepAgentEnv(ctx context.Context, r proc.Runner) error {
 	ctx, cancel := agentStageCtx(ctx)
 	defer cancel()

@@ -132,35 +132,33 @@ reveals metadata (which tool/op an agent was granted), not authority.
 *what the agent may do*. A consumed directive returns an action descriptor, and the agent still
 mints and calls through the path above under the same `obtain:`/`delegate:` policy.
 
-## The LLM as a capability (api-key mode)
+## The LLM as a capability
 
-With `llm_auth: api-key`, even the agent's own model access is a capability: the agent holds only
+An agent's own model access is a capability too: every agent, the manager included, holds only
 a `capability(llm)` token (auto-granted as `obtain: [{tool: llm, op: generate}]`), carried as its
 `ANTHROPIC_AUTH_TOKEN`. The broker's `/llm` endpoint verifies and strips it, injects the real
-Console key **host-side**, and streams to the fixed upstream — the real key appears in zero
-container bytes, and jail egress to the public internet closes. A renewal sidecar re-mints the
-token before expiry. (`subscription` mode trades this for simplicity: the OAuth token is projected
-to agents directly.)
+credential **host-side**, and streams to the fixed upstream. The real credential is in no
+container. A renewal sidecar re-mints the token before expiry.
 
 By default that fixed upstream is `https://api.anthropic.com`; set `broker.llm_upstream` to point
 `/llm` at an LLM proxy that speaks the Anthropic Messages API instead (logging, caching,
 a compliance boundary, etc). The security properties are unchanged: the broker still injects the
-real Console key host-side and strips the capability token before forwarding. `llm_upstream` is a
+real credential host-side and strips the capability token before forwarding. `llm_upstream` is a
 host-side config value the agent can never influence, and the jail still only ever talks to the
 broker.
 
-### Choosing `llm_auth`: subscription vs api-key
+### Who pays: a Console key or a subscription
 
-The shipped examples default to `subscription` because it's the friction-free personal setup.
-**The instance must be uniform** (mixing modes across manager/workers is rejected at config load):
+Set exactly one of the two under `broker:`. Both are `0600` files the broker reads on the host, and
+neither reaches an agent. `egress: closed`, token budgets, the usage ledger and `lever revoke` work the same
+with either.
 
-| | `subscription` | `api-key` |
+| | `api_key_file` | `oauth_token_file` |
 |---|---|---|
-| Credential in containers | your Claude OAuth token, projected to **every** agent | none — only a revocable `capability(llm)` token |
-| If an agent is compromised | the OAuth token is exposed (mint it least-privilege, rotate it) | nothing reusable leaks; revoke the agent |
-| Jail egress | must stay open to the public internet for `api.anthropic.com` | closes to the broker alone |
-| Cost model | your Claude subscription (agents share your session limits) | Console API billing, pay per token, per-agent attribution via the broker |
-| Right for | one operator's personal/dev instance | anything you'd call a deployment, or many agents |
+| Holds | an Anthropic Console key | a Claude subscription's token (`claude setup-token`) |
+| Cost | Console API billing, per token | your Claude subscription: all agents share its limits |
+| Status line | no 5-hour and 7-day figures | shows them |
+| Rotating it | restart the broker | write the file: it is read on every call |
 
 ## Revocation
 

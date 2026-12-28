@@ -18,7 +18,7 @@ func managerRecord() Record {
 	r := testRecord("mgr")
 	r.Kind = KindManager
 	r.Workspace = "."
-	r.Env = fixedEnv(LLMAuthAPIKey, "1")
+	r.Env = fixedEnv("1")
 	return r
 }
 
@@ -160,42 +160,40 @@ func TestRunArgvManagerGolden(t *testing.T) {
 	shared.TreeMounts = []TreeMount{{Rel: "shared/docs", ReadOnly: true}, {Rel: "shared"}}
 	kvm := managerArgvRecord()
 	kvm.NestedVirt = true
-	sub := managerArgvRecord()
-	sub.LLMAuth = LLMAuthSubscription
-	sub.Env = fixedEnv(LLMAuthSubscription, "0")
+	confirm := managerArgvRecord()
+	confirm.Env = fixedEnv("0")
 	limited := managerArgvRecord()
 	limited.MemoryBytes = 8 << 30
 	limited.CPUs = "4"
 
 	for _, tc := range []struct {
-		name    string
-		rec     Record
-		envPath string
-		want    []string
+		name string
+		rec  Record
+		want []string
 	}{
-		{"no tree mounts", plain, "", join(managerHead(plain), []string{"--cpus", "2"}, envFlags("api-key", "1"), managerFixedMounts, tail)},
-		{"tree mounts, parents first", trees, "", join(managerHead(trees), []string{"--cpus", "2"}, envFlags("api-key", "1"), managerFixedMounts,
+		{"no tree mounts", plain, join(managerHead(plain), []string{"--cpus", "2"}, envFlags("1"), managerFixedMounts, tail)},
+		{"tree mounts, parents first", trees, join(managerHead(trees), []string{"--cpus", "2"}, envFlags("1"), managerFixedMounts,
 			[]string{
 				"--mount", "type=bind,src=/mnt/tree/kb,dst=/workspace/kb",
 				"--mount", "type=bind,src=/mnt/tree/kb-old,dst=/workspace/kb-old,ro",
 				"--mount", "type=bind,src=/mnt/tree/kb/private,dst=/workspace/kb/private,ro",
 				"--mount", "type=bind,src=/mnt/tree/workers/w1,dst=/workspace/workers/w1",
 			}, tail)},
-		{"shared", shared, "", join(managerHead(shared), []string{"--cpus", "2"}, envFlags("api-key", "1"), managerFixedMounts,
+		{"shared", shared, join(managerHead(shared), []string{"--cpus", "2"}, envFlags("1"), managerFixedMounts,
 			[]string{
 				"--mount", "type=bind,src=/mnt/tree/shared,dst=/workspace/shared",
 				"--mount", "type=bind,src=/mnt/tree/shared/docs,dst=/workspace/shared/docs,ro",
 				"--mount", "type=bind,src=/mnt/tree/shared/docs,dst=/shared/docs,ro",
 				"--mount", "type=bind,src=/mnt/tree/shared/out,dst=/shared/out",
 			}, tail)},
-		{"kvm", kvm, "", join(managerHead(kvm), []string{"--cpus", "2"}, envFlags("api-key", "1"), managerFixedMounts,
+		{"kvm", kvm, join(managerHead(kvm), []string{"--cpus", "2"}, envFlags("1"), managerFixedMounts,
 			[]string{"--mount", "type=bind,src=/dev/kvm,dst=/dev/kvm"}, tail)},
-		{"subscription", sub, "/run/user/501/lever/env/mgr.env", join(managerHead(sub), []string{"--cpus", "2"}, envFlags("subscription", "0"),
-			[]string{"--env-file", "/run/user/501/lever/env/mgr.env"}, managerFixedMounts, tail)},
-		{"limits", limited, "", join(managerHead(limited), []string{"--memory", "8589934592", "--cpus", "4"}, envFlags("api-key", "1"), managerFixedMounts, tail)},
+		{"rm confirm", confirm, join(managerHead(confirm), []string{"--cpus", "2"}, envFlags("0"),
+			managerFixedMounts, tail)},
+		{"limits", limited, join(managerHead(limited), []string{"--memory", "8589934592", "--cpus", "4"}, envFlags("1"), managerFixedMounts, tail)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := runArgv(c, tc.rec, testTree, tc.envPath)
+			got, err := runArgv(c, tc.rec, testTree)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +225,7 @@ func TestRunArgvManagerRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rec := managerArgvRecord()
 			tc.mut(&rec)
-			if got, err := runArgv(c, rec, tc.ws, ""); err == nil {
+			if got, err := runArgv(c, rec, tc.ws); err == nil {
 				t.Fatalf("accepted: %q", got)
 			}
 		})
@@ -239,7 +237,7 @@ func TestRunArgvManagerRefusals(t *testing.T) {
 	for _, trees := range [][]TreeMount{nil, {{Rel: "kb"}}} {
 		rec := managerArgvRecord()
 		rec.TreeMounts = trees
-		if _, err := runArgv(c2, rec, c2.Tree, ""); err == nil {
+		if _, err := runArgv(c2, rec, c2.Tree); err == nil {
 			t.Fatalf("a tree in the runtime directory accepted (tree mounts %v)", trees)
 		}
 	}
@@ -248,7 +246,7 @@ func TestRunArgvManagerRefusals(t *testing.T) {
 	for _, tree := range []string{"/home/lever/tree", "/home/lever/.config", "/home"} {
 		c3 := testConfig(t)
 		c3.Tree = tree
-		if _, err := runArgv(c3, managerArgvRecord(), c3.Tree, ""); err == nil {
+		if _, err := runArgv(c3, managerArgvRecord(), c3.Tree); err == nil {
 			t.Fatalf("a tree at %s, in or over the run user's home, accepted", tree)
 		}
 	}
@@ -288,9 +286,9 @@ func TestPlannedMountsManager(t *testing.T) {
 func managerOpts() ManagerOpts {
 	return ManagerOpts{
 		Name: "mgr", Image: "lever.local/agent:1", Model: "opus", Instructions: "be the manager",
-		APIKey: true, SkipRmConfirm: true,
-		Resources:  agentrt.Resources{Memory: "8Gi", CPU: "4"},
-		TreeMounts: []TreeMount{{Rel: "kb", ReadOnly: true}},
+		SkipRmConfirm: true,
+		Resources:     agentrt.Resources{Memory: "8Gi", CPU: "4"},
+		TreeMounts:    []TreeMount{{Rel: "kb", ReadOnly: true}},
 	}
 }
 
@@ -302,7 +300,7 @@ func TestStartManager(t *testing.T) {
 	}
 	rec, ok, _ := r.Record("mgr")
 	if !ok || rec.Kind != KindManager || rec.Workspace != "." || rec.Model != "opus" || rec.MemoryBytes != 8<<30 || rec.CPUs != "4" ||
-		rec.LLMAuth != LLMAuthAPIKey || rec.Env[agentrt.SkipPermissionsEnv] != "1" || len(rec.TreeMounts) != 1 || rec.Desired != DesiredRunning {
+		rec.Env[agentrt.SkipPermissionsEnv] != "1" || len(rec.TreeMounts) != 1 || rec.Desired != DesiredRunning {
 		t.Fatalf("record %+v", rec)
 	}
 	if instr, _ := r.readInstructions("mgr"); instr != "be the manager" {
@@ -475,11 +473,11 @@ func TestReshape(t *testing.T) {
 	before, _, _ := r.Record("mgr")
 	o = ManagerOpts{
 		Name: "mgr", Image: "lever.local/agent:2", Model: "sonnet", Instructions: "new instructions",
-		APIKey: false, SkipRmConfirm: false,
-		Resources:  agentrt.Resources{Memory: "4Gi", CPU: "500m"},
-		TreeMounts: []TreeMount{{Rel: "kb", ReadOnly: true}, {Rel: "notes", ReadOnly: true}},
-		Shared:     []Mount{{Source: "/mnt/tree/shared/out", Target: "/shared/out"}},
-		NestedVirt: true,
+		SkipRmConfirm: false,
+		Resources:     agentrt.Resources{Memory: "4Gi", CPU: "500m"},
+		TreeMounts:    []TreeMount{{Rel: "kb", ReadOnly: true}, {Rel: "notes", ReadOnly: true}},
+		Shared:        []Mount{{Source: "/mnt/tree/shared/out", Target: "/shared/out"}},
+		NestedVirt:    true,
 	}
 	if err := r.Reshape(ctx, o); err != nil {
 		t.Fatal(err)
@@ -489,7 +487,7 @@ func TestReshape(t *testing.T) {
 		after.StartID != before.StartID || after.Kind != KindManager || after.Workspace != "." {
 		t.Fatalf("kept fields changed:\n got %+v\nwant %+v", after, before)
 	}
-	if after.Image != o.Image || after.Model != "sonnet" || after.LLMAuth != LLMAuthSubscription || after.Env[llmAuthEnv] != LLMAuthSubscription ||
+	if after.Image != o.Image || after.Model != "sonnet" ||
 		after.Env[agentrt.SkipPermissionsEnv] != "0" || after.MemoryBytes != 4<<30 || after.CPUs != "500m" ||
 		fmt.Sprint(after.TreeMounts) != fmt.Sprint(o.TreeMounts) || fmt.Sprint(after.Mounts) != fmt.Sprint(o.Shared) || !after.NestedVirt {
 		t.Fatalf("shape not replaced: %+v", after)

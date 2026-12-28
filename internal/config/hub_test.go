@@ -110,7 +110,7 @@ func TestHubRefusesTopLevelKeys(t *testing.T) {
 	for _, k := range []string{
 		"backend: orbstack", "egress: closed", "tree: ws", "manager: {image: x}", "workers: []",
 		"templates: []", "templates_dir: t", "rooms: []", "security: {require_image_digest: true}",
-		"broker: {llm_auth: subscription}", "operator: {allowed_signers: s}", "shared_folders: []",
+		"broker: {api_key_file: k}", "operator: {allowed_signers: s}", "shared_folders: []",
 		"disk: 10GiB", "nested_virt: true", "cpus: 2", "memory: 4GiB", "host_swap: true",
 		"guest_kernel: hwe", "guest_profile: small", "tree_backup: {enabled: true}",
 		"ssh: {}", "a_future_key: 1",
@@ -145,7 +145,7 @@ func TestValidateHubStructural(t *testing.T) {
 		"manager":        {func(a *App) { a.Manager.Image = "x" }, "manager is not allowed"},
 		"workers":        {func(a *App) { a.Workers = []Worker{{Name: "w"}} }, "workers is not allowed"},
 		"templates_dir":  {func(a *App) { a.TemplatesDir = "t" }, "templates_dir is not allowed"},
-		"broker":         {func(a *App) { a.Broker.LLMAuth = LLMAuthAPIKey }, "broker is not allowed"},
+		"broker":         {func(a *App) { a.Broker.APIKeyFile = "/k" }, "broker is not allowed"},
 		"operator":       {func(a *App) { a.Operator.SigningKey = "k" }, "operator is not allowed"},
 		"tree_backup":    {func(a *App) { a.TreeBackup.Enabled = true }, "tree_backup is not allowed"},
 		"cpus":           {func(a *App) { a.CPUs = 2 }, "cpus is not allowed"},

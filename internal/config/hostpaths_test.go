@@ -48,14 +48,14 @@ func whisperCmd(extra string) string {
 }
 
 func supervisedTool(cmd string) string {
-	return "broker:\n  llm_auth: subscription\n  tools:\n    - name: t\n      backend: 127.0.0.1:3201\n      operations: [{name: read}]\n      command: " + cmd + "\n"
+	return "broker:\n  api_key_file: key\n  tools:\n    - name: t\n      backend: 127.0.0.1:3201\n      operations: [{name: read}]\n      command: " + cmd + "\n"
 }
 
 func TestHostPathsRefusedInsideTree(t *testing.T) {
 	cases := []struct{ name, body, key string }{
-		{"credential_file", "manager:\n  credential_file: ws/secret\n", "manager.credential_file"},
-		{"credential_file missing", "manager:\n  credential_file: ws/new/oauth\n", "manager.credential_file"},
-		{"api_key_file", "manager: {}\nbroker:\n  llm_auth: api-key\n  api_key_file: ws/secret\n", "broker.api_key_file"},
+		{"oauth_token_file", "broker:\n  oauth_token_file: ws/secret\n", "broker.oauth_token_file"},
+		{"oauth_token_file missing", "broker:\n  oauth_token_file: ws/new/oauth\n", "broker.oauth_token_file"},
+		{"api_key_file", "manager: {}\nbroker:\n  api_key_file: ws/secret\n", "broker.api_key_file"},
 		{"signing_key", "manager: {}\noperator:\n  signing_key: ws/secret\n", "operator.signing_key"},
 		{"allowed_signers", "manager: {}\noperator:\n  allowed_signers: ws/secret\n", "operator.allowed_signers"},
 		{"command", "manager: {}\n" + supervisedTool("[ws/tools/bin]"), "broker.tools[t] command"},
@@ -80,7 +80,7 @@ func TestHostPathsRefusedInsideTree(t *testing.T) {
 			hostPathsTree(t, root)
 			body := "name: demo\nbackend: orbstack\ntree: ws\n" + strings.ReplaceAll(tc.body, "ROOT", root)
 			if !strings.Contains(body, "broker:") {
-				body += "broker:\n  llm_auth: subscription\n"
+				body += "broker:\n  api_key_file: key\n"
 			}
 			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
@@ -94,12 +94,12 @@ func TestHostPathsRefusedInsideTree(t *testing.T) {
 // A link at the instance root into the tree, or a case alias of the tree on
 // a case-insensitive filesystem, names agent-writable bytes all the same.
 func TestHostPathsRefusedThroughSymlink(t *testing.T) {
-	p, root := hostPathsInstance(t, "manager:\n  credential_file: img/secret\n")
+	p, root := hostPathsInstance(t, "broker:\n  oauth_token_file: img/secret\n")
 	if err := os.Symlink("ws", filepath.Join(root, "img")); err != nil {
 		t.Fatal(err)
 	}
 	_, err := LoadNoHostChecks(p)
-	testutil.WantErrContaining(t, err, "manager.credential_file", "inside the mounted tree")
+	testutil.WantErrContaining(t, err, "broker.oauth_token_file", "inside the mounted tree")
 }
 
 // A program reached through a link is refused even under read_only: the
@@ -129,8 +129,7 @@ func TestHostPathsOutsideTreeAccepted(t *testing.T) {
 	outside := t.TempDir()
 	mustWrite(t, filepath.Join(outside, "secret"))
 	mustWrite(t, filepath.Join(outside, "bin"))
-	body := "manager:\n  credential_file: " + outside + "/secret\n" +
-		"operator:\n  signing_key: " + outside + "/secret\n  allowed_signers: signers\n" +
+	body := "manager: {}\noperator:\n  signing_key: " + outside + "/secret\n  allowed_signers: signers\n" +
 		supervisedTool("["+outside+"/bin, -app-key, "+outside+"/secret, -state, "+outside+"/state, -repos, owner/name, -dsn, \"file:ref.db\"]")
 	p, root := hostPathsInstance(t, body)
 	mustWrite(t, filepath.Join(root, "signers"))
@@ -163,9 +162,9 @@ func TestHostProgramUnderReadOnlyAccepted(t *testing.T) {
 // A secret gets no read_only exception: the manager can read a read-only
 // path.
 func TestHostSecretUnderReadOnlyRefused(t *testing.T) {
-	p, _ := hostPathsInstance(t, "manager:\n  read_only: [tools]\n  credential_file: ws/tools/bin\n")
+	p, _ := hostPathsInstance(t, "manager:\n  read_only: [tools]\nbroker:\n  oauth_token_file: ws/tools/bin\n")
 	_, err := LoadNoHostChecks(p)
-	testutil.WantErrContaining(t, err, "manager.credential_file", "still lets the manager read it")
+	testutil.WantErrContaining(t, err, "broker.oauth_token_file", "still lets the manager read it")
 }
 
 // A program in the tree but under no read_only entry names the fix.
@@ -403,9 +402,9 @@ func TestHostPathUnreadableRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-	p, _ := hostPathsInstance(t, "manager:\n  credential_file: "+locked+"/tok\n")
+	p, _ := hostPathsInstance(t, "broker:\n  oauth_token_file: "+locked+"/tok\n")
 	_, err := LoadNoHostChecks(p)
-	testutil.WantErrContaining(t, err, "manager.credential_file", "permission denied", locked, "cannot tell whether it lies in the mounted tree")
+	testutil.WantErrContaining(t, err, "broker.oauth_token_file", "permission denied", locked, "cannot tell whether it lies in the mounted tree")
 }
 
 // ".." in a tool path is refused, because the kernel resolves it after
@@ -425,12 +424,12 @@ func TestHostPathDotDotRefused(t *testing.T) {
 // On a case-insensitive filesystem WS is the tree: the walk recognises the
 // tree by identity, not by spelling.
 func TestHostPathsRefusedThroughCaseAlias(t *testing.T) {
-	p, root := hostPathsInstance(t, "manager:\n  credential_file: WS/secret\n")
+	p, root := hostPathsInstance(t, "broker:\n  oauth_token_file: WS/secret\n")
 	if _, err := os.Stat(filepath.Join(root, "WS")); err != nil {
 		t.Skip("case-sensitive filesystem")
 	}
 	_, err := LoadNoHostChecks(p)
-	testutil.WantErrContaining(t, err, "manager.credential_file", "inside the mounted tree")
+	testutil.WantErrContaining(t, err, "broker.oauth_token_file", "inside the mounted tree")
 }
 
 // ToolsOnReadOnly names the tools whose in-tree program relies on a
@@ -438,7 +437,7 @@ func TestHostPathsRefusedThroughCaseAlias(t *testing.T) {
 func TestToolsOnReadOnly(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "bin")
 	mustWrite(t, outside)
-	body := "manager:\n  read_only: [tools]\nbroker:\n  llm_auth: subscription\n  tools:\n" +
+	body := "manager:\n  read_only: [tools]\nbroker:\n  api_key_file: key\n  tools:\n" +
 		"    - {name: in, backend: 127.0.0.1:3201, operations: [{name: read}], command: [ws/tools/bin]}\n" +
 		"    - {name: script, backend: 127.0.0.1:3202, operations: [{name: read}], command: [ruby, ws/tools/bin]}\n" +
 		"    - {name: out, backend: 127.0.0.1:3203, operations: [{name: read}], command: [" + outside + "]}\n" +

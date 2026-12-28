@@ -46,7 +46,7 @@ func TestToolsOmitsReservedLLMTool(t *testing.T) {
 	if err := b.reg.Register(regTool("db", "http://127.0.0.1:3201", "read")); err != nil {
 		t.Fatal(err)
 	}
-	// Also register the reserved llm pseudo-tool (as BuildBroker would for api-key mode).
+	// Also register the reserved llm pseudo-tool (as BuildBroker does).
 	if err := b.reg.Register(registry.Tool{
 		Name:       ReservedLLMTool,
 		Backend:    "lever:llm-proxy",

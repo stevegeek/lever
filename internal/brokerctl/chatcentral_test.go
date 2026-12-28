@@ -223,7 +223,7 @@ func centralState(t *testing.T, url string, card func(self *identity.Identity) i
 	if err := os.WriteFile(filepath.Join(inst, "relay.card.json"), c.Marshal(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body := "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nchat:\n  server:\n    url: " + url +
+	body := "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: /k\nchat:\n  server:\n    url: " + url +
 		"\n    card: relay.card.json\n    fingerprint: \"" + c.Fingerprint() + "\"\n"
 	p := filepath.Join(inst, "lever.yaml")
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {

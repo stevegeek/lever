@@ -386,24 +386,6 @@ func TestJailPathTranslation(t *testing.T) {
 	}
 }
 
-func TestDefaultReadCredRejectsWorldReadable(t *testing.T) {
-	dir := t.TempDir()
-	good := filepath.Join(dir, "tok")
-	if err := os.WriteFile(good, []byte("sk-ant-xyz\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if v, err := defaultReadCred(good); err != nil || v != "sk-ant-xyz" {
-		t.Fatalf("0600 cred: got %q err %v", v, err)
-	}
-	bad := filepath.Join(dir, "open")
-	if err := os.WriteFile(bad, []byte("sk-ant-xyz"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := defaultReadCred(bad); err == nil {
-		t.Fatal("world-readable credential should be rejected")
-	}
-}
-
 func loadImageStep(d Deps) error {
 	return (&run{app: &config.App{}, d: fillDeps(d)}).step(context.Background(), Step{Kind: "load-image", Target: "img"})
 }

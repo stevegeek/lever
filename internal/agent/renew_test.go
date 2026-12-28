@@ -2,9 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -53,9 +50,9 @@ func TestRefreshLLMTokenWritesAnthropicOverlay(t *testing.T) {
 	}
 }
 
-// TestRenewOnceAPIKeyRefreshesSettings pins the env keys the rewritten
-// settings.json must carry in api-key mode.
-func TestRenewOnceAPIKeyRefreshesSettings(t *testing.T) {
+// TestRenewOnceRefreshesSettings pins the env keys the rewritten
+// settings.json must carry.
+func TestRenewOnceRefreshesSettings(t *testing.T) {
 	env := testBroker(t)
 	allowLLM(t, env, "worker")
 	id := enrolWorker(t, env)
@@ -68,7 +65,6 @@ func TestRenewOnceAPIKeyRefreshesSettings(t *testing.T) {
 		Identity:     id,
 		IDDir:        idDir,
 		BrokerURL:    env.Server.URL,
-		LLMAuth:      LLMAuthAPIKey,
 		SettingsPath: settingsPath,
 	}); err != nil {
 		t.Fatalf("RenewOnce: %v", err)
@@ -82,31 +78,10 @@ func TestRenewOnceAPIKeyRefreshesSettings(t *testing.T) {
 		t.Errorf("settings env missing the harness overlay: %v", envBlock)
 	}
 	if envBlock["ANTHROPIC_AUTH_TOKEN"] == "" {
-		t.Error("api-key renew must write a fresh ANTHROPIC_AUTH_TOKEN")
+		t.Error("renew must write a fresh ANTHROPIC_AUTH_TOKEN")
 	}
 	if want := "http://127.0.0.1:8462/llm"; envBlock["ANTHROPIC_BASE_URL"] != want {
 		t.Errorf("ANTHROPIC_BASE_URL = %q, want %q (loopback gateway, not the broker)", envBlock["ANTHROPIC_BASE_URL"], want)
-	}
-}
-
-// TestRenewOnceSubscriptionLeavesSettingsAlone: without api-key mode the settings
-// file is not touched at all, even when a path is given.
-func TestRenewOnceSubscriptionLeavesSettingsAlone(t *testing.T) {
-	env := testBroker(t)
-	id := enrolWorker(t, env)
-	idDir := t.TempDir()
-	if err := id.Write(idDir); err != nil {
-		t.Fatal(err)
-	}
-	settingsPath := filepath.Join(t.TempDir(), "settings.json")
-	if err := RenewOnce(context.Background(), RenewConfig{
-		Identity: id, IDDir: idDir, BrokerURL: env.Server.URL,
-		LLMAuth: LLMAuthSubscription, SettingsPath: settingsPath,
-	}); err != nil {
-		t.Fatalf("RenewOnce: %v", err)
-	}
-	if _, err := os.Stat(settingsPath); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("subscription renew must not write settings.json; stat err = %v", err)
 	}
 }
 

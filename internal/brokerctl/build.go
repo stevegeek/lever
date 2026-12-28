@@ -86,15 +86,13 @@ func BuildBroker(app *config.App, keys token.KeyPair, caInst *ca.CA, tickets *ca
 		}
 	}
 
-	if app.AnyAPIKeyAgent() {
-		if err := reg.Register(registry.Tool{
-			Name:       broker.ReservedLLMTool,
-			Backend:    llmSentinelBackend,
-			Operations: map[string]registry.Operation{broker.ReservedLLMOp: {Name: broker.ReservedLLMOp}},
-			FirstParty: true,
-		}); err != nil {
-			return broker.Config{}, fmt.Errorf("brokerctl: register reserved llm tool: %w", err)
-		}
+	if err := reg.Register(registry.Tool{
+		Name:       broker.ReservedLLMTool,
+		Backend:    llmSentinelBackend,
+		Operations: map[string]registry.Operation{broker.ReservedLLMOp: {Name: broker.ReservedLLMOp}},
+		FirstParty: true,
+	}); err != nil {
+		return broker.Config{}, fmt.Errorf("brokerctl: register reserved llm tool: %w", err)
 	}
 
 	cfg := broker.Config{
@@ -120,14 +118,14 @@ func BuildBroker(app *config.App, keys token.KeyPair, caInst *ca.CA, tickets *ca
 	// The api key is host-side only and never enters a container.
 	// ReadRequiredSecret re-checks 0600 because brokerctl may run outside
 	// the validate path.
-	if app.AnyAPIKeyAgent() && app.Broker.OAuthTokenFile != "" {
+	if app.Broker.OAuthTokenFile != "" {
 		// Read here once to fail the start on a bad file; the proxy reads it
 		// again on every call.
 		if _, err := broker.ReadOAuthToken(app.Broker.OAuthTokenFile); err != nil {
 			return broker.Config{}, fmt.Errorf("brokerctl: oauth_token_file: %w", err)
 		}
 		cfg.LLM.OAuthTokenFile = app.Broker.OAuthTokenFile
-	} else if app.AnyAPIKeyAgent() {
+	} else {
 		key, err := state.ReadRequiredSecret(app.Broker.APIKeyFile, "api_key_file")
 		if err != nil {
 			return broker.Config{}, fmt.Errorf("brokerctl: %w", err)

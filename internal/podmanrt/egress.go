@@ -175,8 +175,7 @@ func (r *Runtime) checkSealed(ctx context.Context, id string, pid int) error {
 // CloseEgress makes agent's record closed. A running container keeps the
 // network it has until the next resume, which starts it again sealed
 // (keepSealed). It is the only change there is: no verb opens a closed
-// record. The manager's record, and one on a subscription token (which must
-// reach Anthropic itself), are refused.
+// record. The manager's record is refused.
 func (r *Runtime) CloseEgress(agent string) error {
 	closed, _, err := r.EgressState(agent, "")
 	if err != nil || closed {

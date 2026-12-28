@@ -43,7 +43,7 @@ Not validated:
 - `workers[].egress: closed` in a VM. A closed worker's container is made and sealed by the same code as a closed
   template's agent; the unit tests check that each start and resume of one goes through it.
 - The in-container claude driving a first-party tool (`/mcp/db/`) end-to-end.
-- A running session's pickup of a rotated LLM bearer token (`ANTHROPIC_AUTH_TOKEN`, api-key mode):
+- A running session's pickup of a rotated LLM bearer token (`ANTHROPIC_AUTH_TOKEN`):
   `renewOnce` rewrites `settings.json`, but Claude reads it once at startup.
 - A live acceptance check for the §4 isolation guarantee against a real agent start (sibling
   subdirectories, a stray ancestor `.git`). The mechanism is

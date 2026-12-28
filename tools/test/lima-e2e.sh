@@ -192,8 +192,7 @@ export LEVER_AGENT_BIN="$BIN/lever-agent"
 ( cd "$REPO_ROOT" && GOOS=linux GOARCH="$GUESTARCH" CGO_ENABLED=0 go build -o "$BIN/loopprobe" ./tools/test/loopprobe ) || { echo "build loopprobe failed"; exit 1; }
 
 # The acceptance fixture (manager, executor worker `worker`, `db` tool) on
-# backend: lima, with an absolute tool path and a dummy 0600 api-key file for
-# the closed (api-key) posture.
+# backend: lima, with an absolute tool path and a dummy 0600 api-key file.
 say "build instance $INST"
 mkdir -p "$INST/workspace" "$INST/workers/worker"
 touch "$INST/workspace/.gitkeep" "$INST/workers/worker/.gitkeep"
@@ -204,21 +203,13 @@ EOF
 printf 'sk-ant-FAKE-lima-e2e-%s' "$$" > "$INST/console-api-key"
 chmod 600 "$INST/console-api-key"
 
-# write_config <open|closed>: open is a subscription broker with open
-# egress; closed is an api-key broker with closed egress (catch-all DROP).
+# write_config <open|closed>: the jail's egress; closed is a catch-all DROP.
 write_config() {
-  local posture="$1" authblock egressline
-  if [ "$posture" = closed ]; then
-    authblock=$'  llm_auth: api-key\n  api_key_file: console-api-key'
-    egressline='egress: closed'
-  else
-    authblock='  llm_auth: subscription'
-    egressline='egress: open'
-  fi
+  local posture="$1"
   cat > "$INST/lever.yaml" <<EOF
 name: $NAME
 backend: lima
-$egressline
+egress: $posture
 tree: workspace
 manager:
   image: lever.local/lever-claude
@@ -235,7 +226,7 @@ workers:
 broker:
   jail_port: $JAIL_PORT
   admin_port: $ADMIN_PORT
-$authblock
+  api_key_file: console-api-key
   tools:
     - name: db
       command: [$BIN/lever-tool-db, -dsn, "file:$INST/ref.db"]

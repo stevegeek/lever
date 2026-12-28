@@ -83,7 +83,7 @@ func (a *Adoptions) For(name string) (AgentAdoption, error) {
 	}
 	out.Opts = agentrt.StartOpts{
 		Worker: name, Harness: "claude", Project: a.project,
-		WorkspaceSubdir: spec.WorkspaceSubdir, Image: image, Model: spec.Model, APIKey: spec.APIKey,
+		WorkspaceSubdir: spec.WorkspaceSubdir, Image: image, Model: spec.Model,
 		Instructions: instructions, Volumes: vols, Env: env,
 		Resources: spec.Resources, MessageMode: spec.MessageMode,
 	}

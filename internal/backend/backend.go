@@ -38,8 +38,6 @@ type Config struct {
 	AllowedPorts []int  // host-loopback tool ports to allow via the host alias
 	// ClosedInternet appends a catch-all OUTPUT DROP after the per-port
 	// ACCEPTs, so the jail can reach ONLY the allowed ports on the host alias.
-	// Required for api-key mode: LLM traffic must flow broker→Anthropic, never
-	// jail→Anthropic directly.
 	ClosedInternet bool
 	// Disk is the Lima guest disk size (e.g. "24GiB"). Empty selects the lima
 	// package default. Ignored by OrbStack.

@@ -72,7 +72,6 @@ manager:
 broker:
   jail_port: $JAIL_PORT
   admin_port: $ADMIN_PORT
-  llm_auth: api-key
   api_key_file: console-api-key
   llm_upstream: http://127.0.0.1:$FAKE_PORT
 EOF
@@ -111,7 +110,7 @@ env_tok="$(inctr 'cat /home/lever/.claude/settings.json' | tr ',{}' '\n' | grep 
 inctr 'cat /home/lever/.claude/settings.json' | grep -q 'ANTHROPIC_BASE_URL.*:'"$JAIL_PORT"'/llm' && ok "ANTHROPIC_BASE_URL points at the broker /llm" || bad "ANTHROPIC_BASE_URL wrong"
 realct="$(inctr "grep -rl '$FAKEKEY' /home/lever 2>/dev/null | wc -l")"
 [ "${realct:-1}" = "0" ] && ok "real key in NO container byte under /home/lever" || bad "real key LEAKED into the container ($realct files)"
-# From 2.0 api-key mode sets no placeholder key: the container holds none.
+# The container holds no key, not even a placeholder.
 [ -z "$(inctr 'printenv ANTHROPIC_API_KEY')" ] && ok "container has no ANTHROPIC_API_KEY (no placeholder)" || bad "container has an ANTHROPIC_API_KEY"
 
 say "assert: G2 renew sidecar running"

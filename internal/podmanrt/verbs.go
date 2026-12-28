@@ -135,13 +135,12 @@ func memoryBytes(s string) (int64, error) {
 	return n << 20, nil
 }
 
-// fixedEnv is the env every record holds: init's two start files, the auth
-// mode and the skip-permissions switch.
-func fixedEnv(llmAuth, skip string) map[string]string {
+// fixedEnv is the env every record holds: init's two start files and the
+// skip-permissions switch.
+func fixedEnv(skip string) map[string]string {
 	return map[string]string{
 		bootstrapEnv:               bootstrapPath,
 		startEnv:                   startPath,
-		llmAuthEnv:                 llmAuth,
 		agentrt.SkipPermissionsEnv: skip,
 	}
 }
@@ -171,10 +170,6 @@ func (r *Runtime) newRecord(o agentrt.StartOpts, kind string) (Record, error) {
 	}
 	if len(o.Instructions) > agentrt.MaxInstructionsBytes {
 		return fail("instructions over %d bytes", agentrt.MaxInstructionsBytes)
-	}
-	llm := LLMAuthSubscription
-	if o.APIKey {
-		llm = LLMAuthAPIKey
 	}
 	skip := "0"
 	for k, v := range o.Env {
@@ -211,7 +206,7 @@ func (r *Runtime) newRecord(o agentrt.StartOpts, kind string) (Record, error) {
 	now := r.c.Now()
 	rec := Record{
 		Name: o.Worker, ID: id, Kind: kind, Image: o.Image, Workspace: ws,
-		Mounts: mounts, Env: fixedEnv(llm, skip), LLMAuth: llm, Model: o.Model,
+		Mounts: mounts, Env: fixedEnv(skip), Model: o.Model,
 		MemoryBytes: mem, CPUs: o.Resources.CPU,
 		Desired: DesiredRunning, NextStart: NextContinue, StartID: sid,
 		StartedAt: now, CreatedAt: now,
@@ -233,10 +228,6 @@ func (r *Runtime) checkStartable(rec Record) error {
 		_, err := commandArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace))
 		return err
 	}
-	env := ""
-	if rec.LLMAuth == LLMAuthSubscription {
-		env = envFile(r.c, rec.Name)
-	}
 	// The model becomes claude's --model value in init, which checks it
 	// with the same rule: a record that is saved never holds a model every
 	// start would refuse.
@@ -246,7 +237,7 @@ func (r *Runtime) checkStartable(rec Record) error {
 	if err := r.checkEgress(rec); err != nil {
 		return err
 	}
-	_, err := runArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace), env)
+	_, err := runArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace))
 	return err
 }
 
@@ -438,7 +429,7 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 
 // launch is one start of rec, whose record already holds this start's id:
 // the leftover rule, the guest-side workspace and home checks, the staging,
-// then podman create, the env file's removal, podman init, the mount check,
+// then podman create, podman init, the mount check,
 // a closed agent's network rules and podman start. Every start of every
 // agent's container goes through here. The check reads the mounts of the initialized
 // container, whose first process exists but has run nothing of the image,
@@ -466,12 +457,7 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if home != homeDir(r.c, rec.Name) {
 		return fmt.Errorf("podmanrt: the home of %q is not at the expected path", rec.Name)
 	}
-	envPath := ""
-	if rec.LLMAuth == LLMAuthSubscription {
-		envPath = envFile(r.c, rec.Name)
-	}
-	// The argv is built (and so checked) before anything secret is staged.
-	argv, err := runArgv(r.c, rec, ws, envPath)
+	argv, err := runArgv(r.c, rec, ws)
 	if err != nil {
 		return err
 	}
@@ -482,23 +468,9 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err := r.stageStart(ctx, rec, mode, task); err != nil {
 		return err
 	}
-	if envPath != "" {
-		if _, err := r.stageEnv(ctx, rec.Name); err != nil {
-			return err
-		}
-	}
-	// podman create reads the env file; nothing later does.
-	res, createErr := r.podman(ctx, runTimeout, rec.Name, argv...)
-	var envErr error
-	if envPath != "" {
-		envErr = jail.RemoveAgentEnv(cleanupCtx(ctx), r.c.Runner, rec.Name)
-	}
-	if createErr != nil {
-		return errors.Join(createErr, envErr, r.removeThisStart(cleanupCtx(ctx), rec))
-	}
-	if envErr != nil {
-		return errors.Join(fmt.Errorf("podmanrt: the env file of %q could not be removed after the create; the container was removed: %w", rec.Name, envErr),
-			r.removeThisStart(cleanupCtx(ctx), rec))
+	res, err := r.podman(ctx, runTimeout, rec.Name, argv...)
+	if err != nil {
+		return errors.Join(err, r.removeThisStart(cleanupCtx(ctx), rec))
 	}
 	id := lastLine(res.Stdout)
 	if !containerIDRE.MatchString(id) {
@@ -783,7 +755,7 @@ func (r *Runtime) prepareAdopt(rec Record) (Record, error) {
 		rec.CreatedAt = r.c.Now()
 	}
 	if rec.Env == nil {
-		rec.Env = fixedEnv(rec.LLMAuth, "0")
+		rec.Env = fixedEnv("0")
 	}
 	if err := rec.check(); err != nil {
 		return Record{}, fmt.Errorf("podmanrt: adopt: %w", err)

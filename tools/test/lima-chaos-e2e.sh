@@ -171,7 +171,6 @@ workers:
 broker:
   jail_port: $JP
   admin_port: $AP
-  llm_auth: api-key
   api_key_file: console-api-key
 EOF
 

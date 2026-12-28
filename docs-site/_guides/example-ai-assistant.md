@@ -21,7 +21,7 @@ manager  ── dispatches ──▶  archivist   (reads & writes your notes)
 - **`researcher`** is less trusted (it reads untrusted web content, a prime
   prompt-injection vector), so it gets **only** `web` search. It cannot touch
   notes at all.
-- Both run in **api-key mode** (the default): the real model key lives host-side
+- The real model key lives host-side
   in the broker, and `egress: closed` seals the jail. Neither container ever holds
   a usable credential, and neither can reach anything but the broker.
 
@@ -37,7 +37,6 @@ manager:
   prompt_file: manager.md
 
 broker:
-  llm_auth: api-key                       # no real key in any container (the default)
   api_key_file: ~/.secrets/anthropic-key  # 0600; read host-side by the /llm proxy only
   tools:
     - name: notes

@@ -444,7 +444,6 @@ func (a *App) Validate() error {
 	if err := a.validateBroker(); err != nil {
 		return err
 	}
-	// After the broker's llm_auth checks: a mixed instance is named as such.
 	if err := a.validateTemplates(); err != nil {
 		return err
 	}
@@ -614,9 +613,6 @@ func (a *App) validateWorkerEgress(g Worker) error {
 			return fmt.Errorf("config: worker %q sets egress: open, but the instance's egress is closed; a worker cannot widen the jail (remove the key, or open the instance and close the other workers)", g.Name)
 		}
 	case EgressClosed:
-		if a.EffectiveWorkerLLMAuth(g) != LLMAuthAPIKey {
-			return fmt.Errorf("config: worker %q sets egress: closed, which needs llm_auth: api-key: a subscription agent must reach Anthropic itself, and a closed one reaches only the broker", g.Name)
-		}
 	default:
 		return fmt.Errorf("config: worker %q egress %q invalid (want closed|open; unset follows the instance's egress)", g.Name, g.Egress)
 	}
@@ -646,7 +642,7 @@ func (a *App) validateOperator() error {
 }
 
 // renewInterval is the agents' certificate renewal interval (lever-agent
-// renew -interval): an api-key agent's LLM token is refreshed only then.
+// renew -interval): an agent's LLM token is refreshed only then.
 const renewInterval = 12 * time.Hour
 
 // validateBrokerLimits refuses ports outside 1-65535 (0 is "the default"),
@@ -674,11 +670,11 @@ func (a *App) validateBrokerLimits() error {
 	if a.Broker.TicketTTL < 0 {
 		return fmt.Errorf("config: broker.ticket_ttl %s is negative", a.Broker.TicketTTL)
 	}
-	// An api-key agent's LLM token lives grant_ttl and is refreshed at each
+	// An agent's LLM token lives grant_ttl and is refreshed at each
 	// renewal: a shorter lifetime leaves the agent without a token for the
 	// rest of every cycle.
-	if a.Broker.GrantTTL > 0 && a.Broker.GrantTTL <= renewInterval && a.AnyAPIKeyAgent() {
-		return fmt.Errorf("config: broker.grant_ttl %s must be longer than the %s certificate renewal while an agent uses llm_auth: api-key (its LLM token is refreshed only at renewal)", a.Broker.GrantTTL, renewInterval)
+	if a.Broker.GrantTTL > 0 && a.Broker.GrantTTL <= renewInterval {
+		return fmt.Errorf("config: broker.grant_ttl %s must be longer than the %s certificate renewal (an agent's LLM token is refreshed only at renewal)", a.Broker.GrantTTL, renewInterval)
 	}
 	return nil
 }
@@ -1164,42 +1160,14 @@ func validRemoteLogin(l string) error {
 // validateBroker fails closed on capability-config mistakes. A worker with no
 // grants is fine: default deny.
 func (a *App) validateBroker() error {
-	if !a.Broker.LLMAuth.valid() {
-		return fmt.Errorf("config: broker.llm_auth %q invalid (want subscription|api-key)", a.Broker.LLMAuth)
-	}
-	if !a.Manager.LLMAuth.valid() {
-		return fmt.Errorf("config: manager.llm_auth %q invalid (want subscription|api-key)", a.Manager.LLMAuth)
-	}
-	for _, g := range a.Workers {
-		if !g.LLMAuth.valid() {
-			return fmt.Errorf("config: worker %s llm_auth %q invalid (want subscription|api-key)", g.Name, g.LLMAuth)
-		}
-	}
-	// Mixed instances are unsupported: the OAuth credential is one jail-wide
-	// secret and egress is jail-wide, so a subscription agent would put
-	// the real token and open egress into the api-key agents' containers.
-	// Resolved modes are compared, so a default that disagrees with a worker
-	// override is caught too.
-	if a.mixedLLMAuth() {
-		return fmt.Errorf("config: llm_auth is mixed across the instance (both api-key and subscription agents) — this is unsupported; an instance must be uniformly api-key or uniformly subscription (see security-model-credentials.md §6.1)")
-	}
 	if !a.Egress.valid() {
 		return fmt.Errorf("config: egress %q invalid (want open|closed)", a.Egress)
 	}
-	if a.Egress == EgressClosed {
-		if _, anySub := a.llmAuthModes(); anySub {
-			return fmt.Errorf("config: egress: closed requires every agent to be api-key (a subscription agent needs direct internet to reach Anthropic)")
-		}
-	}
-	if a.AnyAPIKeyAgent() {
-		switch {
-		case a.Broker.APIKeyFile == "" && a.Broker.OAuthTokenFile == "":
-			return fmt.Errorf("config: broker.api_key_file (a Console key) or broker.oauth_token_file (a Claude subscription token) is required when llm_auth is api-key")
-		case a.Broker.APIKeyFile != "" && a.Broker.OAuthTokenFile != "":
-			return fmt.Errorf("config: set one of broker.api_key_file and broker.oauth_token_file, not both: the /llm proxy sends one credential upstream")
-		}
-	} else if a.Broker.OAuthTokenFile != "" {
-		return fmt.Errorf("config: broker.oauth_token_file is for api-key agents, which reach the model through the broker; in subscription mode the token is manager.credential_file")
+	switch {
+	case a.Broker.APIKeyFile == "" && a.Broker.OAuthTokenFile == "":
+		return fmt.Errorf("config: broker.api_key_file (a Console key) or broker.oauth_token_file (a Claude subscription token) is required: the broker pays for every agent's model calls with it")
+	case a.Broker.APIKeyFile != "" && a.Broker.OAuthTokenFile != "":
+		return fmt.Errorf("config: set one of broker.api_key_file and broker.oauth_token_file, not both: the /llm proxy sends one credential upstream")
 	}
 	if err := a.validateServiceHosts(); err != nil {
 		return err

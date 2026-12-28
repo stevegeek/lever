@@ -32,7 +32,7 @@ func TestValidateRejectsUnconfinedInstructionsFile(t *testing.T) {
 func TestInstructionsPathsAreRootRelativeAndNotInherited(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, CanonicalName)
-	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\n" +
+	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  api_key_file: key\n" +
 		"manager:\n  instructions_file: manual.md\n" +
 		"workers:\n  - name: w\n    dir: workers/w\n    instructions_file: worker-manual.md\n  - name: bare\n    dir: workers/bare\n"
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
@@ -58,7 +58,7 @@ func TestInstructionsPathsAreRootRelativeAndNotInherited(t *testing.T) {
 }
 
 func TestNoInstructionsFileMeansNoPath(t *testing.T) {
-	p := writeConfig(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager: {}\n")
+	p := writeConfig(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: key\nmanager: {}\n")
 	app, err := LoadNoHostChecks(p)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -85,7 +85,7 @@ func TestLoadRejectsBootFilesInsideTheTree(t *testing.T) {
 		}
 	}
 	// A sibling that merely shares the tree's name as a prefix is OUTSIDE it.
-	p := writeConfig(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager:\n  prompt_file: ws-notes/boot.md\n  instructions_file: ws-notes/manual.md\n")
+	p := writeConfig(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: key\nmanager:\n  prompt_file: ws-notes/boot.md\n  instructions_file: ws-notes/manual.md\n")
 	if _, err := LoadNoHostChecks(p); err != nil {
 		t.Fatalf("a prefix-sibling of the tree must be accepted: %v", err)
 	}

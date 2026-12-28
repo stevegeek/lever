@@ -32,7 +32,11 @@ const (
 	bootstrapPath     = containerStartDir + "/bootstrap.json"
 	startEnv          = "LEVER_START"
 	startPath         = containerStartDir + "/start.json"
-	llmAuthEnv        = "LEVER_LLM_AUTH"
+	// llmAuthEnv=llmAuthProxy is for a lever-agent from before every agent
+	// reached the model through the broker: without it, one takes the mode
+	// that waits for a token in its container.
+	llmAuthEnv   = "LEVER_LLM_AUTH"
+	llmAuthProxy = "api-key"
 )
 
 // KVMDevice is the device nested virtualization gives the manager: a bind
@@ -109,7 +113,7 @@ func cpusFlag(cpus string) (string, error) {
 	return cpus, nil
 }
 
-// recordEnv is the record's env, checked: it may hold only the four values
+// recordEnv is the record's env, checked: it may hold only the three values
 // a start needs, each with its one valid value. runArgv writes them from
 // constants; the record only has to agree. Anything else is refused, so a
 // damaged record cannot add a variable to a container.
@@ -124,10 +128,6 @@ func recordEnv(rec Record) (skip string, err error) {
 		case startEnv:
 			if v != startPath {
 				return "", fmt.Errorf("env %s must be %s", k, startPath)
-			}
-		case llmAuthEnv:
-			if v != rec.LLMAuth {
-				return "", fmt.Errorf("env %s does not match the record's auth mode", k)
 			}
 		case agentrt.SkipPermissionsEnv:
 			if v != "0" && v != "1" {
@@ -156,11 +156,10 @@ const cacheMountRoot = "/cache"
 // runArgv is podman's argv (without "podman") for one start of rec: a
 // podman create, which launch follows with init, the mount check and start.
 // workspace is the workspace's resolved guest path (it must lie in the
-// tree), and envPath the staged env file: the agent's own path in
-// subscription mode, "" in api-key mode. Every value is checked here, and
+// tree). No secret is ever in it. Every value is checked here, and
 // each flag's value is one argv element, so nothing in a record can add a
 // flag; the image follows "--".
-func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) {
+func runArgv(c Config, rec Record, workspace string) ([]string, error) {
 	fail := func(err error) ([]string, error) {
 		return nil, fmt.Errorf("podmanrt: start argv for %q: %w", rec.Name, err)
 	}
@@ -205,16 +204,6 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 	}
 	if within(home, c.Tree) || within(c.Tree, home) {
 		return fail(fmt.Errorf("the agent's home and the tree overlap"))
-	}
-	switch rec.LLMAuth {
-	case LLMAuthSubscription:
-		if want := envFile(c, rec.Name); envPath != want {
-			return fail(fmt.Errorf("subscription mode needs the env file %s", want))
-		}
-	default:
-		if envPath != "" {
-			return fail(fmt.Errorf("an env file is for subscription mode only"))
-		}
 	}
 	skip, err := recordEnv(rec)
 	if err != nil {
@@ -263,12 +252,9 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		"--env", "PATH="+wire.AgentPATH,
 		"--env", bootstrapEnv+"="+bootstrapPath,
 		"--env", startEnv+"="+startPath,
-		"--env", llmAuthEnv+"="+rec.LLMAuth,
+		"--env", llmAuthEnv+"="+llmAuthProxy,
 		"--env", agentrt.SkipPermissionsEnv+"="+skip,
 	)
-	if envPath != "" {
-		argv = append(argv, "--env-file", envPath)
-	}
 	argv = append(argv,
 		"--mount", bindMount(workspace, agentrt.ContainerWorkspace, false),
 		"--mount", bindMount(home, containerHome, false),

@@ -16,11 +16,8 @@ func TestWorkerSpecs(t *testing.T) {
 	app := &config.App{
 		Tree:    "/host/tree",
 		Manager: config.Manager{Image: "mgr:img", Model: "mgr-model", Resources: config.Resources{Memory: "4GiB", CPU: "2"}},
-		// Explicit subscription (api-key is the default), so the worker asserts
-		// APIKey:false.
-		Broker: config.Broker{LLMAuth: config.LLMAuthSubscription},
 		Workers: []config.Worker{
-			{Name: "worker", Dir: "workers/worker", LLMAuth: config.LLMAuthAPIKey, Egress: config.EgressClosed},
+			{Name: "worker", Dir: "workers/worker", Egress: config.EgressClosed},
 			{Name: "helper", Dir: "workers/helper", Image: "helper:img", Model: "helper-model", InstructionsFile: "helper-manual.md", Recyclable: true, SkipRmConfirm: true,
 				ClaudeSettings: config.ClaudeSettings{AutoCompactWindow: 300000}, AfterCompactNote: "Re-read TASK.md",
 				Resources: config.Resources{Memory: "1536MiB", CPU: "500m"}},
@@ -34,7 +31,7 @@ func TestWorkerSpecs(t *testing.T) {
 	if w.Name != "worker" || w.WorkspaceSubdir != "workers/worker" ||
 		w.HostWorkspace != filepath.Join("/host/tree", "workers/worker") ||
 		w.TicketDir != "/run/user/501/lever/tickets/worker" ||
-		w.Image != "lever.local/mgr:img" /* inherits manager */ || w.Model != "mgr-model" /* ditto */ || !w.APIKey {
+		w.Image != "lever.local/mgr:img" /* inherits manager */ || w.Model != "mgr-model" /* ditto */ {
 		t.Fatalf("bad worker spec: %+v", w)
 	}
 	if w.SkipRmConfirm || !specs[1].SkipRmConfirm {
@@ -46,7 +43,7 @@ func TestWorkerSpecs(t *testing.T) {
 	if w.Recyclable || !specs[1].Recyclable {
 		t.Fatalf("Recyclable = %v/%v, want workers[].recyclable (false/true)", w.Recyclable, specs[1].Recyclable)
 	}
-	if specs[1].Image != "lever.local/helper:img" || specs[1].Model != "helper-model" || specs[1].APIKey {
+	if specs[1].Image != "lever.local/helper:img" || specs[1].Model != "helper-model" {
 		t.Fatalf("bad helper spec: %+v", specs[1])
 	}
 	// instructions_file is the worker's OWN or nothing — never inherited from

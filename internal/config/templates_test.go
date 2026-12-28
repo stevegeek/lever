@@ -1,13 +1,12 @@
 package config
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 const templateBase = "name: app\nbackend: orbstack\ntree: ./tree\nmanager:\n  obtain: [{tool: db, op: read}]\n" +
-	"broker:\n  llm_auth: subscription\n  tools:\n    - {name: db, backend: \"http://127.0.0.1:3201\", command: [/bin/true], operations: [{name: read}, {name: write}]}\n" +
+	"broker:\n  api_key_file: key\n  tools:\n    - {name: db, backend: \"http://127.0.0.1:3201\", command: [/bin/true], operations: [{name: read}, {name: write}]}\n" +
 	"workers:\n  - {name: scratch, dir: workers/scratch}\n"
 
 const sessionTmpl = "templates:\n  - name: session\n    prefix: s\n    dir_root: sessions\n    resources: {memory: 2GiB}\n    max_instances: 4\n    max_running: 2\n"
@@ -42,7 +41,7 @@ func TestTemplateLoads(t *testing.T) {
 		}
 	}
 	w := tm.Worker("s-abc234")
-	if w.Dir != "sessions/s-abc234" || w.Resources.Memory != "2GiB" || len(w.Obtain) != 1 || w.SkipRmConfirm {
+	if w.Dir != "sessions/s-abc234" || w.Resources.Memory != "2GiB" || len(w.Obtain) != 2 || w.SkipRmConfirm {
 		t.Fatalf("%+v", w)
 	}
 	on := loadTemplates(t, templateBase+sessionTmpl+"    even_more_dangerously_skip_permissions: true\n")
@@ -82,14 +81,13 @@ func TestTemplateRefusals(t *testing.T) {
 		"named like a worker":        {strings.Replace(sessionTmpl, "name: session", "name: scratch", 1), "already the name"},
 		"prefix twice": {sessionTmpl + "  - name: other\n    prefix: s\n    dir_root: others\n    resources: {memory: 1GiB}\n    max_instances: 1\n    max_running: 1\n",
 			"both use the prefix"},
-		"max_budget subscription": {sessionTmpl + "    max_budget: 100000\n", "max_budget"},
-		"bad messaging":           {sessionTmpl + "    messaging: manager\n", "messaging"},
-		"max_runtime too short":   {sessionTmpl + "    max_runtime: 1m\n", "max_runtime"},
-		"max_runtime too long":    {sessionTmpl + "    max_runtime: 1000h\n", "max_runtime"},
-		"max_runtime negative":    {sessionTmpl + "    max_runtime: -1h\n", "max_runtime"},
-		"bad on_deadline":         {sessionTmpl + "    max_runtime: 1h\n    on_deadline: suspend\n", "on_deadline"},
-		"on_deadline alone":       {sessionTmpl + "    on_deadline: destroy\n", "no max_runtime"},
-		"past the VM's memory":    {"memory: 2560MiB\n" + sessionTmpl, "more than the VM's memory"},
+		"bad messaging":         {sessionTmpl + "    messaging: manager\n", "messaging"},
+		"max_runtime too short": {sessionTmpl + "    max_runtime: 1m\n", "max_runtime"},
+		"max_runtime too long":  {sessionTmpl + "    max_runtime: 1000h\n", "max_runtime"},
+		"max_runtime negative":  {sessionTmpl + "    max_runtime: -1h\n", "max_runtime"},
+		"bad on_deadline":       {sessionTmpl + "    max_runtime: 1h\n    on_deadline: suspend\n", "on_deadline"},
+		"on_deadline alone":     {sessionTmpl + "    on_deadline: destroy\n", "no max_runtime"},
+		"past the VM's memory":  {"memory: 2560MiB\n" + sessionTmpl, "more than the VM's memory"},
 		"default not a size": {strings.Replace(sessionTmpl, "resources: {memory: 2GiB}", "resources: {memory: 2GiB}\n    memory_sizes: [4GiB, 8GiB]", 1),
 			"must be one of memory_sizes"},
 	} {
@@ -106,17 +104,14 @@ func TestTemplateRefusals(t *testing.T) {
 // Template egress: unset follows the jail, closed seals the template's
 // agents, and nothing widens a closed jail.
 func TestTemplateEgress(t *testing.T) {
-	key := filepath.Join(t.TempDir(), "key")
-	mustWriteFile(t, key, "sk-x\n")
-	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: "+key, 1)
-	closedJail := "egress: closed\n" + apiKey
+	closedJail := "egress: closed\n" + templateBase
 	for name, tc := range map[string]struct {
 		body           string
 		sealed, closed bool
 	}{
-		"unset, open jail":    {apiKey + sessionTmpl, false, false},
-		"open, open jail":     {apiKey + sessionTmpl + "    egress: open\n", false, false},
-		"closed, open jail":   {apiKey + sessionTmpl + "    egress: closed\n", true, true},
+		"unset, open jail":    {templateBase + sessionTmpl, false, false},
+		"open, open jail":     {templateBase + sessionTmpl + "    egress: open\n", false, false},
+		"closed, open jail":   {templateBase + sessionTmpl + "    egress: closed\n", true, true},
 		"unset, closed jail":  {closedJail + sessionTmpl, false, true},
 		"closed, closed jail": {closedJail + sessionTmpl + "    egress: closed\n", true, true},
 	} {
@@ -128,8 +123,7 @@ func TestTemplateEgress(t *testing.T) {
 	}
 	for name, tc := range map[string]struct{ body, want string }{
 		"open in a closed jail": {closedJail + sessionTmpl + "    egress: open\n", "cannot widen the jail"},
-		"unknown value":         {apiKey + sessionTmpl + "    egress: sealed\n", "want closed|open"},
-		"subscription":          {templateBase + sessionTmpl + "    egress: closed\n", "api-key"},
+		"unknown value":         {templateBase + sessionTmpl + "    egress: sealed\n", "want closed|open"},
 	} {
 		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
 	}
@@ -148,19 +142,17 @@ func TestTemplateMessagingAndDeadline(t *testing.T) {
 }
 
 func TestTemplateMaxBudgetRange(t *testing.T) {
-	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: /nonexistent-key", 1)
 	for _, v := range []string{"10", "-5", "9999999999999"} {
-		rejectNoHost(t, apiKey+sessionTmpl+"    max_budget: "+v+"\n", "max_budget")
+		rejectNoHost(t, templateBase+sessionTmpl+"    max_budget: "+v+"\n", "max_budget")
 	}
 }
 
 func TestTemplateMaxBudget(t *testing.T) {
-	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: /nonexistent-key", 1)
-	tm, _ := loadTemplates(t, apiKey+sessionTmpl).TemplateByName("session")
+	tm, _ := loadTemplates(t, templateBase+sessionTmpl).TemplateByName("session")
 	if tm.MaxBudget != 0 {
 		t.Fatalf("default %d", tm.MaxBudget)
 	}
-	tm, _ = loadTemplates(t, apiKey+sessionTmpl+"    max_budget: 5000000\n").TemplateByName("session")
+	tm, _ = loadTemplates(t, templateBase+sessionTmpl+"    max_budget: 5000000\n").TemplateByName("session")
 	if tm.MaxBudget != 5_000_000 {
 		t.Fatalf("%d", tm.MaxBudget)
 	}
@@ -266,21 +258,18 @@ func TestGrantValues(t *testing.T) {
 
 // workers[].egress follows the rules of a template's.
 func TestWorkerEgress(t *testing.T) {
-	key := filepath.Join(t.TempDir(), "key")
-	mustWriteFile(t, key, "sk-x\n")
-	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: "+key, 1)
 	with := func(base, egress string) string {
 		return strings.Replace(base, "dir: workers/scratch}", "dir: workers/scratch, egress: "+egress+"}", 1)
 	}
-	closedJail := "egress: closed\n" + apiKey
+	closedJail := "egress: closed\n" + templateBase
 	for name, tc := range map[string]struct {
 		body   string
 		own    EgressMode
 		closed bool
 	}{
-		"unset, open jail":    {apiKey, "", false},
-		"open, open jail":     {with(apiKey, "open"), EgressOpen, false},
-		"closed, open jail":   {with(apiKey, "closed"), EgressClosed, true},
+		"unset, open jail":    {templateBase, "", false},
+		"open, open jail":     {with(templateBase, "open"), EgressOpen, false},
+		"closed, open jail":   {with(templateBase, "closed"), EgressClosed, true},
 		"unset, closed jail":  {closedJail, "", true},
 		"closed, closed jail": {with(closedJail, "closed"), EgressClosed, true},
 	} {
@@ -291,8 +280,7 @@ func TestWorkerEgress(t *testing.T) {
 	}
 	for name, tc := range map[string]struct{ body, want string }{
 		"open in a closed jail": {with(closedJail, "open"), "cannot widen the jail"},
-		"unknown value":         {with(apiKey, "sealed"), "want closed|open"},
-		"subscription":          {with(templateBase, "closed"), "api-key"},
+		"unknown value":         {with(templateBase, "sealed"), "want closed|open"},
 	} {
 		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
 	}

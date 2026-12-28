@@ -60,7 +60,6 @@ func TestPaths(t *testing.T) {
 		r.HomesRoot():                   "/home/lever/.lever/agents/proj",
 		r.HomeDir("worker"):             "/home/lever/.lever/agents/proj/worker/home",
 		r.StartDir("worker"):            "/run/user/501/lever/tickets/worker",
-		r.EnvFile("worker"):             "/run/user/501/lever/env/worker.env",
 	} {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)

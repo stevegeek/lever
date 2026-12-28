@@ -171,7 +171,6 @@ type WorkerSpec struct {
 	// task of a fresh start by the operator that names none. Read at that
 	// start, like InstructionsPath.
 	TaskPath string
-	APIKey   bool // true ⇒ api-key LLM mode for this worker
 	// Recyclable lets the manager discard this worker's record and start it
 	// fresh. The operator's recycle does not need it.
 	Recyclable bool
@@ -1074,12 +1073,10 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 	if b.beginSession != nil {
 		commit = b.beginSession(spec.Name)
 	}
-	// The LLM auth mode rides on APIKey: the runtime sets LEVER_LLM_AUTH on
-	// the container itself.
 	opts := agentrt.StartOpts{
 		Worker: spec.Name, Task: task, Harness: "claude",
 		Project: b.instanceProject, WorkspaceSubdir: spec.WorkspaceSubdir,
-		Image: spec.Image, Model: spec.Model, APIKey: spec.APIKey,
+		Image: spec.Image, Model: spec.Model,
 		Instructions: instructions, Volumes: volumes, Env: env,
 		Resources: spec.Resources, MessageMode: spec.MessageMode,
 	}

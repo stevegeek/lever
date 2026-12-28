@@ -17,9 +17,8 @@ not.
 - It cannot read your host filesystem, your `~/.ssh`, your other projects — only its own mounted
   tree. The host home is not mounted ([§2.1](/security-model/jail/)).
 - It cannot reach your LAN or other machines; egress is allowlisted ([§2.2](/security-model/jail/)).
-- It cannot obtain the real model key: in api-key mode the key is injected host-side and never
-  enters the container ([§6](/security-model/credentials/)). (In subscription mode the projected OAuth token *is* exposed — see
-  below.)
+- It cannot obtain the real model credential: the broker injects it host-side and it never
+  enters the container ([§6](/security-model/credentials/)).
 - Capability tokens it holds or mints are CN-bound and revocable: leaked token text is inert
   elsewhere, and `lever revoke <agent>` cuts it off at use time (see [capabilities](/capabilities/)).
 - Other agents' trees and tokens are not reachable — cross-agent authority goes through the broker,
@@ -63,10 +62,9 @@ not.
   scaffolded skills, source files, and it can plant scripts, hooks, or data that a later run — or
   a *human* — might execute or trust. The tree is inside its blast radius by design.
 - **Use whatever tools it was granted, as itself.** Compromise doesn't widen grants (the broker
-  still gates every call), but it can misuse what you *did* grant — so grant least-privilege, and
-  in subscription mode treat the projected OAuth token as exposed.
-- **Exfiltrate in-tree data over its allowed egress.** See §8 — this is not bounded in
-  subscription mode, and only narrowed (not eliminated) in api-key mode.
+  still gates every call), but it can misuse what you *did* grant — so grant least-privilege.
+- **Exfiltrate in-tree data over its allowed egress.** See §8 — this is not bounded under
+  open egress, and only narrowed (not eliminated) under `egress: closed`.
 - **Put text in front of the operator.** Its tmux pane is its own. `lever attach NAME` carries its
   terminal bytes to the operator's terminal, and the chat page's web terminal carries them to
   xterm.js in the operator's browser, in a document of its own whose policy allows no outside or
@@ -124,10 +122,10 @@ until it does it cannot connect.
 
 - **Data-exfiltration protection.** The bound is on host-secret and LAN reach, **not** on
   exfiltrating in-tree data. This differs by posture ([§2.2](/security-model/jail/)):
-  - *Subscription:* with open internet egress (allowed, for the model API and package installs), a
+  - *Open egress* (the default, for package installs and the web): a
     compromised agent can leak anything in the tree, the model-API endpoint alone is a covert
     channel. Tightening this would require an egress proxy / data-loss controls not yet specified.
-  - *api-key (closed egress, the instance's, the worker's or the agent's template's):* arbitrary internet egress is closed, so the only outbound path is the
+  - *Closed egress (the instance's, the worker's or the agent's template's):* arbitrary internet egress is closed, so the only outbound path is the
     broker → the configured upstream (`broker.llm_upstream`, default `api.anthropic.com`; config-set, never client-controlled). That **narrows but does not eliminate** exfiltration: the
     `/llm` proxy is still a covert channel. The proxy scrubs response *headers*
     (`WWW-Authenticate`, `x-api-key`) and only ever talks to the fixed trusted upstream (no SSRF), but

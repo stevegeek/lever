@@ -208,7 +208,7 @@ declare -A ID FP
 for L in A B C; do
 	d="$WORK/$(printf '%s' "$L" | tr 'A-C' 'a-c')"
 	mkdir -p "$d/workspace"
-	printf 'name: shared%se2e\nbackend: lima\ntree: workspace\nmanager:\n  image: %s\nbroker:\n  llm_auth: api-key\n  api_key_file: console-api-key\n' \
+	printf 'name: shared%se2e\nbackend: lima\ntree: workspace\nmanager:\n  image: %s\nbroker:\n  api_key_file: console-api-key\n' \
 		"$(printf '%s' "$L" | tr 'A-C' 'a-c')" "$IMAGE" > "$d/lever.yaml"
 	printf 'sk-ant-FAKE-shared-%s' "$$" > "$d/console-api-key"; chmod 600 "$d/console-api-key"
 	(cd "$d" && "$LEVER" identity new >/dev/null 2>&1 && "$LEVER" identity card > "$WORK/pins/$L.card.json" 2>/dev/null)
@@ -295,7 +295,6 @@ chat:
 broker:
   jail_port: $jp
   admin_port: $ap
-  llm_auth: api-key
   api_key_file: console-api-key
 EOF
 }

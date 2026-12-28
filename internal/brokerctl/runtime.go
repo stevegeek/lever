@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/common"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cmdrun"
@@ -35,8 +34,7 @@ const guestHomeResolveTimeout = 20 * time.Second
 // lever up, stop, doctor, attach and the conversation commands. It holds
 // every agent's record, the manager's included: the records file and locks
 // in the state directory, the project from the tree's mount point, the
-// guest home read once from the guest, the subscription credential from
-// manager.credential_file. uid is the jail's run user.
+// guest home read once from the guest, uid is the jail's run user.
 //
 // nil with ErrStateInTree when the state directory is inside the tree (or
 // cannot be placed: fail closed); nil with a nil error before the first
@@ -76,7 +74,6 @@ func HostRuntime(app *config.App, st state.State, jr proc.Runner, uid, instanceI
 		Broker:          brokerAddr(aliasV4, app.EffectiveJailPort()),
 		LockDir:         st.RuntimeLocks(),
 		InstructionsDir: filepath.Dir(st.RuntimeInstructions("x")),
-		Credential:      credentialReader(app),
 	})
 }
 
@@ -88,17 +85,6 @@ func brokerAddr(aliasV4 string, port int) netip.AddrPort {
 		return netip.AddrPort{}
 	}
 	return netip.AddrPortFrom(a, uint16(port))
-}
-
-// credentialReader reads manager.credential_file at every start of a
-// subscription-mode agent; nil when none is configured (such a start is
-// then refused by podmanrt).
-func credentialReader(app *config.App) func() (string, error) {
-	if app.Manager.CredentialFile == "" {
-		return nil
-	}
-	path := app.Manager.CredentialFile
-	return func() (string, error) { return apply.ReadCredential(path) }
 }
 
 // brokerRuntime is the podman runtime as the broker drives it: Start makes

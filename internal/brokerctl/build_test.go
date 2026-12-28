@@ -12,7 +12,8 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 )
 
-func sampleApp() *config.App {
+func sampleApp(t *testing.T) *config.App {
+	t.Helper()
 	return &config.App{
 		Name:    "demo",
 		Backend: "orbstack",
@@ -22,9 +23,9 @@ func sampleApp() *config.App {
 		},
 		Workers: []config.Worker{{Name: "worker", Dir: "work"}},
 		Broker: config.Broker{
-			LLMAuth:   config.LLMAuthSubscription,
-			JailPort:  8443,
-			AdminPort: 8444,
+			APIKeyFile: writeKeyFile(t, "sk-test", 0o600),
+			JailPort:   8443,
+			AdminPort:  8444,
 			Tools: []config.Tool{{
 				Name: "db", Command: []string{"lever-tool-db"}, Backend: "127.0.0.1:3201",
 				Operations:    []config.Op{{Name: "read", CaveatParam: map[string]string{"table": "table"}}},
@@ -37,7 +38,7 @@ func sampleApp() *config.App {
 func TestBuildBrokerAssemblesRulesAndRegistry(t *testing.T) {
 	kp, _ := token.Generate()
 	caInst, _ := ca.Generate()
-	cfg, err := BuildBroker(sampleApp(), kp, caInst, ca.NewTicketStore())
+	cfg, err := BuildBroker(sampleApp(t), kp, caInst, ca.NewTicketStore())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,12 +57,12 @@ func TestBuildBrokerAssemblesRulesAndRegistry(t *testing.T) {
 	}
 }
 
-func TestBuildBrokerRegistersLLMPseudoToolForAPIKey(t *testing.T) {
+func TestBuildBrokerRegistersLLMPseudoTool(t *testing.T) {
 	kp, _ := token.Generate()
 	caInst, _ := ca.Generate()
 	keyPath := writeKeyFile(t, "sk-ant-test", 0o600)
 	app := &config.App{
-		Broker:  config.Broker{LLMAuth: config.LLMAuthAPIKey, APIKeyFile: keyPath},
+		Broker:  config.Broker{APIKeyFile: keyPath},
 		Manager: config.Manager{Obtain: []config.Grant{{Tool: "llm", Op: "generate"}}},
 	}
 	bc, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
@@ -69,20 +70,7 @@ func TestBuildBrokerRegistersLLMPseudoToolForAPIKey(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 	if !bc.Identity.Registry.HasOperation("llm", "generate") {
-		t.Fatal("api-key build: registry missing llm/generate")
-	}
-}
-
-func TestBuildBrokerNoLLMToolForSubscription(t *testing.T) {
-	kp, _ := token.Generate()
-	caInst, _ := ca.Generate()
-	app := &config.App{Broker: config.Broker{LLMAuth: config.LLMAuthSubscription}}
-	bc, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
-	if bc.Identity.Registry.HasOperation("llm", "generate") {
-		t.Fatal("subscription build: registry must not register llm")
+		t.Fatal("registry missing llm/generate")
 	}
 }
 
@@ -106,7 +94,6 @@ func TestBuildBrokerLoadsAPIKey(t *testing.T) {
 	keyPath := writeKeyFile(t, "sk-test\n", 0o600)
 	app := &config.App{
 		Broker: config.Broker{
-			LLMAuth:    config.LLMAuthAPIKey,
 			APIKeyFile: keyPath,
 		},
 		Manager: config.Manager{Obtain: []config.Grant{{Tool: "llm", Op: "generate"}}},
@@ -126,7 +113,6 @@ func TestBuildBrokerRejectsNonSecretKey(t *testing.T) {
 	keyPath := writeKeyFile(t, "sk-test", 0o644)
 	app := &config.App{
 		Broker: config.Broker{
-			LLMAuth:    config.LLMAuthAPIKey,
 			APIKeyFile: keyPath,
 		},
 	}
@@ -143,7 +129,6 @@ func TestBuildBrokerRejectsEmptyAPIKeyFile(t *testing.T) {
 		keyPath := writeKeyFile(t, content, 0o600)
 		app := &config.App{
 			Broker: config.Broker{
-				LLMAuth:    config.LLMAuthAPIKey,
 				APIKeyFile: keyPath,
 			},
 		}
@@ -158,21 +143,8 @@ func TestBuildBrokerRejectsEmptyAPIKeyFile(t *testing.T) {
 	}
 }
 
-func TestBuildBrokerNoAPIKeyForSubscription(t *testing.T) {
-	kp, _ := token.Generate()
-	caInst, _ := ca.Generate()
-	app := &config.App{Broker: config.Broker{LLMAuth: config.LLMAuthSubscription}}
-	bc, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
-	if err != nil {
-		t.Fatalf("BuildBroker: %v", err)
-	}
-	if len(bc.LLM.APIKey) != 0 {
-		t.Fatal("subscription build must not populate APIKey")
-	}
-}
-
 func TestBuildBrokerDeepCopiesMaps(t *testing.T) {
-	app := sampleApp()
+	app := sampleApp(t)
 	kp, _ := token.Generate()
 	caInst, _ := ca.Generate()
 	cfg, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
@@ -190,7 +162,7 @@ func TestBuildBrokerDeepCopiesMaps(t *testing.T) {
 func TestBuildBrokerRegistersExternalTools(t *testing.T) {
 	kp, _ := token.Generate()
 	caInst, _ := ca.Generate()
-	app := sampleApp()
+	app := sampleApp(t)
 	app.Broker.Tools = append(app.Broker.Tools,
 		config.Tool{
 			Name: "docs-search", External: true, Backend: "127.0.0.1:3302",
@@ -228,7 +200,6 @@ func TestBuildBrokerAbsentAPIKeyFileIsNotReportedAsEmpty(t *testing.T) {
 	caInst, _ := ca.Generate()
 	app := &config.App{
 		Broker: config.Broker{
-			LLMAuth:    config.LLMAuthAPIKey,
 			APIKeyFile: filepath.Join(t.TempDir(), "missing-key"),
 		},
 	}

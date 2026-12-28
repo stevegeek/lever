@@ -60,8 +60,8 @@ agent whatever the code that started it asked for.
 | arbitrary host path bind-mount | accepted by the runtime | bounded to the project tree |
 | host LAN / business network | full reach via host networking | **unreachable** (OrbStack routing; firewall to back it) |
 | host loopback (local tools) | n/a | only allowlisted `host:port`s; rest dropped |
-| real LLM credential in every container | ambient, shared, long-lived OAuth token in every agent | **api-key mode:** no real key in any container, only a CN-bound, short-lived `capability(llm)` token; the broker injects the Console key host-side ([§6.1](/security-model/credentials/)). **Subscription mode:** the token reaches each agent, the manager included, through a 0600 env file that is removed right after the create, never a command line ([§6](/security-model/credentials/)) |
-| exfiltration of in-tree data | n/a | **not bounded** in subscription mode; narrowed (not eliminated) under api-key closed egress, see [§8](/security-model/compromise/) |
+| real LLM credential in every container | ambient, shared, long-lived OAuth token in every agent | no real credential in any container, only a CN-bound, short-lived `capability(llm)` token; the broker injects the Console key or the subscription token host-side ([§6.1](/security-model/credentials/)) |
+| exfiltration of in-tree data | n/a | **not bounded** under open egress; narrowed (not eliminated) under closed egress, see [§8](/security-model/compromise/) |
 
 **Result:** an injected manager or worker can reach neither host secrets nor the LAN; its blast
 radius is the project subtree it was given, *plus* whatever it can send over allowed internet

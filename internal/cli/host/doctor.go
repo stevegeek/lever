@@ -223,7 +223,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult {
 			return checkManagerImage(ctx, b.MountDest(), app.Name, app.ManagerImage(), listAgents)
 		},
-		func() checkResult { return checkCredentialFile(app.Manager.CredentialFile) },
+		func() checkResult { return checkModelCredential(app.Broker.APIKeyFile, app.Broker.OAuthTokenFile) },
 		func() checkResult { return checkMcpJsonInTree(app.Tree) },
 		func() checkResult { return checkTreeBackup(app, state, time.Now()) },
 		func() checkResult { return checkDailyReset(app, state, time.Now()) },

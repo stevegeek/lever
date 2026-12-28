@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,23 +10,15 @@ const gateTmpl = "  - name: gate\n    kind: command\n    command: [sh, -c, \"mak
 	"    max_instances: 4\n    max_running: 2\n    max_runtime: 30m\n"
 
 // A command template loads with its argv as written; it is no Claude agent,
-// so no LLM grant is added and it does not count as an api-key agent.
+// so no LLM grant is added.
 func TestCommandTemplateLoads(t *testing.T) {
-	key := filepath.Join(t.TempDir(), "key")
-	mustWriteFile(t, key, "sk-x\n")
-	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: "+key, 1)
-	app := loadTemplates(t, apiKey+"templates:\n"+gateTmpl+"    egress: closed\n")
+	app := loadTemplates(t, templateBase+"templates:\n"+gateTmpl+"    egress: closed\n")
 	tm, ok := app.TemplateByName("gate")
 	if !ok || !tm.IsCommand() || !slices.Equal(tm.Command, []string{"sh", "-c", "make test"}) || !tm.EgressSealed() {
 		t.Fatalf("%+v", tm)
 	}
 	if len(tm.Obtain) != 0 {
 		t.Fatalf("a command template was given grants: %+v", tm.Obtain)
-	}
-	// Closed needs no api-key: a command run reaches nothing.
-	sub := loadTemplates(t, templateBase+"templates:\n"+gateTmpl+"    egress: closed\n")
-	if sub.AnyAPIKeyAgent() {
-		t.Fatal("a command template counted as an api-key agent")
 	}
 	if tm, _ := loadTemplates(t, templateBase+sessionTmpl).TemplateByName("session"); tm.IsCommand() {
 		t.Fatal("a template is kind agent by default")
@@ -56,7 +47,6 @@ func TestCommandTemplateRefusals(t *testing.T) {
 		"bad kind":            {strings.Replace(gateTmpl, "kind: command", "kind: script", 1), "kind \"script\" invalid"},
 		"model":               {gateTmpl + "    model: claude-x\n", "sets model"},
 		"instructions":        {gateTmpl + "    instructions_file: i.md\n", "sets instructions_file"},
-		"llm_auth":            {gateTmpl + "    llm_auth: api-key\n", "sets llm_auth"},
 		"obtain":              {gateTmpl + "    obtain: [{tool: db, op: read}]\n", "sets obtain"},
 		"delegate":            {gateTmpl + "    delegate: [{tool: db, op: read, to: [scratch]}]\n", "sets delegate"},
 		"messaging":           {gateTmpl + "    messaging: none\n", "sets messaging"},

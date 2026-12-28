@@ -29,7 +29,6 @@ func testRecord(name string) Record {
 		Kind:      KindWorker,
 		Image:     "lever.local/agent:1",
 		Workspace: "workers/" + name,
-		LLMAuth:   LLMAuthAPIKey,
 		Desired:   DesiredRunning,
 		NextStart: NextContinue,
 		StartID:   "fedcba9876543210fedcba9876543210",

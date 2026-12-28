@@ -102,7 +102,7 @@ func TestManagerRecord(t *testing.T) {
 	if ok, fresh, err := read(); err != nil || ok || fresh {
 		t.Fatalf("no record: %v %v %v", ok, fresh, err)
 	}
-	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1", APIKey: true}
+	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1"}
 	if err := pr.AdoptManager(o, podmanrt.DesiredStopped, podmanrt.NextFresh); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestDispatchConfigHasNoHubAgentHooks(t *testing.T) {
 // manager's record: only the manager's own lifecycle does.
 func TestBrokerRuntimeRefusesTheManager(t *testing.T) {
 	pr := testPodmanRuntime(t)
-	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1", APIKey: true}
+	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1"}
 	if err := pr.AdoptManager(o, podmanrt.DesiredStopped, podmanrt.NextFresh); err != nil {
 		t.Fatal(err)
 	}

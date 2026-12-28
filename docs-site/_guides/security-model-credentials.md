@@ -8,30 +8,16 @@ Part of the [security model](/security-model/). Sections keep their original § 
 
 ## 6. Credential blast radius, and the capability broker
 
-**The exposure (subscription mode).** Every agent receives the credential read from
-`manager.credential_file` as `CLAUDE_CODE_OAUTH_TOKEN` in its container's environment. Lever's own
-runtime reads the file on the host at each start of every agent, the manager included, and passes
-it through an env file (below). Every agent therefore holds the real, long-lived OAuth token. Combined with open internet egress for
-the model API ([§8](/security-model/compromise/)), a single prompt-injected worker can read the
-token and exfiltrate it, impersonating the operator's account beyond the jail. The token is ambient,
-shared, and long-lived: the highest-value secret in the system. This applies to `llm_auth: subscription` only (§6.1).
+**The risk.** A model credential in a container is ambient, shared and long-lived: with open internet
+egress ([§8](/security-model/compromise/)), one prompt-injected agent could read it and use the
+operator's account beyond the jail. So Lever puts none there. There is no setting that does: every
+agent, the manager included, reaches the model through the broker.
 
-**How the token travels.** The runtime reads the token from `manager.credential_file` at
-each start and refuses one that is empty or holds a line break or control character. A fixed
-script in the VM writes it from stdin to `/run/user/<uid>/lever/env/<agent>.env` (mode 0600, in a
-0700 directory on the run user's tmpfs); it never appears on a host or guest command line.
-`podman create --env-file` reads it, and the runtime removes the file right after `podman create`
-returns, on success and on failure, before the container is initialized or started. If the removal
-fails, the container is removed with `--force` and the start fails. A broker that stops between the
-staging and the removal leaves the file behind, so the broker removes the whole env directory when
-it starts, before it serves any start. A failed create's error output is never quoted in a wire
-answer.
-
-**Residual.** The token is in the container's environment, so the agent can read it (it must, to
-use it). Podman also keeps a container's environment in its own state on the VM's disk until the
-container is removed. Suspend, stop and delete all remove an agent's container. Lever never prints a container's environment (`podman inspect` is not run for
-it). The fix is `broker.oauth_token_file` in an api-key instance (§6.1), which keeps the token on
-the host.
+**What an older Lever left.** Earlier versions could pass a Claude subscription token to each
+container. A record made that way starts through the broker at its next start. A container that was
+already running keeps the token in its environment until it stops, so restart every agent after
+the upgrade. The broker removes any leftover token file (`/run/user/<uid>/lever/env`) in the VM when
+it starts. If you ever ran an agent with the token inside, mint a new one and drop the old.
 
 **The mechanism.** A host-side capability broker holds the raw credential and never projects it
 into a container. Agents present their mTLS identity and exchange it for a short-TTL, CN-bound,
@@ -39,38 +25,32 @@ typed Ed25519-signed capability token (`internal/cap/token`) scoped to what thei
 Constraints are fixed at mint; there is no holder-side attenuation. The broker is reachable only via
 the allowlisted host alias and is the sole minter, so a worker's token is strictly weaker than the
 manager's and a delegated token is an online mint, never an offline hand-off. §6.1 covers the
-api-key mode and the mixed-instance residual; §6.2 lists what the broker enforces.
+model; §6.2 lists what the broker enforces.
 
-### 6.1 Api-key mode and the mixed-instance residual
+### 6.1 The model credential
 
-An agent in **`llm_auth: api-key`** mode (the default) holds only
-a short-lived, CN-bound `capability(llm)` token and routes the model through the broker `/llm` proxy,
-which strips the token and injects the real Console key host-side. Such an agent **never receives a
-real Anthropic credential**. Adding **`egress: closed`** (valid only for a uniformly api-key instance)
-then seals outbound network to the broker alone ([§2.2](/security-model/jail/)), closing the §6 blast radius entirely for that
-instance. `egress: closed` on a worker or a template does the same for that worker, or that template's
-agents, alone.
+An agent holds only a short-lived, CN-bound `capability(llm)` token and routes the model through the
+broker `/llm` proxy, which strips the token and injects the real credential host-side. Adding
+**`egress: closed`** then seals outbound network to the broker alone ([§2.2](/security-model/jail/)):
+for the whole instance, or for one worker or one template's agents.
 
-**Mixed instances are unsupported, rejected at config validation.** The instance's `egress` is jail-wide: a
-subscription agent needs open egress, so in a *mixed* instance `egress: closed` could not seal the
-api-key agents, and any of them could reach `api.anthropic.com` directly.
+**The Claude Code environment.** The boot command drops `CLAUDE_CODE_OAUTH_TOKEN` and
+`CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` from the environment Claude Code starts with, so an image that
+sets one cannot take an agent off this path.
 
-**No placeholder.** The manager's token travels like a worker's, through its env
-file at each start (§6, above); api-key mode sets no placeholder key.
+**A Console key: `broker.api_key_file`.** Sent upstream as `x-api-key`.
 
-**A subscription token without the exposure: `broker.oauth_token_file`.** An all-api-key instance
-may give the broker a Claude subscription OAuth token instead of a Console key. Nothing changes in
-the jail: each agent still holds only its `capability(llm)` token, `egress: closed` still seals the
-network to the broker, and the token is in no container. The `/llm` proxy
+**A subscription token: `broker.oauth_token_file`.** The `/llm` proxy
 verifies the capability as before, then rebuilds the upstream request from an allowlist of headers
 with `Authorization: Bearer <token>` and the OAuth beta, and passes back only an allowlist of answer
 headers (the rate-limit headers among them, so an agent sees how near the subscription is to its
 limits; no organization id, cookie or trailer), so no account identity of the subscription reaches
 an agent. The token is read
 from its `0600` file on every call (`internal/broker/llmproxy.go`), so rotating it needs no restart
-and a file that loses its mode fails closed. The residual is the subscription's own: every agent's
-calls are the subscription owner's usage, and a compromised agent can spend it through its
-capability as it can a Console key's.
+and a file that loses its mode fails closed.
+
+**Residual.** Every agent's calls are the credential owner's usage: a compromised agent can spend it
+through its capability until the agent is revoked or its budget is reached.
 
 ### 6.2 What the broker enforces
 
@@ -119,9 +99,9 @@ and agent starts, agent states) are not on
 - **`/bootstrap` is single-use.** The first manager-enrolment ticket latches the broker; every later
   `/bootstrap` returns 403 (`internal/broker/bootstrap.go`). `apply` tolerates that 403 so re-apply is
   idempotent, but the latch bounds manager-identity minting to one per broker process.
-- **No model credential reaches an agent in api-key mode.** Lever's runtime passes no
-  `ANTHROPIC_API_KEY`, placeholder or real, and no OAuth token to an api-key agent, the manager
-  included; it holds only its `capability(llm)` token.
+- **No model credential reaches an agent.** Lever's runtime passes no `ANTHROPIC_API_KEY` and no
+  OAuth token to any container, the manager's included; an agent holds only its `capability(llm)`
+  token.
 - **Operator directives authenticate the requester; they mint no capability.** A separate,
   operator-signed channel lets an agent verify that an instruction genuinely came from the human
   operator (its own SSH signing key, held to a similar host-side trust posture as the credentials

@@ -138,7 +138,6 @@ func cmdInit(args []string, l *slog.Logger) int {
 		Home:                home,
 		SettingsPath:        filepath.Join(home, ".claude", "settings.json"),
 		ManagedSettingsPath: agent.ManagedSettingsPath,
-		LLMAuth:             envOr("LEVER_LLM_AUTH", agent.LLMAuthSubscription),
 		Log:                 func(format string, args ...any) { l.Info(fmt.Sprintf(format, args...)) },
 		MCPAdd:              newClaudeMCPAt(wire.AgentClaudePath).Add,
 		Self:                self,
@@ -252,11 +251,10 @@ func cmdBoot(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("boot", flag.ContinueOnError)
 	bootstrapPath := fs.String("bootstrap", defaultBootstrapPath(), "path to bootstrap.json")
 	idDir := fs.String("id-dir", defaultIDDir(), "directory for the agent identity (cert+key+ca)")
-	settingsPath := fs.String("settings", "", "path to the claude settings.json whose env block receives ANTHROPIC_AUTH_TOKEN/BASE_URL (api-key mode)")
+	settingsPath := fs.String("settings", "", "path to the claude settings.json whose env block receives ANTHROPIC_AUTH_TOKEN/BASE_URL")
 	managedPath := fs.String("managed-settings", "", "path to Claude Code's managed-settings.json, which receives the bootstrap's claude block (auto_compact_window, after_compact_note); empty skips it")
 	var tools toolsFlag
 	fs.Var(&tools, "tools", "comma-separated broker tool names to register via claude mcp add")
-	llmAuth := fs.String("llm-auth", agent.LLMAuthSubscription, "LLM auth mode: 'api-key' obtains a capability(llm) token and writes ANTHROPIC_AUTH_TOKEN/BASE_URL into the claude settings.json env block; 'subscription' (default) leaves those keys absent and uses the user's own key")
 	enrolOnly := fs.Bool("enrol-only", false, "enrol + write the identity only; skip the claude mcp registration and env overlay (no `claude` binary required — used by the VM-level acceptance gate, which drives lever-agent's CLI verbs directly)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -270,7 +268,6 @@ func cmdBoot(ctx context.Context, args []string) error {
 		SettingsPath:        *settingsPath,
 		ManagedSettingsPath: *managedPath,
 		Log:                 warnf,
-		LLMAuth:             *llmAuth,
 		MCPAdd:              newClaudeMCP().Add,
 	}
 	if *enrolOnly {
@@ -281,7 +278,6 @@ func cmdBoot(ctx context.Context, args []string) error {
 		cfg.SettingsPath = ""
 		cfg.ManagedSettingsPath = ""
 		cfg.Log = nil
-		cfg.LLMAuth = ""
 		cfg.MCPAdd = nil
 	}
 	return agent.Boot(ctx, cfg)
@@ -440,9 +436,8 @@ func cmdServeCapability(ctx context.Context, args []string) error {
 
 type renewOpts struct {
 	idDir, brokerURL, bootstrapPath string
-	// llmAuth "api-key" also requests a fresh ANTHROPIC_AUTH_TOKEN after the
-	// cert is renewed and rewrites the claude settings.json env block.
-	llmAuth      string
+	// settingsPath, when set, also gets a fresh ANTHROPIC_AUTH_TOKEN after
+	// the cert is renewed.
 	settingsPath string
 }
 
@@ -459,7 +454,6 @@ func renewOnce(ctx context.Context, opts renewOpts) error {
 		Identity:     id,
 		IDDir:        opts.idDir,
 		BrokerURL:    bURL,
-		LLMAuth:      opts.llmAuth,
 		SettingsPath: opts.settingsPath,
 	})
 }
@@ -472,8 +466,7 @@ func cmdRenew(ctx context.Context, args []string) error {
 	idDir, brokerURL, bootstrapPath := commonFlags(fs, "directory for the agent identity", "path to bootstrap.json")
 	loop := fs.Bool("loop", false, "run as a renewal daemon (renew then sleep -interval, repeat until signal)")
 	interval := fs.Duration("interval", 12*time.Hour, "renewal interval in loop mode (default 12h; cert TTL is 24h)")
-	llmAuth := fs.String("llm-auth", agent.LLMAuthSubscription, "LLM auth mode: 'api-key' refreshes ANTHROPIC_AUTH_TOKEN after each cert renewal")
-	settingsPath := fs.String("settings", "", "path to the claude settings.json whose env block is rewritten on -llm-auth api-key refresh")
+	settingsPath := fs.String("settings", "", "path to the claude settings.json whose env block gets a fresh ANTHROPIC_AUTH_TOKEN after each cert renewal")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -481,7 +474,6 @@ func cmdRenew(ctx context.Context, args []string) error {
 		idDir:         *idDir,
 		brokerURL:     *brokerURL,
 		bootstrapPath: *bootstrapPath,
-		llmAuth:       *llmAuth,
 		settingsPath:  *settingsPath,
 	}
 	if !*loop {

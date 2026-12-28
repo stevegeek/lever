@@ -47,7 +47,6 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		// Own instructions_file only, never the manager's. Read at dispatch.
 		InstructionsPath: app.WorkerInstructionsPath(g),
 		TaskPath:         app.WorkerTaskPath(g),
-		APIKey:           app.EffectiveWorkerLLMAuth(g) == config.LLMAuthAPIKey,
 		Recyclable:       g.Recyclable,
 		Claude:           app.WorkerClaude(g),
 		// Own resources only — never the manager's.

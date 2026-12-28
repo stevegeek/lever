@@ -21,8 +21,6 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 )
 
-const testToken = "sk-ant-oat01-TESTSECRET"
-
 // fakeContainer is one container in the fake guest.
 type fakeContainer struct {
 	id, name, state string
@@ -105,6 +103,11 @@ func (g *fakeGuest) RunStdin(_ context.Context, stdin io.Reader, env map[string]
 	defer g.mu.Unlock()
 	step := stepOf(argv)
 	g.calls = append(g.calls, call{step: step, argv: argv, stdin: string(in), env: env})
+	// No start of any kind hands podman the subscription token, or an env
+	// file that could hold it.
+	if all := fmt.Sprint(argv, env, string(in)); strings.Contains(all, "CLAUDE_CODE_OAUTH_TOKEN") || strings.Contains(all, "--env-file") {
+		g.t.Errorf("%s stages a token: %q", step, argv)
+	}
 	if code, ok := g.fail[step]; ok {
 		return proc.Result{Code: code, Stderr: g.stderr[step]}, fmt.Errorf("exit status %d", code)
 	}
@@ -169,10 +172,8 @@ func stepOf(argv []string) string {
 			return "read-output"
 		case strings.Contains(s, "start.json"):
 			return "stage-start"
-		case strings.Contains(s, "lever/env") && strings.Contains(s, "cat >"):
-			return "stage-env"
 		case strings.Contains(s, "lever/env"):
-			return "remove-env"
+			return "sweep-env"
 		case strings.Contains(s, "podman unshare"):
 			return "remove-home"
 		case strings.Contains(s, `/home" || exit 1`):
@@ -319,12 +320,10 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		return proc.Result{Stdout: path.Join(argv[4], argv[5])}, nil
 	case "ensure-home":
 		return proc.Result{Stdout: argv[4] + "/" + argv[5] + "/home"}, nil
-	case "stage-env":
-		return proc.Result{Stdout: "/run/user/501/lever/env/" + argv[4] + ".env"}, nil
 	case "remove-home":
 		delete(g.outputs, argv[5])
 		return proc.Result{}, nil
-	case "stage-start", "remove-env", "remove-ticket", "check-char":
+	case "stage-start", "sweep-env", "remove-ticket", "check-char":
 		return proc.Result{}, nil
 	}
 	g.t.Errorf("unexpected guest call %q", argv)
@@ -446,7 +445,6 @@ func verbRuntime(t *testing.T) (*Runtime, *fakeGuest, *mountStub) {
 	c.LockDir, c.InstructionsDir = t.TempDir(), t.TempDir()
 	now := listNow
 	c.Now = func() time.Time { return now }
-	c.Credential = func() (string, error) { return testToken, nil }
 	r, err := New(c)
 	if err != nil {
 		t.Fatal(err)
@@ -462,7 +460,7 @@ func verbRuntime(t *testing.T) (*Runtime, *fakeGuest, *mountStub) {
 func startOpts(name string) agentrt.StartOpts {
 	return agentrt.StartOpts{
 		Worker: name, Task: "do the thing", Harness: "claude", Project: "proj",
-		Image: "lever.local/agent:1", Model: "claude-x", APIKey: true,
+		Image: "lever.local/agent:1", Model: "claude-x",
 		Instructions: "be good", WorkspaceSubdir: "workers/" + name,
 		Volumes: []agentrt.VolumeMount{
 			{Source: "/run/user/501/lever/tickets/" + name, Target: "/run/lever", ReadOnly: true},
@@ -502,7 +500,7 @@ func noRecord(t *testing.T, r *Runtime, name string) {
 	}
 }
 
-func TestStartAPIKey(t *testing.T) {
+func TestStart(t *testing.T) {
 	r, g, m := verbRuntime(t)
 	if err := r.Start(context.Background(), startOpts("worker")); err != nil {
 		t.Fatal(err)
@@ -513,7 +511,7 @@ func TestStartAPIKey(t *testing.T) {
 	}
 	rec := mustRecord(t, r, "worker")
 	if rec.Desired != DesiredRunning || rec.NextStart != NextContinue || rec.Kind != KindWorker ||
-		rec.LLMAuth != LLMAuthAPIKey || rec.MemoryBytes != 2<<30 || rec.CPUs != "1.5" || rec.Model != "claude-x" ||
+		rec.MemoryBytes != 2<<30 || rec.CPUs != "1.5" || rec.Model != "claude-x" ||
 		rec.Workspace != "workers/worker" || !hexIDRE.MatchString(rec.ID) || !hexIDRE.MatchString(rec.StartID) ||
 		!rec.StartedAt.Equal(listNow) || rec.Env[agentrt.SkipPermissionsEnv] != "1" {
 		t.Fatalf("record = %+v", rec)
@@ -532,7 +530,7 @@ func TestStartAPIKey(t *testing.T) {
 		t.Fatalf("stage argv = %q", cs[0].argv)
 	}
 	run := g.callsOf("create")[0].argv
-	wantArgv, err := runArgv(r.c, rec, testTree+"/workers/worker", "")
+	wantArgv, err := runArgv(r.c, rec, testTree+"/workers/worker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,56 +567,9 @@ func TestStartAPIKey(t *testing.T) {
 	}
 }
 
-func TestStartSubscriptionEnvFile(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	o := startOpts("worker")
-	o.APIKey = false
-	if err := r.Start(context.Background(), o); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "create", "remove-env", "init", "start"}
-	if got := g.steps(); !slices.Equal(got, want) {
-		t.Fatalf("steps = %q, want %q", got, want)
-	}
-	if st := g.callsOf("stage-env")[0].stdin; st != "CLAUDE_CODE_OAUTH_TOKEN="+testToken+"\n" {
-		t.Fatalf("env stdin = %q", st)
-	}
-	run := g.callsOf("create")[0].argv
-	if i := slices.Index(run, "--env-file"); i < 0 || run[i+1] != "/run/user/501/lever/env/worker.env" {
-		t.Fatalf("run argv = %q", run)
-	}
-	assertNoToken(t, g)
-	if rec := mustRecord(t, r, "worker"); rec.LLMAuth != LLMAuthSubscription || rec.Env[llmAuthEnv] != LLMAuthSubscription {
-		t.Fatalf("record = %+v", rec)
-	}
-	raw, err := os.ReadFile(r.c.Store.path)
-	if err != nil || strings.Contains(string(raw), testToken) {
-		t.Fatalf("the token reached the records file (%v)", err)
-	}
-}
-
-// assertNoToken scans every recorded argv and env for the token.
-func assertNoToken(t *testing.T, g *fakeGuest) {
-	t.Helper()
-	for _, c := range g.calls {
-		if strings.Contains(strings.Join(c.argv, " "), testToken) {
-			t.Fatalf("the token is on an argv: %q", c.step)
-		}
-		for k, v := range c.env {
-			if strings.Contains(k+v, testToken) {
-				t.Fatalf("the token is in an env: %q", c.step)
-			}
-		}
-		if c.step != "stage-env" && strings.Contains(c.stdin, testToken) {
-			t.Fatalf("the token went to %q", c.step)
-		}
-	}
-}
-
 func TestStartFailurePoints(t *testing.T) {
 	cases := []struct {
 		name      string
-		sub       bool
 		fail      string
 		mounts    *mountStub
 		wantSteps []string
@@ -627,12 +578,8 @@ func TestStartFailurePoints(t *testing.T) {
 		{name: "resolve", fail: "resolve", wantSteps: []string{"ps", "resolve", "ps"}},
 		{name: "home", fail: "ensure-home", wantSteps: []string{"ps", "resolve", "ensure-home", "ps"}},
 		{name: "stage start", fail: "stage-start", wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "ps"}},
-		{name: "stage env", sub: true, fail: "stage-env",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "remove-env", "ps"}},
-		{name: "create", sub: true, fail: "create",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "create", "remove-env", "ps", "ps"}},
-		{name: "env removal", sub: true, fail: "remove-env",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "create", "remove-env", "ps", "rm-force", "ps"}},
+		{name: "create", fail: "create",
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "ps", "ps"}},
 		{name: "init", fail: "init",
 			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}},
 		{name: "start", fail: "start",
@@ -654,9 +601,7 @@ func TestStartFailurePoints(t *testing.T) {
 				m.treeProblems, m.treeErr = tc.mounts.treeProblems, tc.mounts.treeErr
 			}
 			g.fail[tc.fail] = 1
-			o := startOpts("worker")
-			o.APIKey = !tc.sub
-			err := r.Start(context.Background(), o)
+			err := r.Start(context.Background(), startOpts("worker"))
 			if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
 				t.Fatalf("Start = %v", err)
 			}
@@ -669,10 +614,6 @@ func TestStartFailurePoints(t *testing.T) {
 			}
 			if len(g.containers) != 0 {
 				t.Fatalf("a container was left: %+v", g.containers)
-			}
-			assertNoToken(t, g)
-			if strings.Contains(err.Error(), testToken) {
-				t.Fatal("the token is in the error")
 			}
 		})
 	}
@@ -1113,7 +1054,7 @@ func TestDelete(t *testing.T) {
 	if err := r.Delete(ctx, "worker", ""); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "rm-force", "remove-home", "remove-ticket", "remove-env", "ps"}
+	want := []string{"ps", "rm-force", "remove-home", "remove-ticket", "ps"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
@@ -1201,7 +1142,7 @@ func TestAdopt(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := mustRecord(t, r, "old")
-	if !hexIDRE.MatchString(got.ID) || got.Desired != DesiredSuspended || got.Env[llmAuthEnv] != got.LLMAuth {
+	if !hexIDRE.MatchString(got.ID) || got.Desired != DesiredSuspended {
 		t.Fatalf("adopted = %+v", got)
 	}
 	if s, _ := r.readInstructions("old"); s != "old instructions" {
@@ -1232,7 +1173,7 @@ func TestAdoptRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec.Kind != KindSpawned || rec.Desired != DesiredStopped || rec.NextStart != NextFresh ||
-		rec.StartID != "" || !rec.StartedAt.IsZero() || rec.Image != "lever.local/agent:1" || rec.LLMAuth != LLMAuthAPIKey ||
+		rec.StartID != "" || !rec.StartedAt.IsZero() || rec.Image != "lever.local/agent:1" ||
 		rec.Env[agentrt.SkipPermissionsEnv] != "1" || rec.MemoryBytes != 2<<30 {
 		t.Fatalf("record = %+v", rec)
 	}
@@ -1335,29 +1276,6 @@ func TestStartFileAtEveryStart(t *testing.T) {
 	}
 }
 
-func TestSubscriptionCredentialRefusals(t *testing.T) {
-	for name, cred := range map[string]func() (string, error){
-		"nil":        nil,
-		"error":      func() (string, error) { return "", errors.New("no file") },
-		"empty":      func() (string, error) { return "  \n", nil },
-		"line break": func() (string, error) { return "a\nB=c", nil },
-	} {
-		t.Run(name, func(t *testing.T) {
-			r, g, _ := verbRuntime(t)
-			r.c.Credential = cred
-			o := startOpts("worker")
-			o.APIKey = false
-			if err := r.Start(context.Background(), o); err == nil {
-				t.Fatal("started")
-			}
-			if len(g.callsOf("create")) != 0 || len(g.callsOf("stage-env")) != 0 {
-				t.Fatalf("steps = %q", g.steps())
-			}
-			noRecord(t, r, "worker")
-		})
-	}
-}
-
 func TestMemoryBytes(t *testing.T) {
 	for in, want := range map[string]int64{"": 0, "512Mi": 512 << 20, "2Gi": 2 << 30, "1536MiB": 1536 << 20, "3GiB": 3 << 30} {
 		if got, err := memoryBytes(in); err != nil || got != want {
@@ -1427,18 +1345,6 @@ func TestDeleteRefusesForeignContainer(t *testing.T) {
 	mustRecord(t, r, "worker")
 }
 
-func TestRunAndEnvRemovalFailureReportsBoth(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	g.fail["create"] = 125
-	g.fail["remove-env"] = 1
-	o := startOpts("worker")
-	o.APIKey = false
-	err := r.Start(context.Background(), o)
-	if err == nil || !strings.Contains(err.Error(), "removing agent env") {
-		t.Fatalf("Start = %v", err)
-	}
-}
-
 func TestTreePlan(t *testing.T) {
 	got := treePlan("/t", []jail.LiveMount{
 		{Target: "/workspace", Source: "/t/w/a"},
@@ -1448,6 +1354,43 @@ func TestTreePlan(t *testing.T) {
 	})
 	if !maps.Equal(got, map[string]string{"/workspace": "w/a", "/s": "."}) {
 		t.Fatalf("treePlan = %v", got)
+	}
+}
+
+// A record of an older lever that says the container holds the subscription
+// token starts through the broker at its next start, its conversation kept,
+// and is written back without the mode.
+func TestOldSubscriptionRecordResumesThroughTheBroker(t *testing.T) {
+	for kind, shape := range map[string]string{
+		KindManager: `"workspace":".","tree_mounts":[{"rel":"kb","read_only":true}]`,
+		KindWorker:  `"workspace":"workers/w"`,
+		KindSpawned: `"workspace":"sessions/w"`,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			r, g, _ := verbRuntime(t)
+			raw := fmt.Sprintf(`{"version":1,"migration":"done","agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":%q,`+
+				`"image":"lever.local/agent:1",%s,"mounts":[],"env":{"LEVER_BOOTSTRAP":"/run/lever/bootstrap.json","LEVER_START":"/run/lever/start.json",`+
+				`"LEVER_LLM_AUTH":"subscription","CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS":"0"},"llm_auth":"subscription",`+
+				`"desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`, kind, shape)
+			if err := writeRaw(r.c.Store, raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Resume(context.Background(), "w", ""); err != nil {
+				t.Fatal(err)
+			}
+			if st := lastStart(t, g); st.Mode != ModeContinue {
+				t.Fatalf("start = %+v, want the conversation continued", st)
+			}
+			run := g.callsOf("create")[0].argv
+			if !slices.Contains(run, "LEVER_LLM_AUTH=api-key") || slices.Contains(run, "LEVER_LLM_AUTH=subscription") ||
+				!slices.Contains(run, "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=0") {
+				t.Fatalf("run argv = %q", run)
+			}
+			b, err := os.ReadFile(r.c.Store.path)
+			if err != nil || strings.Contains(string(b), "subscription") || strings.Contains(string(b), "llm_auth") {
+				t.Fatalf("records after the start (%v): %s", err, b)
+			}
+		})
 	}
 }
 

@@ -58,12 +58,12 @@ func TestCommandArgv(t *testing.T) {
 	if got := m.calls[0]; len(got) != 2 || got[0].Target != "/workspace" || got[1] != (jail.LiveMount{Target: "/workspace/input", Source: ws + "/input", ReadOnly: true}) {
 		t.Fatalf("mount check %+v", got)
 	}
-	for _, step := range []string{"stage-start", "stage-env", "seal4", "seal6"} {
+	for _, step := range []string{"stage-start", "seal4", "seal6"} {
 		if len(g.callsOf(step)) != 0 {
 			t.Errorf("a command run's start made %s", step)
 		}
 	}
-	if rec.Run.ContainerID == "" || rec.SealedID != rec.Run.ContainerID || rec.Run.BootID != g.bootID() || rec.LLMAuth != "" || len(rec.Env) != 0 {
+	if rec.Run.ContainerID == "" || rec.SealedID != rec.Run.ContainerID || rec.Run.BootID != g.bootID() || len(rec.Env) != 0 {
 		t.Fatalf("record %+v %+v", rec, rec.Run)
 	}
 
@@ -426,7 +426,6 @@ func TestCommandRecordCheck(t *testing.T) {
 		"a pass with no code": func(r *Record) {
 			r.Run.Result = &cmdrun.Result{Result: cmdrun.Passed, EndedBy: cmdrun.EndedExit, FinishedAt: listNow}
 		},
-		"an auth mode":     func(r *Record) { r.LLMAuth = LLMAuthAPIKey },
 		"a model":          func(r *Record) { r.Model = "claude-opus-5-6" },
 		"an env":           func(r *Record) { r.Env = map[string]string{"LEVER_START": startPath} },
 		"a writable mount": func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/x"}} },
@@ -441,7 +440,7 @@ func TestCommandRecordCheck(t *testing.T) {
 		"no timeout":       func(r *Record) { r.Run.TimeoutSeconds = 0 },
 		"a bad ending":     func(r *Record) { r.Run.Ending = "exit" },
 		"a bad boot id":    func(r *Record) { r.Run.BootID = "x" },
-		"an agent command": func(r *Record) { r.Kind = KindSpawned; r.LLMAuth = LLMAuthAPIKey },
+		"an agent command": func(r *Record) { r.Kind = KindSpawned },
 	} {
 		bad := rec
 		run := *rec.Run

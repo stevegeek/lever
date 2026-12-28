@@ -36,23 +36,16 @@ func writeTmpConfig(t *testing.T) string {
 	return filepath.Join(dir, config.CanonicalName)
 }
 
-// Egress is an explicit posture, decoupled from llm_auth: closed only when
-// `egress: closed` is set; api-key alone leaves egress open.
+// Egress is an explicit posture: closed only when
+// `egress: closed` is set.
 func TestApplyEgressPostureFromConfig(t *testing.T) {
-	closedApp := &config.App{Egress: config.EgressClosed, Broker: config.Broker{LLMAuth: config.LLMAuthAPIKey, JailPort: 8443}}
+	closedApp := &config.App{Egress: config.EgressClosed, Broker: config.Broker{JailPort: 8443}}
 	if !closedApp.ClosedInternetEgress() {
 		t.Fatal("egress: closed must resolve closed egress")
 	}
-	openApp := &config.App{Broker: config.Broker{LLMAuth: config.LLMAuthAPIKey, JailPort: 8443}}
+	openApp := &config.App{Broker: config.Broker{JailPort: 8443}}
 	if openApp.ClosedInternetEgress() {
-		t.Fatal("api-key WITHOUT egress: closed must leave egress open (decoupled)")
-	}
-}
-
-func TestApplyOpenEgressForSubscription(t *testing.T) {
-	app := &config.App{Broker: config.Broker{LLMAuth: config.LLMAuthSubscription, JailPort: 8443}}
-	if app.ClosedInternetEgress() {
-		t.Fatal("subscription instance must not resolve closed egress")
+		t.Fatal("without egress: closed, egress is open")
 	}
 }
 

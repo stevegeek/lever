@@ -22,7 +22,6 @@ type ManagerOpts struct {
 	Image         string
 	Model         string
 	Instructions  string
-	APIKey        bool // llm_auth: api-key, else subscription
 	SkipRmConfirm bool
 	Resources     agentrt.Resources // Memory "8Gi", CPU "4" or "500m"
 	TreeMounts    []TreeMount       // app.ManagerTreeMounts()
@@ -53,10 +52,6 @@ func (r *Runtime) managerShape(o ManagerOpts) (Record, error) {
 	if len(o.Instructions) > agentrt.MaxInstructionsBytes {
 		return fail("instructions over %d bytes", agentrt.MaxInstructionsBytes)
 	}
-	llm := LLMAuthSubscription
-	if o.APIKey {
-		llm = LLMAuthAPIKey
-	}
 	skip := "0"
 	if o.SkipRmConfirm {
 		skip = "1"
@@ -76,7 +71,7 @@ func (r *Runtime) managerShape(o ManagerOpts) (Record, error) {
 	now := r.c.Now()
 	rec := Record{
 		Name: o.Name, ID: id, Kind: KindManager, Image: o.Image, Workspace: managerWorkspace,
-		Mounts: append([]Mount{}, o.Shared...), Env: fixedEnv(llm, skip), LLMAuth: llm, Model: o.Model,
+		Mounts: append([]Mount{}, o.Shared...), Env: fixedEnv(skip), Model: o.Model,
 		MemoryBytes: mem, CPUs: o.Resources.CPU,
 		TreeMounts: append([]TreeMount(nil), o.TreeMounts...), NestedVirt: o.NestedVirt,
 		Desired: DesiredRunning, NextStart: NextContinue, StartID: sid,
@@ -151,7 +146,7 @@ func (r *Runtime) Reshape(ctx context.Context, o ManagerOpts) error {
 			return fmt.Errorf("podmanrt: the record of %q changed during a reshape", o.Name)
 		}
 		rec.Image, rec.Workspace, rec.Mounts, rec.Env = shape.Image, shape.Workspace, shape.Mounts, shape.Env
-		rec.LLMAuth, rec.Model, rec.MemoryBytes, rec.CPUs = shape.LLMAuth, shape.Model, shape.MemoryBytes, shape.CPUs
+		rec.Model, rec.MemoryBytes, rec.CPUs = shape.Model, shape.MemoryBytes, shape.CPUs
 		rec.TreeMounts, rec.NestedVirt = shape.TreeMounts, shape.NestedVirt
 		return nil
 	})

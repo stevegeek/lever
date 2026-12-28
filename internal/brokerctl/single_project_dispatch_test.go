@@ -127,7 +127,6 @@ func TestSingleProjectWorkerDispatchAndList(t *testing.T) {
 	app := &config.App{
 		Name: "demo", Backend: "orbstack", Tree: tree,
 		Manager: config.Manager{Image: "img"},
-		Broker:  config.Broker{LLMAuth: config.LLMAuthSubscription},
 		Workers: []config.Worker{
 			{Name: "a", Dir: "workers/a"},
 			{Name: "b", Dir: "workers/b"},
@@ -142,6 +141,7 @@ func TestSingleProjectWorkerDispatchAndList(t *testing.T) {
 	}
 
 	rt := &fakeWorkerRuntime{agents: map[string][]agentrt.Agent{}} // both workers absent
+	app.Broker.APIKeyFile = writeKeyFile(t, "sk-test", 0o600)
 	cfg, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
 	if err != nil {
 		t.Fatalf("BuildBroker: %v", err)

@@ -9,7 +9,8 @@
 # result from podman, the output, the refusals), `lever stop` and a resume, `lever
 # up` applying a config change, a warm `lever up`, `lever up --wait` under a
 # held lock, `lever conversation new`, a killed manager coming back on its
-# conversation, `lever up --fresh`, `lever attach`, the subscription token,
+# conversation, `lever up --fresh`, `lever attach`, the subscription token on
+# the host, a record of an older lever that had it in the container,
 # nested virtualization (when the host has it), the upgrade of a Lever 1.x
 # instance with lever-upgrade-1x, and doctor. `make test-lima-e2e` covers
 # the jail and the broker alone.
@@ -269,7 +270,6 @@ $session_rooms
 broker:
   jail_port: $JP
   admin_port: $AP
-  llm_auth: api-key
   api_key_file: console-api-key
 $BROKER_EXTRA
 remote:
@@ -580,7 +580,7 @@ checkx "the manager's container carries lever.agent=$NAME" '[ "$(X ps --filter l
 checkx "PID 1 in the manager is lever-agent (init)" '[ "$(MG cat /proc/1/comm)" = lever-agent ]'
 mpenv=$(MG sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
 checkx "the manager's PID 1 environment is readable (names HOME)" 'printf "%s\n" "$mpenv" | grep -qx HOME'
-checkx "nor a model credential (api-key mode: the broker holds the key)" 'printf "%s\n" "$mpenv" | grep -qx HOME && ! printf "%s\n" "$mpenv" | grep -qx -e ANTHROPIC_API_KEY -e CLAUDE_CODE_OAUTH_TOKEN'
+checkx "nor a model credential (the broker holds the key)" 'printf "%s\n" "$mpenv" | grep -qx HOME && ! printf "%s\n" "$mpenv" | grep -qx -e ANTHROPIC_API_KEY -e CLAUDE_CODE_OAUTH_TOKEN'
 checkx "the record is kind manager, workspace . ($(mrec kind), $(mrec workspace))" '[ "$(mrec kind)" = manager ] && [ "$(mrec workspace)" = . ]'
 checkx "the tree holds no enrolment ticket" '[ ! -e "$INST/workspace/.lever/bootstrap.json" ]'
 check "the ticket is staged in the guest, in the manager's start directory" G sh -c 'test -s "/run/user/$(id -u)/lever/tickets/$1/bootstrap.json"' _ "$NAME"
@@ -659,7 +659,7 @@ guest_unreachable() {
 	done
 }
 guest_unreachable open
-# The closed posture is valid here (every agent is api-key); apply rebuilds
+# The closed posture is valid here (every agent calls the model through the broker); apply rebuilds
 # the egress chain while the worker runs, then the open posture comes back.
 EGRESS=closed write_config "$IMAGE_LINE"
 (cd "$INST" && timeout 900 "$LEVER" apply 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
@@ -2029,29 +2029,34 @@ checkx "a bad template file fails the up, naming the file ($rc)" '[ "$rc" != 0 ]
 checkx "the manager keeps running" 'mup'
 rm -f "$INST/templates.d/bad.yaml"
 kill "$FAKE_UP" 2>/dev/null
-# Subscription mode (llm_auth: subscription, manager.credential_file): the
-# token reaches the manager through an env file Lever stages for its start
-# and removes after it. A closed agent template needs api-key, so shut is
-# opened for this run; teardown follows, so nothing restores it.
-python3 - "$INST/lever.yaml" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-s = s.replace("  llm_auth: api-key\n", "  llm_auth: subscription\n", 1)
-s = s.replace("    egress: closed\n    input_root: inputs\n", "    egress: open\n    input_root: inputs\n", 1)
-s = "".join(l for l in s.splitlines(True) if not l.startswith(("  oauth_token_file:", "  llm_upstream:", "    max_budget:")))
-s = s.replace("  prompt_file: manager.md\n", "  prompt_file: manager.md\n  credential_file: oauth-token\n", 1)
-open(p, "w").write(s)
-PY
+# An older lever could put the token into the container, and said so in the
+# record. Such a record starts through the broker, its conversation kept, and
+# an env file the old lever left behind is removed.
+say "a record of an older lever's subscription mode starts through the broker"
+sed -i.bak '/^  llm_upstream:/d' "$INST/lever.yaml"
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-sub.log" 2>&1); rc=$?
-tail -2 "$WORK/up-sub.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up in subscription mode succeeds ($rc)" '[ "$rc" = 0 ] && mup'
-checkx "the record reads subscription ($(mrec llm_auth))" '[ "$(mrec llm_auth)" = subscription ]'
-checkx "no env file is left in the guest after the manager's start" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
+python3 - "$INST/.lever-state/runtime/agents.json" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+f = json.load(open(p))
+for a in f["agents"]:
+    if a["kind"] != "command":
+        a["llm_auth"] = "subscription"
+        a["env"]["LEVER_LLM_AUTH"] = "subscription"
+fd = os.open(p + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as w:
+    json.dump(f, w)
+os.replace(p + ".new", p)
+PY
+G sh -c 'd=/run/user/$(id -u)/lever/env; mkdir -p "$d" && (umask 077 && echo CLAUDE_CODE_OAUTH_TOKEN=left-behind > "$d/worker.env")'
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-old.log" 2>&1); rc=$?
+tail -2 "$WORK/up-old.log" | mask_secrets | sed 's/^/      | /'
+checkx "lever up starts the manager from the old record ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "the record holds the mode no more" '[ -z "$(mrec llm_auth)" ]'
+checkx "the left-behind env file is gone" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
 tlen=$(MG sh -c 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | wc -c' 2>/dev/null | tr -d ' ')
-checkx "the token's length in the manager equals the file's (${tlen:-?} bytes)" '[ -n "$tlen" ] && [ "$tlen" = "$(printf %s "$OTOK" | wc -c | tr -d " ")" ]'
-checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-sub.log" "$INST/.lever-state/runtime/agents.json"'
+checkx "the manager's environment holds no token (${tlen:-?} bytes)" '[ "$tlen" = 0 ]'
+checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-old.log" "$INST/.lever-state/runtime/agents.json"'
 
 # A template that builds its image from a recipe (T2041): the build runs in the
 # VM on the manager's image, the tag follows the recipe, an old agent keeps
@@ -2215,7 +2220,6 @@ workers:
 broker:
   jail_port: $NJP
   admin_port: $NAP
-  llm_auth: api-key
   api_key_file: console-api-key
 EOF
 	NVP() { limactl shell --workdir / "$NV_VM" -- sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
@@ -2279,7 +2283,6 @@ workers:
 broker:
   jail_port: $LJP
   admin_port: $LAP
-  llm_auth: api-key
   api_key_file: console-api-key
 remote:
   enabled: true

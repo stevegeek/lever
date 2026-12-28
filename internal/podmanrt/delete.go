@@ -46,9 +46,6 @@ func (r *Runtime) Delete(ctx context.Context, agent, _ string) error {
 	if err := jail.RemoveAgentStartDir(ctx, r.c.Runner, agent); err != nil {
 		return fmt.Errorf("podmanrt: %w", err)
 	}
-	if err := jail.RemoveAgentEnv(ctx, r.c.Runner, agent); err != nil {
-		return fmt.Errorf("podmanrt: %w", err)
-	}
 	again, err := r.containerByName(ctx, agent)
 	if err != nil {
 		return fmt.Errorf("%w: %w", agentrt.ErrDeleteUnconfirmed, err)

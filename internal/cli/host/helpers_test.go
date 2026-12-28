@@ -20,16 +20,19 @@ const managerYAML = "manager:\n  image: img:1\n"
 const scratchWorkerYAML = "workers:\n  - name: scratch\n    dir: workers/scratch\n"
 
 // instanceYAML returns a minimal lever.yaml for app name on orbstack (tree
-// "workspace", subscription llm_auth) with extra appended raw. The tree need
+// "workspace", the key file writeInstanceInto writes) with extra appended raw. The tree need
 // not exist.
 func instanceYAML(name, extra string) string {
-	return "name: " + name + "\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\n" + extra
+	return "name: " + name + "\nbackend: orbstack\ntree: workspace\nbroker:\n  api_key_file: key\n" + extra
 }
 
 func writeInstanceInto(t *testing.T, dir, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, config.CanonicalName)
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "key"), []byte("sk-test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p

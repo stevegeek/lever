@@ -25,24 +25,22 @@ hello-worker/             # instance root, run `lever` here; NOT mounted
 name: hello-worker
 backend: orbstack
 tree: workspace          # a confined SUBDIR; the root itself is never mounted
-# api-key is the secure default (the real key never enters the container) but
-# needs a Console API key. This demo opts into subscription (your Claude OAuth
-# token), so egress stays open and the token is projected to the agents.
+# The broker pays for every agent's model calls. This demo uses your Claude
+# subscription's token, which stays on the host; api_key_file takes a Console
+# API key instead.
 broker:
-  llm_auth: subscription
+  oauth_token_file: ~/.config/lever/oauth-token  # YOU supply this: `claude setup-token`, mode 0600
 manager:
   image: lever.local/lever-claude
   prompt_file: manager.md   # resolved at the root (host-only), not inside the mount
-  credential_file: ~/.config/lever/oauth-token  # YOU supply this: your Claude OAuth token (0600)
   allow_ports: []
 workers:
   - name: worker
     dir: workers/worker      # relative to tree, i.e. workspace/workers/worker
 ```
 
-The `credential_file` is the one thing you add: point it at a least-privilege
-Claude OAuth token (mint with `claude setup-token`). In subscription mode its
-contents are projected into the agent containers, so keep it `0600`.
+The `oauth_token_file` is the one thing you add: mint a token with `claude setup-token`, write it
+alone into the file and `chmod 600` it. The broker reads it on the host; no container ever holds it.
 
 The config and prompt live at the root, *outside* the mount, so a compromised agent can't rewrite
 them. See [config-reference.md](/reference/config/) for every key.
@@ -77,9 +75,8 @@ You'll see a `backend: <profile summary>` line, then the ordered plan:
 the jail's podman store, and `mint-manager-bootstrap` stages the
 manager's one-time enrolment ticket in its start directory in the guest, outside the tree.
 `start-manager` creates the manager as a podman container Lever starts itself, with
-`lever-agent init` as its first process. Because this example sets `credential_file`, the
-manager's Claude OAuth token is read from it at each start and passed in through an env file
-that is removed right after. Workers are not started here; the manager dispatches them on demand
+`lever-agent init` as its first process. No model credential goes in: the
+manager calls the model through the broker. Workers are not started here; the manager dispatches them on demand
 (step 6).
 
 ## 4. Scaffold the operator skills (`lever init`)

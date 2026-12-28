@@ -44,16 +44,11 @@ func (a *App) CheckHost() error {
 			return err
 		}
 	}
-	if a.AnyAPIKeyAgent() {
-		key, path := "broker.api_key_file", a.Broker.APIKeyFile
-		if a.Broker.OAuthTokenFile != "" {
-			key, path = "broker.oauth_token_file", a.Broker.OAuthTokenFile
-		}
-		if err := checkSecretFile(key, path); err != nil {
-			return err
-		}
+	key, path := "broker.api_key_file", a.Broker.APIKeyFile
+	if a.Broker.OAuthTokenFile != "" {
+		key, path = "broker.oauth_token_file", a.Broker.OAuthTokenFile
 	}
-	return nil
+	return checkSecretFile(key, path)
 }
 
 // ResolveToolCommand is the program a supervised tool's command names, as

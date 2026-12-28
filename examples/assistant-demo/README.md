@@ -49,7 +49,7 @@ built — `make lever-image`; see the [getting-started guide](../../docs-site/_g
    ```
 
 2. **Provide a Claude OAuth token** at `~/.config/lever/oauth-token` (0600), as in the
-   getting-started guide (this demo uses `subscription` mode).
+   getting-started guide (`broker.oauth_token_file`; it never enters the jail).
 
 3. **Scaffold the operator skills** so the agents know the capability flow:
 

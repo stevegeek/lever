@@ -9,8 +9,7 @@ import (
 
 func testApp(t *testing.T, dirA, dirB string) *App {
 	t.Helper()
-	a := &App{Name: "demo", Backend: "orbstack", Tree: t.TempDir()}
-	a.Broker.LLMAuth = "subscription"
+	a := &App{Name: "demo", Backend: "orbstack", Tree: t.TempDir(), Broker: Broker{APIKeyFile: "/k"}}
 	a.Workers = []Worker{{Name: "alpha", Dir: dirA}, {Name: "beta", Dir: dirB}}
 	return a
 }

@@ -33,9 +33,7 @@ type Config struct {
 	// resolves it, the one address a closed agent may reach. Unset: no closed
 	// agent starts.
 	Broker netip.AddrPort
-	// Credential returns the subscription token; nil when no agent uses one.
-	Credential func() (string, error)
-	Now        func() time.Time
+	Now    func() time.Time
 	// StallAfter is how long a working agent may go unheard before it reads
 	// stalled; 0 is 15 minutes.
 	StallAfter time.Duration
@@ -156,9 +154,6 @@ func (r *Runtime) HomeDir(agent string) string { return homeDir(r.c, agent) }
 // directory), mounted read-only at /run/lever.
 func (r *Runtime) StartDir(agent string) string { return startDir(r.c, agent) }
 
-// EnvFile is agent's env file in the guest, for subscription mode.
-func (r *Runtime) EnvFile(agent string) string { return envFile(r.c, agent) }
-
 func homesRoot(c Config) string {
 	return path.Join(c.GuestHome, ".lever", "agents", c.Project)
 }
@@ -168,10 +163,6 @@ func homeDir(c Config, agent string) string {
 }
 
 func startDir(c Config, agent string) string { return jail.WorkerTicketDir(c.UID, agent) }
-
-func envFile(c Config, agent string) string {
-	return "/run/user/" + c.UID + "/lever/env/" + agent + ".env"
-}
 
 // Touch records that agent was heard from at at, for the stalled reading. It
 // never writes the records file.

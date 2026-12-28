@@ -30,32 +30,6 @@ const DefaultRemotePort = 8445
 // DefaultDirectiveExpiry is operator.directive_expiry when unset.
 const DefaultDirectiveExpiry = 10 * time.Minute
 
-func (a *App) llmAuthModes() (anyAPIKey, anySubscription bool) {
-	mark := func(m LLMAuthMode) {
-		if m == LLMAuthAPIKey {
-			anyAPIKey = true
-		} else {
-			anySubscription = true
-		}
-	}
-	mark(a.EffectiveManagerLLMAuth())
-	for _, g := range a.claudeShapes() {
-		mark(a.EffectiveWorkerLLMAuth(g))
-	}
-	return
-}
-
-func (a *App) mixedLLMAuth() bool {
-	anyAPIKey, anySubscription := a.llmAuthModes()
-	return anyAPIKey && anySubscription
-}
-
-// AnyAPIKeyAgent reports whether any agent is api-key.
-func (a *App) AnyAPIKeyAgent() bool {
-	anyAPIKey, _ := a.llmAuthModes()
-	return anyAPIKey
-}
-
 // AnyRecyclableWorker reports whether some worker sets recyclable: the
 // manager's skill teaches `lever-manager agent recycle` only then.
 func (a *App) AnyRecyclableWorker() bool {
@@ -64,16 +38,6 @@ func (a *App) AnyRecyclableWorker() bool {
 
 // WorkerDir returns the absolute path of a worker dir.
 func (a *App) WorkerDir(g Worker) string { return filepath.Join(a.Tree, g.Dir) }
-
-// EffectiveManagerLLMAuth resolves the manager's LLM-auth mode.
-func (a *App) EffectiveManagerLLMAuth() LLMAuthMode {
-	return cmp.Or(a.Manager.LLMAuth, a.brokerLLMAuthDefault())
-}
-
-// EffectiveWorkerLLMAuth resolves a worker's LLM-auth mode.
-func (a *App) EffectiveWorkerLLMAuth(g Worker) LLMAuthMode {
-	return cmp.Or(g.LLMAuth, a.brokerLLMAuthDefault())
-}
 
 // EffectiveJailPort is the broker's in-jail mTLS port.
 func (a *App) EffectiveJailPort() int {
@@ -267,12 +231,7 @@ func (a *App) EffectiveAutoReenrol() AutoReenrolMode {
 	return cmp.Or(a.Broker.AutoReenrol, AutoReenrolAll)
 }
 
-func (a *App) brokerLLMAuthDefault() LLMAuthMode {
-	return cmp.Or(a.Broker.LLMAuth, LLMAuthAPIKey)
-}
-
-// ClosedInternetEgress reports whether `egress: closed` is set. validateBroker
-// guarantees it implies a uniformly api-key instance.
+// ClosedInternetEgress reports whether `egress: closed` is set.
 func (a *App) ClosedInternetEgress() bool {
 	return a.Egress == EgressClosed
 }

@@ -22,7 +22,7 @@ workers:
     # capabilities the manager delegated to it. This is the no-self-path invariant.
     obtain: []
 broker:
-  llm_auth: subscription
+  oauth_token_file: ~/.config/lever/oauth-token
   jail_port: 8443
   admin_port: 8444
   tools:

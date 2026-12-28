@@ -94,23 +94,6 @@ func (t Tool) EffectiveGate() Gate {
 	return cmp.Or(t.Gate, GateFine)
 }
 
-// LLMAuthMode selects how an agent authenticates to the Anthropic API.
-//   - api-key (the default): the container holds only a capability token and
-//     reaches the model through the broker /llm proxy, which injects the real
-//     key host-side; the real key never enters the container.
-//   - subscription: the container reaches api.anthropic.com directly with the
-//     owner's OAuth credential, which is projected into the container.
-type LLMAuthMode string
-
-const (
-	LLMAuthSubscription LLMAuthMode = "subscription"
-	LLMAuthAPIKey       LLMAuthMode = "api-key"
-)
-
-func (m LLMAuthMode) valid() bool {
-	return m == "" || m == LLMAuthSubscription || m == LLMAuthAPIKey
-}
-
 // Gate selects the capability grain the broker enforces on an external tool.
 //   - fine (the default): only the declared operations are callable; a token
 //     must name the MCP tool being invoked.
@@ -131,8 +114,6 @@ func (g Gate) valid() bool {
 //   - open (the default): the LAN and non-allowlisted host-alias ports are
 //     dropped, the public internet stays reachable.
 //   - closed: a catch-all DROP, so the jail reaches only the broker port.
-//     Requires a uniformly api-key instance (a subscription agent needs
-//     direct internet to reach Anthropic).
 type EgressMode string
 
 const (
@@ -174,13 +155,14 @@ type Broker struct {
 	GrantTTL        time.Duration `yaml:"grant_ttl"`
 	TicketTTL       time.Duration `yaml:"ticket_ttl"`
 	ManagerIdentity string        `yaml:"manager_identity"`
-	APIKeyFile      string        `yaml:"api_key_file"` // api-key mode
+	// APIKeyFile holds the Console key the /llm proxy sends upstream. Every
+	// agent reaches the model through that proxy with only its capability
+	// token; no container holds the key.
+	APIKeyFile string `yaml:"api_key_file"`
 	// OAuthTokenFile, instead of APIKeyFile, makes the /llm proxy send the
 	// Claude subscription OAuth token upstream (Authorization: Bearer and
-	// the OAuth beta header). The agents are api-key agents as before: each
-	// holds only its capability, and no container holds the token.
-	OAuthTokenFile string      `yaml:"oauth_token_file" json:",omitempty"`
-	LLMAuth        LLMAuthMode `yaml:"llm_auth"`
+	// the OAuth beta header). No container holds it either.
+	OAuthTokenFile string `yaml:"oauth_token_file" json:",omitempty"`
 	// LLMUpstream overrides the /llm proxy target, for tests; never
 	// client-controlled.
 	LLMUpstream string    `yaml:"llm_upstream"`
@@ -256,12 +238,10 @@ type Manager struct {
 	// SkipRmConfirm lets Claude Code delete critical paths with no
 	// confirmation (agentrt.SkipPermissionsEnv). Off unless set. Create-time
 	// only, like Resources.
-	SkipRmConfirm  bool            `yaml:"even_more_dangerously_skip_permissions"`
-	AllowPorts     []int           `yaml:"allow_ports"`
-	CredentialFile string          `yaml:"credential_file"`
-	LLMAuth        LLMAuthMode     `yaml:"llm_auth"`
-	Obtain         []Grant         `yaml:"obtain"`
-	Delegate       []DelegateGrant `yaml:"delegate"`
+	SkipRmConfirm bool            `yaml:"even_more_dangerously_skip_permissions"`
+	AllowPorts    []int           `yaml:"allow_ports"`
+	Obtain        []Grant         `yaml:"obtain"`
+	Delegate      []DelegateGrant `yaml:"delegate"`
 	// AgentMessages overrides remote.agent_messages limits for the manager.
 	AgentMessages AgentMessageLimits `yaml:"agent_messages" json:",omitzero"`
 }
@@ -281,9 +261,14 @@ type Worker struct {
 	// The json tags keep them out of brokerctl.ConfigHash while unset.
 	ClaudeSettings   ClaudeSettings  `yaml:"claude_settings" json:",omitzero"`
 	AfterCompactNote string          `yaml:"after_compact_note" json:",omitempty"`
-	LLMAuth          LLMAuthMode     `yaml:"llm_auth"`
 	Obtain           []Grant         `yaml:"obtain"`
 	Delegate         []DelegateGrant `yaml:"delegate"`
+	// Egress is "" or "open" (the worker reaches what the jail lets it) or
+	// "closed" (only the broker's jail port on the host alias, by rules in
+	// its own network namespace). It narrows the jail's posture and never
+	// widens it. The json tag keeps it out of brokerctl.ConfigHash while
+	// unset.
+	Egress EgressMode `yaml:"egress" json:",omitempty"`
 	// Recyclable lets the manager discard this worker's record and start it
 	// fresh with a new task; its workspace is kept. The operator's purge and
 	// recycle never need it. The json tag keeps it out of

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
@@ -18,7 +19,10 @@ import (
 
 // createRunner answers a start's guest calls up to podman create, which it
 // records and fails.
-type createRunner struct{ create []string }
+type createRunner struct {
+	create       []string
+	conversation string
+}
 
 func (c *createRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
 	return c.RunStdin(ctx, nil, env, name, args...)
@@ -28,12 +32,16 @@ func (c *createRunner) RunIn(ctx context.Context, _ string, env map[string]strin
 	return c.RunStdin(ctx, nil, env, name, args...)
 }
 
-func (c *createRunner) RunStdin(_ context.Context, _ io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
+func (c *createRunner) RunStdin(_ context.Context, stdin io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
 	argv := append([]string{name}, args...)
 	if name == "timeout" {
 		argv = args[2:]
 	}
 	switch {
+	case argv[0] == "bash":
+		b, _ := io.ReadAll(stdin)
+		c.conversation = string(b)
+		return proc.Result{}, nil
 	case argv[0] == "podman" && argv[1] == "create":
 		c.create = argv
 		return proc.Result{Code: 125}, errors.New("exit status 125")
@@ -47,13 +55,22 @@ func (c *createRunner) RunStdin(_ context.Context, _ io.Reader, _ map[string]str
 	return proc.Result{}, nil
 }
 
-// What the broker asks for a spawned agent reaches podman: dropping either
+// What the broker asks for a spawned agent, or for a closed worker, reaches podman: dropping either
 // part of the shape on the way would start an open agent, or one that can
 // write its input.
 func TestSpawnShapeReachesPodman(t *testing.T) {
 	stubGuestHome(t)
+	starts := map[string]func(broker.ShapedRuntime, agentrt.StartOpts) error{}
+	for name, sh := range map[string]broker.SpawnShape{"plain": {}, "closed": {EgressClosed: true}, "input": {Input: true}, "closed, input": {EgressClosed: true, Input: true}, "conversation": {Conversation: strings.NewReader("transcript")}} {
+		starts[name] = func(r broker.ShapedRuntime, o agentrt.StartOpts) error {
+			return r.StartSpawnedShaped(context.Background(), o, sh)
+		}
+	}
+	starts["closed worker"] = func(r broker.ShapedRuntime, o agentrt.StartOpts) error {
+		return r.StartWorkerClosed(context.Background(), o)
+	}
 	const capDrop, inputMount = "--cap-drop=all", ",dst=/workspace/input,ro"
-	for _, sh := range []broker.SpawnShape{{}, {EgressClosed: true}, {Input: true}, {EgressClosed: true, Input: true}} {
+	for sh, start := range starts {
 		run := &createRunner{}
 		st := state.ForConfig(t.TempDir())
 		id, err := st.EnsureInstanceID()
@@ -69,15 +86,18 @@ func TestSpawnShapeReachesPodman(t *testing.T) {
 		}
 		o := adoptionOpts("s-aaaaaa")
 		o.Volumes[0].Source = pr.StartDir("s-aaaaaa")
-		err = BrokerRuntime(pr).(broker.ShapedRuntime).StartSpawnedShaped(context.Background(), o, sh)
+		err = start(BrokerRuntime(pr).(broker.ShapedRuntime), o)
 		if run.create == nil {
-			t.Fatalf("%+v: podman create did not run: %v", sh, err)
+			t.Fatalf("%s: podman create did not run: %v", sh, err)
 		}
-		if got := slices.Contains(run.create, capDrop); got != sh.EgressClosed {
-			t.Errorf("%+v: closed in podman's argv = %v", sh, got)
+		if got := slices.Contains(run.create, capDrop); got != strings.HasPrefix(sh, "closed") {
+			t.Errorf("%s: closed in podman's argv = %v", sh, got)
 		}
-		if got := strings.Contains(strings.Join(run.create, " "), inputMount); got != sh.Input {
-			t.Errorf("%+v: the input in podman's argv = %v", sh, got)
+		if got := strings.Contains(strings.Join(run.create, " "), inputMount); got != strings.HasSuffix(sh, "input") {
+			t.Errorf("%s: the input in podman's argv = %v", sh, got)
+		}
+		if got := run.conversation == "transcript"; got != (sh == "conversation") {
+			t.Errorf("%s: the conversation put in the home = %q", sh, run.conversation)
 		}
 	}
 }

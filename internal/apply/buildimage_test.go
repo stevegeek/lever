@@ -24,7 +24,7 @@ func buildApp(t *testing.T) *config.App {
 	}
 	must(os.MkdirAll(filepath.Join(root, "img"), 0o755))
 	must(os.WriteFile(filepath.Join(root, "img", "Containerfile"), []byte("ARG BASE\nFROM ${BASE}\n"), 0o644))
-	cfg := "name: app\nbackend: orbstack\ntree: ./tree\nmanager: {}\nbroker:\n  llm_auth: subscription\n" +
+	cfg := "name: app\nbackend: orbstack\ntree: ./tree\nmanager: {}\nbroker:\n  api_key_file: /k\n" +
 		"templates:\n  - name: web\n    prefix: w\n    dir_root: webs\n    resources: {memory: 2GiB}\n    max_instances: 2\n    max_running: 1\n" +
 		"    image_build:\n      context: img\n      args: {A: \"1\"}\n"
 	must(os.WriteFile(filepath.Join(root, "lever.yaml"), []byte(cfg), 0o644))

@@ -28,8 +28,11 @@ func readOnlyConfig(t *testing.T, makeDir bool) (dir string, app *config.App) {
 	} else if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "key"), []byte("sk-test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := filepath.Join(dir, config.CanonicalName)
-	body := "name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  read_only:\n    - assistant/tools\n"
+	body := "name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  api_key_file: key\nmanager:\n  image: img\n  read_only:\n    - assistant/tools\n"
 	if err := os.WriteFile(cfg, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +272,7 @@ func TestStartManagerWarnsAboutToolsOnReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, config.CanonicalName)
-	body := "name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\n  tools:\n" +
+	body := "name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  api_key_file: key\n  tools:\n" +
 		"    - {name: asst, backend: 127.0.0.1:3201, operations: [{name: read}], command: [workspace/assistant/tools/asst]}\n" +
 		"manager:\n  image: img\n  read_only:\n    - assistant/tools\n"
 	if err := os.WriteFile(cfg, []byte(body), 0o644); err != nil {

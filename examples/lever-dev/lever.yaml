@@ -7,10 +7,10 @@ disk: 120GiB
 cpus: 8
 memory: 24GiB
 nested_virt: true
-# closed egress needs api-key mode; open still drops the LAN and the tailnet.
+# open still drops the LAN and the tailnet.
 egress: open
 broker:
-  llm_auth: subscription
+  oauth_token_file: secrets/claude-oauth-token
   tools:
     - name: github
       # absolute paths: the broker supervisor passes argv as-is
@@ -30,7 +30,6 @@ manager:
   # Nested VMs and Go builds run in this container: cap it so an OOM stays
   # inside it instead of pressuring the guest (24 GiB, 8 CPUs).
   resources: {memory: 18GiB, cpu: "6"}
-  credential_file: secrets/claude-oauth-token
   instructions_file: instructions.md
   obtain:
     - {tool: github, op: push}

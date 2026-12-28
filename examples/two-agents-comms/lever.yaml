@@ -1,10 +1,11 @@
 name: two-agents-comms
 backend: orbstack
 tree: workspace
-# api-key is the secure default (real key never in the container) but needs a
-# Console API key; this demo opts into subscription (your Claude OAuth token).
+# The broker pays for every agent's model calls. This demo uses your Claude
+# subscription's token, which stays on the host; api_key_file takes a Console
+# API key instead.
 broker:
-  llm_auth: subscription
+  oauth_token_file: ~/.config/lever/oauth-token  # YOU supply this: `claude setup-token`, mode 0600
 manager:
   image: lever.local/lever-claude
   prompt_file: manager.md

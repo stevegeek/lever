@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stevegeek/lever/internal/convbackup"
 )
 
 func TestHarnessArgv(t *testing.T) {
@@ -191,10 +195,34 @@ func TestConversationLine(t *testing.T) {
 		if got := conversationLine([]byte(tc.line)); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.line, got, tc.want)
 		}
+		// The host's copy, which a restore asks before it continues one.
+		if got := convbackup.HasConversation(strings.NewReader(tc.line)); got != tc.want {
+			t.Errorf("%s: convbackup says %v, want %v", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestHostTranscriptNamesAgree(t *testing.T) {
+	for _, name := range []string{sid1 + ".jsonl", sid2 + ".jsonl", strings.ToUpper(sid1) + ".jsonl", sid1, sid1 + ".jsonl\n", "x" + sid1 + ".jsonl",
+		"agent-1.jsonl", strings.ReplaceAll(sid1, "-", "0") + ".jsonl", ".jsonl", ""} {
+		if a, b := transcriptName(name), convbackup.IsTranscriptName(name); a != b {
+			t.Errorf("%q: init says %v, convbackup %v", name, a, b)
+		}
 	}
 }
 
 func TestHasConversationLine(t *testing.T) {
+	hasConversationLine := func(r io.Reader) bool {
+		raw, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := hasConversationLine(bytes.NewReader(raw))
+		if host := convbackup.HasConversation(bytes.NewReader(raw)); host != got {
+			t.Errorf("init says %v, convbackup %v", got, host)
+		}
+		return got
+	}
 	// An assistant line with no trailing newline counts at the end of the
 	// file.
 	if !hasConversationLine(strings.NewReader(`{"type":"summary"}` + "\n" + `{"type":"assistant","uuid":"u","message":{"role":"assistant"}}`)) {

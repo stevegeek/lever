@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -84,7 +83,6 @@ func TestPodmanRuntimeLiveInRealGuest(t *testing.T) {
 	project := "pmrte2e" + suffix
 	image := "localhost/lever-podmanrt-e2e-" + suffix
 	instance := randHex(t, 16)
-	const token = "fake-oauth-token-for-the-live-test"
 
 	uid := sh("id -u")
 	jr := jail.New(jail.Config{Host: proc.RealRunner{}, Prefix: pre, UID: uid})
@@ -167,19 +165,12 @@ podman build --pull=never -q -t ` + image + ` "$d" >/dev/null`)
 	r, err := New(Config{
 		Runner: jr, Store: st, InstanceID: instance, Project: project, Tree: tree, UID: uid, GuestHome: home,
 		LockDir: t.TempDir(), InstructionsDir: t.TempDir(),
-		Credential: func() (string, error) { return token, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	agentHome := r.HomeDir("w1")
 	cname := ContainerName(project, "w1")
-	envGone := func() {
-		t.Helper()
-		if sh("[ -e "+r.EnvFile("w1")+" ] && echo present || echo gone") != "gone" {
-			t.Fatal("the env file is still there after the start")
-		}
-	}
 	phase := func() string {
 		t.Helper()
 		agents, err := r.List(ctx, "")
@@ -235,14 +226,13 @@ podman build --pull=never -q -t ` + image + ` "$d" >/dev/null`)
 		t.Fatalf("Start: %v", err)
 	}
 	waitPhase(agentrt.PhaseRunning)
-	envGone()
 	if sf := lastStart(); sf.Mode != ModeFresh || sf.Task != "hello" || sf.Instructions != "live test" {
 		t.Fatalf("first start file = %+v", sf)
 	}
 	if got := sh("cat " + agentHome + "/init-id"); got != "1000:1000" {
 		t.Fatalf("init ran as %q", got)
 	}
-	if got := sh("cat " + agentHome + "/token-len"); got != strconv.Itoa(len(token)) {
+	if got := sh("cat " + agentHome + "/token-len"); got != "0" {
 		t.Fatalf("token length in the container = %q", got)
 	}
 	if got := sh("stat -c %u " + agentHome + "/init-id " + agentHome + " | sort -u"); got != uid {
@@ -264,7 +254,6 @@ podman build --pull=never -q -t ` + image + ` "$d" >/dev/null`)
 		t.Fatalf("Resume: %v", err)
 	}
 	waitPhase(agentrt.PhaseRunning)
-	envGone()
 	if sf := lastStart(); sf.Mode != ModeContinue || sf.Task != "" {
 		t.Fatalf("resume after suspend = %+v", sf)
 	}
@@ -298,7 +287,6 @@ podman build --pull=never -q -t ` + image + ` "$d" >/dev/null`)
 		t.Fatalf("Resume after a crash: %v", err)
 	}
 	waitPhase(agentrt.PhaseRunning)
-	envGone()
 	if sf := lastStart(); sf.Mode != ModeContinue {
 		t.Fatalf("resume after a crash = %+v", sf)
 	}
@@ -323,7 +311,7 @@ podman build --pull=never -q -t ` + image + ` "$d" >/dev/null`)
 	if _, ok, _ := r.Record("w1"); ok {
 		t.Fatal("the record is still there")
 	}
-	if got := sh("for p in " + filepath.Dir(agentHome) + " " + r.StartDir("w1") + " " + r.EnvFile("w1") + "; do [ -e $p ] && echo $p; done; true"); got != "" {
+	if got := sh("for p in " + filepath.Dir(agentHome) + " " + r.StartDir("w1") + "; do [ -e $p ] && echo $p; done; true"); got != "" {
 		t.Fatalf("left after delete: %s", got)
 	}
 

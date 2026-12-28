@@ -5,8 +5,8 @@ nav_order: 8
 # Conventions (recommended, not enforced)
 
 Lever's core ships **no opinion in code** about how you organise your tree. The `lever` binary
-requires only `name`, `backend`, and `tree`, plus `broker.api_key_file` under the default
-`llm_auth: api-key` (workers are optional); everything below is
+requires only `name`, `backend`, and `tree`, plus `broker.api_key_file` or
+`broker.oauth_token_file` (workers are optional); everything below is
 a *pattern*, not a rule.
 
 Two conventions are framework-relevant: **workers** and the **task ↔ agent invariant**.

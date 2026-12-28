@@ -218,10 +218,11 @@ func TestHubProjectKeyMatchesTheTokenMintKey(t *testing.T) {
 	}
 }
 
-func TestCheckCredentialFile(t *testing.T) {
+func TestCheckModelCredential(t *testing.T) {
+	noOld := func() ([]string, error) { return nil, nil }
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good")
-	if err := os.WriteFile(good, []byte("tok"), 0o600); err != nil {
+	if err := os.WriteFile(good, []byte("s3cret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	empty := filepath.Join(dir, "empty")
@@ -229,7 +230,12 @@ func TestCheckCredentialFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	loose := filepath.Join(dir, "loose")
-	if err := os.WriteFile(loose, []byte("tok"), 0o644); err != nil {
+	if err := os.WriteFile(loose, []byte("s3cret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	readonly := filepath.Join(dir, "readonly")
+	if err := os.WriteFile(readonly, []byte("s3cret"), 0o400); err != nil {
 		t.Fatal(err)
 	}
 
@@ -238,22 +244,38 @@ func TestCheckCredentialFile(t *testing.T) {
 		path string
 		ok   bool
 	}{
-		{"unset is a pass", "", true},
 		{"present 0600 non-empty", good, true},
 		{"missing file", filepath.Join(dir, "absent"), false},
 		{"empty file", empty, false},
 		{"group/other readable", loose, false},
+		{"owner read only", readonly, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := checkCredentialFile(tc.path)
-			if got.ok != tc.ok {
-				t.Fatalf("ok = %v (detail: %s), want %v", got.ok, got.detail, tc.ok)
-			}
-			if strings.Contains(got.detail, "tok") {
-				t.Fatalf("detail leaked file contents: %s", got.detail)
+			for key, got := range map[string]checkResult{
+				"api_key_file": checkModelCredential(tc.path, "", noOld), "oauth_token_file": checkModelCredential("", tc.path, noOld)} {
+				if got.ok != tc.ok {
+					t.Fatalf("%s: ok = %v (detail: %s), want %v", key, got.ok, got.detail, tc.ok)
+				}
+				if strings.Contains(got.detail+got.fix, "s3cret") {
+					t.Fatalf("%s: detail leaked file contents: %s", key, got.detail)
+				}
 			}
 		})
+	}
+}
+
+func TestCheckModelCredentialNamesOldContainers(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(p, []byte("s3cret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := checkModelCredential("", p, func() ([]string, error) { return []string{"w", "x"}, nil })
+	if !r.ok || !strings.Contains(r.detail, "still holding the subscription token: w, x") || r.fix == "" {
+		t.Fatalf("%+v", r)
+	}
+	if r := checkModelCredential("", p, func() ([]string, error) { return nil, errors.New("no file") }); !strings.Contains(r.detail, "not checked for containers") {
+		t.Fatalf("%+v", r)
 	}
 }
 

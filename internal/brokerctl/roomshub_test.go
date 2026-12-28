@@ -28,7 +28,7 @@ func centralApp(t *testing.T, card identity.Card, chat string) *config.App {
 	if err := os.WriteFile(filepath.Join(root, "pins", "relay.card.json"), card.Marshal(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body := "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nchat:\n  server:\n" +
+	body := "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: /k\nchat:\n  server:\n" +
 		"    url: https://relay.example.com:7443\n    card: pins/relay.card.json\n    fingerprint: \"" + card.Fingerprint() + "\"\n" + chat
 	p := filepath.Join(root, "lever.yaml")
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {

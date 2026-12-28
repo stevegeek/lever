@@ -30,7 +30,15 @@ func writeBootstrap(t *testing.T, env *brokertest.Env, dir string) string {
 	return bsPath
 }
 
+// baseBootConfig is a boot of worker, which may call the model as every
+// agent may.
 func baseBootConfig(t *testing.T, env *brokertest.Env) BootConfig {
+	t.Helper()
+	allowLLM(t, env, "worker")
+	return bootConfigWithoutLLM(t, env)
+}
+
+func bootConfigWithoutLLM(t *testing.T, env *brokertest.Env) BootConfig {
 	t.Helper()
 	dir := t.TempDir()
 	return BootConfig{
@@ -42,17 +50,15 @@ func baseBootConfig(t *testing.T, env *brokertest.Env) BootConfig {
 	}
 }
 
-func TestBootAPIKeyWritesAnthropicEnv(t *testing.T) {
+func TestBootWritesAnthropicEnv(t *testing.T) {
 	env := testBroker(t)
-	allowLLM(t, env, "worker")
 	c := baseBootConfig(t, env)
-	c.LLMAuth = LLMAuthAPIKey
 	if err := Boot(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
 	overlay := readSettingsEnv(t, c.SettingsPath)
 	if overlay["ANTHROPIC_AUTH_TOKEN"] == "" {
-		t.Error("api-key boot must write ANTHROPIC_AUTH_TOKEN")
+		t.Error("boot must write ANTHROPIC_AUTH_TOKEN")
 	}
 	if want := LocalGatewayURL + "/llm"; overlay["ANTHROPIC_BASE_URL"] != want {
 		t.Errorf("ANTHROPIC_BASE_URL = %q, want %q (must point at the loopback gateway, not the broker)", overlay["ANTHROPIC_BASE_URL"], want)
@@ -62,33 +68,16 @@ func TestBootAPIKeyWritesAnthropicEnv(t *testing.T) {
 	}
 }
 
-func TestBootAPIKeyFailsClosedOnTokenError(t *testing.T) {
+func TestBootFailsClosedOnTokenError(t *testing.T) {
 	// Fail closed: with no llm obtain grant, Boot must abort before writing the
 	// settings env rather than leave a blank ANTHROPIC_AUTH_TOKEN.
 	env := testBroker(t)
-	c := baseBootConfig(t, env)
-	c.LLMAuth = LLMAuthAPIKey
+	c := bootConfigWithoutLLM(t, env)
 	if err := Boot(context.Background(), c); err == nil {
 		t.Fatal("Boot must fail closed when the llm token cannot be obtained")
 	}
 	if _, err := os.Stat(c.SettingsPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("Boot must NOT write settings.json after a failed llm-token acquisition; stat err = %v", err)
-	}
-}
-
-func TestBootSubscriptionOmitsAnthropicAuthToken(t *testing.T) {
-	env := testBroker(t)
-	c := baseBootConfig(t, env)
-	c.LLMAuth = LLMAuthSubscription
-	if err := Boot(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-	overlay := readSettingsEnv(t, c.SettingsPath)
-	if _, ok := overlay["ANTHROPIC_AUTH_TOKEN"]; ok {
-		t.Error("subscription boot must NOT set ANTHROPIC_AUTH_TOKEN")
-	}
-	if overlay["CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"] != "1" {
-		t.Errorf("subscription boot must still write the harness overlay: %v", overlay)
 	}
 }
 

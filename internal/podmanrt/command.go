@@ -94,8 +94,8 @@ func (r Record) checkCommand() error {
 	switch {
 	case run == nil:
 		return errors.New("a command run has no run state")
-	case r.LLMAuth != "" || r.Model != "" || len(r.Env) > 0:
-		return errors.New("a command run has no credential, model or env")
+	case r.Model != "" || len(r.Env) > 0:
+		return errors.New("a command run has no model or env")
 	case slices.ContainsFunc(r.Mounts, func(m Mount) bool { return !isCommandCache(m) }):
 		return errors.New("a command run's only extra mounts are its template's caches, each read-only at /cache/<name>")
 	case run.TimeoutSeconds < 1:

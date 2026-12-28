@@ -31,9 +31,8 @@ lever apply
 lever apply --dry-run   # preview the bring-up plan only
 ```
 
-This `lever.yaml` uses `broker.llm_auth: subscription` but sets no
-`manager.credential_file`. Add `credential_file: ~/.config/lever/oauth-token` (0600, mint
-with `claude setup-token`) as in `hello-worker`, or see
+The broker pays with the Claude token in `~/.config/lever/oauth-token`
+(`broker.oauth_token_file`): mint it with `claude setup-token` and `chmod 600` the file. See
 [getting-started-first-run.md](../../docs-site/_guides/getting-started-first-run.md).
 
 The manager instructs `producer` to emit a value, relays it to `consumer`, and

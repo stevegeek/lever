@@ -30,7 +30,6 @@ func argvRecord() Record {
 	r.Env = map[string]string{
 		"LEVER_BOOTSTRAP": "/run/lever/bootstrap.json",
 		"LEVER_START":     "/run/lever/start.json",
-		"LEVER_LLM_AUTH":  "api-key",
 		"CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS": "1",
 	}
 	r.Mounts = []Mount{{Source: "/run/user/501/lever/tickets/worker", Target: "/run/lever", ReadOnly: true}}
@@ -53,13 +52,13 @@ func head(rec Record) []string {
 	}
 }
 
-func envFlags(auth, skip string) []string {
+func envFlags(skip string) []string {
 	return []string{
 		"--env", "HOME=/home/lever", "--env", "USER=" + jail.AgentUser, "--env", "LOGNAME=" + jail.AgentUser,
 		"--env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin",
 		"--env", "LEVER_BOOTSTRAP=/run/lever/bootstrap.json",
 		"--env", "LEVER_START=/run/lever/start.json",
-		"--env", "LEVER_LLM_AUTH=" + auth,
+		"--env", "LEVER_LLM_AUTH=api-key",
 		"--env", "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=" + skip,
 	}
 }
@@ -76,11 +75,9 @@ func TestRunArgvGolden(t *testing.T) {
 	c := testConfig(t)
 	ws := "/mnt/tree/workers/worker"
 
-	apiKey := argvRecord()
-	sub := argvRecord()
-	sub.LLMAuth = LLMAuthSubscription
-	sub.Env["LEVER_LLM_AUTH"] = LLMAuthSubscription
-	sub.Env["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "0"
+	plain := argvRecord()
+	confirm := argvRecord()
+	confirm.Env["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "0"
 	limited := argvRecord()
 	limited.MemoryBytes = 4 << 30
 	limited.CPUs = "500m"
@@ -91,25 +88,23 @@ func TestRunArgvGolden(t *testing.T) {
 		Mount{Source: "/mnt/tree/shared/out", Target: "/shared/out"})
 
 	for _, tc := range []struct {
-		name    string
-		rec     Record
-		envPath string
-		want    []string
+		name string
+		rec  Record
+		want []string
 	}{
-		{"api-key", apiKey, "", join(head(apiKey), []string{"--cpus", "2"}, envFlags("api-key", "1"),
+		{"plain", plain, join(head(plain), []string{"--cpus", "2"}, envFlags("1"),
 			fixedMounts, []string{"--", "lever.local/agent:1", "init"})},
-		{"subscription", sub, "/run/user/501/lever/env/worker.env", join(head(sub), []string{"--cpus", "2"},
-			envFlags("subscription", "0"), []string{"--env-file", "/run/user/501/lever/env/worker.env"},
+		{"rm confirm", confirm, join(head(confirm), []string{"--cpus", "2"}, envFlags("0"),
 			fixedMounts, []string{"--", "lever.local/agent:1", "init"})},
-		{"limits", limited, "", join(head(limited), []string{"--memory", "4294967296", "--cpus", "0.5"},
-			envFlags("api-key", "1"), fixedMounts, []string{"--", "lever.local/agent:1", "init"})},
-		{"shared, no cpu limit", shared, "", join(head(shared), envFlags("api-key", "1"), fixedMounts,
+		{"limits", limited, join(head(limited), []string{"--memory", "4294967296", "--cpus", "0.5"},
+			envFlags("1"), fixedMounts, []string{"--", "lever.local/agent:1", "init"})},
+		{"shared, no cpu limit", shared, join(head(shared), envFlags("1"), fixedMounts,
 			[]string{"--mount", "type=bind,src=/mnt/tree/shared/docs,dst=/shared/docs,ro",
 				"--mount", "type=bind,src=/mnt/tree/shared/out,dst=/shared/out"},
 			[]string{"--", "lever.local/agent:1", "init"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := runArgv(c, tc.rec, ws, tc.envPath)
+			got, err := runArgv(c, tc.rec, ws)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,19 +137,19 @@ func TestRunArgvRefusesBadPaths(t *testing.T) {
 	ws := "/mnt/tree/workers/worker"
 	bad := []string{"/a,b", "/a:b", "/a\nb", "relative", "/a/../b", "/a/", ""}
 	for _, p := range bad {
-		if _, err := runArgv(c, argvRecord(), p, ""); err == nil {
+		if _, err := runArgv(c, argvRecord(), p); err == nil {
 			t.Errorf("workspace %q accepted", p)
 		}
 		for _, m := range []Mount{{Source: p, Target: "/shared/x"}, {Source: "/mnt/tree/x", Target: p}} {
 			rec := argvRecord()
 			rec.Mounts = append(rec.Mounts, m)
-			if _, err := runArgv(c, rec, ws, ""); err == nil {
+			if _, err := runArgv(c, rec, ws); err == nil {
 				t.Errorf("mount %+v accepted", m)
 			}
 		}
 		c2 := c
 		c2.GuestHome = p
-		if _, err := runArgv(c2, argvRecord(), ws, ""); err == nil {
+		if _, err := runArgv(c2, argvRecord(), ws); err == nil {
 			t.Errorf("guest home %q accepted", p)
 		}
 	}
@@ -163,79 +158,70 @@ func TestRunArgvRefusesBadPaths(t *testing.T) {
 func TestRunArgvRefusals(t *testing.T) {
 	c := testConfig(t)
 	ws := "/mnt/tree/workers/worker"
-	for name, mut := range map[string]func(*Record, *Config, *string, *string){
-		"workspace outside tree":   func(_ *Record, _ *Config, w, _ *string) { *w = "/mnt/other" },
-		"tree prefix trick":        func(_ *Record, _ *Config, w, _ *string) { *w = "/mnt/tree2/x" },
-		"image looks like a flag":  func(r *Record, _ *Config, _, _ *string) { r.Image = "--privileged" },
-		"image with space":         func(r *Record, _ *Config, _, _ *string) { r.Image = "a b" },
-		"no start id":              func(r *Record, _ *Config, _, _ *string) { r.StartID = "" },
-		"bad name":                 func(r *Record, _ *Config, _, _ *string) { r.Name = "--x" },
-		"env file in api-key mode": func(_ *Record, _ *Config, _, e *string) { *e = "/run/user/501/lever/env/worker.env" },
-		"subscription without env file": func(r *Record, _ *Config, _, _ *string) {
-			r.LLMAuth = LLMAuthSubscription
-			r.Env["LEVER_LLM_AUTH"] = LLMAuthSubscription
-		},
-		"subscription with another agent's env file": func(r *Record, _ *Config, _, e *string) {
-			r.LLMAuth = LLMAuthSubscription
-			r.Env["LEVER_LLM_AUTH"] = LLMAuthSubscription
-			*e = "/run/user/501/lever/env/other.env"
-		},
-		"unknown env":       func(r *Record, _ *Config, _, _ *string) { r.Env["LD_PRELOAD"] = "/x.so" },
-		"env auth mismatch": func(r *Record, _ *Config, _, _ *string) { r.Env["LEVER_LLM_AUTH"] = "subscription" },
-		"env start path":    func(r *Record, _ *Config, _, _ *string) { r.Env["LEVER_START"] = "/tmp/x" },
-		"env skip value": func(r *Record, _ *Config, _, _ *string) {
+	for name, mut := range map[string]func(*Record, *Config, *string){
+		"workspace outside tree":  func(_ *Record, _ *Config, w *string) { *w = "/mnt/other" },
+		"tree prefix trick":       func(_ *Record, _ *Config, w *string) { *w = "/mnt/tree2/x" },
+		"image looks like a flag": func(r *Record, _ *Config, _ *string) { r.Image = "--privileged" },
+		"image with space":        func(r *Record, _ *Config, _ *string) { r.Image = "a b" },
+		"no start id":             func(r *Record, _ *Config, _ *string) { r.StartID = "" },
+		"bad name":                func(r *Record, _ *Config, _ *string) { r.Name = "--x" },
+		"unknown env":             func(r *Record, _ *Config, _ *string) { r.Env["LD_PRELOAD"] = "/x.so" },
+		"a token in the env":      func(r *Record, _ *Config, _ *string) { r.Env["CLAUDE_CODE_OAUTH_TOKEN"] = "x" },
+		"an auth mode":            func(r *Record, _ *Config, _ *string) { r.Env["LEVER_LLM_AUTH"] = "subscription" },
+		"env start path":          func(r *Record, _ *Config, _ *string) { r.Env["LEVER_START"] = "/tmp/x" },
+		"env skip value": func(r *Record, _ *Config, _ *string) {
 			r.Env["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "yes"
 		},
-		"negative memory":      func(r *Record, _ *Config, _, _ *string) { r.MemoryBytes = -1 },
-		"bad cpus":             func(r *Record, _ *Config, _, _ *string) { r.CPUs = "--cpus=99" },
-		"start dir writable":   func(r *Record, _ *Config, _, _ *string) { r.Mounts[0].ReadOnly = false },
-		"start dir of another": func(r *Record, _ *Config, _, _ *string) { r.Mounts[0].Source = "/run/user/501/lever/tickets/other" },
-		"mount over workspace": func(r *Record, _ *Config, _, _ *string) {
+		"negative memory":      func(r *Record, _ *Config, _ *string) { r.MemoryBytes = -1 },
+		"bad cpus":             func(r *Record, _ *Config, _ *string) { r.CPUs = "--cpus=99" },
+		"start dir writable":   func(r *Record, _ *Config, _ *string) { r.Mounts[0].ReadOnly = false },
+		"start dir of another": func(r *Record, _ *Config, _ *string) { r.Mounts[0].Source = "/run/user/501/lever/tickets/other" },
+		"mount over workspace": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/x", Target: "/workspace/x"})
 		},
-		"mount above home": func(r *Record, _ *Config, _, _ *string) {
+		"mount above home": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/x", Target: "/home"})
 		},
-		"mount at root": func(r *Record, _ *Config, _, _ *string) {
+		"mount at root": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/x", Target: "/"})
 		},
 		// A template cache is read-only, whatever the record says.
-		"a writable cache": func(r *Record, _ *Config, _, _ *string) {
+		"a writable cache": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/caches/go-mod", Target: "/cache/go-mod"})
 		},
-		"a writable mount over the caches": func(r *Record, _ *Config, _, _ *string) {
+		"a writable mount over the caches": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/caches", Target: "/cache"})
 		},
-		"two mounts at one target": func(r *Record, _ *Config, _, _ *string) {
+		"two mounts at one target": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/x", Target: "/s"}, Mount{Source: "/mnt/tree/y", Target: "/s"})
 		},
-		"another agent's home": func(r *Record, _ *Config, _, _ *string) {
+		"another agent's home": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/home/lever/.lever/agents/proj/other/home", Target: "/s"})
 		},
-		"the env directory": func(r *Record, _ *Config, _, _ *string) {
+		"the env directory": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/run/user/501/lever/env", Target: "/s"})
 		},
-		"a parent of the homes": func(r *Record, _ *Config, _, _ *string) {
+		"a parent of the homes": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/home/lever", Target: "/s"})
 		},
 		// Extra sources are an allowlist: strictly below the tree.
-		"a source outside the tree": func(r *Record, _ *Config, _, _ *string) {
+		"a source outside the tree": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/etc", Target: "/s"})
 		},
-		"a source beside the tree": func(r *Record, _ *Config, _, _ *string) {
+		"a source beside the tree": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/treex/a", Target: "/s"})
 		},
-		"the whole tree": func(r *Record, _ *Config, _, _ *string) {
+		"the whole tree": func(r *Record, _ *Config, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree", Target: "/s"})
 		},
-		"home inside the tree": func(_ *Record, c *Config, _, _ *string) { c.GuestHome = "/mnt/tree/home" },
-		"bad instance id":      func(_ *Record, c *Config, _, _ *string) { c.InstanceID = "--privileged" },
-		"bad project":          func(_ *Record, c *Config, _, _ *string) { c.Project = "-p" },
+		"home inside the tree": func(_ *Record, c *Config, _ *string) { c.GuestHome = "/mnt/tree/home" },
+		"bad instance id":      func(_ *Record, c *Config, _ *string) { c.InstanceID = "--privileged" },
+		"bad project":          func(_ *Record, c *Config, _ *string) { c.Project = "-p" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			rec, cfg, w, e := argvRecord(), c, ws, ""
-			mut(&rec, &cfg, &w, &e)
-			if got, err := runArgv(cfg, rec, w, e); err == nil {
+			rec, cfg, w := argvRecord(), c, ws
+			mut(&rec, &cfg, &w)
+			if got, err := runArgv(cfg, rec, w); err == nil {
 				t.Fatalf("accepted: %q", got)
 			}
 		})

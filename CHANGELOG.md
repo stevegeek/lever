@@ -9,10 +9,25 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **The Claude subscription token no longer goes into any container.** If `lever.yaml` sets
+  `manager.credential_file` or any `llm_auth`, lever refuses to load it until you change it:
+  1. Write the path of `manager.credential_file` as `oauth_token_file` under `broker:`. The same file works.
+     Its mode must be exactly `0600` (`chmod 600`; `0400` is now refused).
+  2. Delete `credential_file` and every `llm_auth`, from the broker, the manager, the workers, the templates
+     and the files in `templates_dir`. With `api_key_file` you only delete the `llm_auth` lines.
+  3. Rebuild the agent image, then run `lever stop && lever up`. Every agent keeps its conversation and starts
+     through the broker. An agent that you do not restart keeps the old token in its environment until its
+     next start.
+  4. Run `lever doctor`: its *model credential* row names agents that still run with the token inside.
+  5. The agents could read the old token, so mint a new one with `claude setup-token`, and revoke the old one in
+     your Claude account.
+- **Copy `.lever-state/runtime/agents.json` before you upgrade** if you may go back: the previous version refuses
+  the records this one writes, on every instance.
+- `broker.grant_ttl` must now be longer than 12 hours on an instance that used the subscription too.
 - **Workers and templates no longer run their own Claude Code hooks**, those in `~/.claude/settings.json`, the
   project's `.claude/` or a plugin, and Claude Code refuses `/goal` in them. Set
   `claude_settings: {own_hooks: true}` on each worker or template that needs them before you upgrade. The
-  manager is not changed. Rebuild the agent image (`make lever-image`): the in-jail version is now 40.
+  manager is not changed. Rebuild the agent image (`make lever-image`): the in-jail version is now 41.
 - A worker whose stored sessions already take more than 20 GiB cannot switch session until you delete some or
   raise `workers[].sessions.max_total`. `lever doctor`'s *worker sessions* row shows each worker's use.
 - **A room with agents of another instance** can be made, or get a new agent of it, only once that
@@ -29,15 +44,36 @@ version bump moves the block under the new version heading.
   instance offers only the agents its `join` admits. For one that is not connected, the page shows its last
   list and how old it is.
 - A member of another instance that takes no part in a room says **not joined**, and why.
+- **`workers[].egress: closed` seals one configured worker** to the broker, as it does for a template's agents,
+  while the rest of the instance stays open. An existing worker is sealed at its
+  next start or resume. Dropping the key opens it only once its record is made again (recycle or purge).
+  `lever worker list` shows each worker's egress, and `lever doctor` names the closed ones.
+- **`lever agent restore --continue`** goes on with the destroyed agent's last conversation, in place of a new
+  one that reads the old transcript. Only into the agent's own template, and only from the operator's CLI. Lever
+  puts that one transcript in the new agent's home and nothing else; with none that can be continued, the
+  restore is refused before anything is made.
+- **A small `fetch` from the GitHub tool.** `have`, the id of a commit the agent's clone already has, gives a
+  bundle of only what is new since it, in place of the whole history. A repository bigger than `-max-bundle`
+  can then be fetched too, once a clone of it is in the workspace.
 
 ### Changed
 
+- **`lever agent restore` keeps the links of the workspace that stay inside it**, such as those in
+  `node_modules/.bin`. Absolute links, links that leave the workspace or lead to a path lever keeps for itself,
+  hard links and special files are still skipped and counted.
 - A worker and a template's agent run only lever's own Claude Code hooks, so a conversation cannot plant one for
   the next. `claude_settings.own_hooks` turns an agent's own on, or the manager's off. `lever doctor`'s *claude
   settings* row shows it for the manager and the workers.
 - `lever worker session switch` is refused while messages wait for the worker (`messages-queued`, exit code
   75): they were sent to the conversation being left, and the next one got them. `--with-queued` hands them
   over on purpose. **New conversation** on the page still says how many it hands over, and asks first.
+
+### Removed
+
+- **Subscription mode**: `llm_auth` (broker, manager, workers and templates) and `manager.credential_file`. Every
+  agent reaches the model through the broker, which pays with `broker.api_key_file` or
+  `broker.oauth_token_file`. So `egress: closed`, `max_budget`, the usage ledger and `lever revoke` now work on
+  every instance. `lever doctor`'s *model credential* row checks the file.
 
 ### Fixed
 

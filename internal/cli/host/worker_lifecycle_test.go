@@ -206,7 +206,7 @@ func TestWorkerVerbsRefuseUndeclaredNames(t *testing.T) {
 }
 
 const listBody = `{"workers":[` +
-	`{"name":"scratch","phase":"running","activity":"waiting_for_input","activity_source":"worker-reported","last_activity":"2026-10-19T12:00:00Z","container":"Up 3 minutes","idle_at_prompt":true},` +
+	`{"name":"scratch","phase":"running","activity":"waiting_for_input","activity_source":"worker-reported","last_activity":"2026-10-19T12:00:00Z","container":"Up 3 minutes","idle_at_prompt":true,"egress":"closed"},` +
 	`{"name":"other\u001b[2J","phase":"none","activity":"` + "x\\tyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" + `","activity_source":"worker-reported","last_activity":null,"container":"","idle_at_prompt":null}]}`
 
 func TestWorkerListJSON(t *testing.T) {
@@ -247,7 +247,7 @@ func TestWorkerListTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"NAME", "ACTIVITY*", "IDLE AT PROMPT*", "scratch", "waiting_for_input", "Up 3 minutes", "yes", "unknown", "the worker's word"} {
+	for _, want := range []string{"NAME", "ACTIVITY*", "IDLE AT PROMPT*", "EGRESS", "closed", "scratch", "waiting_for_input", "Up 3 minutes", "yes", "unknown", "the worker's word"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("table lacks %q:\n%s", want, out)
 		}

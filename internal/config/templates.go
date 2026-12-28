@@ -39,7 +39,6 @@ type Template struct {
 	InstructionsFile string          `yaml:"instructions_file" json:",omitempty"`
 	ClaudeSettings   ClaudeSettings  `yaml:"claude_settings" json:",omitzero"`
 	AfterCompactNote string          `yaml:"after_compact_note" json:",omitempty"`
-	LLMAuth          LLMAuthMode     `yaml:"llm_auth" json:",omitempty"`
 	Obtain           []Grant         `yaml:"obtain" json:",omitempty"`
 	Delegate         []DelegateGrant `yaml:"delegate" json:",omitempty"`
 	// Resources must name a memory limit: the fit check below needs it.
@@ -90,7 +89,7 @@ type Template struct {
 	OnDeadline string `yaml:"on_deadline" json:",omitempty"`
 	// MaxBudget bounds the tokens one instance's calls may use (0, the
 	// default: no budget); `spawn --budget N` sets a lower one. The broker
-	// counts them at /llm, so it needs llm_auth: api-key.
+	// counts them at /llm.
 	MaxBudget int64 `yaml:"max_budget" json:",omitempty"`
 	// Kind is "" or "agent" (a Claude agent), or "command": each instance
 	// runs Command once, with no agent, credential or broker identity, and
@@ -231,7 +230,6 @@ func (t Template) Worker(name string) Worker {
 		Image: t.Image, ImageTar: t.ImageTar, Model: t.Model,
 		InstructionsFile: t.InstructionsFile,
 		ClaudeSettings:   t.ClaudeSettings, AfterCompactNote: t.AfterCompactNote,
-		LLMAuth:       t.LLMAuth,
 		Obtain:        slices.Clone(t.Obtain),
 		Delegate:      cloneDelegates(t.Delegate),
 		Resources:     t.Resources,
@@ -311,18 +309,6 @@ func (a *App) workerShapes() []Worker {
 	return out
 }
 
-// claudeShapes is workerShapes without the command templates, whose
-// instances run no Claude: the checks over every agent's LLM mode.
-func (a *App) claudeShapes() []Worker {
-	out := slices.Clone(a.Workers)
-	for _, t := range a.Templates {
-		if !t.IsCommand() {
-			out = append(out, t.prototype())
-		}
-	}
-	return out
-}
-
 func (a *App) validateTemplates() error {
 	seenName := map[string]bool{}
 	seenPrefix := map[string]string{}
@@ -388,9 +374,6 @@ func (a *App) validateTemplate(t Template) error {
 	if err := validateClaude(who, t.ClaudeSettings, t.AfterCompactNote); err != nil {
 		return err
 	}
-	if !t.LLMAuth.valid() {
-		return fmt.Errorf("config: %s llm_auth %q invalid (want subscription|api-key)", who, t.LLMAuth)
-	}
 	if err := a.validateTemplateEgress(who, t); err != nil {
 		return err
 	}
@@ -432,9 +415,6 @@ func (a *App) validateTemplate(t Template) error {
 	if t.MaxBudget != 0 && t.IsCommand() {
 		return fmt.Errorf("config: %s is a command run, which makes no model calls: it has no max_budget", who)
 	}
-	if t.MaxBudget != 0 && a.EffectiveWorkerLLMAuth(t.prototype()) != LLMAuthAPIKey {
-		return fmt.Errorf("config: %s sets max_budget, which the broker counts at /llm: set llm_auth: api-key", who)
-	}
 	switch t.OnDeadline {
 	case "", OnDeadlineStop, OnDeadlineDestroy:
 	default:
@@ -472,10 +452,6 @@ func (a *App) validateTemplateEgress(who string, t Template) error {
 			return fmt.Errorf("config: %s sets egress: open, but the instance's egress is closed; a template cannot widen the jail (remove the key, or open the instance and close the other templates)", who)
 		}
 	case EgressClosed:
-		// A command run reaches nothing, the broker included.
-		if !t.IsCommand() && a.EffectiveWorkerLLMAuth(t.prototype()) != LLMAuthAPIKey {
-			return fmt.Errorf("config: %s sets egress: closed, which needs llm_auth: api-key: a subscription agent must reach Anthropic itself, and a closed one reaches only the broker", who)
-		}
 	default:
 		return fmt.Errorf("config: %s egress %q invalid (want closed|open; unset follows the instance's egress, or is closed for kind: command)", who, t.Egress)
 	}
@@ -507,7 +483,6 @@ func validateTemplateKind(who string, t Template) error {
 		{"instructions_file", t.InstructionsFile != ""},
 		{"claude_settings", !reflect.ValueOf(t.ClaudeSettings).IsZero()},
 		{"after_compact_note", t.AfterCompactNote != ""},
-		{"llm_auth", t.LLMAuth != ""},
 		{"obtain", len(t.Obtain) > 0},
 		{"delegate", len(t.Delegate) > 0},
 		{"rooms", len(t.Rooms) > 0},

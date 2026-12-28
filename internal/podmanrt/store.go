@@ -52,12 +52,6 @@ const (
 // other kind may hold it.
 const managerWorkspace = "."
 
-// LLM auth modes (Record.LLMAuth).
-const (
-	LLMAuthAPIKey       = "api-key"
-	LLMAuthSubscription = "subscription"
-)
-
 // Desired states (Record.Desired).
 const (
 	DesiredRunning   = "running"
@@ -82,8 +76,8 @@ type File struct {
 }
 
 // Record is one agent's desired state. Everything that shapes a worker's or
-// a spawned agent's container (image, workspace, mounts, env, limits, model,
-// auth mode) is fixed at create; only a recycle (delete, then create)
+// a spawned agent's container (image, workspace, mounts, env, limits, model)
+// is fixed at create; only a recycle (delete, then create)
 // changes it. The manager's shape follows the config instead: Reshape
 // rewrites it before apply resumes the manager. The home and the
 // workspace's guest path are never stored: they are computed from the name
@@ -98,7 +92,6 @@ type Record struct {
 	Workspace   string            `json:"workspace"`          // tree-relative directory; "." for the manager only
 	Mounts      []Mount           `json:"mounts"`             // extra binds: the start directory, shared folders and template caches
 	Env         map[string]string `json:"env"`                // non-secret container env
-	LLMAuth     string            `json:"llm_auth"`           // LLMAuthAPIKey | LLMAuthSubscription; "" for a command run
 	Model       string            `json:"model,omitempty"`
 	MemoryBytes int64             `json:"memory_bytes,omitempty"`
 	CPUs        string            `json:"cpus,omitempty"` // "1.5", "500m"; empty: the default; "0": no limit
@@ -129,6 +122,11 @@ type Record struct {
 	// Command and Run are a command run's (KindCommand) only.
 	Command []string `json:"command,omitempty"`
 	Run     *Run     `json:"run,omitempty"`
+	// OldLLMAuth is the auth mode in a record from an older lever. It has no
+	// effect on a start. Load keeps only oldTokenMode, which put the
+	// subscription token in the container: it stays until that container is
+	// gone (oldtoken.go).
+	OldLLMAuth string `json:"llm_auth,omitempty"`
 }
 
 // Run is a command run's own state.
@@ -234,6 +232,12 @@ func (s *Store) Load() (File, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return File{}, fmt.Errorf("podmanrt: parse agent records %s: data after the object", s.path)
 	}
+	for i := range f.Agents {
+		if f.Agents[i].OldLLMAuth != oldTokenMode {
+			f.Agents[i].OldLLMAuth = ""
+		}
+		delete(f.Agents[i].Env, llmAuthEnv)
+	}
 	if err := f.check(); err != nil {
 		return File{}, fmt.Errorf("podmanrt: agent records %s: %w", s.path, err)
 	}
@@ -321,8 +325,6 @@ func (r Record) check() error {
 		if err := r.checkCommand(); err != nil {
 			return fmt.Errorf("agent %q: %w", r.Name, err)
 		}
-	} else if !slices.Contains([]string{LLMAuthAPIKey, LLMAuthSubscription}, r.LLMAuth) {
-		return fmt.Errorf("agent %q: invalid llm_auth %q", r.Name, r.LLMAuth)
 	} else if len(r.Command) > 0 || r.Run != nil {
 		return fmt.Errorf("agent %q: only a command run has a command", r.Name)
 	}
@@ -332,13 +334,8 @@ func (r Record) check() error {
 	if r.SealedID != "" && (r.Egress != EgressClosed || !containerIDRE.MatchString(r.SealedID)) {
 		return fmt.Errorf("agent %q: invalid sealed_id", r.Name)
 	}
-	if r.Egress == EgressClosed && r.Kind != KindCommand {
-		if r.Kind == KindManager {
-			return fmt.Errorf("agent %q: the manager has no egress of its own", r.Name)
-		}
-		if r.LLMAuth != LLMAuthAPIKey {
-			return fmt.Errorf("agent %q: closed egress needs llm_auth api-key: a subscription agent must reach Anthropic itself", r.Name)
-		}
+	if r.Egress == EgressClosed && r.Kind == KindManager {
+		return fmt.Errorf("agent %q: the manager has no egress of its own", r.Name)
 	}
 	return r.checkManagerFields()
 }

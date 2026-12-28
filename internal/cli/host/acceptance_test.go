@@ -157,7 +157,7 @@ func TestAcceptanceWiredAndEnumeratesSixChecks(t *testing.T) {
 // TestAcceptanceFixtureLoads guards the live fixture: manager delegates
 // db.read to worker, worker has an empty obtain, and the db tool is declared.
 func TestAcceptanceFixtureLoads(t *testing.T) {
-	app, err := config.Load("testdata/acceptance/lever.yaml")
+	app, err := config.LoadNoHostChecks("testdata/acceptance/lever.yaml")
 	if err != nil {
 		t.Fatalf("acceptance fixture must load: %v", err)
 	}
@@ -173,7 +173,8 @@ func TestAcceptanceFixtureLoads(t *testing.T) {
 	if worker == nil {
 		t.Fatal("fixture must declare worker `worker`")
 	}
-	if len(worker.Obtain) != 0 {
+	// Its model access apart, which every agent has.
+	if len(worker.Obtain) != 1 || worker.Obtain[0].Tool != "llm" {
 		t.Fatalf("worker must have an empty obtain (pure executor), got %+v", worker.Obtain)
 	}
 	if len(app.Broker.Tools) != 1 || app.Broker.Tools[0].Name != "db" {

@@ -47,13 +47,14 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		// Own instructions_file only, never the manager's. Read at dispatch.
 		InstructionsPath: app.WorkerInstructionsPath(g),
 		TaskPath:         app.WorkerTaskPath(g),
-		APIKey:           app.EffectiveWorkerLLMAuth(g) == config.LLMAuthAPIKey,
 		Recyclable:       g.Recyclable,
 		Claude:           app.WorkerClaude(g),
 		// Own resources only — never the manager's.
 		Resources:     apply.AgentResources(g.Resources),
 		MemoryBytes:   config.AgentMemoryBytes(g.Resources),
 		SkipRmConfirm: g.SkipRmConfirm,
+		// A template's agents take theirs from TemplateSpec.
+		EgressClosed: g.Egress == config.EgressClosed,
 	}
 	if shared {
 		spec.Shared = sharedMounts(app, jailMount, g.Name)

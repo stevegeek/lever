@@ -60,7 +60,8 @@ type BootConfig struct {
 	BrokerTools   []string
 	DiscoverTools bool
 	// SettingsPath is the claude settings.json whose env block receives the
-	// harness overlay (WriteSettingsEnv). Empty skips the write (enrol-only).
+	// harness overlay (WriteSettingsEnv), the LLM token included. Empty
+	// obtains no token and skips the write (enrol-only).
 	SettingsPath string
 	// ManagedSettingsPath receives the envelope's claude block
 	// (WriteManagedSettings). Empty skips the write.
@@ -68,10 +69,6 @@ type BootConfig struct {
 	// Log reports a boot decision the operator should see in the agent's
 	// container log. nil discards it.
 	Log func(format string, args ...any)
-	// LLMAuth selects the LLM-auth mode ("api-key" | "subscription" | "").
-	// Only "api-key" writes ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL into
-	// the overlay.
-	LLMAuth string
 	// MCPAdd registers one MCP server with claude. nil skips registration.
 	MCPAdd func(name string, argv ...string) error
 }
@@ -133,7 +130,7 @@ func Boot(ctx context.Context, c BootConfig) error {
 	overlay := HarnessEnvOverlay()
 	// Fail closed: a partial overlay without a valid token is worse than a
 	// failed boot.
-	if c.LLMAuth == LLMAuthAPIKey {
+	if c.SettingsPath != "" {
 		if err := RefreshLLMToken(ctx, brokerURL, id, overlay); err != nil {
 			return fmt.Errorf("agent boot: %w", err)
 		}

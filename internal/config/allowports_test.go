@@ -15,7 +15,7 @@ tree: work
 manager:
   allow_ports: [3201]
 broker:
-  llm_auth: subscription
+  api_key_file: key
   tools:
     - name: db
       command: [true]
@@ -36,7 +36,7 @@ tree: work
 manager:
   allow_ports: [3901]
 broker:
-  llm_auth: subscription
+  api_key_file: key
   tools:
     - name: qmd
       external: true

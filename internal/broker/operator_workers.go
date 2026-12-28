@@ -42,6 +42,9 @@ type WorkerListEntry struct {
 	// QueuedMessages counts the messages the broker holds for it until it
 	// runs again.
 	QueuedMessages int `json:"queued_messages"`
+	// Egress is its posture, as AgentEntry.Egress: lever's word, not the
+	// worker's. "" for a worker with no record.
+	Egress string `json:"egress,omitempty"`
 }
 
 // WorkerListResponse is the answer of GET PathOperatorWorkerList.
@@ -97,7 +100,11 @@ func (b *Broker) handleOperatorWorkerList(w http.ResponseWriter, r *http.Request
 	names := b.workers.names()
 	out := WorkerListResponse{Workers: make([]WorkerListEntry, 0, len(names))}
 	for _, name := range names {
-		e := workerListEntry(name, bySlug[name], bySlug[name].Slug == name)
+		a, found := bySlug[name]
+		e := workerListEntry(name, a, found)
+		if sr, ok := b.runtime.(ShapedRuntime); ok && found {
+			e.Egress = b.egressPosture(sr, &a)
+		}
 		e.QueuedMessages = b.queue.count(name)
 		out.Workers = append(out.Workers, e)
 	}

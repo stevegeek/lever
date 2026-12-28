@@ -6,7 +6,7 @@ permalink: /agent-identity/
 # Agent identity & certificates
 
 Every call an agent makes to the capability broker — minting a capability, calling a brokered
-tool, hitting `/llm` in api-key mode, sending or polling messages — is **mTLS, authenticated by
+tool, hitting `/llm`, sending or polling messages — is **mTLS, authenticated by
 the agent's own certificate**. That certificate is the identity every capability token is bound to
 ([security-model §6](/security-model/credentials/)), and it is deliberately **not** a long-lived
 credential: it is a **24h leaf**, and the short life is a security property — it bounds the
@@ -75,7 +75,7 @@ graph LR
 - **The agent gateway** (`lever-agent gateway`, loopback `127.0.0.1:8462`) exists because Claude
   Code reads a client cert **once at process start and caches it for its whole lifetime**, so it
   cannot follow a rotating leaf. Instead Claude holds no cert: its MCP tool calls
-  (`--transport http …/mcp/<tool>/`) and, in api-key mode, its `ANTHROPIC_BASE_URL` (`…/llm`)
+  (`--transport http …/mcp/<tool>/`) and its `ANTHROPIC_BASE_URL` (`…/llm`)
   point at this **plaintext loopback proxy**, which presents the current leaf to the broker over
   mTLS.
 - **The capability server** (`lever-agent serve-capability`) is a stdio MCP subprocess that mints

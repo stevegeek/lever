@@ -121,7 +121,7 @@ type GrantRef struct {
 
 // agentObtain is what rec may obtain: its template's obtain, narrowed to
 // rec.Obtain when its spawner chose a subset. A grant the template has since
-// dropped stays dropped. The llm grant config adds to an api-key template is
+// dropped stays dropped. The llm grant config adds to every template is
 // never narrowed away: it is how the agent calls its model, not a tool a
 // spawner chooses (T2032).
 func agentObtain(t TemplateSpec, rec AgentRecord) []rules.Grant {

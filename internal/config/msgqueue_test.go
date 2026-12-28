@@ -12,7 +12,7 @@ tree: ./tree
 manager:
   image: lever.local/lever-claude:latest
 broker:
-  llm_auth: subscription
+  api_key_file: key
 `
 	app, err := LoadNoHostChecks(writeConfig(t, base))
 	if err != nil {

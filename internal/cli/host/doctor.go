@@ -112,6 +112,8 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	var listAgents agentLister
 	var lastExit exitReader
 	var recordVolumes recordVolumeReader
+	oldToken := func() ([]string, error) { return nil, nil }
+	var egressState egressStateReader
 	if rt, pr, err := hostRuntime(b, app, state); err != nil {
 		listAgents = failingLister(err)
 	} else {
@@ -119,6 +121,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		if pr != nil {
 			lastExit = pr.LastExit
 			recordVolumes = recordVolumesOf(pr)
+			oldToken, egressState = pr.OldTokenAgents, pr.EgressState
 		}
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {
@@ -223,7 +226,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult {
 			return checkManagerImage(ctx, b.MountDest(), app.Name, app.ManagerImage(), listAgents)
 		},
-		func() checkResult { return checkCredentialFile(app.Manager.CredentialFile) },
+		func() checkResult {
+			return checkModelCredential(app.Broker.APIKeyFile, app.Broker.OAuthTokenFile, oldToken)
+		},
 		func() checkResult { return checkMcpJsonInTree(app.Tree) },
 		func() checkResult { return checkTreeBackup(app, state, time.Now()) },
 		func() checkResult { return checkDailyReset(app, state, time.Now()) },
@@ -276,6 +281,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult {
 			return checkOrphanRecords(ctx, b.MountDest(), app.Name, append(slices.Clone(workerNames), liveSpawned(spawnedState)...), listAgents)
 		},
+		func() checkResult { return checkWorkerEgress(ctx, b.MountDest(), app, listAgents, egressState) },
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {
 			return checkAgentNetwork(ctx, b.MountDest(), networkCheckedAgents(app.Name, workerNames), listAgents, inspectNetMode)

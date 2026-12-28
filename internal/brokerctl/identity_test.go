@@ -1,7 +1,9 @@
 package brokerctl
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +42,15 @@ func TestConfigHash(t *testing.T) {
 	worker.Workers[0].Dir = "workers/elsewhere"
 	if ConfigHash(worker) == ConfigHash(base) {
 		t.Fatal("changing a worker spec must change the hash")
+	}
+
+	egress := mk()
+	egress.Workers[0].Egress = config.EgressClosed
+	if ConfigHash(egress) == ConfigHash(base) {
+		t.Fatal("closing a worker must change the hash")
+	}
+	if b, err := json.Marshal(base.Workers[0]); err != nil || strings.Contains(string(b), "Egress") {
+		t.Fatalf("an unset egress is in the hash: %s, %v", b, err)
 	}
 
 	image := mk()
@@ -99,7 +110,7 @@ func TestConfigHash(t *testing.T) {
 // upgrading lever does not restart the broker for them. The rooms release
 // changed it on purpose: the rooms table's config is always hashed, and
 // broker.messaging lost its removed key. Stage 3 and 2.0 changed it again
-// (a removed key, then the engine block).
+// (a removed key, then the engine block), and so did the end of llm_auth.
 func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 	app := &config.App{
 		Name: "hello", Backend: "orbstack", Tree: "/tmp/tree",
@@ -110,9 +121,9 @@ func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 		},
 		Workers: []config.Worker{{Name: "scratch", Dir: "workers/scratch", Model: "m", InstructionsFile: "w.md"}},
 	}
-	const golden = "6e9a73a83303294dfeb387f380cb17723fbd59849a2879315313838b955c1988"
+	const golden = "b90fe1d57c20327fdef353d1866e623f73443dedefc7371b7a6321b461fc03ce"
 	if got := ConfigHash(app); got != golden {
-		t.Fatalf("ConfigHash = %s, want the 2.0 hash %s (an unset new field must not change it)", got, golden)
+		t.Fatalf("ConfigHash = %s, want %s (an unset new field must not change it)", got, golden)
 	}
 }
 

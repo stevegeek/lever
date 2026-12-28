@@ -86,7 +86,7 @@ func serveUntilBind(t *testing.T, dir, p string) error {
 func TestRemoteServeLimaBackendPassesGates(t *testing.T) {
 	dir := t.TempDir()
 	port := heldPort(t)
-	p := writeInstanceInto(t, dir, fmt.Sprintf("name: x\nbackend: lima\ntree: workspace\nbroker:\n  llm_auth: subscription\n"+
+	p := writeInstanceInto(t, dir, fmt.Sprintf("name: x\nbackend: lima\ntree: workspace\nbroker:\n  api_key_file: key\n"+
 		"remote:\n  enabled: true\n  port: %d\n  base_url: \"https://vm.exe.xyz:8445\"\n  allowed_users: [op@example.com]\n", port))
 	serveUntilBind(t, dir, p)
 }

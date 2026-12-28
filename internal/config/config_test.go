@@ -13,19 +13,27 @@ import (
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
-// writeConfig defaults a body that says nothing about broker:/llm_auth to
-// subscription: the api-key default needs a broker.api_key_file these
-// minimal fixtures don't provide.
+// writeConfig writes body as a lever.yaml with a real key file named key
+// beside it, and points a body that says nothing about broker: at that key.
 func writeConfig(t *testing.T, body string) string {
 	t.Helper()
-	if !strings.Contains(body, "llm_auth") && !strings.Contains(body, "broker:") {
-		body += "broker:\n  llm_auth: subscription\n"
+	if !strings.Contains(body, "broker:") {
+		body += "broker:\n  api_key_file: key\n"
 	}
 	p := filepath.Join(t.TempDir(), "lever.yaml")
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeKey(t, filepath.Dir(p))
 	return p
+}
+
+// writeKey writes the key file that broker.api_key_file: key names in dir.
+func writeKey(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "key"), []byte("sk-test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestLoadValid(t *testing.T) {
@@ -64,39 +72,8 @@ func mustWriteFile(t *testing.T, path, content string) {
 	}
 }
 
-func TestCredentialFileResolved(t *testing.T) {
-	dir := t.TempDir()
-	cfg := filepath.Join(dir, "lever.yaml")
-	mustWriteFile(t, cfg, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager:\n  credential_file: secrets/tok\n")
-	app, err := Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := filepath.Join(dir, "secrets/tok"); app.Manager.CredentialFile != want {
-		t.Fatalf("CredentialFile = %q, want %q", app.Manager.CredentialFile, want)
-	}
-
-	home, _ := os.UserHomeDir()
-	cfg2 := filepath.Join(dir, "l2.yaml")
-	mustWriteFile(t, cfg2, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager:\n  credential_file: ~/.lever/oauth-token\n")
-	app2, err := Load(cfg2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if app2.Manager.CredentialFile != filepath.Join(home, ".lever/oauth-token") {
-		t.Fatalf("CredentialFile ~ expand = %q", app2.Manager.CredentialFile)
-	}
-
-	cfg3 := filepath.Join(dir, "l3.yaml")
-	mustWriteFile(t, cfg3, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\n")
-	app3, _ := Load(cfg3)
-	if app3.Manager.CredentialFile != "" {
-		t.Fatalf("empty CredentialFile = %q", app3.Manager.CredentialFile)
-	}
-}
-
 // TestAPIKeyFileResolvedAgainstConfigDir: a relative broker.api_key_file is
-// resolved against the config's directory like credential_file, so a config
+// resolved against the config's directory, so a config
 // loaded from another cwd (`lever broker serve`) still finds the key.
 func TestAPIKeyFileResolvedAgainstConfigDir(t *testing.T) {
 	dir := t.TempDir()
@@ -108,7 +85,7 @@ func TestAPIKeyFileResolvedAgainstConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "lever.yaml")
-	mustWriteFile(t, cfg, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: api-key\n  api_key_file: secrets/api-key\nmanager: {}\n")
+	mustWriteFile(t, cfg, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: secrets/api-key\nmanager: {}\n")
 	app, err := Load(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -156,12 +133,12 @@ func TestValidateRejectsWorkerOutsideTree(t *testing.T) {
 func TestValidateRejectsWorkerDirDot(t *testing.T) {
 	for _, dir := range []string{".", "./"} {
 		t.Run(dir, func(t *testing.T) {
-			rejectNoHost(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: bad\n    dir: "+dir+"\n",
+			rejectNoHost(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  api_key_file: key\nmanager: {}\nworkers:\n  - name: bad\n    dir: "+dir+"\n",
 				"collides with the manager's mount root")
 		})
 	}
 	// A normal subdir must still pass.
-	ok := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: good\n    dir: workers/good\n")
+	ok := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  api_key_file: key\nmanager: {}\nworkers:\n  - name: good\n    dir: workers/good\n")
 	if _, err := LoadNoHostChecks(ok); err != nil {
 		t.Fatalf("a normal worker dir (workers/good) must pass, got %v", err)
 	}
@@ -172,13 +149,13 @@ func TestValidateRejectsWorkerDirDot(t *testing.T) {
 func TestValidateRejectsWorkerDirOverManagerSkill(t *testing.T) {
 	for _, dir := range []string{".claude", ".claude/", "./.claude/skills", ".claude/skills/lever-operator", ".claude/skills/lever-operator/x", ".Claude/Skills"} {
 		t.Run(dir, func(t *testing.T) {
-			rejectNoHost(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: bad\n    dir: \""+dir+"\"\n",
+			rejectNoHost(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  api_key_file: key\nmanager: {}\nworkers:\n  - name: bad\n    dir: \""+dir+"\"\n",
 				"overlaps the manager's skill")
 		})
 	}
 	// Siblings of the skill pass.
 	for _, dir := range []string{".claude/skills/other", ".claudex", "workers/.claude"} {
-		ok := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: good\n    dir: \""+dir+"\"\n")
+		ok := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  api_key_file: key\nmanager: {}\nworkers:\n  - name: good\n    dir: \""+dir+"\"\n")
 		if _, err := LoadNoHostChecks(ok); err != nil {
 			t.Fatalf("worker dir %q must pass, got %v", dir, err)
 		}
@@ -191,16 +168,8 @@ func TestValidateRejectsGitTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{Name: "demo", Backend: "orbstack", Tree: tree}
-	a.Broker.LLMAuth = "subscription"
 	if err := a.checkNonGitTree(); err == nil {
 		t.Fatalf("expected rejection: tree is itself a git repo")
-	}
-}
-
-func TestDefaultLLMAuthIsAPIKey(t *testing.T) {
-	a := &App{}
-	if got := a.EffectiveManagerLLMAuth(); got != LLMAuthAPIKey {
-		t.Fatalf("default llm_auth = %q, want api-key (secure default)", got)
 	}
 }
 
@@ -223,53 +192,50 @@ func TestBrokerPortsDefaultWhenUnset(t *testing.T) {
 	}
 }
 
-// The api-key default must demand a broker.api_key_file — a minimal config that
-// opts into neither subscription nor a key must fail closed.
-func TestAPIKeyDefaultRequiresAPIKeyFile(t *testing.T) {
+// The host pays for every model call, so a config that names neither secret
+// file fails closed, and says which two there are.
+func TestModelCredentialRequired(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, CanonicalName)
 	mustWriteFile(t, p, "name: demo\nbackend: orbstack\ntree: ws\nmanager: {}\n")
-	if _, err := Load(p); err == nil {
-		t.Fatal("api-key default must require broker.api_key_file")
-	}
+	_, err := LoadNoHostChecks(p)
+	testutil.WantErrContaining(t, err, "broker.api_key_file", "broker.oauth_token_file")
 }
 
-// broker.oauth_token_file stands in for api_key_file: exactly one of them for
-// api-key agents, and neither for subscription agents.
+// broker.oauth_token_file stands in for api_key_file: exactly one of them.
 func TestOAuthTokenFile(t *testing.T) {
 	base := "name: demo\nbackend: orbstack\ntree: ws\nmanager: {}\nbroker:\n"
 	ok, err := LoadNoHostChecks(writeConfig(t, base+"  oauth_token_file: /secrets/oauth\n"))
 	if err != nil || ok.Broker.OAuthTokenFile != "/secrets/oauth" {
 		t.Fatalf("%v %+v", err, ok)
 	}
-	for body, want := range map[string]string{
-		"  oauth_token_file: /secrets/oauth\n  api_key_file: /secrets/key\n": "not both",
-		"  oauth_token_file: /secrets/oauth\n  llm_auth: subscription\n":     "for api-key agents",
-	} {
-		rejectNoHost(t, base+body, want)
-	}
-}
+	rejectNoHost(t, base+"  oauth_token_file: /secrets/oauth\n  api_key_file: /secrets/key\n", "not both")
 
-// egress: closed requires a uniformly api-key instance.
-func TestEgressClosedRejectsSubscription(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, CanonicalName)
-	mustWriteFile(t, p, "name: demo\nbackend: orbstack\negress: closed\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager: {}\n")
-	if _, err := Load(p); err == nil {
-		t.Fatal("egress: closed with a subscription agent must be rejected")
+	// The host check asks of it what the broker's reader asks: mode 0600.
+	p := writeConfig(t, base+"  oauth_token_file: tok\n")
+	tok := filepath.Join(filepath.Dir(p), "tok")
+	mustWriteFile(t, tok, "x")
+	_, err = Load(p)
+	testutil.WantErrContaining(t, err, "oauth_token_file", "0600")
+	if err := os.Chmod(tok, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := Load(p)
+	if err != nil || app.Broker.OAuthTokenFile != tok {
+		t.Fatalf("%v %+v", err, app)
 	}
 }
 
 func TestRejectsInvalidEgress(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, CanonicalName)
-	mustWriteFile(t, p, "name: demo\nbackend: orbstack\negress: maybe\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager: {}\n")
+	mustWriteFile(t, p, "name: demo\nbackend: orbstack\negress: maybe\ntree: ws\nbroker:\n  api_key_file: key\nmanager: {}\n")
 	if _, err := Load(p); err == nil {
 		t.Fatal("invalid egress value must be rejected")
 	}
 }
 
-// api-key + egress: closed + a 0600 api_key_file is the fully-locked-down posture.
+// egress: closed + a 0600 api_key_file is the fully-locked-down posture.
 func TestAPIKeyEgressClosedLoads(t *testing.T) {
 	dir := t.TempDir()
 	key := filepath.Join(dir, "console.key")
@@ -278,7 +244,7 @@ func TestAPIKeyEgressClosedLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, CanonicalName)
-	mustWriteFile(t, p, "name: demo\nbackend: orbstack\negress: closed\ntree: ws\nbroker:\n  llm_auth: api-key\n  api_key_file: "+key+"\nmanager: {}\n")
+	mustWriteFile(t, p, "name: demo\nbackend: orbstack\negress: closed\ntree: ws\nbroker:\n  api_key_file: "+key+"\nmanager: {}\n")
 	if _, err := Load(p); err != nil {
 		t.Fatalf("api-key + egress: closed + api_key_file must load: %v", err)
 	}
@@ -439,7 +405,7 @@ workers:
 }
 
 func TestLoadConfinesTree(t *testing.T) {
-	base := "name: demo\nbackend: orbstack\nbroker:\n  llm_auth: subscription\nmanager: {}\n"
+	base := "name: demo\nbackend: orbstack\nbroker:\n  api_key_file: key\nmanager: {}\n"
 	for _, bad := range []string{".", "/abs/tree", "../escape", ""} {
 		body := base
 		if bad != "" {
@@ -456,6 +422,7 @@ func TestLoadConfinesTree(t *testing.T) {
 	}
 	dir := t.TempDir()
 	p := filepath.Join(dir, CanonicalName)
+	writeKey(t, dir)
 	if err := os.WriteFile(p, []byte(base+"tree: workspace\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -494,11 +461,11 @@ func TestValidateRejectsWorkerNameCollidingWithManagerIdentity(t *testing.T) {
 	}{
 		{
 			label:  "worker named manager (default manager identity)",
-			config: "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: manager\n    dir: workers/manager\n",
+			config: "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: key\nmanager: {}\nworkers:\n  - name: manager\n    dir: workers/manager\n",
 		},
 		{
 			label:  "worker named with custom manager identity",
-			config: "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\n  manager_identity: custom-mgr\nmanager: {}\nworkers:\n  - name: custom-mgr\n    dir: workers/worker1\n",
+			config: "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: key\n  manager_identity: custom-mgr\nmanager: {}\nworkers:\n  - name: custom-mgr\n    dir: workers/worker1\n",
 		},
 	}
 	for _, tc := range cases {
@@ -511,13 +478,13 @@ func TestValidateRejectsWorkerNameCollidingWithManagerIdentity(t *testing.T) {
 // A worker named like the app would share the manager's agent name, so
 // messages to it would route to the manager.
 func TestValidateRejectsWorkerNameCollidingWithAppName(t *testing.T) {
-	rejectNoHost(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: demo\n    dir: workers/demo\n", "collides with the manager agent")
+	rejectNoHost(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: key\nmanager: {}\nworkers:\n  - name: demo\n    dir: workers/demo\n", "collides with the manager agent")
 }
 
 // The egress allowlist is the only thing isolating the unauthenticated admin
 // API from the guest, so manager.allow_ports must not list the admin port.
 func TestManagerAllowPortsRejectsExplicitAdminPort(t *testing.T) {
-	rejectNoHost(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\n  admin_port: 9444\nmanager:\n  allow_ports: [9444]\n", "allow_ports", "admin")
+	rejectNoHost(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  api_key_file: key\n  admin_port: 9444\nmanager:\n  allow_ports: [9444]\n", "allow_ports", "admin")
 }
 
 func TestManagerAllowPortsRejectsDefaultAdminPortWhenUnset(t *testing.T) {
@@ -537,8 +504,9 @@ func TestManagerAllowPortsAcceptsOrdinaryPorts(t *testing.T) {
 
 func TestManagerPromptPathIsRootRelative(t *testing.T) {
 	dir := t.TempDir()
+	writeKey(t, dir)
 	p := filepath.Join(dir, CanonicalName)
-	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  prompt_file: boot.md\n"
+	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  api_key_file: key\nmanager:\n  prompt_file: boot.md\n"
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -554,8 +522,9 @@ func TestManagerPromptPathIsRootRelative(t *testing.T) {
 
 func TestOperatorAllowedSignersPathIsRootRelative(t *testing.T) {
 	dir := t.TempDir()
+	writeKey(t, dir)
 	p := filepath.Join(dir, CanonicalName)
-	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\noperator:\n  allowed_signers: keys/allowed_signers\n"
+	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  api_key_file: key\noperator:\n  allowed_signers: keys/allowed_signers\n"
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +601,7 @@ manager:
 workers:
   - {name: worker, dir: work, obtain: []}
 broker:
-  llm_auth: subscription
+  api_key_file: key
   jail_port: 8443
   admin_port: 8444
   tools:
@@ -683,49 +652,6 @@ func TestLoadRejectsGrantWithUnknownOp(t *testing.T) {
 	rejectNoHost(t, bad) // a delegate grant referencing an undeclared op must be rejected
 }
 
-// TestRejectsMixedLLMAuthInstance: the OAuth credential and egress are
-// jail-wide, so a subscription agent would defeat the api-key agents' key
-// isolation.
-func TestRejectsMixedLLMAuthInstance(t *testing.T) {
-	// Broker default api-key ⇒ manager is api-key; worker overrides to subscription.
-	a := &App{
-		Name: "demo", Backend: "orbstack", Tree: "/x",
-		Broker:  Broker{LLMAuth: LLMAuthAPIKey},
-		Workers: []Worker{{Name: "worker", Dir: "w", LLMAuth: LLMAuthSubscription}},
-	}
-	err := a.Validate()
-	testutil.WantErrContaining(t, err, "mixed")
-}
-
-// TestUniformInstancesValidate: the two pure cases are accepted (uniform
-// subscription needs no key; uniform api-key needs a 0600 api_key_file).
-func TestUniformInstancesValidate(t *testing.T) {
-	dir := t.TempDir()
-	keyPath := filepath.Join(dir, "api-key")
-	if err := os.WriteFile(keyPath, []byte("sk-test"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	subscription := &App{
-		Name: "demo", Backend: "orbstack", Tree: "/x",
-		Broker:  Broker{LLMAuth: LLMAuthSubscription},
-		Workers: []Worker{{Name: "worker", Dir: "w"}}, // both subscription (explicit opt-in)
-	}
-	if err := subscription.Validate(); err != nil {
-		t.Fatalf("uniform subscription should validate: %v", err)
-	}
-	apikey := &App{
-		Name: "demo", Backend: "orbstack", Tree: "/x",
-		Broker:  Broker{LLMAuth: LLMAuthAPIKey, APIKeyFile: keyPath},
-		Workers: []Worker{{Name: "worker", Dir: "w"}}, // both inherit api-key
-	}
-	if err := apikey.Validate(); err != nil {
-		t.Fatalf("uniform api-key should validate: %v", err)
-	}
-	if err := apikey.CheckHost(); err != nil {
-		t.Fatalf("0600 api_key_file should pass the host check: %v", err)
-	}
-}
-
 // TestLoadNoHostChecksSkipsProbes: Validate is pure, so a config whose only
 // faults are on the host (a missing tool binary, a missing api-key file)
 // loads through LoadNoHostChecks and is rejected by Load / CheckHost.
@@ -741,7 +667,7 @@ func TestLoadNoHostChecksSkipsProbes(t *testing.T) {
 		t.Fatal("Load must run CheckHost")
 	}
 
-	keyCfg := "name: demo\nbackend: orbstack\ntree: work\nmanager: {}\nbroker:\n  llm_auth: api-key\n  api_key_file: missing-key\n"
+	keyCfg := "name: demo\nbackend: orbstack\ntree: work\nmanager: {}\nbroker:\n  api_key_file: missing-key\n"
 	if _, err := LoadNoHostChecks(writeConfig(t, keyCfg)); err != nil {
 		t.Fatalf("LoadNoHostChecks must not stat api_key_file: %v", err)
 	}
@@ -749,19 +675,12 @@ func TestLoadNoHostChecksSkipsProbes(t *testing.T) {
 	testutil.WantErrContaining(t, err, "api_key_file")
 }
 
-// TestInjectsLLMGrantPerAgentMode runs on an in-memory App because a valid
-// instance cannot mix modes.
-func TestInjectsLLMGrantPerAgentMode(t *testing.T) {
-	a := &App{
-		Manager: Manager{LLMAuth: LLMAuthAPIKey},
-		Workers: []Worker{{Name: "worker", LLMAuth: LLMAuthSubscription}},
-	}
+// Every agent calls the model through the broker, so each gets the llm grant.
+func TestInjectsLLMGrant(t *testing.T) {
+	a := &App{Workers: []Worker{{Name: "worker"}}}
 	a.injectLLMGrants()
-	if !hasGrant(a.Manager.Obtain, "llm", "generate") {
-		t.Errorf("manager (api-key) missing injected llm grant: %+v", a.Manager.Obtain)
-	}
-	if hasGrant(a.Workers[0].Obtain, "llm", "generate") {
-		t.Errorf("subscription agent must NOT get an llm grant: %+v", a.Workers[0].Obtain)
+	if !hasGrant(a.Manager.Obtain, "llm", "generate") || !hasGrant(a.Workers[0].Obtain, "llm", "generate") {
+		t.Errorf("manager %+v, worker %+v", a.Manager.Obtain, a.Workers[0].Obtain)
 	}
 }
 
@@ -774,78 +693,28 @@ func hasGrant(gs []Grant, tool, op string) bool {
 	return false
 }
 
-func TestEffectiveLLMAuthWorkerOverride(t *testing.T) {
-	a := &App{Broker: Broker{LLMAuth: LLMAuthAPIKey}, Workers: []Worker{{Name: "w"}}}
-	if got := a.EffectiveManagerLLMAuth(); got != LLMAuthAPIKey {
-		t.Fatalf("manager: got %q want api-key", got)
+func TestAPIKeyFileModeRefused(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "api.key")
+	if err := os.WriteFile(keyPath, []byte("sk-ant-test"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if got := a.EffectiveWorkerLLMAuth(a.Workers[0]); got != LLMAuthAPIKey {
-		t.Fatalf("worker inherit: got %q want api-key", got)
+	if err := os.Chmod(keyPath, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	a.Workers[0].LLMAuth = LLMAuthSubscription
-	if got := a.EffectiveWorkerLLMAuth(a.Workers[0]); got != LLMAuthSubscription {
-		t.Fatalf("worker override: got %q want subscription", got)
-	}
-	a.Manager.LLMAuth = LLMAuthSubscription
-	if got := a.EffectiveManagerLLMAuth(); got != LLMAuthSubscription {
-		t.Fatalf("manager override: got %q want subscription", got)
-	}
-}
-
-func TestValidateBrokerLLMAuth(t *testing.T) {
-	t.Run("invalid llm_auth rejects", func(t *testing.T) {
-		body := "name: demo\nbackend: orbstack\ntree: work\nmanager: {}\nbroker:\n  llm_auth: bogus\n"
-		if _, err := Load(writeConfig(t, body)); err == nil {
-			t.Fatal("expected error for invalid llm_auth value, got nil")
-		}
-	})
-
-	t.Run("invalid manager llm_auth rejects", func(t *testing.T) {
-		body := "name: demo\nbackend: orbstack\ntree: work\nbroker:\n  llm_auth: subscription\nmanager:\n  llm_auth: bogus\n"
-		_, err := Load(writeConfig(t, body))
-		testutil.WantErrContaining(t, err, "manager.llm_auth")
-	})
-
-	t.Run("invalid worker llm_auth rejects", func(t *testing.T) {
-		body := "name: demo\nbackend: orbstack\ntree: work\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: w1\n    dir: workers/w1\n    llm_auth: bogus\n"
-		_, err := Load(writeConfig(t, body))
-		testutil.WantErrContaining(t, err, "worker w1")
-	})
-
-	t.Run("api-key without api_key_file rejects", func(t *testing.T) {
-		body := "name: demo\nbackend: orbstack\ntree: work\nmanager: {}\nbroker:\n  llm_auth: api-key\n"
-		if _, err := Load(writeConfig(t, body)); err == nil {
-			t.Fatal("expected error: api-key mode requires api_key_file, got nil")
-		}
-	})
-
-	t.Run("api-key with 0644 api_key_file rejects mentioning 0600", func(t *testing.T) {
-		dir := t.TempDir()
-		keyPath := filepath.Join(dir, "api.key")
-		if err := os.WriteFile(keyPath, []byte("sk-ant-test"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(keyPath, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		body := "name: demo\nbackend: orbstack\ntree: work\nmanager: {}\nbroker:\n  llm_auth: api-key\n  api_key_file: " + keyPath + "\n"
-		_, err := Load(writeConfig(t, body))
-		testutil.WantErrContaining(t, err, "0600")
-	})
+	body := "name: demo\nbackend: orbstack\ntree: work\nmanager: {}\nbroker:\n  api_key_file: " + keyPath + "\n"
+	_, err := Load(writeConfig(t, body))
+	testutil.WantErrContaining(t, err, "0600")
 }
 
 func TestClosedInternetEgress(t *testing.T) {
-	closedApp := &App{Egress: EgressClosed, Broker: Broker{LLMAuth: LLMAuthAPIKey}, Workers: []Worker{{Name: "w"}}}
+	closedApp := &App{Egress: EgressClosed, Workers: []Worker{{Name: "w"}}}
 	if !closedApp.ClosedInternetEgress() {
 		t.Fatal("egress: closed ⇒ closed egress")
 	}
-	openAPIKey := &App{Broker: Broker{LLMAuth: LLMAuthAPIKey}, Workers: []Worker{{Name: "w"}}}
-	if openAPIKey.ClosedInternetEgress() {
-		t.Fatal("api-key without egress: closed must leave egress open (decoupled)")
-	}
-	openSub := &App{Broker: Broker{LLMAuth: LLMAuthSubscription}, Workers: []Worker{{Name: "w"}}}
-	if openSub.ClosedInternetEgress() {
-		t.Fatal("default (open): egress must be open")
+	open := &App{Workers: []Worker{{Name: "w"}}}
+	if open.ClosedInternetEgress() {
+		t.Fatal("egress is open unless the config closes it")
 	}
 }
 
@@ -1242,7 +1111,7 @@ func TestAutoReenrolKnob(t *testing.T) {
 		t.Fatalf("default auto_reenrol = %q, want %q", got, AutoReenrolAll)
 	}
 	for _, v := range []AutoReenrolMode{AutoReenrolAll, AutoReenrolManager, AutoReenrolOff} {
-		p := writeConfig(t, base+"broker:\n  llm_auth: subscription\n  auto_reenrol: "+string(v)+"\n")
+		p := writeConfig(t, base+"broker:\n  api_key_file: key\n  auto_reenrol: "+string(v)+"\n")
 		app, err := LoadNoHostChecks(p)
 		if err != nil {
 			t.Fatalf("%s: %v", v, err)
@@ -1251,7 +1120,7 @@ func TestAutoReenrolKnob(t *testing.T) {
 			t.Fatalf("auto_reenrol = %q, want %q", got, v)
 		}
 	}
-	p = writeConfig(t, base+"broker:\n  llm_auth: subscription\n  auto_reenrol: sometimes\n")
+	p = writeConfig(t, base+"broker:\n  api_key_file: key\n  auto_reenrol: sometimes\n")
 	if _, err := LoadNoHostChecks(p); err == nil {
 		t.Fatal("expected load error for invalid auto_reenrol")
 	}

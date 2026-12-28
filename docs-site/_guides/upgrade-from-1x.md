@@ -26,6 +26,10 @@ pass `--config PATH`).
   `remote.landing`: `lever-upgrade-1x` ignores those two. Leave them in place
   until the import is done, since 1.x needs `landing: chat` while `remote.push`
   is on. Remove any other key 2.0 no longer reads.
+- If `lever.yaml` sets `manager.credential_file` (or any `llm_auth`), change it before the export: 1.x
+  reads the new form too. Write that same path as `broker.oauth_token_file`, `chmod 600` the
+  file, and delete `credential_file` and every `llm_auth`. With 2.0 the token stays on the host and no
+  agent holds it ([the model credential](/security-model/credentials/)).
 - If `lever.yaml` sets `chat.server` (a central chat server), remove it for
   the upgrade and set it again afterwards. The chat history is imported into
   the instance's local store only.

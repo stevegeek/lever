@@ -54,7 +54,56 @@ func refuseRemovedKeys(b []byte, lever1x bool) error {
 	if k, _ := keyIn(server, "admin_socket"); k != nil {
 		return removedKeyErr(keyAdminSocket, k.Line)
 	}
+	return refuseTokenInContainer(top)
+}
+
+// refuseTokenInContainer refuses the keys that chose who holds the model
+// credential. manager.credential_file goes first, so the answer can name the
+// file to move.
+func refuseTokenInContainer(top *yaml.Node) error {
+	_, manager := keyIn(top, "manager")
+	_, broker := keyIn(top, "broker")
+	if k, v := keyIn(manager, "credential_file"); k != nil {
+		help := fmt.Sprintf("the subscription token stays on the host. Write `oauth_token_file: %s` under broker: (the same file; its mode must be exactly 0600), and delete credential_file and every llm_auth", v.Value)
+		if have, _ := keyIn(broker, "api_key_file"); have != nil {
+			help += ". The two do not go together: to pay with the subscription, also delete broker.api_key_file; to pay with the API key, keep it and write no oauth_token_file"
+		}
+		if have, _ := keyIn(broker, "oauth_token_file"); have != nil {
+			help = "delete the line, and every llm_auth: the broker pays for every agent with broker.oauth_token_file"
+		}
+		return fmt.Errorf("config: manager.credential_file was removed (line %d): %s", k.Line, help)
+	}
+	if err := refuseLLMAuth("broker.", broker); err != nil {
+		return err
+	}
+	if err := refuseLLMAuth("manager.", manager); err != nil {
+		return err
+	}
+	for _, key := range []string{"workers", "templates"} {
+		_, list := keyIn(top, key)
+		if list == nil || list.Kind != yaml.SequenceNode {
+			continue
+		}
+		for i, m := range list.Content {
+			if err := refuseLLMAuth(fmt.Sprintf("%s[%d].", key, i), m); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+// refuseLLMAuth refuses llm_auth in the mapping m; who goes before the key.
+func refuseLLMAuth(who string, m *yaml.Node) error {
+	k, v := keyIn(m, "llm_auth")
+	if k == nil {
+		return nil
+	}
+	help := "delete the line: every agent reaches the model through the broker, which pays with broker.api_key_file or broker.oauth_token_file"
+	if v.Value == "subscription" {
+		help = "no agent holds the subscription token any more: set broker.oauth_token_file to the token's file (from `claude setup-token`, mode 0600; not together with broker.api_key_file, so delete that one, or keep it to pay with the API key), and delete every llm_auth"
+	}
+	return fmt.Errorf("config: %sllm_auth was removed (line %d): %s", who, k.Line, help)
 }
 
 // The keys of an earlier 2.0 pre-release. App has no field for any of

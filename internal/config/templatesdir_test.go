@@ -56,6 +56,7 @@ func TestTemplatesDirRefusals(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
+		"a removed key":         {"", map[string]string{"a.yaml": dirTmpl + "llm_auth: subscription\n"}, "td/a.yaml: llm_auth was removed"},
 		"unknown key":           {"", map[string]string{"a.yaml": dirTmpl + "max_runing: 3\n"}, "max_runing"},
 		"invalid template":      {"", map[string]string{"a.yaml": strings.Replace(dirTmpl, "max_running: 2", "max_running: 0", 1)}, "max_running"},
 		"empty file":            {"", map[string]string{"a.yaml": ""}, "empty"},

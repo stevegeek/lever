@@ -111,7 +111,7 @@ What that verification can and cannot vouch for:
   do what it likes. This was so before the verification existed. On Lima the boundary against a
   compromised agent is the rootless container it runs in (and the VM around it), not the guest's
   run user. On **OrbStack** root commands run as `orb -u root`, without the run user. The posture is chosen by the
-explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
+explicit, jail-wide **`egress:`** knob:
 
 - **`egress: open` (default):** `OUTPUT` default-ACCEPT; `LEVER_EGRESS` ACCEPTs the allowlisted host
   `host:port`s on the alias, DROPs the rest of the host alias and the private ranges above. **Public
@@ -127,8 +127,8 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   keep working. Only loopback destinations: the guest's own
   address also leaves over `lo` (pasta's `--map-guest-addr` turns an agent's dial of `169.254.1.2`
   into one), and it falls to the private-range DROP as in the open posture. The jail can then reach **only** the already-ACCEPTed broker port; arbitrary
-  public-internet egress is closed. **`closed` is valid only for a uniformly api-key instance** (a
-  subscription agent needs direct internet to reach Anthropic), enforced at config load.
+  public-internet egress is closed. The model works: agents reach it through the
+  broker.
 - **Reachability under closed egress.** With the catch-all DROP, DNS/53 is dropped too, so an agent
   cannot resolve `host.orb.internal`. Agents therefore dial the broker by its **resolved alias IP**
   (already allowlisted), and the broker mints its server cert with that **IP as a SAN** so TLS still
@@ -140,14 +140,15 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   `manager.allow_ports`, a rule changed by hand) it rebuilds them atomically, taking the alias from
   the live chains when the closed chain blocks the lookup.
 
-- **`templates[].egress: closed` (one template, in either posture):** each agent of the template
+- **`workers[].egress: closed` and `templates[].egress: closed` (one worker, or one template's agents,
+  in either posture):** the worker, or each agent of the template,
   gets a second, narrower ruleset in its **own container's** network namespace
   (`internal/egress/container.go`). All three chains of the filter table default to DROP; out, it
   ACCEPTs loopback and TCP to the host alias's IPv4 address on the broker's jail port, and REJECTs
   the rest, over IPv4 and IPv6; in, only loopback and replies on that connection. The REJECT is
   answered inside the namespace, so nothing leaves it and a client fails at once. The alias address is the one
   the jail chain was built with, never read from a container. `LEVER_EGRESS` still applies to what
-  leaves the guest, so this only narrows: a template cannot open a closed jail (refused at load).
+  leaves the guest, so this only narrows: a worker or a template cannot open a closed jail (refused at load).
   Lever installs it between `podman init`, which makes the namespace, and `podman start`, which
   runs the image's first process; reads both families back and compares them with what it installed;
   and checks that the container's first process is the same before and after the start. On a failure
@@ -165,7 +166,7 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   stack e2e probes. A closed agent still reaches the model and the broker tools it was granted: a
   broker tool that fetches from the internet is a way out for it.
 - **The model API under closed egress.** The model API itself can reach out on an agent's behalf,
-  so the broker's `/llm` proxy holds a closed agent (the jail's `egress: closed`, its template's, or
+  so the broker's `/llm` proxy holds a closed agent (the jail's `egress: closed`, its own or its template's, or
   its runtime record's, and any agent whose record cannot be read) to requests that reach nowhere
   else (`internal/broker/llmclosed.go`). It reads the body whole (at most 32 MiB; an encoded body is
   refused) and refuses, with a 400 in the API's error shape, logged and counted in the usage ledger,

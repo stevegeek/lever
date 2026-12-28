@@ -28,9 +28,11 @@ func initFixture(t *testing.T) string {
 func initFixtureBare(t *testing.T, tree string) string {
 	t.Helper()
 	root := t.TempDir()
-	// Subscription mode, so the fixture needs no api_key_file.
-	yaml := "name: testapp\nbackend: orbstack\ntree: " + tree + "\nbroker:\n  llm_auth: subscription\nworkers:\n  - name: scratch\n    dir: workers/scratch\n"
+	yaml := "name: testapp\nbackend: orbstack\ntree: " + tree + "\nbroker:\n  api_key_file: key\nworkers:\n  - name: scratch\n    dir: workers/scratch\n"
 	if err := os.WriteFile(filepath.Join(root, "lever.yaml"), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "key"), []byte("sk-test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := os.Getwd()

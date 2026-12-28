@@ -33,15 +33,13 @@ type RenewConfig struct {
 	Identity  Identity // current identity (the caller loaded it from IDDir)
 	IDDir     string   // where the rotated identity is written back
 	BrokerURL string   // already resolved (flag or bootstrap)
-	// LLMAuth "api-key" with a non-empty SettingsPath also refreshes
-	// ANTHROPIC_AUTH_TOKEN after the cert is renewed and rewrites the claude
-	// settings.json env block at SettingsPath.
-	LLMAuth      string
+	// SettingsPath, when set, is the claude settings.json whose env block
+	// gets a fresh ANTHROPIC_AUTH_TOKEN after the cert is renewed.
 	SettingsPath string
 }
 
 // RenewOnce performs a single renewal cycle: renew and write back the
-// identity, then in api-key mode refresh the LLM token in settings.json.
+// identity, then refresh the LLM token in settings.json.
 func RenewOnce(ctx context.Context, c RenewConfig) error {
 	renewed, err := Renew(ctx, c.BrokerURL, c.Identity)
 	if err != nil {
@@ -50,7 +48,7 @@ func RenewOnce(ctx context.Context, c RenewConfig) error {
 	if err := renewed.Write(c.IDDir); err != nil {
 		return err
 	}
-	if c.LLMAuth != LLMAuthAPIKey || c.SettingsPath == "" {
+	if c.SettingsPath == "" {
 		return nil
 	}
 	overlay := HarnessEnvOverlay()

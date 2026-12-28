@@ -364,12 +364,14 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.Tickets = jailTicketStager{jr}
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
-	// No broker serves a start yet, so any env file in the guest was left
-	// by one that stopped between a start's staging and its removal: it
-	// holds the subscription token, so it goes now.
+	// Nothing stages an env file: one in the guest is an older lever's and
+	// holds the subscription token, so it goes.
 	sweepCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := pr.SweepEnvFiles(sweepCtx); err != nil {
 		slog.Warn("leftover agent env files not swept", "err", err)
+	}
+	if left, err := pr.SweepOldToken(sweepCtx); err != nil || len(left) > 0 {
+		slog.Warn("containers an older lever made still hold the subscription token: start these agents again", "agents", left, "err", err)
 	}
 	cancel()
 	// The records file's gate, per agent: no verb on an agent the upgrade

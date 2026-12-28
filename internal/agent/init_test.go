@@ -40,7 +40,6 @@ func initHelper(mode, dir string) int {
 			IDDir:         filepath.Join(dir, "home", ".lever-id"),
 			Home:          filepath.Join(dir, "home"),
 			SettingsPath:  filepath.Join(dir, "home", ".claude", "settings.json"),
-			LLMAuth:       "subscription",
 			Log:           logf,
 			// First-run state is written before boot: boot's claude mcp add
 			// would otherwise create ~/.claude.json and the baseline would
@@ -547,23 +546,18 @@ func TestInitDefaultsFixedPaths(t *testing.T) {
 	}
 }
 
-// T2034: with CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST set Claude Code ignores
-// the token and base URL in settings.json, so an api-key agent never gets it,
-// not even from the image's environment; a subscription agent keeps it.
-func TestAgentEnvProviderManagedOnlyForSubscription(t *testing.T) {
-	base := []string{"A=1", providerManagedEnv + "=1"}
-	has := func(env []string) bool {
-		for _, kv := range env {
-			if strings.HasPrefix(kv, providerManagedEnv+"=") {
-				return true
-			}
+// Claude Code never gets the two variables that would let it bypass the
+// gateway, not even from the image's environment: a subscription token of its
+// own, and CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST, with which it ignores the
+// token and base URL in settings.json.
+func TestAgentEnvDropsWhatBypassesTheGateway(t *testing.T) {
+	env := agentEnv([]string{"A=1", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1", "CLAUDE_CODE_OAUTH_TOKEN=x"})
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); k == "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" || k == "CLAUDE_CODE_OAUTH_TOKEN" {
+			t.Errorf("kept %s", k)
 		}
-		return false
 	}
-	if env := agentEnv(base, LLMAuthAPIKey); has(env) || !slices.Contains(env, "A=1") || !slices.Contains(env, "DISABLE_AUTOUPDATER=1") {
-		t.Errorf("api-key: %q", env)
-	}
-	if env := agentEnv(nil, LLMAuthSubscription); !has(env) {
-		t.Errorf("subscription: %q", env)
+	if !slices.Contains(env, "A=1") || !slices.Contains(env, "DISABLE_AUTOUPDATER=1") {
+		t.Errorf("env = %q", env)
 	}
 }

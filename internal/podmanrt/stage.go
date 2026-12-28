@@ -35,9 +35,6 @@ type StartFile struct {
 	Instructions string `json:"instructions,omitempty"`
 }
 
-// oauthTokenEnv is the variable Claude Code reads a subscription token from.
-const oauthTokenEnv = "CLAUDE_CODE_OAUTH_TOKEN"
-
 // instructionsFile is agent's instructions file on the host, written at
 // create.
 func (r *Runtime) instructionsFile(agent string) string {
@@ -108,37 +105,9 @@ func (r *Runtime) stageStart(ctx context.Context, rec Record, mode, task string)
 	return nil
 }
 
-// stageEnv writes the subscription token to agent's env file and returns
-// its path, which must be the one runArgv expects. The token is read at
-// every start and refused when empty or when it holds a line break or a
-// control character.
-func (r *Runtime) stageEnv(ctx context.Context, agent string) (string, error) {
-	if r.c.Credential == nil {
-		return "", fmt.Errorf("podmanrt: %q is in subscription mode and no credential is configured", agent)
-	}
-	tok, err := r.c.Credential()
-	if err != nil {
-		return "", fmt.Errorf("podmanrt: read the subscription credential: %w", err)
-	}
-	tok = strings.TrimSpace(tok)
-	if tok == "" || strings.ContainsFunc(tok, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
-		return "", errors.New("podmanrt: the subscription credential is empty or holds a line break or control character")
-	}
-	p, err := jail.StageAgentEnv(ctx, r.c.Runner, agent, []byte(oauthTokenEnv+"="+tok+"\n"))
-	if err == nil && p != envFile(r.c, agent) {
-		err = fmt.Errorf("the env file for %q is not at the expected path", agent)
-	}
-	if err != nil {
-		// A failed stage may have written the file: remove it. The error
-		// names the agent and the step, never the token.
-		return "", errors.Join(fmt.Errorf("podmanrt: %w", err), jail.RemoveAgentEnv(cleanupCtx(ctx), r.c.Runner, agent))
-	}
-	return p, nil
-}
-
 // SweepEnvFiles removes every env file in the guest. The broker calls it
-// once at start, before it serves any start: a file there was left by a
-// broker that stopped between a start's staging and its removal.
+// once at start: lever writes none now, but one an older lever left holds
+// the subscription token.
 func (r *Runtime) SweepEnvFiles(ctx context.Context) error {
 	return jail.SweepAgentEnv(ctx, r.c.Runner)
 }

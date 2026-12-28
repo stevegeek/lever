@@ -228,7 +228,6 @@ func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
 			return nil, fmt.Errorf("config: %s (%s) is not a regular file", m.key, m.path)
 		}
 	}
-	app.Manager.CredentialFile = resolvePath(app.Manager.CredentialFile, app.dir)
 	// Host secrets are not confined to the root: they should live outside
 	// it, and checkHostPathsOutsideTree refuses them in the tree.
 	app.Broker.APIKeyFile = resolvePath(app.Broker.APIKeyFile, app.dir)
@@ -272,7 +271,7 @@ func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
 	return &app, nil
 }
 
-// injectLLMGrants adds the implicit llm capability to every api-key agent.
+// injectLLMGrants adds the implicit llm capability to every agent.
 // Idempotent.
 func (a *App) injectLLMGrants() {
 	add := func(obtain *[]Grant) {
@@ -283,16 +282,12 @@ func (a *App) injectLLMGrants() {
 		}
 		*obtain = append(*obtain, Grant{Tool: wire.ReservedLLMTool, Op: wire.ReservedLLMOp})
 	}
-	if a.EffectiveManagerLLMAuth() == LLMAuthAPIKey {
-		add(&a.Manager.Obtain)
-	}
+	add(&a.Manager.Obtain)
 	for i := range a.Workers {
-		if a.EffectiveWorkerLLMAuth(a.Workers[i]) == LLMAuthAPIKey {
-			add(&a.Workers[i].Obtain)
-		}
+		add(&a.Workers[i].Obtain)
 	}
 	for i := range a.Templates {
-		if !a.Templates[i].IsCommand() && a.EffectiveWorkerLLMAuth(a.Templates[i].prototype()) == LLMAuthAPIKey {
+		if !a.Templates[i].IsCommand() {
 			add(&a.Templates[i].Obtain)
 		}
 	}

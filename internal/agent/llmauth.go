@@ -8,12 +8,6 @@ import (
 	"strings"
 )
 
-// LLM-auth mode values: how an agent obtains its LLM credential.
-const (
-	LLMAuthAPIKey       = "api-key"
-	LLMAuthSubscription = "subscription"
-)
-
 // HarnessEnvOverlay returns the env overlay lever writes into the agent's
 // claude settings.json. Boot and the renew sidecar must write identical keys,
 // so add a key here, never at one call site.

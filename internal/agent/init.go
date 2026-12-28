@@ -32,7 +32,6 @@ const bootTries = 3
 type InitConfig struct {
 	StartPath, BootstrapPath, IDDir, Home string
 	SettingsPath, ManagedSettingsPath     string
-	LLMAuth                               string
 	Workspace                             string // "/workspace"
 	Log                                   func(format string, args ...any)
 
@@ -174,7 +173,6 @@ func Init(ctx context.Context, c InitConfig) int {
 		SettingsPath:        c.SettingsPath,
 		ManagedSettingsPath: c.ManagedSettingsPath,
 		Log:                 logf,
-		LLMAuth:             c.LLMAuth,
 		MCPAdd:              c.MCPAdd,
 	}
 	// A stop asked for during boot cancels it: a hung broker call must not
@@ -249,7 +247,7 @@ func Init(ctx context.Context, c InitConfig) int {
 	if brokerURL != "" {
 		guardTestExec(c.Self)
 		stopSidecars = superviseSidecars(rctx, r,
-			initSidecars(c.Self, c.IDDir, brokerURL, c.LLMAuth, c.SettingsPath), c.Env, logf)
+			initSidecars(c.Self, c.IDDir, brokerURL, c.SettingsPath), c.Env, logf)
 		if !waitTCP(c.GatewayAddr, c.GatewayWait) {
 			logf("gateway not accepting on %s after %s; starting Claude anyway", c.GatewayAddr, c.GatewayWait)
 		}
@@ -259,7 +257,7 @@ func Init(ctx context.Context, c InitConfig) int {
 		return 0
 	}
 
-	env := agentEnv(c.Env, c.LLMAuth)
+	env := agentEnv(c.Env)
 	guardTestExec(c.Tmux)
 	argv, err := tmuxStartArgv(c.Tmux, c.Self, c.Workspace)
 	if err != nil {

@@ -49,6 +49,7 @@ func sanitizeListEntry(e broker.WorkerListEntry) broker.WorkerListEntry {
 	e.Activity = boundedLabel(e.Activity)
 	e.ActivitySource = boundedLabel(e.ActivitySource)
 	e.Container = boundedLabel(e.Container)
+	e.Egress = boundedLabel(e.Egress)
 	e.QueuedMessages = max(e.QueuedMessages, 0)
 	return e
 }
@@ -118,7 +119,7 @@ func printWorkerTable(cmd *cobra.Command, workers []broker.WorkerListEntry, now 
 		return
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tPHASE*\tACTIVITY*\tLAST ACTIVITY*\tCONTAINER*\tIDLE AT PROMPT*")
+	fmt.Fprintln(tw, "NAME\tPHASE*\tACTIVITY*\tLAST ACTIVITY*\tCONTAINER*\tIDLE AT PROMPT*\tEGRESS")
 	for _, e := range workers {
 		last := "-"
 		if e.LastActivity != nil {
@@ -130,7 +131,7 @@ func printWorkerTable(cmd *cobra.Command, workers []broker.WorkerListEntry, now 
 		if e.IdleAtPrompt != nil {
 			idle = map[bool]string{true: "yes", false: "no"}[*e.IdleAtPrompt]
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, e.Phase, dash(e.Activity), last, dash(e.Container), idle)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, e.Phase, dash(e.Activity), last, dash(e.Container), idle, dash(e.Egress))
 	}
 	_ = tw.Flush()
 	fmt.Fprintln(out, "* record fields the worker can write itself: the worker's word, not lever's.")

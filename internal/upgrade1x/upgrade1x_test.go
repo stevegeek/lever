@@ -173,7 +173,6 @@ func newFixture(t *testing.T) *fixture {
 	app := &config.App{
 		Name: "demo", Backend: config.BackendLima, Tree: tree,
 		Manager: config.Manager{Image: "lever.local/agent:1"},
-		Broker:  config.Broker{LLMAuth: config.LLMAuthAPIKey},
 		Workers: []config.Worker{{Name: "w1", Dir: "workers/w1"}},
 		Remote: config.Remote{Enabled: true, BaseURL: "https://h.example.test",
 			AllowedUsers: []config.RemoteUser{{Login: "op@example.com"}}},

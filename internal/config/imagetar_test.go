@@ -72,7 +72,7 @@ func TestValidateRejectsOneImageFromTwoTars(t *testing.T) {
 func TestImageTarPathsAreRootRelativeAndInheritWithImage(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, CanonicalName)
-	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\n" +
+	body := "name: demo\nbackend: orbstack\ntree: workspace\nbroker:\n  api_key_file: key\n" +
 		"manager:\n  image: lever.local/x\n  image_tar: images/x.tar\n" +
 		"workers:\n" +
 		"  - name: inherits\n    dir: workers/a\n" +

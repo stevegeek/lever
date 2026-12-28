@@ -50,8 +50,8 @@ two workers; see [system requirements & sizing](/getting-started/requirements/).
   Docker at all: ship the image as a `docker save` archive and point `manager.image_tar` at it
   (see [deploying an image as an archive](/operations/#deploying-an-image-as-an-archive)).
 - **A Claude OAuth token** in a file (mint with `claude setup-token`) for this subscription demo.
-  Point `manager.credential_file` at it. Use a least-privilege token; in subscription mode it is
-  projected into the agent containers ([security model §6](/security-model/credentials/)).
+  Point `broker.oauth_token_file` at it. It stays on the host
+  ([security model §6](/security-model/credentials/)).
 
 ## Where to go next
 

@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -25,7 +26,6 @@ var selfRE = regexp.MustCompile(`^[A-Za-z0-9._/+-]{1,256}$`)
 // keeps none and gets no --model.
 var harnessEnv = []string{
 	"ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-4-5",
-	providerManagedEnv + "=1",
 	"DISABLE_AUTOUPDATER=1",
 	"CLAUDE_CODE_ENABLE_TELEMETRY=0",
 	// No D-Bus session bus: a libsecret lookup by a tool the agent runs
@@ -34,28 +34,19 @@ var harnessEnv = []string{
 	"COLORTERM=truecolor",
 }
 
-// providerManagedEnv tells Claude Code that the host manages its provider,
-// which hides its model upgrade and fallback dialogs. With it set Claude Code
-// also ignores ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL from settings.json,
-// so an api-key agent is "Not logged in": only a subscription agent gets it
-// (T2034).
-const providerManagedEnv = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"
+// droppedEnv never reaches Claude, wherever it came from (an image ENV
+// included). With the first set, Claude Code ignores ANTHROPIC_AUTH_TOKEN and
+// ANTHROPIC_BASE_URL from settings.json and is "Not logged in"; the second
+// would have it call Anthropic itself, past the broker.
+var droppedEnv = []string{"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_OAUTH_TOKEN"}
 
 // agentEnv is the environment tmux and Claude start with: base with
-// harnessEnv over it, less providerManagedEnv for an api-key agent, wherever
-// it came from (an image ENV included).
-func agentEnv(base []string, llmAuth string) []string {
-	env := withEnv(base, harnessEnv)
-	if llmAuth != LLMAuthAPIKey {
-		return env
-	}
-	out := env[:0]
-	for _, kv := range env {
-		if k, _, _ := strings.Cut(kv, "="); k != providerManagedEnv {
-			out = append(out, kv)
-		}
-	}
-	return out
+// harnessEnv over it, less droppedEnv.
+func agentEnv(base []string) []string {
+	return slices.DeleteFunc(withEnv(base, harnessEnv), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(droppedEnv, k)
+	})
 }
 
 // withEnv returns base with every name in add set to add's value: an

@@ -32,6 +32,34 @@ func TestRemovedKeysFailTheLoad(t *testing.T) {
 	}
 }
 
+// The keys that put the subscription token into a container fail the load,
+// for lever-upgrade-1x too, and the answer names the file to move.
+func TestTokenInContainerKeysFailTheLoad(t *testing.T) {
+	const (
+		head   = "name: x\nbackend: orbstack\ntree: ./tree\n" // 3 lines
+		moved  = "Write `oauth_token_file: ~/.config/lever/oauth-token` under broker: (the same file; its mode must be exactly 0600), and delete credential_file and every llm_auth"
+		sub    = "set broker.oauth_token_file to the token's file"
+		apiKey = "delete the line"
+	)
+	for _, tc := range []struct{ body, key, want string }{
+		{"manager:\n  credential_file: ~/.config/lever/oauth-token\nbroker:\n  llm_auth: subscription\n", "manager.credential_file was removed (line 5)", moved},
+		{"x: &m {credential_file: ~/.config/lever/oauth-token}\nmanager:\n  <<: *m\nbroker: {}\n", "manager.credential_file was removed (line 4)", moved},
+		{"manager:\n  credential_file: /tok\nbroker:\n  api_key_file: key\n", "manager.credential_file was removed (line 5)", "to pay with the API key, keep it and write no oauth_token_file"},
+		{"manager: {}\nbroker:\n  llm_auth: subscription\n", "broker.llm_auth was removed (line 6)", sub},
+		{"manager: {}\nbroker:\n  llm_auth: api-key\n  api_key_file: key\n", "broker.llm_auth was removed (line 6)", apiKey},
+		{"manager:\n  llm_auth: subscription\n", "manager.llm_auth was removed (line 5)", sub},
+		{"manager: {}\nworkers:\n  - {name: a, dir: a}\n  - {name: b, dir: b, llm_auth: subscription}\n", "workers[1].llm_auth was removed (line 7)", sub},
+		{"manager: {}\ntemplates:\n  - name: s\n    llm_auth: api-key\n", "templates[0].llm_auth was removed (line 7)", apiKey},
+	} {
+		for _, lever1x := range []bool{false, true} {
+			_, err := loadNoHostChecks(writeConfig(t, head+tc.body), lever1x)
+			if err == nil || !strings.Contains(err.Error(), tc.key) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "\n") {
+				t.Errorf("%q (1.x %v): err %v, want %q and %q", tc.body, lever1x, err, tc.key, tc.want)
+			}
+		}
+	}
+}
+
 // The shared-room keys of an earlier 2.0 pre-release fail the load of an
 // instance and of a hub, each in one line that names the key, its line and
 // what replaces it. lever-upgrade-1x refuses them too.

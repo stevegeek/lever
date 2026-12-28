@@ -27,7 +27,7 @@ there.
 If the config or prompt lived *inside* the mount (the natural "config at the
 project root, root == mount" layout), a compromised manager or worker could **rewrite the config the
 host trusts on the next `lever apply`**, an in-jail-compromise → host-escalation persistence
-channel (point it at `credential_file: ~/.ssh/id_rsa`, `tree: /`, an attacker image, etc.). Keeping
+channel (a `broker.tools` command of its choice, `tree: /`, an attacker image, etc.). Keeping
 the root unmounted removes that channel: agents can't see or edit what the host re-reads.
 
 **The boundary this draws — and what deliberately sits on the other side of it.** Operator-owned
@@ -149,9 +149,8 @@ trusted. Run `lever` from the instance root, or pass an explicit (trusted) path.
 | `manager.read_only` | each entry a clean ASCII relative path inside `tree` (no `..`, `./`, trailing slash, `.`, `$`, `~`, `:`, `,`); no duplicates or nested entries (case-folded); no worker `dir` equal to, containing or inside an entry; at bring-up, every entry a real directory reached through no symlink, with no symlink inside it pointing out or failing to resolve and no hard-linked file, and every worker dir reached through no symlink (§5.1.1 above). While `read_only` is set, every worker `dir` is held to the same character and ASCII rules, because it becomes a pin. |
 | `shared_folders` | each `path` held to the `manager.read_only` path rules; folders disjoint from each other, from every `manager.read_only` entry and from every worker `dir`, and no component `.lever`, `.lever-state` or `.lever-files` (case-folded); unique mount names (`^[a-z0-9][a-z0-9._-]{0,62}$`); every writer and reader a declared agent, `"*"` only alone in `readers`, nobody in both lists; `remote.labels_file` not in a folder a worker writes; when the manager is started or resumed, each folder a real directory reached through no symlink, and right before it is created, no file in a folder with a hard link outside it; before every worker start or resume, the folder reached through no symlink and the manager holding its pins ([§4.5](/security-model/worker-isolation/#45-opt-in-shared-folders)). |
 | `manager.image`, worker `image` | safe OCI-ref charset; plus **opt-in** `security.allowed_image_registries` (run only images from trusted registries/namespaces) and `security.require_image_digest` (require `@sha256:`-pinned images, no mutable tags). |
-| host-run programs and host secrets | rejected at config load if they resolve inside `tree` (§5.5 below): `manager.credential_file`, `broker.api_key_file`, `operator.signing_key`, `operator.allowed_signers`, each supervised `broker.tools` `command`, and the path arguments in it. |
-| `credential_file` | read with a **permission check** (rejected when any group or world bit is set) and a **size cap** (64 KiB), defence in depth for the secret it becomes ([§6](/security-model/credentials/)). |
-| `broker.api_key_file` | must exist at mode exactly 0600, checked at config load for an instance with any api-key agent. |
+| host-run programs and host secrets | rejected at config load if they resolve inside `tree` (§5.5 below): `broker.api_key_file`, `broker.oauth_token_file`, `operator.signing_key`, `operator.allowed_signers`, each supervised `broker.tools` `command`, and the path arguments in it. |
+| `broker.api_key_file`, `broker.oauth_token_file` | exactly one is required, and it must exist at mode exactly 0600; checked at config load, and again by the broker when it reads it ([§6](/security-model/credentials/)). |
 | worker `dir`, template `dir_root` | rejected if absolute or containing `..`; two workers' dirs must not overlap, and the name `manager` is rejected ([§4.1](/security-model/worker-isolation/)). |
 
 **Inside the tree, by identity.** The boot files above and the
@@ -203,7 +202,7 @@ manager cannot drive the container runtime, in-jail or otherwise ([§4.2](/secur
 commands (and `agent recycle`) are thin mTLS clients of the broker's `/worker/*` endpoints. Each request is authenticated
 by the manager's certificate CN and authorized against the config: only a worker **declared in the
 config** can be dispatched, and the manager passes a worker **name**, never a filesystem path — the
-broker resolves the subdirectory, image, and LLM-auth mode from the config host-side, within the
+broker resolves the subdirectory and image from the config host-side, within the
 one instance tree (there is no separate per-worker tree to mount instead). A compromised
 manager therefore cannot start an agent against an arbitrary path, widen a worker's mount beyond
 its declared subdirectory, or inject a host path; the worst it can do is (re)dispatch a worker it
@@ -229,7 +228,7 @@ replaceable) by the agent. Config load therefore refuses these paths when they r
 
 | Kind | Paths | Inside `tree` |
 |---|---|---|
-| Secret or trust anchor | `manager.credential_file`, `broker.api_key_file`, `operator.signing_key`, `operator.allowed_signers`; in a tool `command`, the value of `-app-key`, `-token-file` and `-state` | always refused: a `manager.read_only` mount still lets the manager **read** the file |
+| Secret or trust anchor | `broker.api_key_file`, `broker.oauth_token_file`, `operator.signing_key`, `operator.allowed_signers`; in a tool `command`, the value of `-app-key`, `-token-file` and `-state` | always refused: a `manager.read_only` mount still lets the manager **read** the file |
 | Private host path | in a `lever-tool-whisper` `command`, the value of `-models` and `-dictate-socket` (its model directory and dictation socket); in a `lever-tool-tts` `command`, the value of `-models` and `-speak-socket`; `remote.voice.socket` and `remote.voice.speak_socket` while voice is on | always refused: an agent could replace the model whisper-server loads, or reach or replace the socket, and a `manager.read_only` mount does not excuse it |
 | Program outside the tree | in a `lever-tool-whisper` `command`, the value of `-server` (the `whisper-server` program it runs); in a `lever-tool-tts` `command`, the value of `-server` (`sherpa-onnx-offline-tts`) | always refused: a `manager.read_only` mount does not excuse it |
 | Program | a tool `command`'s program when given as a path (a bare name is looked up on the supervisor's fixed `PATH`), also after an `env` prefix (its flags and `NAME=value` words are skipped) and after the command wrappers lever reads (`nice`, `nohup`, `setsid`, `timeout`, `stdbuf`, `ionice`, `taskset`, `uv run`, nested in any order with `env`); for `uv run`, its script (a `.py` file, or any after `--script`) and the values of its options that name code (`--with`, `--with-editable`, `--with-requirements`, `--project`, `--directory`, `--find-links`, `--index` and the other index options, `--cache-dir`, `--config-file`, `--env-file`, `--python`), relative ones against `--directory`; the code an interpreter runs (`python`, `pypy`, `ruby`, `node`, `nodejs`, `perl`, `sh`, `bash`, `dash`, `zsh`, `deno`, `bun`, a version suffix such as `python3.12` allowed): the script, which is the first argument after the leading flags (and after `run` for `deno` and `bun`; a relative one after `env -C dir` resolves against `dir`), the value of every value-taking flag before it (`python -W`, `node --env-file`, `deno --config`, `bun --cwd` and the like: a value read as the script must not hide the real one), the value of a flag that loads code (`ruby -I`/`-r`, `perl -I`, `node --require`/`--import`/`--loader`, `bun --preload`), and the paths in inline code (`python -c`; `ruby`/`perl`/`node -e`; for the `sh` family, the command string of `-c` in any option group such as `-ec`, `-ce` or `-euo pipefail -c`, and, as a fallback, the word after any `-c` group anywhere in the command) | refused unless it lies under a `manager.read_only` entry, reached through no symbolic link inside the tree, and in no worker `dir` (a worker mounts its dir read-write); a `shared_folders` entry never excuses one (its writers can change it) |
@@ -338,6 +337,5 @@ before you trust it again. `lever-tool-github` refuses its `-app-key` and `-stat
 Image **registry allowlist** and **digest pinning** are opt-in `security:` policy
 (§5.3), enable them to bound *which* registry an image comes from and to require vetted, immutable
 images. The
-dominant in-jail risks are [§6](/security-model/credentials/) (the projected credential) and [§8](/security-model/compromise/) (open-egress exfiltration): **closed
-in api-key mode** (the default) by the capability broker ([§6.1](/security-model/credentials/)) plus `egress: closed`, and
-still present under the subscription opt-in.
+dominant in-jail risk is [§8](/security-model/compromise/) (open-egress exfiltration), narrowed by
+`egress: closed`. No model credential is in the jail to steal ([§6](/security-model/credentials/)).

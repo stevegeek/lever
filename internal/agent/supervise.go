@@ -27,12 +27,12 @@ const sidecarSteadyRun = time.Minute
 
 // initSidecars is the compiled-in list: the loopback gateway, then the
 // renewal loop. Nothing in the home decides what runs here.
-func initSidecars(self, idDir, brokerURL, llmAuth, settingsPath string) []sidecar {
+func initSidecars(self, idDir, brokerURL, settingsPath string) []sidecar {
 	return []sidecar{
 		{Name: "lever-gateway", Argv: []string{self, "gateway",
 			"--id-dir", idDir, "--broker-url", brokerURL, "--listen", LocalGatewayAddr}},
 		{Name: "lever-renew", Argv: []string{self, "renew", "--loop",
-			"--id-dir", idDir, "--broker-url", brokerURL, "--llm-auth", llmAuth, "--settings", settingsPath}},
+			"--id-dir", idDir, "--broker-url", brokerURL, "--settings", settingsPath}},
 	}
 }
 

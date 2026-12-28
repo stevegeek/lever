@@ -87,9 +87,9 @@ func (r *Runtime) Reimage(ctx context.Context, agent, image string) (agentrt.Rei
 	if skip != "0" && skip != "1" {
 		skip = "0"
 	}
-	// The four fixed keys are rewritten; any other a record holds is kept.
+	// The fixed keys are rewritten; any other a record holds is kept.
 	next.Env = maps.Clone(old.Env)
-	maps.Copy(next.Env, fixedEnv(next.LLMAuth, skip))
+	maps.Copy(next.Env, fixedEnv(skip))
 	if err := r.checkStartable(next); err != nil {
 		return res, err
 	}

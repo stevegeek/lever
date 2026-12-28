@@ -142,7 +142,7 @@ workers:
   - name: worker
     dir: w
 broker:
-  llm_auth: subscription
+  api_key_file: key
   jail_port: 0
   admin_port: 0
   tools:
@@ -158,6 +158,9 @@ broker:
 
 	cfgPath := filepath.Join(work, config.CanonicalName)
 	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfgPath), "key"), []byte("sk-test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	app, err := config.Load(cfgPath)

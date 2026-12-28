@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/egress"
@@ -93,7 +92,7 @@ func TestClosedStartFailurePoints(t *testing.T) {
 	}
 }
 
-// With no broker address, with a subscription token or for the manager there
+// With no broker address, or for the manager, there
 // is no closed start, and the guest is not touched.
 func TestClosedStartRefusals(t *testing.T) {
 	r, g, _ := closedRuntime(t)
@@ -102,11 +101,6 @@ func TestClosedStartRefusals(t *testing.T) {
 		t.Fatalf("no broker address: %v", err)
 	}
 	r.c.Broker = testBrokerAddr
-	o := startOpts("s-aaaaaa")
-	o.APIKey = false
-	if err := r.StartShaped(context.Background(), o, KindSpawned, Shape{EgressClosed: true}); err == nil || !strings.Contains(err.Error(), "api-key") {
-		t.Fatalf("subscription: %v", err)
-	}
 	if len(g.calls) != 0 {
 		t.Fatalf("guest calls: %q", g.steps())
 	}
@@ -169,7 +163,7 @@ func TestClosedResumeSealsAgain(t *testing.T) {
 func TestCloseEgress(t *testing.T) {
 	r, g, _ := closedRuntime(t)
 	ctx := context.Background()
-	if err := writeRaw(r.c.Store, `{"version":1,"migration":"done","agents":[{"name":"s-aaaaaa","id":"0123456789abcdef0123456789abcdef","kind":"spawned","image":"i:1","workspace":"s/s-aaaaaa","mounts":[],"env":{},"llm_auth":"api-key","desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`); err != nil {
+	if err := writeRaw(r.c.Store, `{"version":1,"migration":"done","agents":[{"name":"s-aaaaaa","id":"0123456789abcdef0123456789abcdef","kind":"spawned","image":"i:1","workspace":"s/s-aaaaaa","mounts":[],"env":{},"llm_auth":"subscription","desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`); err != nil {
 		t.Fatal(err)
 	}
 	if closed, _, err := r.EgressState("s-aaaaaa", ""); err != nil || closed {
@@ -199,16 +193,6 @@ func TestCloseEgress(t *testing.T) {
 	}
 	if err := r.CloseEgress("nobody"); !errors.Is(err, ErrNoRecord) {
 		t.Fatalf("no record: %v", err)
-	}
-	// An agent on a subscription token could not work closed: refused, so
-	// its resume is refused, rather than started open.
-	o := startOpts("sub")
-	o.APIKey = false
-	if err := r.Start(ctx, o); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.CloseEgress("sub"); err == nil || mustRecord(t, r, "sub").Egress != "" {
-		t.Fatalf("subscription: %v", err)
 	}
 }
 

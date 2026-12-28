@@ -276,7 +276,7 @@ func callWorker(t *testing.T, b *Broker, path, body, cn string) *httptest.Respon
 func TestWorkerStart_absent_provisionsStagesStarts(t *testing.T) {
 	hostWorkspace := filepath.Join(t.TempDir(), "workers", "worker") // does NOT exist yet
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: hostWorkspace,
-		TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1", Model: "claude-opus-5", APIKey: true}
+		TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1", Model: "claude-opus-5"}
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}} // absent
 	b := newTestBroker(t, rt, spec)
 
@@ -307,7 +307,7 @@ func TestWorkerStart_absent_provisionsStagesStarts(t *testing.T) {
 	}
 	got := rt.started[0]
 	if got.Project != testInstanceProject || got.WorkspaceSubdir != "workers/worker" ||
-		got.Worker != "worker" || got.Image != "img:1" || got.Model != "claude-opus-5" || !got.APIKey {
+		got.Worker != "worker" || got.Image != "img:1" || got.Model != "claude-opus-5" {
 		t.Fatalf("bad StartOpts: %+v", got)
 	}
 	if got.Task != "do it" {
@@ -715,7 +715,7 @@ func TestWorkerLifecycleVerbs(t *testing.T) {
 
 func TestWorkerStart_deniesRevokedManager(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: t.TempDir(),
-		TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1", APIKey: true}
+		TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1"}
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
 	b := newTestBroker(t, rt, spec)
 	b.Revoke("test-manager")

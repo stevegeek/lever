@@ -74,7 +74,7 @@ func loopbackAccept(f Family) []string {
 //
 // When closedInternet is true a catch-all DROP follows all per-port ACCEPTs,
 // so the jail reaches only the ACCEPTed destinations (the broker port on the
-// host alias): the api-key mode posture. Both postures carry rule 1b (an
+// host alias). Both postures carry rule 1b (an
 // alias-scoped ESTABLISHED ACCEPT for host-initiated control channels) and
 // rule 2b (the metadata REJECT, MetadataV4).
 //

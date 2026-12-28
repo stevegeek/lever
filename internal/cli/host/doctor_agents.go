@@ -1,10 +1,12 @@
 package host
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 )
@@ -19,6 +21,54 @@ func liveSpawned(st broker.AgentsState) []string {
 		}
 	}
 	return out
+}
+
+// egressStateReader is podmanrt.Runtime.EgressState.
+type egressStateReader func(agent, containerID string) (closed, sealed bool, err error)
+
+// checkWorkerEgress names the workers configured closed, and those that run
+// in a container not known to be; no row when none is configured. The
+// instance's own closed egress needs no proof per container.
+func checkWorkerEgress(ctx context.Context, project string, app *config.App, list agentLister, state egressStateReader) checkResult {
+	const check = "worker egress"
+	var closed, own []string
+	for _, g := range app.Workers {
+		if app.WorkerEgressClosed(g) {
+			closed = append(closed, g.Name)
+			if !app.ClosedInternetEgress() {
+				own = append(own, g.Name)
+			}
+		}
+	}
+	if len(closed) == 0 {
+		return checkResult{}
+	}
+	detail := "workers with closed egress: " + strings.Join(closed, ", ")
+	if len(own) == 0 {
+		return checkResult{check, true, detail, ""}
+	}
+	if list == nil || state == nil {
+		return checkResult{check, true, detail + "; the running ones are not checked", ""}
+	}
+	recs, err := list(ctx, project)
+	if err != nil {
+		return checkResult{check, true, detail + "; the running ones are not checked: " + firstLine(err.Error()), ""}
+	}
+	var open []string
+	for _, n := range own {
+		rec := agentrt.FindAgent(recs, n)
+		if rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
+			continue
+		}
+		if _, sealed, err := state(n, rec.ContainerID); err != nil || !sealed {
+			open = append(open, n)
+		}
+	}
+	if len(open) > 0 {
+		return warnResult(check, detail+"; running but not known to be closed: "+strings.Join(open, ", "),
+			"`lever worker resume NAME` starts it again closed")
+	}
+	return checkResult{check, true, detail, ""}
 }
 
 // checkSpawnedAgents reports the registry of spawned agents: a spawn or

@@ -62,9 +62,9 @@ func TestBuildBrokerRoutesHostToolsToTheServiceHost(t *testing.T) {
 	app := serviceHostApp(t.TempDir())
 	app.Broker.Tools[0].Operations = []config.Op{{Name: "search"}}
 	app.Broker.Tools[1].Operations = []config.Op{{Name: "read"}}
-	app.Broker.LLMAuth = config.LLMAuthSubscription
 	kp, _ := token.Generate()
 	caInst, _ := ca.Generate()
+	app.Broker.APIKeyFile = writeKeyFile(t, "sk-test", 0o600)
 	cfg, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
 	if err != nil {
 		t.Fatal(err)

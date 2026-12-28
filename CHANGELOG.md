@@ -7,8 +7,13 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.12] - 2026-12-28
+
 ### Upgrade
 
+- **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 41, from 39 in
+  2.0.0-alpha.11. Then restart each instance (`lever stop && lever up`) and each hub's service. From an earlier
+  version, follow the Upgrade list of each version between first.
 - **The Claude subscription token no longer goes into any container.** If `lever.yaml` sets
   `manager.credential_file` or any `llm_auth`, lever refuses to load it until you change it:
   1. Write the path of `manager.credential_file` as `oauth_token_file` under `broker:`. The same file works.
@@ -27,7 +32,7 @@ version bump moves the block under the new version heading.
 - **Workers and templates no longer run their own Claude Code hooks**, those in `~/.claude/settings.json`, the
   project's `.claude/` or a plugin, and Claude Code refuses `/goal` in them. Set
   `claude_settings: {own_hooks: true}` on each worker or template that needs them before you upgrade. The
-  manager is not changed. Rebuild the agent image (`make lever-image`): the in-jail version is now 41.
+  manager is not changed.
 - A worker whose stored sessions already take more than 20 GiB cannot switch session until you delete some or
   raise `workers[].sessions.max_total`. `lever doctor`'s *worker sessions* row shows each worker's use.
 - **A room with agents of another instance** can be made, or get a new agent of it, only once that

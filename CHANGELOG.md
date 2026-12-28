@@ -9,6 +9,10 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **Workers and templates no longer run their own Claude Code hooks**, those in `~/.claude/settings.json`, the
+  project's `.claude/` or a plugin, and Claude Code refuses `/goal` in them. Set
+  `claude_settings: {own_hooks: true}` on each worker or template that needs them before you upgrade. The
+  manager is not changed. Rebuild the agent image (`make lever-image`): the in-jail version is now 40.
 - A worker whose stored sessions already take more than 20 GiB cannot switch session until you delete some or
   raise `workers[].sessions.max_total`. `lever doctor`'s *worker sessions* row shows each worker's use.
 - **A room with agents of another instance** can be made, or get a new agent of it, only once that
@@ -28,6 +32,9 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- A worker and a template's agent run only lever's own Claude Code hooks, so a conversation cannot plant one for
+  the next. `claude_settings.own_hooks` turns an agent's own on, or the manager's off. `lever doctor`'s *claude
+  settings* row shows it for the manager and the workers.
 - `lever worker session switch` is refused while messages wait for the worker (`messages-queued`, exit code
   75): they were sent to the conversation being left, and the next one got them. `--with-queued` hands them
   over on purpose. **New conversation** on the page still says how many it hands over, and asks first.

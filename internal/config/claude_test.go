@@ -20,12 +20,12 @@ func TestClaudeSettingsLoadAndNotInherited(t *testing.T) {
 	if got, want := app.ManagerClaude(), (&wire.Claude{AutoCompactWindow: 400000, AfterCompactNote: "Re-read NOTES.md before you go on."}); *got != *want {
 		t.Fatalf("ManagerClaude = %+v, want %+v", got, want)
 	}
-	if got := app.WorkerClaude(app.Workers[0]); got == nil || *got != (wire.Claude{AutoCompactWindow: 200000}) {
+	if got := app.WorkerClaude(app.Workers[0]); got == nil || *got != (wire.Claude{AutoCompactWindow: 200000, ManagedHooksOnly: true}) {
 		t.Fatalf("worker w Claude = %+v, want window 200000 and no note", got)
 	}
-	// Not inherited: a worker without its own config gets none.
-	if got := app.WorkerClaude(app.Workers[1]); got != nil {
-		t.Fatalf("worker bare Claude = %+v, want nil", got)
+	// Not inherited: a worker without its own config gets the default.
+	if got := app.WorkerClaude(app.Workers[1]); got == nil || *got != (wire.Claude{ManagedHooksOnly: true}) {
+		t.Fatalf("worker bare Claude = %+v, want own hooks off only", got)
 	}
 }
 
@@ -54,8 +54,8 @@ func TestStatusLineSwitch(t *testing.T) {
 			if got := app.WorkerClaude(app.Workers[0]); off(got) != c.off || got.AutoCompactWindow != 200000 {
 				t.Fatalf("worker w = %+v, want window 200000 and StatusLineOff %v", got, c.off)
 			}
-			if got := app.WorkerClaude(app.Workers[1]); off(got) != c.off || (!c.off && got != nil) {
-				t.Fatalf("worker bare = %+v, want StatusLineOff %v (nil when on)", got, c.off)
+			if got := app.WorkerClaude(app.Workers[1]); off(got) != c.off {
+				t.Fatalf("worker bare = %+v, want StatusLineOff %v", got, c.off)
 			}
 			if got := app.WorkerClaude(app.Templates[0].Worker("s-1")); off(got) != c.off {
 				t.Fatalf("template instance = %+v, want StatusLineOff %v", got, c.off)
@@ -63,6 +63,40 @@ func TestStatusLineSwitch(t *testing.T) {
 		})
 	}
 	rejectNoHost(t, claudeBase+"status_line: sometimes\nmanager: {}\n", "sometimes", "bool")
+}
+
+// own_hooks is on for the manager and off for a worker and a template's
+// agent, unless set.
+func TestOwnHooks(t *testing.T) {
+	load := func(manager, other string) *App {
+		t.Helper()
+		app, err := LoadNoHostChecks(writeConfig(t, claudeBase+"manager: {"+manager+"}\nworkers:\n  - {name: w, dir: workers/w"+other+"}\ntemplates:\n  - {name: s, dir_root: s, resources: {memory: 2GiB}, max_instances: 1, max_running: 1"+other+"}\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+	managedOnly := func(c *wire.Claude) bool { return c != nil && c.ManagedHooksOnly }
+	for _, c := range []struct {
+		manager, other               string
+		managerManaged, otherManaged bool
+	}{
+		{"", "", false, true},
+		{"claude_settings: {own_hooks: false}", ", claude_settings: {own_hooks: true}", true, false},
+		{"claude_settings: {own_hooks: true}", ", claude_settings: {own_hooks: false}", false, true},
+	} {
+		app := load(c.manager, c.other)
+		if got := managedOnly(app.ManagerClaude()); got != c.managerManaged {
+			t.Errorf("%+v: manager %v", c, got)
+		}
+		if got := managedOnly(app.WorkerClaude(app.Workers[0])); got != c.otherManaged {
+			t.Errorf("%+v: worker %v", c, got)
+		}
+		if got := managedOnly(app.WorkerClaude(app.Templates[0].Worker("s-1"))); got != c.otherManaged {
+			t.Errorf("%+v: template %v", c, got)
+		}
+	}
+	rejectNoHost(t, claudeBase+"manager:\n  claude_settings: {own_hooks: sometimes}\n", "sometimes", "bool")
 }
 
 func TestClaudeSettingsUnsetIsNil(t *testing.T) {

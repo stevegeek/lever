@@ -683,8 +683,8 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   seconds, like `new-session`, and a long resumed session re-reads its history (compaction bounds
   it as usual).
 - **What a switch separates, and what it does not.** The sessions' records are kept apart: a stored
-  session can change only while it is the active one. The worker is not: its workspace, settings,
-  hooks and `CLAUDE.md`, its `~/.claude.json`, and lever's message queue for it are shared by every session. A host
+  session can change only while it is the active one. The worker is not: its workspace, settings
+  and `CLAUDE.md`, its `~/.claude.json`, and lever's message queue for it are shared by every session. A host
   program serving untrusted readers should switch before it sends, and give the worker nothing worth
   taking.
 - **Queued messages.** While messages wait for the worker, a switch is refused (`messages-queued`):
@@ -1608,8 +1608,13 @@ manager:
   `[after compaction: note from this instance's lever.yaml]`. Boot adds
   Lever's status hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `Notification`,
   `PostToolUse`, each running `lever-agent hook`) to the managed-settings file of every agent;
-  the broker records every agent's reports, the manager's included. With nothing configured, boot writes only the switch that turns
+  the broker records every agent's reports, the manager's included. With nothing configured, boot adds only the switch that turns
   background sessions off (see [background sessions and /login](#background-sessions-and-login)).
+- **Hooks.** A worker and a template's agent run only lever's own Claude Code hooks: hooks in
+  `~/.claude/settings.json`, in the project's `.claude/`, or in a plugin do not run (Claude Code's
+  `allowManagedHooksOnly`). Claude Code then also refuses `/goal`. Set
+  `claude_settings: {own_hooks: true}` on the worker or template that needs its own. The manager
+  runs its own hooks unless you set `own_hooks: false` on it.
 - **Changing them.** Edit the config and run `lever reload` (or `lever apply`): the broker
   restarts and the manager's envelope is staged again. A running agent keeps the values of its
   last start; the new ones apply at its next start (`lever stop && lever up` for the manager, a
@@ -1625,10 +1630,10 @@ manager:
   the agent's own settings files and `/autocompact`. The manager's envelope is no longer in the
   tree: it is staged in the manager's start directory in the guest, mounted read-only into the
   manager's container only. Nothing in this path goes from the agent to the host: the host only reads back an
-  integer, a checksum of the note and whether the agent-view switch is on, for doctor and apply.
+  integer, a checksum of the note and whether the agent-view and hook switches are on, for doctor and apply.
 - **A failed delivery never stops the agent** (lever-agent 0.34.1 or later, in the image). If
   boot cannot write the file or the envelope's block is invalid, it logs
-  `claude settings not delivered` and the agent starts without them; doctor's `claude settings`
+  `claude settings not delivered` and the agent starts without them, so its own hooks run whatever `own_hooks` says; doctor's `claude settings`
   row shows what the file holds (the agent's own file, so read it as the agent's word),
   including `agent view: off` or `agent view: not set`. An image
   with the 0.34.0 lever-agent and no `/etc/claude-code` still fails to start: rebuild it, or

@@ -32,6 +32,8 @@ type ClaudeDelivered struct {
 	// StatusLine is set when the file's statusLine is lever's
 	// (wire.IsStatusLineCommand). Matches does not compare it.
 	StatusLine bool
+	// ManagedHooksOnly is set when the file lets only managed hooks run.
+	ManagedHooksOnly bool
 }
 
 // NoteSum is the sum ClaudeDelivered.NoteSum holds for note ("" ⇒ zero).
@@ -52,7 +54,7 @@ const claudeAbsentExit = 3
 var claudeSettingsScript = `[ -e "$1" ] || exit ` + strconv.Itoa(claudeAbsentExit) + `; head -c 32768 "$1"`
 
 // ClaudeSettings reads back the Claude config in the agent's container. The
-// file is the agent's word: only an int, a sum and a flag come back, and no
+// file is the agent's word: only an int, a sum and flags come back, and no
 // error repeats the file. An absent file is a zero ClaudeDelivered.
 func (p AgentProbe) ClaudeSettings(ctx context.Context, ref string) (ClaudeDelivered, error) {
 	if err := checkRef(ref); err != nil {
@@ -84,6 +86,7 @@ func parseClaudeDelivered(out string) (ClaudeDelivered, error) {
 		Env              map[string]any `json:"env"`
 		DisableAgentView any            `json:"disableAgentView"`
 		StatusLine       any            `json:"statusLine"`
+		ManagedHooksOnly any            `json:"allowManagedHooksOnly"`
 		Hooks            struct {
 			SessionStart []struct {
 				Hooks []struct {
@@ -109,6 +112,7 @@ func parseClaudeDelivered(out string) (ClaudeDelivered, error) {
 	if b, ok := f.DisableAgentView.(bool); ok && b {
 		d.AgentViewOff = true
 	}
+	d.ManagedHooksOnly, _ = f.ManagedHooksOnly.(bool)
 	if v, ok := f.Env[wire.DisableAgentViewEnv].(string); ok && envTruthy(v) {
 		d.AgentViewOff = true
 	}
@@ -148,7 +152,7 @@ func (d ClaudeDelivered) Matches(c *wire.Claude) bool {
 	if c != nil {
 		want = *c
 	}
-	return d.AutoCompactWindow == want.AutoCompactWindow && d.NoteSum == NoteSum(want.AfterCompactNote)
+	return d.AutoCompactWindow == want.AutoCompactWindow && d.NoteSum == NoteSum(want.AfterCompactNote) && d.ManagedHooksOnly == want.ManagedHooksOnly
 }
 
 // DescribeClaude names c in an operator line: "window 400000, after-compact
@@ -160,6 +164,9 @@ func DescribeClaude(c *wire.Claude) string {
 	}
 	if c != nil && c.AfterCompactNote != "" {
 		parts = append(parts, "after-compact note")
+	}
+	if c != nil && c.ManagedHooksOnly {
+		parts = append(parts, "own hooks off")
 	}
 	if len(parts) == 0 {
 		return "none"
@@ -176,6 +183,9 @@ func (d ClaudeDelivered) Describe() string {
 	}
 	if d.NoteSum != ([32]byte{}) {
 		parts = append(parts, "after-compact note")
+	}
+	if d.ManagedHooksOnly {
+		parts = append(parts, "own hooks off")
 	}
 	if len(parts) == 0 {
 		return "none"

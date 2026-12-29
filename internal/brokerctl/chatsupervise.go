@@ -646,6 +646,22 @@ func (s *swapClient) Rooms(ctx context.Context, owner, after string) ([]chatclie
 	return c.Rooms(ctx, owner, after)
 }
 
+func (s *swapClient) PutFile(ctx context.Context, room, sha string, size int64, r io.Reader) error {
+	c, err := s.get()
+	if err != nil {
+		return err
+	}
+	return c.PutFile(ctx, room, sha, size, r)
+}
+
+func (s *swapClient) GetFile(ctx context.Context, room, sha, message string) (io.ReadCloser, int64, error) {
+	c, err := s.get()
+	if err != nil {
+		return nil, 0, err
+	}
+	return c.GetFile(ctx, room, sha, message)
+}
+
 // RunChatChild is the hidden command `lever broker chat`, the chat server
 // child, with its flags in args; it runs in the store its parent chose.
 // With --self-test it only sandboxes itself as a child does and tests the

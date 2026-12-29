@@ -49,7 +49,7 @@ func localServer(t *testing.T) (string, *identity.Identity, *identity.Identity) 
 
 func signedBy(sup *identity.Identity, m msgstore.Message) msgstore.Message {
 	m.Sig = sup.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind,
-		Tier: m.Tier, Time: m.Time, Text: m.Text})
+		Tier: m.Tier, Time: m.Time, Text: m.Text, Files: m.Files})
 	return m
 }
 

@@ -14,7 +14,8 @@ import (
 // one use (a card, a message, an imported row) is never accepted for
 // another, nor confused with TLS 1.3's own prefixed transcript.
 const (
-	msgDomain    = "lever-msg-v2\n"
+	msgDomain    = "lever-msg-v1\n" // a message without files
+	filesDomain  = "lever-msg-v2\n" // a message with files
 	importDomain = "lever-import-v1\n"
 )
 
@@ -59,13 +60,22 @@ type ImportFields struct {
 
 // MessageBytes is the byte string a message signature covers:
 //
-//	lever-msg-v2\n<id>\n<room>\n<from>\n<to, comma-joined>\n<kind>\n<tier>\n<time>\n<hex sha256 of the text>\n<hex sha256 of FilesBytes>
+//	lever-msg-v1\n<id>\n<room>\n<from>\n<to, comma-joined>\n<kind>\n<tier>\n<time>\n<hex sha256 of the text>
 //
+// With files the first line is lever-msg-v2 and one line follows,
+//
+//	\n<hex sha256 of FilesBytes>
+//
+// so files can be neither taken from a signed message nor added to one.
 // It does not validate; VerifyMessage refuses fields that could make it
 // ambiguous.
 func MessageBytes(m MessageFields) []byte {
-	return []byte(msgDomain + m.ID + "\n" + m.Room + "\n" + m.From + "\n" + strings.Join(m.To, ",") + "\n" +
-		m.Kind + "\n" + m.Tier + "\n" + m.Time.UTC().Format(signedTime) + "\n" + textHash(m.Text) + "\n" + textHash(string(FilesBytes(m.Files))))
+	domain, files := msgDomain, ""
+	if len(m.Files) > 0 {
+		domain, files = filesDomain, "\n"+textHash(string(FilesBytes(m.Files)))
+	}
+	return []byte(domain + m.ID + "\n" + m.Room + "\n" + m.From + "\n" + strings.Join(m.To, ",") + "\n" +
+		m.Kind + "\n" + m.Tier + "\n" + m.Time.UTC().Format(signedTime) + "\n" + textHash(m.Text) + files)
 }
 
 // FilesBytes is the canonical encoding of a message's files that its

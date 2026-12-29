@@ -51,6 +51,33 @@ func TestSignedBytesGolden(t *testing.T) {
 	}
 }
 
+// TestMessageWithoutFilesKeepsItsForm: a message without files is signed as
+// it was before messages carried files, so a room's history still verifies,
+// and files can be neither taken from a signed message nor added to one.
+func TestMessageWithoutFilesKeepsItsForm(t *testing.T) {
+	with := testMessage()
+	without := testMessage()
+	without.Files = nil
+	sum := sha256.Sum256([]byte(without.Text))
+	want := "lever-msg-v1\n" + without.ID + "\n" + without.Room + "\n" + without.From + "\n" + strings.Join(without.To, ",") +
+		"\nmsg\noperator\n2026-12-13T10:20:30.123456789Z\n" + hex.EncodeToString(sum[:])
+	if got := string(MessageBytes(without)); got != want {
+		t.Fatalf("MessageBytes = %q, want %q", got, want)
+	}
+	empty := without
+	empty.Files = []File{}
+	if string(MessageBytes(empty)) != want {
+		t.Fatal("an empty list and no list have two forms")
+	}
+	id := fixedIdentity(t, 1, testUUID)
+	if VerifyMessage(id.PublicKey(), without, id.SignMessage(with)) {
+		t.Error("a message verifies with its files taken away")
+	}
+	if VerifyMessage(id.PublicKey(), with, id.SignMessage(without)) {
+		t.Error("a message verifies with files added")
+	}
+}
+
 func TestSignedTime(t *testing.T) {
 	m := testMessage()
 	z := m

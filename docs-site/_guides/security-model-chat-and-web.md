@@ -160,7 +160,7 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 - **Ids.** One package builds and validates every id, with anchored expressions and fixed lengths.
   Store directories are hashes of ids.
 - **One key, several uses.** Each signed byte string starts with its own line (`lever-card-v1`,
-  `lever-msg-v2`, `lever-import-v1`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
+  `lever-msg-v1`, `lever-msg-v2`, `lever-import-v1`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
   transcript.
 
 ### 12.4 Rooms with other instances

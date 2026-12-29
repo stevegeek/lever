@@ -154,6 +154,8 @@ type pageAsset struct{ name, contentType string }
 // chatAssets are the page's embedded files by route.
 var chatAssets = map[string]pageAsset{
 	chatPagePath:                   {"chatui/chat.html", "text/html; charset=utf-8"},
+	"/lever/attach.js":             {"chatui/attach.js", "text/javascript; charset=utf-8"},
+	"/lever/fileview.js":           {"chatui/fileview.js", "text/javascript; charset=utf-8"},
 	"/lever/sidecol.js":            {"chatui/sidecol.js", "text/javascript; charset=utf-8"},
 	"/lever/chat.css":              {"chatui/chat.css", "text/css; charset=utf-8"},
 	"/lever/base.js":               {"chatui/base.js", "text/javascript; charset=utf-8"},
@@ -166,6 +168,12 @@ var chatAssets = map[string]pageAsset{
 	"/lever/icon-512.png":          {"chatui/icon-512.png", "image/png"},
 	"/lever/icon-maskable-512.png": {"chatui/icon-maskable-512.png", "image/png"},
 	"/lever/apple-touch-icon.png":  {"chatui/apple-touch-icon.png", "image/png"},
+}
+
+// filePageAssets are the own files of the page of one file
+// (chatui/file.html); the rest it loads is the chat page's.
+var filePageAssets = map[string]pageAsset{
+	"/lever/file.js": {"chatui/file.js", "text/javascript; charset=utf-8"},
 }
 
 // terminalDocument is the terminal page, served at terminalPrefix + agent.
@@ -276,6 +284,9 @@ func routeRows() []route {
 	}
 	rows = append(rows, embedRows()...)
 	for p := range chatAssets {
+		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
+	}
+	for p := range filePageAssets {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
 	}
 	for p := range terminalAssets {

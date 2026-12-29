@@ -129,16 +129,28 @@
     <p id="composemark" class="note contactmark" hidden></p>
     <ul id="complete" class="complete" role="listbox" aria-label="Members to mention" hidden></ul>
     <button id="ask" class="ask" type="button" hidden></button>
-    <div class="box">
+    <div id="box" class="box">
     <p id="tohint" class="tohint"></p>
+    <ul id="pending" class="pend" aria-label="Files to send" hidden></ul>
+    <p id="filesaid" class="sr" role="status"></p>
     <div class="row">
-      <button id="attach" type="button" aria-label="Attach a file" hidden>📎</button><input id="file" type="file" hidden>
+      <button id="attach" type="button" aria-label="Attach files" title="Attach files" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11l-8.500 8.500a5 5 0 0 1-7-7L13 4a3.300 3.300 0 0 1 4.700 4.700L9.300 17a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/></svg></button><input id="file" type="file" multiple hidden>
       <button id="mic" type="button" aria-label="Dictate: tap to record, tap again to stop" hidden>🎤</button>
-      <textarea id="text" rows="1" placeholder="Message" aria-label="Message" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="complete" aria-describedby="tohint" disabled></textarea>
+      <textarea id="text" rows="1" placeholder="Message" aria-label="Message" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="complete" aria-describedby="tohint upload" disabled></textarea>
       <button id="send" type="submit" disabled>Send</button>
     </div>
     </div>
   </form>
+  <dialog id="fileview" class="fileview" aria-labelledby="filename">
+    <div id="filegrip" class="livegrip" role="separator" aria-orientation="vertical" aria-label="Resize the file (arrow keys; Enter resets)" tabindex="0"></div>
+    <div class="pvbar">
+      <button id="fileclose" class="iconbtn" type="button" aria-label="Close the file" title="Close"><svg class="ico goback" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 18l-6-6 6-6"/></svg><svg class="ico shut" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div class="fn"><h2 id="filename"></h2><p id="filesub"></p></div>
+      <a id="filetab" class="iconbtn" target="_blank" rel="noopener noreferrer" aria-label="Open in new tab" title="Open in new tab"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+      <a id="fileget" class="iconbtn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></a>
+    </div>
+    <div id="filebody" class="pvbody"></div>
+  </dialog>
   <dialog id="memberpanel" class="memberpanel" aria-labelledby="members-title">
     <div class="memberhead"><h2 id="members-title"></h2><button id="memberclose" class="iconbtn" type="button" aria-label="Close the members" title="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <ul id="members" class="members" aria-labelledby="members-title"></ul>
@@ -164,6 +176,11 @@
   <p id="extaddr" class="extaddr"></p>
   <p id="extnote" class="notice" role="status" hidden></p>
   <div class="acts"><a id="extopen" class="verb" target="_blank" rel="noopener noreferrer">Open in a new tab</a><button id="extcancel" class="verb" type="button">Cancel</button></div>
+</dialog>
+<dialog id="filewarn" class="extdlg" aria-labelledby="warntitle">
+  <h2 id="warntitle">Download this page?</h2>
+  <p id="warntext"></p>
+  <div class="acts"><a id="warnget" class="verb">Download</a><button id="warncancel" class="verb" type="button">Cancel</button></div>
 </dialog>
 <noscript><p class="notice">This page needs JavaScript.</p></noscript>
 </body>

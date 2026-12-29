@@ -1180,7 +1180,8 @@ first template restarts the proxy at the next `lever apply`.
 - **Nothing to build.** The page is a few small files inside the lever binary: no framework, no
   build step, no outside origin. It holds no credential.
 - **Text only.** A reply is agent-written text on your origin, so the page writes it as plain
-  text and its Content-Security-Policy allows no inline script. Markdown shows as typed. A mention
+  text and its Content-Security-Policy allows no inline script. Markdown shows as typed. A web page
+  an agent sends as a file opens only in a [locked frame](#files-in-the-chat). A mention
   chip is drawn from the recipients the broker recorded, never by reading the text.
 - **A display, not a proof.** The page shows what the broker stored and verified. Which bubble a
   message is in comes from the record of its sender, and Lever's own lines are styled by their
@@ -1473,12 +1474,24 @@ Config load refuses, with `files.enabled`, a worker `dir` that overlaps
 `.lever-files` at the tree root (the manager's exchange), and a `manager.read_only` entry that
 covers it.
 
-- **What a login does.** In its room of two with an agent it may message (never a `see:` agent;
-  files stay in rooms of two, and a room of more shows no paperclip), the
-  paperclip uploads one file at a time, with progress. After the upload, the page sends the chat
-  message "📎 uploaded <name>" through the normal send path, so the agent verifies it as that
-  login's message. The **Files** button (the folder icon) lists the login's own uploads to that agent and the files
-  the agent shared with it, with a download link for each.
+- **Sending files.** In every chat a login may post in, the paperclip takes one or more files, and
+  a file can be pasted or dropped into the message box. Each waits in the box, a picture as a
+  thumbnail, with its progress and a button to remove it. They go with the next message, at most 8,
+  with or without text. Send waits until they are uploaded and says so; one that failed can be
+  tried again; one of a type or size that is not accepted says why and is left out. Files stay with
+  the chat they were put in while the page is open.
+- **Files in the conversation.** A picture shows in the message. Any other file is a card with its
+  name, its size, **Download** and, where the page can show it, **Open**: over the whole screen
+  on a phone, beside the chat in the terminal's place on a wide screen. Text and Markdown show as
+  text, a CSV as a table of its first 1000 rows, and a PDF is only downloaded. **Open in new tab**
+  shows the same on a page of its own. The **Files** button (the folder icon) lists the files of
+  the messages loaded in the chat.
+- **A web page as a file.** An HTML file first shows who made it and whether it can run scripts,
+  and loads only after **Open**. It runs in a frame that can't see the login or the chat, under the
+  same words. Don't type a password into it.
+- **An agent with no internet access.** Its files show as cards with Download only, and a note
+  under them: a preview could give the agent a way out. The download of a web page it made asks first,
+  because the page can reach the internet once it is opened on your computer.
 - **Switching a direction or a login off.** `files.uploads: false` stops new uploads (the upload
   route answers `403 uploads-off`, the page hides the paperclip); `files.shares: false` stops new
   shares (`share_file` answers `shares-off`) and the download of shares already made (`403
@@ -1530,7 +1543,7 @@ covers it.
   owner). A download is served only from a private copy whose sha256 equals the record: a file
   the agent changed, replaced by a link or hard-linked after the share is refused (409), and a
   deleted one is gone (410). Downloads are attachments (`application/octet-stream`, `nosniff`,
-  `Content-Security-Policy: sandbox`, `no-store`), never shown in the page. Another login's file
+  `Content-Security-Policy: sandbox`, `no-store`). Another login's file
   id answers like an unknown one. No log, audit line or record holds file content.
 - **Limits.** `max_bytes` and `extensions`; per login and agent, 30 uploads an hour and 1 GiB a
   day; per login, 60 upload attempts an hour (refused ones count), 60 file lists and 20

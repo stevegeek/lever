@@ -37,6 +37,10 @@ func TestChatReconnectInChromium(t *testing.T) { runPageInChromium(t, "reconnect
 // on a phone's screen, with the keyboard up and without.
 func TestChatOnAPhoneInChromium(t *testing.T) { runPageInChromium(t, "phone.browser.mjs") }
 
+// TestChatFilesInChromium runs chatui/files.browser.mjs: files put in the
+// message box, shown in the conversation and opened.
+func TestChatFilesInChromium(t *testing.T) { runPageInChromium(t, "files.browser.mjs") }
+
 // TestPagesUnderAPrefixInChromium runs chatui/prefix.browser.mjs: the chat
 // and terminal pages behind a front that serves lever under a path prefix.
 func TestPagesUnderAPrefixInChromium(t *testing.T) { runPageInChromium(t, "prefix.browser.mjs") }
@@ -76,6 +80,7 @@ func runPageInChromium(t *testing.T, script string) {
 	}
 	cfg := chatConfig(t, nil)
 	cfg.ServeHost = ln.Addr().String()
+	cfg.Files = &FilesConfig{} // the page may frame a page file
 	gate := newTestHandler(cfg)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Tailscale-User-Login", chatOp)

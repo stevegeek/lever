@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -13,7 +14,7 @@ import (
 // one use (a card, a message, an imported row) is never accepted for
 // another, nor confused with TLS 1.3's own prefixed transcript.
 const (
-	msgDomain    = "lever-msg-v1\n"
+	msgDomain    = "lever-msg-v2\n"
 	importDomain = "lever-import-v1\n"
 )
 
@@ -32,6 +33,19 @@ type MessageFields struct {
 	Tier string
 	Time time.Time
 	Text string
+	// Files are the files the message carries, in its order.
+	Files []File
+}
+
+// File is one file of a message: a reference to bytes the chat server
+// holds. A reader checks the bytes it fetches against Size and SHA256.
+type File struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"` // 64 lower-case hex digits
+	// NoPreview is the sending instance's word that the file is not to be
+	// shown in place, only downloaded.
+	NoPreview bool `json:"no_preview,omitempty"`
 }
 
 // ImportFields are what an imported row's signature covers.
@@ -45,13 +59,32 @@ type ImportFields struct {
 
 // MessageBytes is the byte string a message signature covers:
 //
-//	lever-msg-v1\n<id>\n<room>\n<from>\n<to, comma-joined>\n<kind>\n<tier>\n<time>\n<hex sha256 of the text>
+//	lever-msg-v2\n<id>\n<room>\n<from>\n<to, comma-joined>\n<kind>\n<tier>\n<time>\n<hex sha256 of the text>\n<hex sha256 of FilesBytes>
 //
 // It does not validate; VerifyMessage refuses fields that could make it
 // ambiguous.
 func MessageBytes(m MessageFields) []byte {
 	return []byte(msgDomain + m.ID + "\n" + m.Room + "\n" + m.From + "\n" + strings.Join(m.To, ",") + "\n" +
-		m.Kind + "\n" + m.Tier + "\n" + m.Time.UTC().Format(signedTime) + "\n" + textHash(m.Text))
+		m.Kind + "\n" + m.Tier + "\n" + m.Time.UTC().Format(signedTime) + "\n" + textHash(m.Text) + "\n" + textHash(string(FilesBytes(m.Files))))
+}
+
+// FilesBytes is the canonical encoding of a message's files that its
+// signature covers: how many there are, then each one's fields in order,
+//
+//	<count>\n(<length of name>:<name>\n<size>\n<length of sha256>:<sha256>\n<no_preview: 0 or 1>\n)*
+//
+// Every text is preceded by its length in bytes, so no name, whatever it
+// holds, makes one list read as another.
+func FilesBytes(files []File) []byte {
+	b := fmt.Appendf(nil, "%d\n", len(files))
+	for _, f := range files {
+		np := 0
+		if f.NoPreview {
+			np = 1
+		}
+		b = fmt.Appendf(b, "%d:%s\n%d\n%d:%s\n%d\n", len(f.Name), f.Name, f.Size, len(f.SHA256), f.SHA256, np)
+	}
+	return b
 }
 
 // ImportBytes is the byte string an imported row's signature covers:

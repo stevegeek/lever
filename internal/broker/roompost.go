@@ -480,7 +480,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			}
 		}
 		m.Sig = b.chatID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
-			Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+			Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text, Files: m.Files})
 		return nil
 	}
 	if r := address(); r != nil {
@@ -581,7 +581,7 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 		b.audit("chat", sender.String(), "error", "post: the server answered a reused key with a message that is not the sender's")
 		return postResult{}, refusedNoStore
 	}
-	if prev.Text != sent.Text {
+	if prev.Text != sent.Text || !slices.Equal(prev.Files, sent.Files) {
 		return postResult{}, refusedReused
 	}
 	if !ids.PostedUnder(prev.ID, sent.From, sent.Room, sent.Key) {

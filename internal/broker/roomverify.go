@@ -88,8 +88,8 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, n
 		return dropRow("unsigned")
 	case len(m.To) > msgstore.MaxParties:
 		return dropRow("addressees")
-	case msgstore.CheckText(m.Text, msgstore.MaxText) != nil:
-		return dropRow("text")
+	case msgstore.CheckBody(m.Text, m.Files) != nil:
+		return dropRow("text or files")
 	}
 	from, ok := ids.ParseParty(m.From)
 	if !ok {
@@ -122,7 +122,7 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, n
 			return dropRow("sender span")
 		}
 	case msgstore.KindSystem:
-		if from.Kind != ids.KindSystem || m.Tier != "" {
+		if from.Kind != ids.KindSystem || m.Tier != "" || len(m.Files) != 0 {
 			return dropRow("system form")
 		}
 		if !rec.SystemRowAllowed(from.Instance, m.Time) {
@@ -137,7 +137,7 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, n
 		return dropRow("key")
 	}
 	if !identity.VerifyMessage(key, identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
-		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig) {
+		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text, Files: m.Files}, m.Sig) {
 		return dropRow("signature")
 	}
 	v.Class = class
@@ -153,7 +153,7 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, n
 // reader owns, by a party with a span that holds its time. Always past.
 func verifyImported(rec *identity.Record, t identity.Trust, m msgstore.Message, from ids.Party) msgVerdict {
 	switch {
-	case m.Kind != "" || m.Tier != "" || len(m.To) != 0:
+	case m.Kind != "" || m.Tier != "" || len(m.To) != 0 || len(m.Files) != 0:
 		return dropRow("import form")
 	case from.Kind != ids.KindAgent && from.Kind != ids.KindUser:
 		return dropRow("import form")

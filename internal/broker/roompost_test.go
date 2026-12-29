@@ -606,6 +606,15 @@ func TestRoomPostKeyMovedToAnOlderMessage(t *testing.T) {
 	if out := decodeSend(t, f.post(t, opLogin, room, "yes", "k1")); !out.Replay || out.Message.ID != held.ID {
 		t.Fatalf("a true replay: %+v", out)
 	}
+	// The same text with a file is another message.
+	filed := held
+	filed.Files = []msgstore.File{{Name: "a.pdf", Size: 3, SHA256: strings.Repeat("a", 64)}}
+	filed.Sig = testID.SignMessage(identity.MessageFields{ID: filed.ID, Room: filed.Room, From: filed.From, To: filed.To, Kind: filed.Kind,
+		Tier: filed.Tier, Time: filed.Time, Text: filed.Text, Files: filed.Files})
+	f.b.chat = keyReusedServer{fakeChat: f.chat, held: filed}
+	if rec := f.post(t, opLogin, room, "yes", "k1"); rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonChatKeyReused {
+		t.Fatalf("a key held by a message with a file: %d %s", rec.Code, rec.Body)
+	}
 	held.Key = "k2"
 	f.b.chat = keyReusedServer{fakeChat: f.chat, held: held}
 	if rec := f.post(t, opLogin, room, "yes", "k2"); rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonChatKeyReused {

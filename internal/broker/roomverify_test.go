@@ -2,6 +2,7 @@ package broker
 
 import (
 	"crypto/ed25519"
+	"strings"
 	"testing"
 	"time"
 
@@ -276,9 +277,10 @@ func TestVerifyMessageDropped(t *testing.T) {
 		return signedRow(t, f.o, f.id, agentP(o, "dev"), msgstore.KindMsg, "", at, agentP(p, "rev"))
 	}
 	resign := func(m msgstore.Message, by *identity.Identity) msgstore.Message {
-		m.Sig = by.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+		m.Sig = by.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text, Files: m.Files})
 		return m
 	}
+	file := msgstore.File{Name: "a.pdf", Size: 3, SHA256: strings.Repeat("a", 64)}
 	cases := map[string]func(m msgstore.Message) msgstore.Message{
 		"tampered text":  func(m msgstore.Message) msgstore.Message { m.Text = "other"; return m },
 		"another room":   func(m msgstore.Message) msgstore.Message { m.Room = ids.Room(o, "x"); return resign(m, f.o) },
@@ -305,6 +307,21 @@ func TestVerifyMessageDropped(t *testing.T) {
 		"unknown tier":  func(m msgstore.Message) msgstore.Message { m.Tier = "admin"; return resign(m, f.o) },
 		"unknown kind":  func(m msgstore.Message) msgstore.Message { m.Kind = "note"; return resign(m, f.o) },
 		"system as msg": func(m msgstore.Message) msgstore.Message { m.From = systemP(o).String(); return resign(m, f.o) },
+		"a file added":  func(m msgstore.Message) msgstore.Message { m.Files = []msgstore.File{file}; return m },
+		"a file's note taken off": func(m msgstore.Message) msgstore.Message {
+			x := file
+			x.NoPreview = true
+			m.Files = []msgstore.File{x}
+			m = resign(m, f.o)
+			m.Files = []msgstore.File{file}
+			return m
+		},
+		"a file with a path for a name": func(m msgstore.Message) msgstore.Message {
+			x := file
+			x.Name = "../a.pdf"
+			m.Files = []msgstore.File{x}
+			return resign(m, f.o)
+		},
 		"bad text": func(m msgstore.Message) msgstore.Message {
 			m.Text = ""
 			return resign(m, f.o)
@@ -312,6 +329,11 @@ func TestVerifyMessageDropped(t *testing.T) {
 	}
 	if v := verifyMsg(rec, f.trust(), good()); v.Class != identity.ClassCurrent {
 		t.Fatalf("the good row: %+v", v)
+	}
+	withFile := good()
+	withFile.Text, withFile.Files = "", []msgstore.File{file}
+	if v := verifyMsg(rec, f.trust(), resign(withFile, f.o)); v.Class != identity.ClassCurrent {
+		t.Fatalf("a row with a file and no text: %+v", v)
 	}
 	for name, mut := range cases {
 		wantClass(t, name, verifyMsg(rec, f.trust(), mut(good())), identity.ClassDropped)
@@ -377,6 +399,9 @@ func TestVerifyMessageImported(t *testing.T) {
 	bad := importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour))
 	bad.Tier = rooms.TierOperator
 	wantClass(t, "imported with a tier", verifyMsg(rec, trust, bad), identity.ClassDropped)
+	bad = importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour))
+	bad.Files = []msgstore.File{{Name: "a.pdf", Size: 3, SHA256: strings.Repeat("a", 64)}}
+	wantClass(t, "imported with a file its signature does not cover", verifyMsg(rec, trust, bad), identity.ClassDropped)
 
 	// In a room the reader does not own, an import is dropped.
 	f := newVfx(t)

@@ -47,7 +47,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/mention"
 )
@@ -111,10 +113,23 @@ type Message struct {
 	States map[string]string `json:"states,omitempty"`
 	// Imported marks history copied in from the old hub chat by the
 	// upgrade: numbered like any row, signed in the import form (package
-	// identity), with no kind, tier, key, addressees or states. It is shown
+	// identity), with no kind, tier, key, addressees, states or files. It is shown
 	// and never verifies as a delivery or reaches an agent.
 	Imported bool `json:"imported,omitempty"`
+	// Files are the files of a KindMsg message, signed with it (CheckFiles).
+	// Their bytes are the chat server's, never this store's.
+	Files []File `json:"files,omitempty"`
 }
+
+// File is one file of a message.
+type File = identity.File
+
+// Bounds of a message's files.
+const (
+	MaxFiles = 8
+	// MaxFile is the most bytes of one file.
+	MaxFile = 100 << 20
+)
 
 // Stamp names one message and when it was written.
 type Stamp struct {
@@ -179,8 +194,9 @@ const MaxParties = 64
 const maxSig = 128
 
 var (
-	keyRE  = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
-	tierRE = regexp.MustCompile(`^[a-z]{1,32}$`)
+	keyRE    = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	tierRE   = regexp.MustCompile(`^[a-z]{1,32}$`)
+	sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // ValidRoom reports whether room can name a room: 1 to 400 bytes of valid
@@ -244,6 +260,47 @@ func CheckText(text string, max int) error {
 	return nil
 }
 
+// CheckFiles refuses a list of files the store will not record: more than
+// MaxFiles, a name chatfiles.SanitizeName would change, a size outside 1 to
+// MaxFile, a SHA-256 that is not 64 lower-case hex digits, or a name or a
+// SHA-256 listed twice.
+func CheckFiles(files []File) error {
+	if len(files) > MaxFiles {
+		return fmt.Errorf("%w: more than %d files", ErrInvalid, MaxFiles)
+	}
+	for i, f := range files {
+		switch {
+		case f.Name == "" || chatfiles.SanitizeName(f.Name) != f.Name:
+			return fmt.Errorf("%w: file name", ErrInvalid)
+		case f.Size < 1 || f.Size > MaxFile:
+			return fmt.Errorf("%w: a file is 1 to %d bytes", ErrInvalid, MaxFile)
+		case !ValidSHA256(f.SHA256):
+			return fmt.Errorf("%w: file sha256", ErrInvalid)
+		}
+		for _, g := range files[:i] {
+			if g.Name == f.Name || g.SHA256 == f.SHA256 {
+				return fmt.Errorf("%w: a file listed twice", ErrInvalid)
+			}
+		}
+	}
+	return nil
+}
+
+// ValidSHA256 reports whether s is 64 lower-case hex digits.
+func ValidSHA256(s string) bool { return sha256RE.MatchString(s) }
+
+// CheckBody checks a message's text and files together: CheckText at
+// MaxText, but a message with files may have no text at all.
+func CheckBody(text string, files []File) error {
+	if err := CheckFiles(files); err != nil {
+		return err
+	}
+	if text == "" && len(files) > 0 {
+		return nil
+	}
+	return CheckText(text, MaxText)
+}
+
 // The words TextReason answers with; the broker's routes and tools refuse
 // text with them.
 const (
@@ -292,6 +349,7 @@ type line struct {
 	Sig      string            `json:"sig,omitempty"`
 	Key      string            `json:"key,omitempty"`
 	Imported bool              `json:"imported,omitempty"`
+	Files    []File            `json:"files,omitempty"`
 	States   map[string]string `json:"states,omitempty"` // msg: the first state of each recipient
 	Party    string            `json:"party,omitempty"`  // delivery: the recipient whose state moves
 	State    string            `json:"state,omitempty"`  // delivery: a State* of Party
@@ -302,15 +360,17 @@ type line struct {
 func msgLine(m Message) line {
 	t := m.Time
 	return line{K: "msg", Room: m.Room, ID: m.ID, From: m.From, To: m.To, Seq: m.Seq, Kind: m.Kind,
-		Text: m.Text, Time: &t, Tier: m.Tier, Sig: m.Sig, Key: m.Key, Imported: m.Imported, States: m.States}
+		Text: m.Text, Time: &t, Tier: m.Tier, Sig: m.Sig, Key: m.Key, Imported: m.Imported, Files: m.Files, States: m.States}
 }
 
-// checkPosted checks the fields Post adds: the kind, To, the states and
-// the signature's shape.
-func checkPosted(kind string, to []string, states map[string]string, sig string) error {
+// checkPosted checks the fields Post adds: the kind, To, the states, that
+// only a party's message has files, and the signature's shape.
+func checkPosted(kind string, to []string, states map[string]string, files []File, sig string) error {
 	switch {
 	case kind != KindMsg && kind != KindSystem:
 		return fmt.Errorf("%w: kind", ErrInvalid)
+	case kind == KindSystem && len(files) != 0:
+		return fmt.Errorf("%w: a system message has no files", ErrInvalid)
 	case len(to) > MaxParties:
 		return fmt.Errorf("%w: more than %d addressed parties", ErrInvalid, MaxParties)
 	case len(states) > MaxParties:
@@ -334,13 +394,13 @@ func checkPosted(kind string, to []string, states map[string]string, sig string)
 }
 
 // checkImported checks what an imported row may carry: no kind, tier, key,
-// addressees or states, and a signature of the right shape.
-func checkImported(kind, tier, key string, to []string, states map[string]string, sig string) error {
+// addressees, states or files, and a signature of the right shape.
+func checkImported(kind, tier, key string, to []string, states map[string]string, files []File, sig string) error {
 	switch {
 	case kind != "":
 		return fmt.Errorf("%w: an imported row has no kind", ErrInvalid)
-	case tier != "" || key != "" || len(to) != 0 || len(states) != 0:
-		return fmt.Errorf("%w: an imported row has no tier, key, addressees or states", ErrInvalid)
+	case tier != "" || key != "" || len(to) != 0 || len(states) != 0 || len(files) != 0:
+		return fmt.Errorf("%w: an imported row has no tier, key, addressees, states or files", ErrInvalid)
 	case sig == "" || len(sig) > maxSig || !sigRE.MatchString(sig):
 		return fmt.Errorf("%w: signature", ErrInvalid)
 	}
@@ -410,8 +470,9 @@ type mark struct {
 // (TestCacheCountsMemory).
 const (
 	roomMem  = 2 << 10
-	rowMem   = 360
+	rowMem   = 384
 	stateMem = 340 // the map of up to 8 states
+	fileMem  = 160 // a file beside its name
 )
 
 // name is the room's own copy of s, so the names every row repeats are held
@@ -470,7 +531,7 @@ func (rs *roomState) apply(room string, l line) {
 			rs.top = l.Seq
 		}
 		if l.Time == nil || !ValidID(l.ID) || !validName(l.From) ||
-			CheckText(l.Text, MaxText) != nil || (l.Tier != "" && !tierRE.MatchString(l.Tier)) {
+			CheckBody(l.Text, l.Files) != nil || (l.Tier != "" && !tierRE.MatchString(l.Tier)) {
 			return
 		}
 		// A sequence number is new and only grows; a line that breaks the
@@ -487,11 +548,11 @@ func (rs *roomState) apply(room string, l line) {
 		posted := l.Kind != ""
 		switch {
 		case l.Imported:
-			if l.Seq == 0 || checkImported(l.Kind, l.Tier, l.Key, l.To, l.States, l.Sig) != nil {
+			if l.Seq == 0 || checkImported(l.Kind, l.Tier, l.Key, l.To, l.States, l.Files, l.Sig) != nil {
 				return
 			}
 		case posted:
-			if l.Seq == 0 || checkPosted(l.Kind, l.To, l.States, l.Sig) != nil {
+			if l.Seq == 0 || checkPosted(l.Kind, l.To, l.States, l.Files, l.Sig) != nil {
 				return
 			}
 		}
@@ -504,7 +565,10 @@ func (rs *roomState) apply(room string, l line) {
 			m.Sig = l.Sig
 		}
 		if posted {
-			m.Kind, m.Sig = rs.name(l.Kind), l.Sig
+			m.Kind, m.Sig, m.Files = rs.name(l.Kind), l.Sig, l.Files
+			for _, f := range l.Files {
+				rs.mem += int64(len(f.Name)) + fileMem
+			}
 			for _, p := range l.To {
 				m.To = append(m.To, rs.name(p))
 			}
@@ -566,8 +630,9 @@ type Store struct {
 	dir string
 	now func() time.Time
 
-	mu    sync.Mutex
-	cache *Cache // the parsed rooms, each valid while its stamps match
+	mu      sync.Mutex
+	cache   *Cache          // the parsed rooms, each valid while its stamps match
+	rotated map[string]bool // the rooms rotated since Rotated last said so
 }
 
 // ShareCache makes the store keep its parsed rooms in c, which other stores
@@ -633,7 +698,7 @@ func Open(dir string) (*Store, error) {
 	if err := hostledger.CheckDir(dir, label); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, now: time.Now, cache: NewCache(defaultCache)}, nil
+	return &Store{dir: dir, now: time.Now, cache: NewCache(defaultCache), rotated: map[string]bool{}}, nil
 }
 
 // DeleteRoom removes room and every message, mark and state in it. A room
@@ -990,18 +1055,18 @@ func (s *Store) appendLine(room, d string, rs *roomState, l line) error {
 // the same sender used on another id is ErrKeyReused, answered with the
 // message that holds it; keys are per sender. An imported row (Imported
 // set) is posted the same way and numbered the same way; it carries no
-// kind, tier, key, addressees or states.
+// kind, tier, key, addressees, states or files.
 //
 // The store checks shapes only: the id, the room, the parties and the
 // signature are opaque here. The chat server checks whose they are and,
 // when it holds the sender's key, the signature.
 func (s *Store) Post(m Message) (Message, error) {
-	if err := CheckText(m.Text, MaxText); err != nil {
+	if err := CheckBody(m.Text, m.Files); err != nil {
 		return Message{}, err
 	}
-	check := checkPosted(m.Kind, m.To, m.States, m.Sig)
+	check := checkPosted(m.Kind, m.To, m.States, m.Files, m.Sig)
 	if m.Imported {
-		check = checkImported(m.Kind, m.Tier, m.Key, m.To, m.States, m.Sig)
+		check = checkImported(m.Kind, m.Tier, m.Key, m.To, m.States, m.Files, m.Sig)
 	}
 	if check != nil {
 		return Message{}, check
@@ -1028,6 +1093,7 @@ func (s *Store) Post(m Message) (Message, error) {
 	}
 	m.Time = m.Time.UTC()
 	m.To = slices.Clone(m.To)
+	m.Files = slices.Clone(m.Files)
 	m.States = maps.Clone(m.States)
 	if m.States == nil && !m.Imported {
 		m.States = map[string]string{}
@@ -1066,13 +1132,14 @@ func (s *Store) Post(m Message) (Message, error) {
 func samePost(a, b Message) bool {
 	return a.ID == b.ID && a.Room == b.Room && a.From == b.From && slices.Equal(a.To, b.To) &&
 		a.Kind == b.Kind && a.Text == b.Text && a.Time.Equal(b.Time) && a.Tier == b.Tier &&
-		a.Sig == b.Sig && a.Key == b.Key && a.Imported == b.Imported
+		a.Sig == b.Sig && a.Key == b.Key && a.Imported == b.Imported && slices.Equal(a.Files, b.Files)
 }
 
-// clone is m with its own To and States, so a caller cannot change the
+// clone is m with its own To, Files and States, so a caller cannot change the
 // cache and a later state cannot change what a caller holds.
 func (m Message) clone() Message {
 	m.To = slices.Clone(m.To)
+	m.Files = slices.Clone(m.Files)
 	if m.States != nil {
 		m.States = maps.Clone(m.States)
 	}

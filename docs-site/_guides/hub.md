@@ -18,7 +18,7 @@ agents and no Claude credential. It does two things:
 Nothing an agent controls runs on that host. An instance with agents never runs a chat server for
 others: `chat.serve` needs `hub:`.
 
-An agent's terminal, files, activity and lifecycle stay on its own instance's page. The hub's page
+An agent's terminal, activity and lifecycle stay on its own instance's page. The hub's page
 links to them: see [Links to an instance's own page](#links-to-an-instances-own-page). Showing them
 inside the hub's page is planned and not built yet.
 
@@ -39,7 +39,8 @@ the chat server runs as its child process):
   in force the listeners outlive a restart; without it, each start gets new listeners.
 - **The chat page**: one TCP listener on `127.0.0.1:<remote.port>` (default 8445), for the
   authenticating front. The address is loopback in code, whatever the config says. The page has no
-  agents of its own: every agent, terminal, file, voice, spawn and lifecycle route answers 404. The
+  agents of its own: every agent, terminal, voice, spawn and lifecycle route answers 404. The files of messages work
+  as on an instance's page, with `remote.files`. The
   notification routes answer 404 unless `remote.push` is on.
 - **With `remote.push`, outgoing connections** to the push services of the browsers
   ([Notifications](#notifications)). Without it the hub connects out to nothing but, with a central
@@ -102,7 +103,7 @@ remote:
   hub's label for it on its page), an optional `url` (its own page, below), an optional `frames` (below), an optional `wake` ([below](#waking-an-instance-that-sleeps)) and an optional `quota`
   ([quotas](/chat-server/#on-the-hub)). This list is the only way in: there are no connection requests.
 - **`remote`** must be enabled. Only `enabled`, `port`, `base_url`, `allowed_users`,
-  `identity_header`, `bind` and `push` are allowed; every other key (`files`, `voice`,
+  `identity_header`, `bind`, `push` and [`files`](/remote-access/#files-in-the-chat) are allowed; every other key (`voice`,
   `room_contacts`, `labels_file`, `agent_messages`, `allow_wildcard_bind`, `trust_forwarded_host`) is
   refused. `bind` must be a loopback address. Every `allowed_users` entry is an operator login, with an
   optional `handle`: a hub has no agents, so it has no contacts.
@@ -163,7 +164,7 @@ under each of its agents (click the agent) **Terminal**, to `<url>/lever/go/<age
 instead, and its Terminal tab holds the same link to the terminal. A click on a link
 opens the "This link leaves Lever" dialog, which names the address and the instance; its Open goes
 to a new tab with no opener and no referrer. You sign in there with your login on that instance, and
-its page offers the terminal, files, activity and lifecycle buttons as usual.
+its page offers the terminal, activity and lifecycle buttons as usual.
 
 - The address comes from this hub's `lever.yaml` only, never from a room, a record or a message. The
   agent list gives it to operators only.
@@ -181,7 +182,7 @@ its page offers the terminal, files, activity and lifecycle buttons as usual.
 With `frames: true` on a pin that has a `url`, the page also shows that instance's agents in place. In a
 chat with one agent of it, a wide screen has the agent's terminal in a column
 [beside the chat](/remote-access/#the-chat-page), and the **Terminal** tab shows it full size, where
-**Details** adds its state, model, context, tokens today, restarts and the files you exchanged with it.
+**Details** adds its state, model, context, tokens today and restarts.
 In a room with more members, **Watch here** under the agent's name does the same.
 
 It is **watch only** unless the instance also sets `hub_typing` ([below](#typing-from-the-hubs-page)). A

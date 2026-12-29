@@ -363,7 +363,32 @@ keeps the instance local.
   (`frame-ancestors 'self'`), and is an operator's only. It may type, as the terminal page may: a script
   that ran on this origin could already open one. It is a document apart, so the chat page's policy gains
   one `frame-src` and nothing else.
-- **What a page frames.** `frame-src` names this instance's own terminals and the pinned instances with
+- **Files in the chat** ([the feature](/remote-access/#files-in-the-chat), off by default) come from people, agents and
+  other instances, and any of them may be hostile:
+  - *What an agent sends* is opened through its own workspace, each directory checked and no link
+    followed, and copied before it is hashed. A file that changes under the broker changes nothing in what it
+    signs, and a path cannot lead outside the workspace.
+  - *What an agent gets* is written only after the size and hash of a private copy matched, as a new 0600 file in 0700
+    directories opened the same way. A name that is taken, a link the agent planted included, is never
+    written through. The name in the delivered text is one that cannot close a line or a quote. The
+    agent may change its copy afterwards: `message_verify` gives the signed SHA-256 from the host's record.
+  - *Who may read one*: the login's own history must show the message now, so a cleared room, a message
+    past a member's span and a room the login is not in give the same answer. An upload waits
+    for one login in one room, and no other can name it.
+  - *An HTML file* is served as a document only to an `iframe` of this origin (`Sec-Fetch-Site` and
+    `Sec-Fetch-Dest`, which a page cannot set), under `sandbox allow-scripts` with no `allow-same-origin`:
+    it has an origin of its own, so it has no part in the login, the API or the page around it. Its policy names no source but
+    `data:` and inline, blocks WebRTC, and takes no form and no `<base>`. A test pins that.
+  - *What that leaves.* A script in the frame can navigate its own frame; the page's `frame-src` then refuses
+    every address it does not name (the next item), and a browser may still look a name up first. So a hostile page
+    may leak a little through a name lookup, and only what the file itself holds: it can read nothing here. It can
+    also draw a false form in its box. `files.scripts: false` takes the scripts away.
+  - *An agent with closed egress* gets no preview at all, since any request the reader's browser makes for its
+    file would be a way out. Its own broker signs that into the message, from the same record that closes its
+    model calls, and one that cannot be read counts as closed. A reader's instance needs no knowledge of
+    the agent. An instance that is taken over can leave the mark out.
+  - *A message this instance could not verify* has files to download and none to preview.
+- **What a page frames.** `frame-src` names this instance's own terminals, its frames for HTML files and the pinned instances with
   `frames: true`. The frame is
   sandboxed: it cannot move or replace the page around it, and gets no device permission. A wide screen
   loads it when you open a chat with that agent, unless you hid the column; otherwise it loads when you ask. An instance you frame can draw what it likes in its own box, a false sign-in form

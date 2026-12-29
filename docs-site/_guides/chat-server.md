@@ -761,7 +761,7 @@ start on it. **The operator moves the old state away and starts again**, and the
   (`chat.serve.instances`). **Upgrade every instance and the hub together**: the protocol changed.
 - **Rooms with other instances** are made again on their owner's page, and each instance that takes
   part gives the owner's pin a `join` block.
-- **What stays**: the instance's identity and key, contact files (kept by login, not by room), push
+- **What stays**: the instance's identity and key, push
   subscriptions (a push carries the new room id), the sent ledger and the operator record. Read marks
   were in the old store: unread counts start at zero. The chat page clears what it kept in the browser
   (open room, drafts, unsent messages) once.

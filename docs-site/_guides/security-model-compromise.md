@@ -51,8 +51,9 @@ not.
   information, never authority. It cannot pass
   itself off as a person or as lever: `message_verify` answers from the sent ledger by ref, for
   the recipient's certificate only, so typed markers and made-up refs verify as nothing. A file
-  reaches a login only through `share_file`, to a login that may message that agent, and is
-  downloaded only from a host-side copy that still matches its recorded sha256. See
+  it sends goes only to the rooms it posts in, is copied and hashed before it is signed, and is served
+  only from a copy that matches; a web page it sends runs in a frame with no access to the login or the
+  chat and with nothing to load from outside. See
   [remote access](/remote-access/#the-chat-page) and [files in the chat](/remote-access/#files-in-the-chat).
 
 **What it can do, and you must assume it did:**

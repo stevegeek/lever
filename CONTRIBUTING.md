@@ -24,7 +24,7 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/bridge` | Poll-based agent-event → events-file bridge the manager watches. |
 | `internal/broker` | The capability broker: enrol, request/delegate, MCP gateway, llm proxy, directives. `registry` (tool/operation registry and constraint mapping), `rules` (obtain/delegate policy), `brokertest` (test-only: a broker under test with its CA, server and mTLS clients). |
 | `internal/brokerctl` | Host-side controller for the broker daemon: keys, `serve`, tool supervisor, stop. |
-| `internal/chatfiles` | The chat page's file exchange (`remote.files`): where files live, allowed names, store/hash/copy. |
+| `internal/chatfiles` | The files of messages (`remote.files`): allowed names and types, the walk that opens an agent's file, private copies, and where received files lie. |
 | `internal/chatledger` | Host record of the web chat posts the remote proxy forwarded (verified web chat). |
 | `internal/cap` | Capability primitives: `ca` (instance CA, mTLS, rotation), `token` (Ed25519 capability tokens). |
 | `internal/cli` | Shared by both binaries: the release `Version` constant and the `version` command. |
@@ -35,7 +35,6 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/daemon` | Pid-file and listener bookkeeping shared by the host-side daemons. |
 | `internal/config` | `lever.yaml` schema, loading and validation. |
 | `internal/egress` | Jail egress allowlist, and a closed agent's own ruleset, as iptables/ip6tables rules. |
-| `internal/fileledger` | Host record of chat-page uploads and agent-shared files, with sha256 and size. |
 | `internal/fsutil` | File helpers (`WriteFileAtomic`, tree-confined access, `InsideByIdentity`); stdlib only, plus `golang.org/x/sys/unix` for the identity check. |
 | `internal/ghpush` | Host side of `lever-tool-github`: request checks, bundle import into a host mirror, the push, and the opt-in PR and release operations over the GitHub REST API. |
 | `internal/hostledger` | Safe JSON-lines file handling shared by the host-side ledgers. |

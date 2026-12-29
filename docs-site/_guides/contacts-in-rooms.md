@@ -57,7 +57,7 @@ What each list decides:
 
 | List | Decides |
 |---|---|
-| `allowed_users[].agents` | the contact's rooms of two, which agents it may wake, and its file exchange. Unchanged |
+| `allowed_users[].agents` | the contact's rooms of two and which agents it may wake. Unchanged |
 | `allowed_users[].see` | agents it sees but cannot message. Unchanged |
 | `remote.room_contacts` | whether the contact may be a member of a configured or page room at all |
 | a room's `people:`, or an add on the page | which rooms it is in |

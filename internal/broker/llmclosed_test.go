@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -150,5 +151,34 @@ func TestAClosedTemplatesAgentIsClosedToTheModelAPI(t *testing.T) {
 	open := o.spawn(t, `{"template":"session"}`).Name
 	if o.b.llmEgressClosed(open) {
 		t.Fatal("an open template's agent is closed to the model API")
+	}
+}
+
+// recordsRuntime has a record for each agent in closed, and no other.
+type recordsRuntime struct{ *shapedRuntime }
+
+func (r recordsRuntime) EgressState(agent, id string) (bool, bool, error) {
+	if _, ok := r.closed[agent]; !ok {
+		return false, false, errors.New("no record for " + agent)
+	}
+	return r.shapedRuntime.EgressState(agent, id)
+}
+
+// The manager calls under its certificate's name; its record has the
+// instance's name. It is open or closed as that record is.
+func TestTheManagersOwnRecordDecidesItsModelAPIEgress(t *testing.T) {
+	b := New(testConfig(t, withManager("manager", "proj")))
+	closed := map[string]bool{"proj": false}
+	b.runtime = recordsRuntime{&shapedRuntime{fakeRuntime: &fakeRuntime{}, closed: closed}}
+	if b.llmEgressClosed("manager") {
+		t.Fatal("an open instance's manager is closed to the model API")
+	}
+	closed["proj"] = true
+	if !b.llmEgressClosed("manager") {
+		t.Fatal("a closed manager is open to the model API")
+	}
+	delete(closed, "proj")
+	if !b.llmEgressClosed("manager") || !b.llmEgressClosed("stranger") {
+		t.Fatal("an agent with no record is open to the model API")
 	}
 }

@@ -60,6 +60,7 @@ func TestSanitizeName(t *testing.T) {
 		"a\x00b.pdf":             "a_b.pdf",
 		long:                     strings.Repeat("a", 116) + ".pdf",
 		strings.Repeat("b", 130): strings.Repeat("b", 120),
+		"con" + strings.Repeat(" ", 200) + "x.pdf": "_con.pdf",
 	} {
 		if got := SanitizeName(in); got != want {
 			t.Errorf("SanitizeName(%q) = %q, want %q", in, got, want)

@@ -94,15 +94,23 @@ func SanitizeName(raw string) string {
 	if s[0] == '.' || s[0] == '-' {
 		s = "_" + s[1:]
 	}
-	if base, _, _ := strings.Cut(s, "."); windowsDevice.MatchString(strings.TrimRight(base, " ")) {
-		s = "_" + s
-	}
+	s = notDevice(s)
 	if len(s) > MaxNameLen {
 		ext := path.Ext(s)
 		if len(ext) > 16 {
 			ext = ""
 		}
-		s = strings.TrimRight(s[:MaxNameLen-len(ext)], ". ") + ext
+		// The cut can leave a device name ("con", many spaces, more text).
+		// It then dropped a space at least, so there is room for the "_".
+		s = notDevice(strings.TrimRight(s[:MaxNameLen-len(ext)], ". ") + ext)
+	}
+	return s
+}
+
+// notDevice is s, after a "_" when Windows would open it as a device.
+func notDevice(s string) string {
+	if base, _, _ := strings.Cut(s, "."); windowsDevice.MatchString(strings.TrimRight(base, " ")) {
+		return "_" + s
 	}
 	return s
 }

@@ -150,7 +150,9 @@ func (f *fakeChat) History(_ context.Context, login, room string, before uint64,
 
 func (f *fakeChat) Send(_ context.Context, login, room string, p ChatPost) (ChatSent, bool, error) {
 	f.record(fmt.Sprintf("send %s %s %s %s %v", login, room, p.Key, p.Text, p.WholeRoom))
+	f.mu.Lock()
 	f.ff.sent = p.Files
+	f.mu.Unlock()
 	if f.sendErr != nil {
 		return ChatSent{}, false, f.sendErr
 	}

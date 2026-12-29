@@ -349,7 +349,7 @@ export function toHint(room, roster, text) {
   if (!agents.length) return 'No agent is in this room.';
   if (isDirect(room, roster)) {
     const place = pairPlace(room, roster);
-    return `Goes to ${agents[0].name}${place ? ` on ${place}` : ''}. No other agent gets it.`;
+    return `Goes to ${agents[0].name}${place && place !== agents[0].name ? ` on ${place}` : ''}. No other agent gets it.`;
   }
   if (str(text).includes('@')) return 'With @name, only the agents you name get it. Everyone here can read it.';
   if (agents.length === 1) return `Goes to ${agents[0].name}.`;
@@ -433,7 +433,8 @@ export const fullHandles = (room) => room.members.filter((m) => m.kind === 'remo
 
 export function placeholder(room, roster) {
   const place = pairPlace(room, roster);
-  return `Message ${roomTitle(room, roster)}${place ? ` on ${place}` : ''}`;
+  const title = roomTitle(room, roster);
+  return `Message ${title}${place && place !== title ? ` on ${place}` : ''}`;
 }
 
 // preview is a room's last line for the list: "who: text", one line.

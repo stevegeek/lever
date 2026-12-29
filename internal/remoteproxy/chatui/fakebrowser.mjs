@@ -16,7 +16,7 @@ class FakeNode {
     Object.assign(this, { tag, children: [], hidden: false, disabled: false, className: '', style: { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } }, listeners: {}, text: '', value: '', attrs: {} });
     Object.assign(this, { scrollHeight: 0, scrollTop: 0, clientHeight: 0 });
     const classes = new Set();
-    this.classList = { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) };
+    this.classList = { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c), toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) };
   }
   set textContent(v) {
     this.text = String(v);
@@ -209,7 +209,7 @@ export async function load(hub, opts = {}) {
       }
     };
     const vvl = {};
-    env.viewport = { height: 800, offsetTop: 0, scale: 1, addEventListener: (t, f) => (vvl[t] ||= []).push(f) };
+    env.viewport = { width: 390, height: 800, offsetTop: 0, scale: 1, addEventListener: (t, f) => (vvl[t] ||= []).push(f) };
     env.moveViewport = (o) => {
       Object.assign(env.viewport, o);
       for (const f of [...(vvl.resize || []), ...(vvl.scroll || [])]) f({});

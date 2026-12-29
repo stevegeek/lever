@@ -33,6 +33,10 @@ func TestChatLinksInChromium(t *testing.T) { runPageInChromium(t, "links.browser
 // page loses its server, reconnects and sends a kept message once.
 func TestChatReconnectInChromium(t *testing.T) { runPageInChromium(t, "reconnect.browser.mjs") }
 
+// TestChatOnAPhoneInChromium runs chatui/phone.browser.mjs: the message box
+// on a phone's screen, with the keyboard up and without.
+func TestChatOnAPhoneInChromium(t *testing.T) { runPageInChromium(t, "phone.browser.mjs") }
+
 // TestPagesUnderAPrefixInChromium runs chatui/prefix.browser.mjs: the chat
 // and terminal pages behind a front that serves lever under a path prefix.
 func TestPagesUnderAPrefixInChromium(t *testing.T) { runPageInChromium(t, "prefix.browser.mjs") }

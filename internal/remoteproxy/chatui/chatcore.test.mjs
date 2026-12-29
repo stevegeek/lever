@@ -296,6 +296,8 @@ test('toHint: an @ is said first in a room with other people, and another instan
     assert.equal(toHint(pair(given), who, ''), `Goes to boss on ${said}. No other agent gets it.`);
     assert.equal(placeholder(pair(given), who), `Message boss on ${said}`);
   }
+  assert.equal(toHint(pair('boss'), who, ''), 'Goes to boss. No other agent gets it.', 'an instance named as its agent is said once');
+  assert.equal(placeholder(pair('boss'), who), 'Message boss');
   assert.equal(pairPlace({ ...pair('lab'), id: 'c.r1' }, who), '', 'a room a third instance owns is no chat with the agent alone');
 });
 

@@ -1631,7 +1631,7 @@ test('a notification tap opens the agent named in the hash, only if listed', asy
   assert.equal(env.els.room.textContent, 'Chat');
 });
 
-test('opening a chat puts the cursor in its message box, but not on a touch screen', async () => {
+test('opening a chat puts the cursor in its message box, on a touch screen too', async () => {
   const env = await load(hubWith(), {});
   env.els.back.focus();
   await openRow(env, 'w1');
@@ -1642,7 +1642,7 @@ test('opening a chat puts the cursor in its message box, but not on a touch scre
   env.els.back.focus();
   await openRow(env, 'w1');
   assert.equal(env.els.room.textContent, 'w1');
-  assert.equal(env.focused(), env.els.back, 'the on-screen keyboard stays away');
+  assert.equal(env.focused(), env.els.text);
 });
 
 test('a message from the worker opens a listed agent', async () => {
@@ -2930,9 +2930,22 @@ test('viewport: the page is sized to what is seen above the keyboard; a zoom is 
   assert.deepEqual(env.rootProps, { '--vvh': '420px', '--vvtop': '311px', '--kbinset': '0px' });
   env.moveViewport({ scale: 2 });
   assert.deepEqual(env.rootProps, {});
-  env.rotate({ scale: 1, height: 390, offsetTop: 0 });
-  env.rotate({ height: 700 });
+  env.rotate({ scale: 1, width: 844, height: 390, offsetTop: 0 });
+  env.rotate({ width: 390, height: 700 });
   assert.deepEqual(env.rootProps, { '--vvh': '700px', '--vvtop': '0px' });
+  // A window that shrinks with the keyboard: a touch screen's field in use.
+  globalThis.window.innerHeight = 420;
+  env.moveViewport({ height: 420 });
+  assert.equal(env.rootProps['--kbinset'], undefined, 'a short window is no keyboard');
+  env.pointerFine = false;
+  env.document.activeElement = { tagName: 'TEXTAREA' };
+  env.moveViewport({ height: 420 });
+  assert.equal(env.rootProps['--kbinset'], '0px');
+  assert.ok(env.document.body.classList.contains('keyboard'));
+  globalThis.window.innerHeight = 800;
+  env.moveViewport({ height: 800 });
+  assert.equal(env.rootProps['--kbinset'], undefined);
+  assert.ok(!env.document.body.classList.contains('keyboard'));
 });
 
 test('viewport: a browser without visualViewport or ResizeObserver still runs', async () => {

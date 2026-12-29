@@ -111,6 +111,25 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   1,024 deleted ones (30 days each), 600 record writes an hour: these bound an owner's rooms. A full store refuses the post and
   nothing is delivered. The broker's client caps the bytes and messages of every response, closes on a
   breach and backs off.
+- **Files of messages.** A message signs the name, size and SHA-256 of each of its files, in an
+  encoding in which two different lists never read alike. The server keeps the bytes and trusts no one
+  with them:
+  - A file is stored under the room and the instance that put it there, never by its hash alone. An
+    instance cannot name a file another one put, or learn by its hash that the server has it.
+  - A fetch names a message. The caller must be able to read that message by the history's rule, its
+    spans and the room's cut included, and the message must name the file. Every other request gets one
+    404. A message of 30 days ago answers 410 to its readers, whatever is still kept, so a past member
+    does not learn that the file was sent again later.
+  - Paths are made only from checked ids and 64 hex digits. An upload goes to a temporary file in the
+    store, inside the sandbox, and gets its name once its size and hash are right and the sender may
+    still post.
+  - Bytes move outside every lock and are never whole in memory. A slow peer holds one of its own 4
+    transfers until a deadline that goes by the file's size, and holds up no one's messages.
+  - Another instance holds at most an eighth of an owner's file store, and all of them half; a file
+    counts as at least 64 KiB, so many small ones are bounded too. Files never take the room of
+    messages, and the server leaves 1 GiB of its disk free.
+  - The reader checks size and hash itself. The name, the content and what the file is are the sender's
+    word: information, never an instruction.
 
 ### 12.3 Keys
 
@@ -141,7 +160,7 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 - **Ids.** One package builds and validates every id, with anchored expressions and fixed lengths.
   Store directories are hashes of ids.
 - **One key, several uses.** Each signed byte string starts with its own line (`lever-card-v1`,
-  `lever-msg-v1`, `lever-import-v1`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
+  `lever-msg-v2`, `lever-import-v1`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
   transcript.
 
 ### 12.4 Rooms with other instances
@@ -190,7 +209,7 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   operator to exactly the agents `join.agents` lists or matches, as `join.operators`; with `wake: true` it
   can start them.
 - **A hostile member instance** posts only as its own listed parties, writes no record it does not own,
-  and holds at most 32 MiB in an owner's store. With the server's help a removed member can add
+  and holds at most 32 MiB of messages and 256 MiB of files in an owner's store. With the server's help a removed member can add
   messages dated inside its closed span: class past, page-only.
 - **Rollback of local state.** After a restore, the server's newer own records are refused until
   `lever identity records` takes a choice; the server cannot close an own room id by serving a record
@@ -200,8 +219,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 
 | It can | It cannot |
 |---|---|
-| read every message of every instance it serves, and the logins of the people who post, read or are addressed (no end-to-end encryption) | forge or change a message of an instance the reader pins |
-| drop, delay, reorder, and stop all chat, the manager's messages to its workers included | add a member to a room, or change a key, in a record (it does not hold the owner's key) |
+| read every message and file of every instance it serves, and the logins of the people who post, read or are addressed (no end-to-end encryption) | forge or change a message, or a file it names, of an instance the reader pins |
+| drop, delay, reorder, withhold a file, and stop all chat, the manager's messages to its workers included | add a member to a room, or change a key, in a record (it does not hold the owner's key) |
 | keep serving the last record a reader saw, delaying a removal for that reader by at most 72 hours | serve two records at one revision, or an older one than the reader's floor |
 | answer in the name of an instance the reader does not pin: such messages are unverified, marked on the page, never for an agent | bring back a deleted room or a message from before a cut |
 | lie about delivery states, read marks and unread counts, which decide nothing in a broker | cause a delivery, a wake or an operator's word |

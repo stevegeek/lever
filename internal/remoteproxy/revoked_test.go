@@ -55,7 +55,7 @@ func TestRevokedLoginIsRefusedOnEveryRoute(t *testing.T) {
 	rev.revoke("c@x")
 	before := len(hub.reached())
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/"}, {"GET", chatPagePath}, {"GET", chatAgentsPath}, {"GET", "/api/v1/auth/me"}, {"GET", "/lever/api/files/w1"},
+		{"GET", "/"}, {"GET", chatPagePath}, {"GET", chatAgentsPath}, {"GET", "/api/v1/auth/me"}, {"GET", filePath(roomOpW1, "0")},
 		{"GET", "/auth/login"}, {"GET", chatEventsPath},
 	} {
 		if rw := chatDo(h, "c@x", c.method, c.path); rw.Code != http.StatusForbidden {

@@ -102,31 +102,18 @@ func agentMessagesStampOf(app *config.App) *agentMessagesStamp {
 	return s
 }
 
-// filesStamp is the part of remote.files the broker acts on (share_file).
+// filesStamp is the part of remote.files the broker acts on.
 type filesStamp struct {
 	MaxBytes   int64
 	Extensions []string
-	Contacts   []string // "login=agent,agent", config order
-	Operators  []string
-	// Set only when not the default, so an instance that never sets them
-	// keeps its stamp.
-	NoShares bool     `json:",omitempty"`
-	Excluded []string `json:",omitempty"` // logins with files: false
+	NoShares   bool `json:",omitempty"`
 }
 
 func filesStampOf(app *config.App) *filesStamp {
 	if !app.FilesOn() {
 		return nil
 	}
-	s := &filesStamp{MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
-		Operators: app.Remote.LoginsWithTier(config.TierOperator)}
-	for _, u := range app.Remote.AllowedUsers {
-		if u.EffectiveTier() == config.TierContact {
-			s.Contacts = append(s.Contacts, u.Login+"="+strings.Join(u.Agents, ","))
-		}
-	}
-	s.NoShares, s.Excluded = !app.FilesSharesOn(), app.FilesExcludedLogins()
-	return s
+	return &filesStamp{MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(), NoShares: !app.FilesSharesOn()}
 }
 
 // RemoteConfigHash digests the config a `lever remote serve` process captures
@@ -185,13 +172,8 @@ func remoteIdentity(app *config.App) state.RemoteIdentity {
 		}
 		id.Spawned = len(app.Templates) > 0
 		if app.FilesOn() {
-			f := &state.FilesIdentity{MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
-				Workspaces: []string{app.Name + "=."}}
-			for _, w := range app.Workers {
-				f.Workspaces = append(f.Workspaces, w.Name+"="+app.AgentWorkspaces()[w.Name])
-			}
-			f.NoUploads, f.NoShares, f.Excluded = !app.FilesUploadsOn(), !app.FilesSharesOn(), app.FilesExcludedLogins()
-			id.Files = f
+			id.Files = &state.FilesIdentity{MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
+				NoUploads: !app.FilesUploadsOn(), NoScripts: !app.FilesScriptsOn(), Excluded: app.FilesExcludedLogins()}
 		}
 		if app.VoiceOn() {
 			id.Voice = &state.VoiceIdentity{Socket: app.Remote.Voice.Socket, MaxSeconds: app.EffectiveVoiceMaxSeconds(),

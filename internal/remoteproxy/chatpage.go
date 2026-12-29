@@ -38,7 +38,7 @@ import (
 //go:generate go run chaticons_gen.go
 //go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/sidecol.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
 //go:embed chatui/farview.js chatui/embedterminal.html chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css
-//go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
+//go:embed chatui/*.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
 
@@ -187,6 +187,8 @@ type chatPage struct {
 	files map[string]chatFile
 	// terminal is the terminal document, the same bytes for every agent.
 	terminal chatFile
+	// filePage is the page of one file (files.go).
+	filePage chatFile
 	// embeds are the framable documents by name (embed.go).
 	embeds map[string]chatFile
 
@@ -214,12 +216,15 @@ func newChatPage(cfg Config) *chatPage {
 	}
 	// A browser keeps a stored answer's policy on a 304, so what the policy
 	// names is in the tag.
-	if frames := cfg.frameOrigins(); len(frames) > 0 || cfg.Terminal != nil {
+	if frames := cfg.frameOrigins(); len(frames) > 0 || cfg.Terminal != nil || cfg.Files != nil {
 		f := p.files[chatPagePath]
-		f.etag = etagOf([]byte(fmt.Sprint(f.etag, cfg.Terminal != nil, frames)))
+		f.etag = etagOf([]byte(fmt.Sprint(f.etag, cfg.Terminal != nil, cfg.Files != nil, frames)))
 		p.files[chatPagePath] = f
 	}
 	p.terminal = newChatFile("text/html; charset=utf-8", doc)
+	if doc, err := chatUI.ReadFile(fileDocument); err == nil {
+		p.filePage = newChatFile("text/html; charset=utf-8", doc)
+	}
 	p.embeds = map[string]chatFile{}
 	for name := range embedDocs {
 		body, err := chatUI.ReadFile("chatui/embed" + name + ".html")

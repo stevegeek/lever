@@ -273,7 +273,7 @@ var sendersOutsideRooms = map[string]bool{
 	"finishSendLocked":    true, // the paste after a record
 	"deliver":             true, // the pane lock, then paste
 	"paste":               true, // the one caller of runtime.Message; logs DELIVERY_FAILED
-	"deliverRoom":         true, // postRoom's delivery to one recipient Address chose; beginSend after the post is stored
+	"recordWeb":           true, // drainWeb's record of a post stored by postRoom; beginSend after its files came or did not
 	"drainWeb":            true, // the in-memory queue: finishSend of posts postRoom stored, after stillDeliverable
 	// A message of another instance in a shared room (T2031), delivered as
 	// information: handleForeign verified the sender's signature against the

@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -41,6 +42,8 @@ type ChatServer interface {
 	History(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, error)
 	Mark(ctx context.Context, room string, mark chatclient.Mark) error
 	Summary(ctx context.Context, reader string, rooms []string) (map[string]chatclient.Summary, error)
+	PutFile(ctx context.Context, room, sha string, size int64, r io.Reader) error
+	GetFile(ctx context.Context, room, sha, message string) (io.ReadCloser, int64, error)
 }
 
 // roomJoins is when a party joined a room (recordJoins). nil: every
@@ -213,6 +216,7 @@ var (
 	refusedBadKey  = refuseChat(http.StatusBadRequest, ReasonChatBadKey, "the key is not 1 to 64 of [A-Za-z0-9-]")
 	refusedReused  = refuseChat(http.StatusConflict, ReasonChatKeyReused, "the key was used for another text")
 	refusedNoStore = refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the message cannot be stored")
+	refusedNoFile  = refuseChat(http.StatusConflict, refuseNoFile, "a file of the message is not there any more; add it again")
 )
 
 // postOpts are what a caller adds to a post.
@@ -232,6 +236,8 @@ type postOpts struct {
 	// reply is the sender of the message this one answers (replyTo): an
 	// addressee, whether or not the text names it.
 	reply *ids.Party
+	// files are the message's files; the caller closes them.
+	files []postFile
 }
 
 // postResult is a stored post: the message in its local form, each
@@ -276,7 +282,32 @@ func (b *Broker) lockFor(key string) *sync.Mutex {
 // nothing is delivered that is not stored); then each recipient's delivery
 // (deliverRoom) and its state. A person's key that names a stored post of
 // the same text answers that post again and delivers nothing.
+//
+// The files of a post are stored just before the post, outside every lock.
+// When the server has dropped them again by then (the room was cleared in
+// between), all of it runs once more.
 func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, key string, opt postOpts) (postResult, *refusal) {
+	if len(opt.files) > 0 {
+		opt.files = onePerFile(opt.files)
+		if strings.TrimSpace(text) == "" {
+			text = "" // files need no text
+		}
+		if sender.Kind == rooms.KindAgent && b.llmEgressClosed(b.senderCN(sender)) {
+			// What a closed agent sends, its own or passed on, opens nowhere
+			// in place: a page could carry its data out.
+			for i := range opt.files {
+				opt.files[i].NoPreview = true
+			}
+		}
+	}
+	res, r := b.postOnce(ctx, sender, room, text, key, opt)
+	if r == refusedNoFile {
+		res, r = b.postOnce(ctx, sender, room, text, key, opt)
+	}
+	return res, r
+}
+
+func (b *Broker) postOnce(ctx context.Context, sender rooms.Party, room, text, key string, opt postOpts) (postResult, *refusal) {
 	if b.chatOn() != nil {
 		return postResult{}, refusedOff
 	}
@@ -296,7 +327,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	if opt.limit > 0 {
 		limit = min(opt.limit, msgstore.MaxText)
 	}
-	if word := msgstore.TextReason(text, limit); word != "" {
+	if word := msgstore.TextReason(text, limit); word != "" && (text != "" || len(opt.files) == 0) {
 		return postResult{}, refuseChat(http.StatusBadRequest, word, "the text is refused: "+word)
 	}
 	var a rooms.Addressing
@@ -383,6 +414,9 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	if _, r := b.postBudget(sender, tier, room, a, contacts, size, b.now()); r != nil {
 		return postResult{}, r
 	}
+	if r := b.putFiles(sender, room, opt.files); r != nil {
+		return postResult{}, r
+	}
 	if sender.Kind == rooms.KindAgent && contacts {
 		cl := b.lockFor("contact\x00" + sender.Name + "\x00" + room)
 		cl.Lock()
@@ -410,23 +444,8 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 		return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room changed during the post; send again")
 	}
-	if b.recRooms != nil && isOwnKey(room) {
-		// A standing room's record holds its sender before its first row
-		// (lazy): written, brought in line and put on the
-		// server here, or the post is refused; a room made on the page has
-		// its record put here when the server lacks it. Before the post's
-		// time is taken, so the row is never before the record's cut.
-		if err := b.recRooms.ensure(b.background(), room, sender); err != nil {
-			var bound *remoteBoundError
-			if errors.As(err, &bound) {
-				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "this room cannot be made now: the bound of "+bound.Bound+" is reached")
-			}
-			b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: the room's record: "+err.Error())
-			if errors.Is(err, errRecordBudget) {
-				return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record waits for the chat server's record writes of this hour; send again later")
-			}
-			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record cannot be written now; send again in a moment")
-		}
+	if r := b.ensureRoom(sender, room); r != nil {
+		return postResult{}, r
 	}
 	now := b.now()
 	takes, r := b.postBudget(sender, tier, room, a, contacts, size, now)
@@ -442,7 +461,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		return postResult{}, refusedNoStore
 	}
 	m := msgstore.Message{ID: id, Room: b.roomID(room), From: b.fullParty(sender), Kind: msgstore.KindMsg,
-		Text: text, Time: now.UTC(), Tier: tier, Key: key, States: map[string]string{}}
+		Text: text, Time: now.UTC(), Tier: tier, Key: key, Files: signedFiles(opt.files), States: map[string]string{}}
 	if _, shared := b.multiRoom(room); shared {
 		// A shared room takes no tier: the server refuses one, and what a
 		// person is to another instance is that instance's word, never this
@@ -497,6 +516,9 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		if errors.As(err, &ce) && ce.Word == chatserver.WordKeyReused && ce.Message != nil {
 			return b.replay(sender, m, *ce.Message)
 		}
+		if ce != nil && ce.Word == chatserver.WordNoFile {
+			return postResult{}, refusedNoFile // not stored
+		}
 		// The server may have stored it anyway; a replay of its key then
 		// answers it failed (replay), never on its way.
 		b.lostPosts.add(m.ID, now)
@@ -545,7 +567,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		notice = p.notice // postRoom's hold, released once every delivery is queued
 	}
 	b.audit("chat", sender.String(), "allow", "post in "+keyKind(room)+" room", "id", m.ID, "tier", tier,
-		"chars", utf8.RuneCountInString(text), "to", len(a.To), "deliver", len(a.Deliver))
+		"chars", utf8.RuneCountInString(text), "files", len(m.Files), "to", len(a.To), "deliver", len(a.Deliver))
 	for _, to := range a.Deliver {
 		state, qa := b.deliverRoom(p, to, phases[to.Name])
 		res.States[to.Name] = state
@@ -563,6 +585,31 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 	}
 	return res, nil
+}
+
+// ensureRoom has the record of an own room in place on the chat server
+// before a post or a file of sender goes there. The caller holds the room's
+// lock.
+func (b *Broker) ensureRoom(sender rooms.Party, room string) *refusal {
+	if b.recRooms != nil && isOwnKey(room) {
+		// A standing room's record holds its sender before its first row
+		// (lazy): written, brought in line and put on the
+		// server here, or the post is refused; a room made on the page has
+		// its record put here when the server lacks it. Before the post's
+		// time is taken, so the row is never before the record's cut.
+		if err := b.recRooms.ensure(b.background(), room, sender); err != nil {
+			var bound *remoteBoundError
+			if errors.As(err, &bound) {
+				return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "this room cannot be made now: the bound of "+bound.Bound+" is reached")
+			}
+			b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: the room's record: "+err.Error())
+			if errors.Is(err, errRecordBudget) {
+				return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record waits for the chat server's record writes of this hour; send again later")
+			}
+			return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room's record cannot be written now; send again in a moment")
+		}
+	}
+	return nil
 }
 
 // replay answers a key the server says another stored message holds. That
@@ -752,19 +799,15 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 			return b.endState(p, to, msgstore.StateSkipped, "session: "+err.Error()), queueAnswer{}
 		}
 	}
-	kind := b.ledgerKind(p.sender, p.tier)
 	if running {
-		post := p.post
-		compose := func(ref string) string {
-			return refLine(p.marker, ref) + "\n" + p.missed[to.Name] + neutraliseMarkers(p.msg.Text)
-		}
-		e, err := b.beginSend(cn, slug, kind, &post, compose)
-		if err != nil {
+		d := webDelivery{p: p, slug: slug, cn: cn, gen: b.queueGeneration(cn, slug), notice: p.notice}
+		if len(p.msg.Files) > 0 {
+			d.wait = &fileWait{} // recorded once the files are here (drainWeb)
+		} else if err := b.recordWeb(&d, nil); err != nil {
 			// errSentOff included: a post that cannot be recorded is not
 			// sent (fail closed), since it could never verify.
-			return b.endState(p, to, msgstore.StateFailed, "the delivery cannot be recorded"), queueAnswer{err: errNotRecorded}
+			return b.endState(p, to, msgstore.StateFailed, notRecordedWhy), queueAnswer{err: errNotRecorded}
 		}
-		d := webDelivery{p: p, e: e, slug: slug, cn: cn, gen: b.queueGeneration(cn, slug), notice: p.notice}
 		if p.notice != nil {
 			d.senderGen = p.notice.gen
 			p.notice.hold()
@@ -786,8 +829,8 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 		waker = b.senderCN(p.sender)
 	}
 	ans, err := b.enqueue(b.background(), queuedSend{caller: b.senderCN(p.sender), to: to.String(), recipientCN: cn, slug: slug,
-		kind: kind, phase: phase, body: p.msg.Text, interrupt: p.interrupt, waker: waker, wake: waker != "",
-		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, Seq: p.msg.Seq, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post, Time: p.msg.Time}})
+		kind: b.ledgerKind(p.sender, p.tier), phase: phase, body: p.msg.Text, interrupt: p.interrupt, waker: waker, wake: waker != "",
+		room: &queuedRoom{Room: p.key, MsgID: p.msg.ID, Seq: p.msg.Seq, From: p.sender.String(), Tier: p.tier, Marker: p.marker, Post: p.post, Time: p.msg.Time, Files: p.msg.Files}})
 	if err != nil {
 		why := "the queue could not take it"
 		if full := (*queueFullError)(nil); errors.As(err, &full) {

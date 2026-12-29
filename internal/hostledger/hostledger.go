@@ -1,7 +1,6 @@
 // Package hostledger is the safe JSON-lines file handling shared by lever's
 // host-side records (package sentledger: the messages lever itself sent to
-// agents; package msgstore: the web chats; package fileledger: the files
-// exchanged).
+// agents; package msgstore: the web chats).
 //
 // A host record is evidence only while no one but the host user can write
 // it. So a record directory must be a real directory, not writable by group

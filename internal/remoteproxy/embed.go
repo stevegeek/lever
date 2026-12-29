@@ -14,7 +14,7 @@ import (
 //     opens a socket on which nothing the browser sends reaches the broker
 //     (relayTerminal), unless this instance allows typing from those pages
 //     (Config.HubTyping).
-//   - /lever/embed/panel/{agent}: the agent's state, usage and file names.
+//   - /lever/embed/panel/{agent}: the agent's state and usage.
 //
 // A script on the framing page could cover the frame and lead a click into
 // it, so without HubTyping neither has a control, only a link to the
@@ -26,12 +26,16 @@ import (
 // way: /lever/own/terminal/{agent} is the same document, framed by this
 // origin only, with a ticket that may type.
 //
+// An HTML file of a message is framed by this origin only too, under a policy
+// of its own (files.go).
+//
 // Every other answer keeps frame-ancestors 'none' and X-Frame-Options DENY,
 // a refusal of these included.
 
 const (
 	embedPrefix       = "/lever/embed/"
 	ownTerminalPrefix = "/lever/own/terminal/"
+	fileFramePrefix   = "/lever/view/"
 )
 
 // What the audit log says of a hub page's ticket and socket: one that only
@@ -125,18 +129,22 @@ func embedPage(p string) bool {
 }
 
 // frameSources are what the chat page may frame, for its policy: this
-// instance's own terminals when it has any, and the pinned instances whose
-// framable pages it shows.
+// instance's own terminals when it has any, a page file of a message when
+// files are on, and the pinned instances whose framable pages it shows.
 func (g *gate) frameSources(prefix string) []string {
-	out := g.cfg.frameOrigins()
-	if g.cfg.Terminal != nil {
-		own := "'self'"
+	var out []string
+	own := func(on bool, path string) {
+		src := "'self'"
 		if cspHost(g.cfg.ServeHost) {
-			own = g.cfg.ServeHost + prefix + ownTerminalPrefix
+			src = g.cfg.ServeHost + prefix + path
 		}
-		out = append([]string{own}, out...)
+		if on && !slices.Contains(out, src) {
+			out = append(out, src)
+		}
 	}
-	return out
+	own(g.cfg.Terminal != nil, ownTerminalPrefix)
+	own(g.cfg.Files != nil, fileFramePrefix)
+	return append(out, g.cfg.frameOrigins()...)
 }
 
 // frameOrigins are the pinned instances whose framable pages this page may

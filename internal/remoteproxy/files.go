@@ -1,52 +1,47 @@
 package remoteproxy
 
-// Files in the chat (remote.files): list, upload and download of a login's
-// file exchange with an agent.
+// Files of messages (remote.files): a login puts one aside for its next
+// message in a room, and downloads or sees one of a message it may read.
 //
-// Uploads are written host-side into the agent's workspace through the
-// no-link walk, O_EXCL, and recorded with the sha256 lever computed while
-// writing. A download is served only from a private copy whose sha256 equals
-// its record, as an attachment no browser renders. A login fetches only its
-// own uploads and the shares recorded for it; an operator may also fetch any
-// record of an agent it may message. Nothing here reaches the hub.
+// The broker decides every one of these by its rooms, checks each file
+// against the message's signature, and says whether it may be shown at all
+// (ChatFile.Preview). What is decided here is which login may use files, and
+// how a browser is told to treat the bytes, which may come from a hostile
+// agent of another instance:
+//
+//   - a download is always an attachment of no type;
+//   - a picture or a text is shown with its exact type, as a document that
+//     may load and run nothing;
+//   - an HTML file is shown only inside a frame of this origin's own pages,
+//     as a document with an origin of its own and no network.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
-	"path"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/fileledger"
-	"github.com/stevegeek/lever/internal/fsutil"
 )
 
 // FilesConfig is remote.files as the proxy needs it.
 type FilesConfig struct {
-	Tree       string
-	Workspaces map[string]string // agent name → tree-relative workspace ("." = the manager)
 	MaxBytes   int64
 	Extensions []string
-	// LedgerDir "" (the state directory is inside the tree): every route
-	// answers unavailable.
-	LedgerDir string
-	// NoShares: a share already made is listed but its download is refused.
-	NoUploads, NoShares bool
-	// Excluded logins (files: false) get the files-off 404 on every route.
+	// NoUploads: no login puts a file in a message.
+	NoUploads bool
+	// NoScripts: the scripts of an HTML file do not run in its preview.
+	NoScripts bool
+	// Excluded logins (files: false) neither upload nor read a file.
 	Excluded []string
 }
 
@@ -66,24 +61,19 @@ func (g *gate) filesOnFor(login string) bool {
 const (
 	DecisionFileUpload   Decision = "file-upload"
 	DecisionFileDownload Decision = "file-download"
+	DecisionFileView     Decision = "file-view"
 	DecisionDenyFile     Decision = "deny-file"
 )
 
 const (
-	filesPrefix       = "/lever/api/files/"
-	maxFileList       = 200
-	uploadsPerHour    = 30      // per login and agent, from the ledger
-	uploadBytesPerDay = 1 << 30 // per login and agent, from the ledger
-	uploadsAtOnce     = 4
-	uploadsPerLogin   = 2
-	downloadsAtOnce   = 4
-	// A contact never takes the last download slot: a slow reader cannot hold
-	// every slot, and the operator can always fetch.
-	downloadsPerLogin = 2
-	// Refused attempts count too: each one still reads the ledger or a body.
-	listsPerMinute     = 60
-	downloadsPerMinute = 20
-	uploadTriesPerHour = 2 * uploadsPerHour
+	// uploadsPerHour counts refused uploads too: each one reads a body.
+	uploadsPerHour = 120
+	uploadsAtOnce  = 2 // of one login
+	// A conversation's pictures load at once, each its own request; more than
+	// readsAtOnce wait for their turn.
+	fileReadsPerMinute = 600
+	fileReadsAtOnce    = 4 // of one login
+	fileTurnWait       = 30 * time.Second
 	// uploadHeader must be on every upload: a browser sends a custom header
 	// across origins only after a CORS preflight, which the proxy never grants,
 	// so a cross-site form or a 307/308 resend cannot carry it.
@@ -96,139 +86,69 @@ const (
 	formOverhead    = 64 << 10
 )
 
-var fileIDRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+// ChatFile is one file of a message as the page shows it. N is its number in
+// the message, Kind one of chatfiles.Kind*, and Preview whether it may be
+// shown in place.
+type ChatFile struct {
+	N       int    `json:"n"`
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	Kind    string `json:"kind"`
+	Preview bool   `json:"preview"`
+}
 
-// filesTarget returns "" for any malformed path under /lever/api/files.
-func filesTarget(p string) (agent, id string, under bool) {
-	rest, ok := strings.CutPrefix(p, filesPrefix)
-	if !ok {
-		return "", "", p == strings.TrimSuffix(filesPrefix, "/")
-	}
-	a, i, hasID := strings.Cut(rest, "/")
-	if !agentNameRE.MatchString(a) || hasID && !fileIDRE.MatchString(i) {
-		return "", "", true
-	}
-	return a, i, true
+// ChatUpload is a file put aside for its login's next message in a room.
+type ChatUpload struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
 }
 
 type filesState struct {
-	cfg         FilesConfig
-	now         func() time.Time // tests
-	afterCopy   func()           // tests: runs after the copy into the tree
-	bytesPerDay int64            // uploadBytesPerDay; tests shrink it
-
-	mu          sync.Mutex
-	ledger      *fileledger.Ledger
-	uploading   map[string]int
-	total       int
-	downloading map[string]int
-	downTotal   int
-	reserveMu   sync.Mutex
-	pending     map[string][]int64 // agent NUL lowercase login → sizes reserved, not yet recorded
-
-	lists, downloads, uploadTries *loginRate
+	cfg             FilesConfig
+	now             func() time.Time // tests
+	uploads, reads  *loginRate
+	uploading, busy turns
+	turnWait        time.Duration // fileTurnWait; tests shrink it
 }
 
 func newFilesState(cfg FilesConfig) *filesState {
-	return &filesState{cfg: cfg, now: time.Now, bytesPerDay: uploadBytesPerDay,
-		uploading: map[string]int{}, downloading: map[string]int{}, pending: map[string][]int64{},
-		lists: newLoginRate(listsPerMinute, time.Minute), downloads: newLoginRate(downloadsPerMinute, time.Minute),
-		uploadTries: newLoginRate(uploadTriesPerHour, time.Hour)}
+	return &filesState{cfg: cfg, now: time.Now, turnWait: fileTurnWait,
+		uploads: newLoginRate(uploadsPerHour, time.Hour), reads: newLoginRate(fileReadsPerMinute, time.Minute),
+		uploading: turns{max: uploadsAtOnce}, busy: turns{max: fileReadsAtOnce}}
 }
 
 func (s *filesState) bodyDeadline() time.Duration {
 	return min(fileBodyBase+time.Duration(s.cfg.MaxBytes/fileBodyMinRate)*time.Second, fileBodyMax)
 }
 
-// timedOut is a slow connection (408 "timeout"), not a malformed form.
-func timedOut(err error) bool {
-	return errors.Is(err, os.ErrDeadlineExceeded)
+// turns lets max transfers of one login run at once; the others wait.
+type turns struct {
+	max int
+	mu  sync.Mutex
+	m   map[string]chan struct{} // by lowercase login: allowed_users bounds it
 }
 
-func (s *filesState) led() (*fileledger.Ledger, error) {
-	if s.cfg.LedgerDir == "" {
-		return nil, errors.New("the files ledger is off: the state directory is inside the tree")
+func (t *turns) begin(ctx context.Context, login string, wait time.Duration) (done func(), ok bool) {
+	t.mu.Lock()
+	if t.m == nil {
+		t.m = map[string]chan struct{}{}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ledger == nil {
-		l, err := fileledger.Open(s.cfg.LedgerDir)
-		if err != nil {
-			return nil, err
-		}
-		s.ledger = l
+	key := strings.ToLower(login)
+	if t.m[key] == nil {
+		t.m[key] = make(chan struct{}, t.max)
 	}
-	return s.ledger, nil
-}
-
-// beginUpload: only an operator takes the last of uploadsAtOnce.
-func (s *filesState) beginUpload(login string, operator bool) (func(), bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	free := uploadsAtOnce - s.total
-	if free <= 0 || !operator && free <= 1 || s.uploading[login] >= uploadsPerLogin {
-		return nil, false
+	c := t.m[key]
+	t.mu.Unlock()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case c <- struct{}{}:
+		return func() { <-c }, true
+	case <-timer.C:
+	case <-ctx.Done():
 	}
-	s.total++
-	s.uploading[login]++
-	return func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.total--
-		if s.uploading[login]--; s.uploading[login] <= 0 {
-			delete(s.uploading, login)
-		}
-	}, true
-}
-
-// reserve checks and reserves in one step under reserveMu, so the copy into
-// the tree can run outside the ledger lock and two uploads cannot both pass
-// the last slot. reserveMu is taken before the ledger lock, never inside it.
-func (s *filesState) reserve(led *fileledger.Ledger, agent, login string, now time.Time, size int64) (release func(), word string, err error) {
-	s.reserveMu.Lock()
-	defer s.reserveMu.Unlock()
-	prior, err := led.List(agent)
-	if err != nil {
-		return nil, "", err
-	}
-	key := agent + "\x00" + strings.ToLower(login)
-	if word := s.uploadLimit(prior, login, now, size, s.pending[key]); word != "" {
-		return nil, word, nil
-	}
-	s.pending[key] = append(s.pending[key], size)
-	return func() {
-		s.reserveMu.Lock()
-		defer s.reserveMu.Unlock()
-		p := s.pending[key]
-		if i := slices.Index(p, size); i >= 0 {
-			p = slices.Delete(p, i, i+1)
-		}
-		if len(p) == 0 {
-			delete(s.pending, key)
-		} else {
-			s.pending[key] = p
-		}
-	}, "", nil
-}
-
-// beginDownload: only an operator takes the last of downloadsAtOnce.
-func (s *filesState) beginDownload(login string, operator bool) (func(), bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	free := downloadsAtOnce - s.downTotal
-	if free <= 0 || !operator && free <= 1 || s.downloading[login] >= downloadsPerLogin {
-		return nil, false
-	}
-	s.downTotal++
-	s.downloading[login]++
-	return func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.downTotal--
-		if s.downloading[login]--; s.downloading[login] <= 0 {
-			delete(s.downloading, login)
-		}
-	}, true
+	return nil, false
 }
 
 type loginRate struct {
@@ -266,103 +186,63 @@ func (l *loginRate) take(login string, now time.Time) bool {
 	return true
 }
 
-// uploadLimit counts reserved but not yet recorded uploads too ("" = allowed).
-func (s *filesState) uploadLimit(prior []fileledger.Record, login string, now time.Time, size int64, pending []int64) string {
-	n, total := len(pending), size
-	for _, p := range pending {
-		total += p
-	}
-	for _, p := range prior {
-		if p.Op != fileledger.OpUpload || !sameLogin(p.Login, login) {
-			continue
-		}
-		if now.Sub(p.At) < time.Hour {
-			n++
-		}
-		if now.Sub(p.At) < 24*time.Hour {
-			total += p.Size
-		}
-	}
-	switch {
-	case n >= uploadsPerHour:
-		return "rate"
-	case total > s.bytesPerDay:
-		return "quota"
-	}
-	return ""
-}
-
-type fileEntry struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Size      int64  `json:"size"`
-	At        string `json:"at"`
-	Direction string `json:"direction"` // "sent": the login's upload; "received": a share to it
-}
-
-// filesFor is newest first, at most maxFileList rows.
-func (g *gate) filesFor(agent, login string) ([]fileEntry, error) {
-	led, err := g.files.led()
-	if err != nil {
-		return nil, err
-	}
-	recs, err := led.List(agent)
-	if err != nil {
-		return nil, err
-	}
-	out := []fileEntry{}
-	for i := len(recs) - 1; i >= 0 && len(out) < maxFileList; i-- {
-		r := recs[i]
-		if !sameLogin(r.Login, login) {
-			continue
-		}
-		dir := "received"
-		if r.Op == fileledger.OpUpload {
-			dir = "sent"
-		}
-		out = append(out, fileEntry{ID: r.ID, Name: r.Name, Size: r.Size, At: r.At.UTC().Format(time.RFC3339), Direction: dir})
-	}
-	return out, nil
-}
-
-// mayDownload: an operator also fetches any record of an agent it may
-// message; the caller checked that.
-func mayDownload(v viewer, rec fileledger.Record) bool {
-	return sameLogin(rec.Login, v.login) || v.tier == config.TierOperator
-}
-
 // sameLogin compares lowercased, as lever does everywhere (config,
-// hub emails, chatfiles.Key, the broker).
+// hub emails, the broker).
 func sameLogin(a, b string) bool { return strings.ToLower(a) == strings.ToLower(b) }
 
-// serveFiles answers only for an agent v may message.
-func (g *gate) serveFiles(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent, id string) {
-	if _, configured := g.files.cfg.Workspaces[agent]; !configured || !slices.Contains(v.message, agent) {
-		// One answer for a see-only agent, a hidden one, an unknown name and
-		// a spawned agent (no configured workspace: no file exchange yet).
-		g.refuseFile(w, r, line, http.StatusForbidden, "not-allowed")
-		return
-	}
-	switch {
-	case id == "" && r.Method == http.MethodGet:
-		g.serveFileList(w, r, line, v, agent)
-	case id == "" && r.Method == http.MethodPost:
-		g.serveUpload(w, r, line, v, agent)
-	case id != "" && r.Method == http.MethodGet:
-		g.serveDownload(w, r, line, v, agent, id)
-	default:
-		if id == "" {
-			w.Header().Set("Allow", "GET, POST")
-		} else {
-			w.Header().Set("Allow", "GET")
-		}
-		g.refuseFile(w, r, line, http.StatusMethodNotAllowed, "method")
-	}
+func tooLarge(err error) bool {
+	var mbe *http.MaxBytesError
+	return errors.As(err, &mbe)
 }
 
-func (g *gate) refuseFile(w http.ResponseWriter, r *http.Request, line *AuditLine, status int, word string) {
-	line.Reason = word
-	g.answerFileJSON(w, r, line, DecisionDenyFile, status, map[string]any{"error": word})
+// timedOut is a slow connection (408 "timeout"), not a malformed form.
+func timedOut(err error) bool {
+	return errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+// fileWords are the refusals of files the page is told, with their status.
+var fileWords = map[string]int{
+	"off": http.StatusNotFound, "uploads-off": http.StatusForbidden, "origin": http.StatusForbidden,
+	"not-allowed": http.StatusForbidden, "no-preview": http.StatusForbidden, "not-found": http.StatusNotFound,
+	"gone": http.StatusGone, "no-file": http.StatusConflict, "extension": http.StatusUnsupportedMediaType,
+	"too-large": http.StatusRequestEntityTooLarge, "bad-form": http.StatusBadRequest, "timeout": http.StatusRequestTimeout,
+	"rate": http.StatusTooManyRequests, "quota": http.StatusTooManyRequests, "busy": http.StatusTooManyRequests,
+	"full": http.StatusInsufficientStorage, "unavailable": http.StatusServiceUnavailable,
+}
+
+func (g *gate) refuseFile(c *call, word string) {
+	status := fileWords[word]
+	if status == http.StatusTooManyRequests {
+		c.w.Header().Set("Retry-After", "30")
+	}
+	c.line.Reason = word
+	if !c.framed {
+		g.answerFileJSON(c.w, c.r, c.line, DecisionDenyFile, status, map[string]any{"error": word})
+		return
+	}
+	// A frame that shows nothing says nothing: this one line may be framed
+	// as the file may.
+	text := "This file cannot be shown (" + word + ")."
+	if word == "gone" {
+		text = "This file is gone: files are kept for 30 days."
+	}
+	g.answerChat(c.w, c.line, DecisionDenyFile, status, func() {
+		c.w.Header().Set("Content-Security-Policy", frameCSP(false))
+		c.w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	}, []byte(text+"\n"), c.r)
+}
+
+// refuseFileErr answers a backend error with its word, when it is one of
+// fileWords.
+func (g *gate) refuseFileErr(c *call, err error) {
+	word := "unavailable"
+	var ce *ChatError
+	if errors.As(err, &ce) && fileWords[ce.Word] != 0 {
+		word = ce.Word
+	} else {
+		c.line.Error = truncateAudit(err.Error())
+	}
+	g.refuseFile(c, word)
 }
 
 // answerFileJSON's answers are inert as a document and not stored.
@@ -370,311 +250,294 @@ func (g *gate) answerFileJSON(w http.ResponseWriter, r *http.Request, line *Audi
 	b, _ := json.Marshal(body)
 	g.answerChat(w, line, decision, status, func() {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Content-Security-Policy", inertDocument)
 	}, append(b, '\n'), r)
 }
 
-func (g *gate) serveFileList(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent string) {
-	if !g.files.lists.take(v.login, g.files.now()) {
-		w.Header().Set("Retry-After", "60")
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, "rate")
-		return
+// inertDocument is the policy of an answer that, opened as a page, loads and
+// runs nothing, and has an origin of its own.
+const inertDocument = "sandbox; " + inertCSP
+
+// filesCall checks what every file route needs: files on for the login, and
+// a room.
+func (g *gate) filesCall(c *call) (room string, ok bool) {
+	if !g.filesOnFor(c.login) {
+		g.refuseFile(c, "off")
+		return "", false
 	}
-	files, err := g.filesFor(agent, v.login)
-	if err != nil {
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	g.answerFileJSON(w, r, line, DecisionAllow, http.StatusOK, map[string]any{"files": files})
+	return g.chatRoom(c)
 }
 
-// serveUpload: the key comes from v.login, the configured spelling the
-// allowlist matched.
-func (g *gate) serveUpload(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent string) {
-	s := g.files
-	if s.cfg.NoUploads {
-		// Before anything reads the body.
-		g.refuseFile(w, r, line, http.StatusForbidden, "uploads-off")
-		return
-	}
-	if !sameOriginWrite(r, g.cfg.ServeHost) || r.Header.Get(uploadHeader) != "1" {
-		g.refuseFile(w, r, line, http.StatusForbidden, "origin")
-		return
-	}
-	if !s.uploadTries.take(v.login, s.now()) {
-		w.Header().Set("Retry-After", "600")
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, "rate")
-		return
-	}
-	if v.tier != config.TierOperator {
-		// Only to an agent whose session started fresh on the current skill, like
-		// a contact's post. An unknown state or no record is no pass here.
-		recs, err := g.records(r.Context())
-		rec, found := recs[agent]
-		if state, _ := agentState(rec, found, err != nil); state == "unknown" {
-			line.Error = "the agent's record cannot be read"
-			w.Header().Set("Retry-After", "30")
-			g.refuseFile(w, r, line, http.StatusServiceUnavailable, "try-again")
-			return
-		}
-		if fresh := g.cfg.ContactSession; fresh == nil || fresh(agent) != nil {
-			g.refuseFile(w, r, line, http.StatusConflict, "not-fresh")
-			return
-		}
-	}
-	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
-		g.refuseFile(w, r, line, http.StatusUnsupportedMediaType, "bad-form")
-		return
-	}
-	limit := s.cfg.MaxBytes + formOverhead
-	if r.ContentLength > limit {
-		g.refuseFile(w, r, line, http.StatusRequestEntityTooLarge, "too-large")
-		return
-	}
-	ws, ok := s.cfg.Workspaces[agent]
-	led, lerr := s.led()
-	if !ok || lerr != nil {
-		line.Error = filesErrText(lerr)
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	now := s.now()
-	if prior, err := led.List(agent); err != nil {
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	} else if word := s.uploadLimit(prior, v.login, now, 0, nil); word != "" {
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, word)
-		return
-	}
-	done, ok := s.beginUpload(v.login, v.tier == config.TierOperator)
+// serveUpload puts the one file of a form aside. Everything the proxy can
+// refuse is refused before the body is read; the body goes to the broker as
+// it arrives.
+func (g *gate) serveUpload(c *call) {
+	room, ok := g.filesCall(c)
 	if !ok {
-		w.Header().Set("Retry-After", "30")
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, "busy")
+		return
+	}
+	s, r := g.files, c.r
+	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	limit := s.cfg.MaxBytes + formOverhead
+	switch {
+	case s.cfg.NoUploads:
+		g.refuseFile(c, "uploads-off")
+		return
+	case r.Header.Get(uploadHeader) != "1":
+		g.refuseFile(c, "origin")
+		return
+	case err != nil || mt != "multipart/form-data" || params["boundary"] == "":
+		g.refuseFile(c, "bad-form")
+		return
+	case r.ContentLength > limit:
+		g.refuseFile(c, "too-large")
+		return
+	case !s.uploads.take(c.login, s.now()):
+		g.refuseFile(c, "rate")
+		return
+	}
+	done, ok := s.uploading.begin(r.Context(), c.login, s.turnWait)
+	if !ok {
+		g.refuseFile(c, "busy")
 		return
 	}
 	defer done()
 	// The server has no ReadTimeout: the body gets its own.
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.bodyDeadline()))
-	mr := multipart.NewReader(http.MaxBytesReader(w, r.Body, limit), params["boundary"])
+	_ = http.NewResponseController(c.w).SetReadDeadline(time.Now().Add(s.bodyDeadline()))
+	mr := multipart.NewReader(http.MaxBytesReader(c.w, r.Body, limit), params["boundary"])
+	refuse := func(err error) {
+		switch {
+		case tooLarge(err):
+			g.refuseFile(c, "too-large")
+		case timedOut(err):
+			g.refuseFile(c, "timeout")
+		default:
+			g.refuseFile(c, "bad-form")
+		}
+	}
 	part, err := mr.NextPart()
-	if tooLarge(err) {
-		g.refuseFile(w, r, line, http.StatusRequestEntityTooLarge, "too-large")
-		return
-	}
-	if timedOut(err) {
-		g.refuseFile(w, r, line, http.StatusRequestTimeout, "timeout")
-		return
-	}
 	if err != nil || part.FormName() != "file" || part.FileName() == "" {
-		g.refuseFile(w, r, line, http.StatusBadRequest, "bad-form")
+		refuse(err)
 		return
 	}
 	name := chatfiles.SanitizeName(part.FileName())
 	if !chatfiles.ExtAllowed(name, s.cfg.Extensions) {
-		g.refuseFile(w, r, line, http.StatusUnsupportedMediaType, "extension")
+		g.refuseFile(c, "extension")
 		return
 	}
-	// Staged outside the tree first: nothing reaches the agent's workspace
-	// until the whole form was read and every limit checked.
-	staged, sha, size, err := chatfiles.Stage(part, s.cfg.MaxBytes)
-	if errors.Is(err, chatfiles.ErrTooLarge) || tooLarge(err) {
-		g.refuseFile(w, r, line, http.StatusRequestEntityTooLarge, "too-large")
-		return
-	}
-	if errors.Is(err, chatfiles.ErrStage) {
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	if timedOut(err) {
-		g.refuseFile(w, r, line, http.StatusRequestTimeout, "timeout")
-		return
-	}
-	if err != nil {
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusBadRequest, "bad-form")
-		return
-	}
-	defer staged.Close()
-	if afterStage != nil {
-		afterStage(staged)
-	}
-	if _, err := mr.NextPart(); err != io.EOF {
-		if tooLarge(err) {
-			g.refuseFile(w, r, line, http.StatusRequestEntityTooLarge, "too-large")
-			return
-		}
-		if timedOut(err) {
-			g.refuseFile(w, r, line, http.StatusRequestTimeout, "timeout")
-			return
-		}
-		g.refuseFile(w, r, line, http.StatusBadRequest, "one-file")
-		return
-	}
-	id, err := fileledger.NewID()
-	if err != nil {
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	// Reserve, copy into in/<key>/ (no link, O_EXCL) outside the ledger lock,
-	// require the copy's hash and size to match the staged file, then record
-	// under the lock with the limits checked again. Any refusal after the copy
-	// removes it.
-	release, limitWord, err := s.reserve(led, agent, v.login, now, size)
-	if err != nil {
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	if limitWord != "" {
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, limitWord)
-		return
-	}
-	defer release()
-	st, err := chatfiles.Store(s.cfg.Tree, chatfiles.InDir(ws, v.login), name, staged, s.cfg.MaxBytes, now)
-	if s.afterCopy != nil {
-		s.afterCopy()
-	}
-	if err == nil && (st.SHA256 != sha || st.Size != size) {
-		err = errStagedChanged
-	}
-	if err == nil {
-		err = led.Add(fileledger.Record{V: 1, Op: fileledger.OpUpload, ID: id, Agent: agent, Login: v.login, Name: name, Rel: st.Rel,
-			SHA256: sha, Size: size, At: now}, func(prior []fileledger.Record) error {
-			if limitWord = s.uploadLimit(prior, v.login, now, size, nil); limitWord != "" {
-				return errors.New(limitWord)
-			}
-			return nil
-		})
-	}
-	if err != nil && st.Rel != "" {
-		if rmErr := fsutil.RemoveInTreeNoLinks(s.cfg.Tree, st.Rel); rmErr != nil {
-			// Name the copy left in the tree (path, never content) so the operator
-			// can remove it.
-			err = fmt.Errorf("%w; the copy %s was not removed: %v", err, st.Rel, rmErr)
-			line.Error = err.Error()
-		}
+	body := &formFile{part: part, form: mr, closed: make(chan struct{})}
+	up, err := g.cfg.Chat.Upload(r.Context(), c.login, room, name, body)
+	select {
+	case <-body.closed:
+	default:
+		// Refused early: the body may still be read, and must not be once
+		// this returns. An end to its time ends the read.
+		_ = http.NewResponseController(c.w).SetReadDeadline(time.Now())
+		<-body.closed
 	}
 	switch {
-	case err == nil:
-	case limitWord != "":
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, limitWord)
-		return
-	case errors.Is(err, chatfiles.ErrBusy):
-		w.Header().Set("Retry-After", "1")
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, "busy")
-		return
-	case errors.Is(err, fsutil.ErrSymlink) || errors.Is(err, fsutil.ErrEscapesTree) || errors.Is(err, fsutil.ErrNotRegularFile) || errors.Is(err, fs.ErrExist):
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusConflict, "workspace")
-		return
-	case errors.Is(err, errStagedChanged):
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusInternalServerError, "failed")
-		return
+	case body.err != nil: // the browser's fault, whatever the broker made of it
+		refuse(body.err)
+	case err != nil:
+		g.refuseFileErr(c, err)
 	default:
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
+		g.answerFileJSON(c.w, r, c.line, DecisionFileUpload, http.StatusCreated, up)
 	}
-	g.answerFileJSON(w, r, line, DecisionFileUpload, http.StatusCreated,
-		map[string]any{"id": id, "name": name, "size": size, "sha256": sha})
 }
 
-// afterStage is a test seam (set only via setAfterStage, never in parallel).
-var afterStage func(*os.File)
-
-var errStagedChanged = errors.New("the copy into the tree differs from the staged upload")
-
-func tooLarge(err error) bool {
-	var mbe *http.MaxBytesError
-	return errors.As(err, &mbe)
+// formFile reads the one file of a form. It ends well only when the form
+// ends with it, so that the broker keeps no file of a form that broke off or
+// holds more.
+type formFile struct {
+	part io.Reader
+	form *multipart.Reader
+	err  error
+	once sync.Once
+	// closed is closed once nothing reads the form any more.
+	closed chan struct{}
 }
 
-func filesErrText(err error) string {
-	if err == nil {
-		return "no workspace for this agent"
+var errMoreThanOneFile = errors.New("the form holds more than one file")
+
+func (f *formFile) Read(p []byte) (int, error) {
+	n, err := f.part.Read(p)
+	if err == io.EOF {
+		if _, next := f.form.NextPart(); next == nil {
+			err = errMoreThanOneFile
+		} else {
+			err = next
+		}
 	}
-	return err.Error()
+	if err != nil && err != io.EOF {
+		f.err = err
+	}
+	return n, err
 }
 
-// serveDownload: another login's id answers like an unknown one.
-func (g *gate) serveDownload(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent, id string) {
-	s := g.files
-	if !s.downloads.take(v.login, s.now()) {
-		w.Header().Set("Retry-After", "60")
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, "rate")
-		return
-	}
-	led, err := s.led()
-	if err != nil {
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	rec, found, err := led.Find(agent, id)
-	if err != nil {
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	// One answer for an unknown id, another login's record, and a record not
-	// where lever puts that login's files (a ledger line lever did not write).
-	// A record of a files: false login is served to no one, the operator
-	// included.
-	if !found || !mayDownload(v, rec) || !g.filesOnFor(rec.Login) || !recordedWhereExpected(s.cfg.Workspaces[agent], rec) {
-		g.refuseFile(w, r, line, http.StatusNotFound, "not-found")
-		return
-	}
-	if rec.Op == fileledger.OpShare && s.cfg.NoShares {
-		g.refuseFile(w, r, line, http.StatusForbidden, "shares-off")
-		return
-	}
-	done, ok := s.beginDownload(v.login, v.tier == config.TierOperator)
+func (f *formFile) Close() error {
+	f.once.Do(func() { close(f.closed) })
+	return nil
+}
+
+func (g *gate) serveUploadDrop(c *call) {
+	room, ok := g.filesCall(c)
 	if !ok {
-		w.Header().Set("Retry-After", "10")
-		g.refuseFile(w, r, line, http.StatusTooManyRequests, "busy")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
+	defer cancel()
+	if err := g.cfg.Chat.DropUpload(ctx, c.login, room, c.params["file"]); err != nil {
+		g.refuseFileErr(c, err)
+		return
+	}
+	g.answerChatJSON(c.w, c.r, c.line, DecisionAllow, http.StatusNoContent, nil)
+}
+
+// openFile is file {n} of message {message}, or an answered refusal. view
+// asks for it only as it may be shown.
+func (g *gate) openFile(c *call, view bool) (f ChatFile, data io.ReadCloser, done func(), ok bool) {
+	room, ok := g.filesCall(c)
+	if !ok {
+		return
+	}
+	s := g.files
+	if !s.reads.take(c.login, s.now()) {
+		g.refuseFile(c, "rate")
+		return f, nil, nil, false
+	}
+	end, ok := s.busy.begin(c.r.Context(), c.login, s.turnWait)
+	if !ok {
+		g.refuseFile(c, "busy")
+		return f, nil, nil, false
+	}
+	n, _ := strconv.Atoi(c.params["n"])
+	f, data, err := g.cfg.Chat.File(c.r.Context(), c.login, room, c.params["message"], n, view)
+	if err != nil {
+		end()
+		g.refuseFileErr(c, err)
+		return f, nil, nil, false
+	}
+	return f, data, func() { data.Close(); end() }, true
+}
+
+// sendFile writes the bytes of f after the headers its caller set.
+func (g *gate) sendFile(c *call, decision Decision, f ChatFile, data io.Reader) {
+	c.line.Decision, c.line.Status, c.line.MessageID = decision, http.StatusOK, truncateAudit(c.params["message"])
+	g.audit(*c.line)
+	c.w.Header().Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(g.files.bodyDeadline()))
+	c.w.WriteHeader(http.StatusOK)
+	if c.r.Method != http.MethodHead {
+		_, _ = io.Copy(c.w, data)
+	}
+}
+
+func (g *gate) serveDownload(c *call) {
+	f, data, done, ok := g.openFile(c, false)
+	if !ok {
 		return
 	}
 	defer done()
-	f, size, err := chatfiles.CopyVerified(s.cfg.Tree, rec.Rel, rec.SHA256, s.cfg.MaxBytes)
-	switch {
-	case err == nil:
-	case errors.Is(err, fs.ErrNotExist):
-		g.refuseFile(w, r, line, http.StatusGone, "gone")
-		return
-	case errors.Is(err, chatfiles.ErrChanged), errors.Is(err, fsutil.ErrSymlink), errors.Is(err, fsutil.ErrHardLink),
-		errors.Is(err, fsutil.ErrNotRegularFile):
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusConflict, "changed")
-		return
-	default:
-		line.Error = err.Error()
-		g.refuseFile(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	defer f.Close()
-	line.Decision, line.Status = DecisionFileDownload, http.StatusOK
-	g.audit(*line)
-	h := w.Header()
+	h := c.w.Header()
 	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Disposition", contentDisposition(rec.Name))
-	h.Set("Content-Length", strconv.FormatInt(size, 10))
-	h.Set("Content-Security-Policy", "sandbox")
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.bodyDeadline()))
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	h.Set("Content-Disposition", contentDisposition(f.Name))
+	h.Set("Content-Security-Policy", inertDocument)
+	g.sendFile(c, DecisionFileDownload, f, data)
 }
 
-func recordedWhereExpected(ws string, rec fileledger.Record) bool {
-	dir := chatfiles.OutDir(ws, rec.Login)
-	if rec.Op == fileledger.OpUpload {
-		dir = chatfiles.InDir(ws, rec.Login)
+// viewType is the type a file is shown with outside a frame, or "".
+func viewType(f ChatFile) string {
+	switch f.Kind {
+	case chatfiles.KindImage:
+		return chatfiles.ImageTypes[chatfiles.Ext(f.Name)]
+	case chatfiles.KindText, chatfiles.KindMarkdown, chatfiles.KindCSV:
+		return "text/plain; charset=utf-8"
 	}
-	return ws != "" && path.Dir(rec.Rel) == dir
+	return ""
+}
+
+// serveView shows a picture or a text; an HTML file only as serveFrame does.
+func (g *gate) serveView(c *call) {
+	f, data, done, ok := g.openFile(c, true)
+	if !ok {
+		return
+	}
+	defer done()
+	mt := viewType(f)
+	if !f.Preview || mt == "" {
+		g.refuseFile(c, "no-preview")
+		return
+	}
+	h := c.w.Header()
+	h.Set("Content-Type", mt)
+	h.Set("Content-Disposition", "inline")
+	h.Set("Content-Security-Policy", inertDocument)
+	g.sendFile(c, DecisionFileView, f, data)
+}
+
+// frameCSP is the policy of an HTML file in its frame: a document with an
+// origin of its own, that loads nothing but what it holds itself, sends no
+// form, and is framed by lever's own pages only.
+func frameCSP(scripts bool) string {
+	sandbox, script := "sandbox", "script-src 'none'"
+	if scripts {
+		sandbox, script = "sandbox allow-scripts", "script-src 'unsafe-inline'"
+	}
+	return sandbox + "; default-src 'none'; " + script + "; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; " +
+		"webrtc 'block'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+}
+
+// serveFrame answers an HTML file as the document of an iframe of this
+// origin's own page. Both headers are the browser's and no page can set
+// them; a request without them is no such load, and gets no document.
+func (g *gate) serveFrame(c *call) {
+	one := func(name, want string) bool {
+		v := c.r.Header.Values(name)
+		return len(v) == 1 && strings.EqualFold(v[0], want)
+	}
+	if !one("Sec-Fetch-Site", "same-origin") || !one("Sec-Fetch-Dest", "iframe") {
+		g.refuseFile(c, "not-allowed")
+		return
+	}
+	c.framed = true
+	f, data, done, ok := g.openFile(c, true)
+	if !ok {
+		return
+	}
+	defer done()
+	if !f.Preview || f.Kind != chatfiles.KindPage {
+		g.refuseFile(c, "no-preview")
+		return
+	}
+	h := c.w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", frameCSP(!g.files.cfg.NoScripts))
+	h.Set("X-Frame-Options", "SAMEORIGIN")
+	h.Set("X-DNS-Prefetch-Control", "off")
+	g.sendFile(c, DecisionFileView, f, data)
+}
+
+// fileDocument is lever's page around one file, for a tab of its own.
+const fileDocument = "chatui/file.html"
+
+// fileScripts are the scripts that page loads.
+var fileScripts = []string{"/lever/base.js", "/lever/chatcore.js", "/lever/file.js", "/lever/fileview.js"}
+
+// serveFilePage answers the page of one file: the same document for every
+// file, whose script reads the message as the chat page does.
+func (g *gate) serveFilePage(c *call) {
+	if !g.filesOnFor(c.login) || g.chat.filePage.body == nil {
+		g.answerPlain(c.w, c.r, c.line, DecisionNotFound, http.StatusNotFound, "not found")
+		return
+	}
+	c.w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+	prefix, _ := frontPrefix(c.r)
+	frame := "'self'"
+	if cspHost(g.cfg.ServeHost) {
+		frame = g.cfg.ServeHost + prefix + fileFramePrefix
+	}
+	g.serveFile(c.w, c.r, c.line, g.chat.filePage,
+		documentCSP(g.cfg.ServeHost, prefix, fileScripts, "'none'", false)+"; frame-src "+frame)
 }
 
 // Names are SanitizeName's ASCII, so the quoted filename needs no escape

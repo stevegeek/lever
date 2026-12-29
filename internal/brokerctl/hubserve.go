@@ -159,6 +159,7 @@ func ServeHub(ctx context.Context, app *config.App, st state.State, version stri
 	b, err := broker.NewHub(broker.HubConfig{
 		Chat:       chat.cfg,
 		Rooms:      RoomsConfig(app),
+		Files:      Files(app),
 		Log:        logging.New(logf, "broker"),
 		Version:    version,
 		InstanceID: instanceID,

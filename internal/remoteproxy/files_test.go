@@ -4,35 +4,617 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/fileledger"
 )
 
-// filesCfg adds contact d@x [w1] and files on (64 bytes, pdf/xlsm/txt) to
-// chatConfig.
-func filesCfg(t *testing.T, hub *pageHub) (Config, string, string) {
-	cfg := chatConfig(t, hub)
-	cfg.AllowedUsers = append(cfg.AllowedUsers, "d@x")
-	cfg.Contacts["d@x"] = []string{"w1"}
-	tree, state := t.TempDir(), t.TempDir()
-	cfg.Files = &FilesConfig{Tree: tree, MaxBytes: 64, Extensions: []string{"pdf", "xlsm", "txt"},
-		LedgerDir:  filepath.Join(state, "files-ledger"),
-		Workspaces: map[string]string{"boss": ".", "w1": "workers/w1", "w2": "workers/w2", "w3": "workers/w3"}}
-	return cfg, tree, cfg.Files.LedgerDir
+// testMessage is a well-formed message id.
+var testMessage = "3f2a6c1e-8b4d-4a2f-9c3e-1d2b3c4d5e6f." + strings.Repeat("a", 32)
+
+const testUpload = "0123456789abcdef0123456789abcdef"
+
+// The file half of fakeChat: uploads by name, and the files of testMessage
+// in every room its login may read.
+type fakeFiles struct {
+	uploads map[string]string
+	sent    []string // the files of the last post
+	err     error    // the answer of every call
+	files   []ChatFile
+	data    string
+	early   bool          // Upload answers before it read the body
+	hold    chan struct{} // File waits for it
+}
+
+func (f *fakeChat) Upload(ctx context.Context, login, room, name string, body io.ReadCloser) (ChatUpload, error) {
+	f.record(fmt.Sprintf("upload %s %s %s", login, room, name))
+	if f.ff.early {
+		go func() {
+			_, _ = io.Copy(io.Discard, body)
+			body.Close()
+		}()
+		return ChatUpload{}, f.ff.err
+	}
+	defer body.Close()
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return ChatUpload{}, err
+	}
+	if f.ff.err != nil {
+		return ChatUpload{}, f.ff.err
+	}
+	if !f.may(login, room) {
+		return ChatUpload{}, errNotAllowed
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ff.uploads == nil {
+		f.ff.uploads = map[string]string{}
+	}
+	f.ff.uploads[name] = string(raw)
+	return ChatUpload{ID: testUpload, Name: name, Size: int64(len(raw))}, nil
+}
+
+func (f *fakeChat) DropUpload(_ context.Context, login, room, id string) error {
+	f.record("drop " + login + " " + room + " " + id)
+	return f.ff.err
+}
+
+func (f *fakeChat) File(_ context.Context, login, room, message string, n int, view bool) (ChatFile, io.ReadCloser, error) {
+	f.record(fmt.Sprintf("file %s %s %s %d %v", login, room, message, n, view))
+	if f.ff.hold != nil {
+		<-f.ff.hold
+	}
+	switch {
+	case f.ff.err != nil:
+		return ChatFile{}, nil, f.ff.err
+	case !f.may(login, room):
+		return ChatFile{}, nil, errNotAllowed
+	case n >= len(f.ff.files):
+		return ChatFile{}, nil, &ChatError{Status: http.StatusNotFound, Word: "not-found"}
+	}
+	x := f.ff.files[n]
+	x.N, x.Size = n, int64(len(f.ff.data))
+	return x, io.NopCloser(strings.NewReader(f.ff.data)), nil
+}
+
+// filesConfig is chatConfig with files on (64 bytes, pdf/xlsm/txt/html).
+func filesConfig(t *testing.T) (Config, *fakeChat) {
+	t.Helper()
+	fc := newFakeChat()
+	cfg := chatAPIConfig(t, nil, fc)
+	cfg.Operators = []string{chatOp}
+	cfg.Files = &FilesConfig{MaxBytes: 64, Extensions: []string{"pdf", "xlsm", "txt", "html"}}
+	return cfg, fc
+}
+
+func uploadDo(h http.Handler, login, room, ctype string, body io.Reader, hdr ...string) *httptest.ResponseRecorder {
+	req := proxyRequest("POST", "/lever/api/rooms/"+room+"/files", body)
+	req.Header.Set("Tailscale-User-Login", login)
+	req.Header.Set("Content-Type", ctype)
+	req.Header.Set("Origin", "https://"+testServeHost)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set(uploadHeader, "1")
+	for i := 0; i+1 < len(hdr); i += 2 {
+		if hdr[i+1] == "" {
+			req.Header.Del(hdr[i])
+		} else {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+	}
+	rw := httptest.NewRecorder()
+	h.ServeHTTP(rw, req)
+	return rw
+}
+
+func upload(t *testing.T, h http.Handler, login, room, name, content string, hdr ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	ct, b := multipartBody(t, [3]string{"file", name, content})
+	return uploadDo(h, login, room, ct, b, hdr...)
+}
+
+func errorOf(rw *httptest.ResponseRecorder) string {
+	var e struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(rw.Body.Bytes(), &e)
+	return e.Error
+}
+
+func filePath(room, sub string) string {
+	return "/lever/api/rooms/" + room + "/messages/" + testMessage + "/files/" + sub
+}
+
+func framePath(room string) string { return fileFramePrefix + room + "/" + testMessage + "/0" }
+
+// framed are the headers of a browser that loads an iframe of this origin's
+// page.
+var framed = []string{"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe"}
+
+func TestUpload(t *testing.T) {
+	cfg, fc := filesConfig(t)
+	var lines lockedLines
+	cfg.Audit = lines.add
+	h := newTestHandler(cfg)
+	rw := upload(t, h, "c@x", roomCW1, "Report (final).pdf", "%PDF-1.7")
+	if rw.Code != http.StatusCreated || strings.TrimSpace(rw.Body.String()) != `{"id":"`+testUpload+`","name":"Report _final_.pdf","size":8}` {
+		t.Fatalf("%d %s", rw.Code, rw.Body)
+	}
+	if fc.ff.uploads["Report _final_.pdf"] != "%PDF-1.7" || lines.last().Decision != DecisionFileUpload {
+		t.Fatalf("%v %+v", fc.ff.uploads, lines.last())
+	}
+	if rw := sendRow(h, "c@x", "DELETE", "/lever/api/rooms/"+roomCW1+"/files/"+testUpload); rw.Code != http.StatusNoContent {
+		t.Fatalf("drop: %d %s", rw.Code, rw.Body)
+	}
+	if got := fc.got(); got[len(got)-1] != "drop c@x "+roomCW1+" "+testUpload {
+		t.Fatalf("%v", got)
+	}
+}
+
+// sendRow is a same-origin request with no body.
+func sendRow(h http.Handler, login, method, target string) *httptest.ResponseRecorder {
+	return chatDo(h, login, method, target, "Origin", "https://"+testServeHost, "Sec-Fetch-Site", "same-origin")
+}
+
+// Each refusal, before the broker is asked or reads a byte where it can be.
+func TestUploadRefusals(t *testing.T) {
+	big := strings.Repeat("x", 65)
+	for name, tc := range map[string]struct {
+		set   func(*Config)
+		do    func(h http.Handler) *httptest.ResponseRecorder
+		code  int
+		word  string
+		asked bool
+	}{
+		"files off": {set: func(c *Config) { c.Files = nil }, code: 404, word: "off"},
+		"login off": {set: func(c *Config) { c.Files.Excluded = []string{"C@X"} }, code: 404, word: "off"},
+		"uploads":   {set: func(c *Config) { c.Files.NoUploads = true }, code: 403, word: "uploads-off"},
+		"no header": {do: func(h http.Handler) *httptest.ResponseRecorder {
+			return upload(t, h, "c@x", roomCW1, "a.pdf", "x", uploadHeader, "")
+		}, code: 403, word: "origin"},
+		"no origin": {do: func(h http.Handler) *httptest.ResponseRecorder {
+			return upload(t, h, "c@x", roomCW1, "a.pdf", "x", "Origin", "")
+		}, code: 403, word: "origin"},
+		"type":    {do: func(h http.Handler) *httptest.ResponseRecorder { return upload(t, h, "c@x", roomCW1, "a.svg", "x") }, code: 415, word: "extension"},
+		"no type": {do: func(h http.Handler) *httptest.ResponseRecorder { return upload(t, h, "c@x", roomCW1, "a", "x") }, code: 415, word: "extension"},
+		"not a form": {do: func(h http.Handler) *httptest.ResponseRecorder {
+			return uploadDo(h, "c@x", roomCW1, "application/pdf", strings.NewReader("x"))
+		}, code: 400, word: "bad-form"},
+		"declared size": {do: func(h http.Handler) *httptest.ResponseRecorder {
+			return upload(t, h, "c@x", roomCW1, "a.pdf", strings.Repeat("x", 64+formOverhead))
+		}, code: 413, word: "too-large"},
+		"not a room":     {do: func(h http.Handler) *httptest.ResponseRecorder { return upload(t, h, "c@x", "room-x", "a.pdf", "x") }, code: 404, word: "not-found"},
+		"another's room": {do: func(h http.Handler) *httptest.ResponseRecorder { return upload(t, h, "c@x", roomOpW1, "a.pdf", "x") }, code: 403, word: "not-allowed", asked: true},
+		"another field": {do: func(h http.Handler) *httptest.ResponseRecorder {
+			ct, b := multipartBody(t, [3]string{"clip", "a.pdf", "x"})
+			return uploadDo(h, "c@x", roomCW1, ct, b)
+		}, code: 400, word: "bad-form"},
+		"two files": {do: func(h http.Handler) *httptest.ResponseRecorder {
+			ct, b := multipartBody(t, [3]string{"file", "a.pdf", "x"}, [3]string{"file", "b.pdf", "y"})
+			return uploadDo(h, "c@x", roomCW1, ct, b)
+		}, code: 400, word: "bad-form", asked: true},
+		"broken off": {do: func(h http.Handler) *httptest.ResponseRecorder {
+			ct, b := multipartBody(t, [3]string{"file", "a.pdf", big})
+			return uploadDo(h, "c@x", roomCW1, ct, strings.NewReader(b.String()[:b.Len()-10]))
+		}, code: 400, word: "bad-form", asked: true},
+	} {
+		cfg, fc := filesConfig(t)
+		if tc.set != nil {
+			tc.set(&cfg)
+		}
+		if tc.do == nil {
+			tc.do = func(h http.Handler) *httptest.ResponseRecorder { return upload(t, h, "c@x", roomCW1, "a.pdf", "x") }
+		}
+		rw := tc.do(newTestHandler(cfg))
+		if rw.Code != tc.code || errorOf(rw) != tc.word {
+			t.Errorf("%s: %d %s, want %d %s", name, rw.Code, rw.Body, tc.code, tc.word)
+		}
+		if asked := len(fc.got()) > 0; asked != tc.asked || len(fc.ff.uploads) != 0 {
+			t.Errorf("%s: asked %v, uploads %v", name, fc.got(), fc.ff.uploads)
+		}
+	}
+}
+
+// The broker's words reach the page, and no word it does not know.
+func TestFileRefusalWords(t *testing.T) {
+	for word, want := range map[string]string{"quota": "quota", "too-large": "too-large", "extension": "extension", "off": "off",
+		"not-allowed": "not-allowed", "secret text": "unavailable", "": "unavailable"} {
+		cfg, fc := filesConfig(t)
+		fc.ff.err = &ChatError{Status: http.StatusTeapot, Word: word}
+		h := newTestHandler(cfg)
+		if rw := upload(t, h, "c@x", roomCW1, "a.pdf", "x"); errorOf(rw) != want || rw.Code != fileWords[want] {
+			t.Errorf("upload %q: %d %s", word, rw.Code, rw.Body)
+		}
+	}
+	for word, code := range map[string]int{"no-file": 409, "full": 507, "quota": 429, "busy": 429} {
+		cfg, fc := filesConfig(t)
+		fc.sendErr = &ChatError{Status: code, Word: word}
+		if rw := chatPost(newTestHandler(cfg), "c@x", roomPath(roomCW1, "messages"), `{"text":"","key":"k","files":["`+testUpload+`"]}`); rw.Code != code || errorOf(rw) != word {
+			t.Errorf("send %q: %d %s", word, rw.Code, rw.Body)
+		}
+	}
+}
+
+// A body that misses its deadline is "timeout", wherever the read stops.
+func TestUploadBodyDeadlineIsATimeout(t *testing.T) {
+	cfg, _ := filesConfig(t)
+	h := newTestHandler(cfg)
+	ct, full := multipartBody(t, [3]string{"file", "a.pdf", "0123456789"})
+	whole := full.String()
+	head := whole[:strings.Index(whole, "0123")]
+	for name, body := range map[string]string{"before the part": "", "in the file": head + "01234", "after the file": whole[:strings.LastIndex(whole, "--")]} {
+		if rw := uploadDo(h, "c@x", roomCW1, ct, &deadlineBody{strings.NewReader(body)}); rw.Code != http.StatusRequestTimeout || errorOf(rw) != "timeout" {
+			t.Errorf("%s: %d %s", name, rw.Code, rw.Body)
+		}
+	}
+}
+
+// An early answer of the broker ends the read of the body before the
+// handler returns, over a real connection with a sender that stalls.
+func TestUploadRefusedEarly(t *testing.T) {
+	cfg, fc := filesConfig(t)
+	cfg.Files.MaxBytes = 1 << 20
+	fc.ff.early, fc.ff.err = true, &ChatError{Status: 429, Word: "quota"}
+	h := newTestHandler(cfg)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = testServeHost
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	ct, b := multipartBody(t, [3]string{"file", "a.pdf", strings.Repeat("x", 4096)})
+	go func() { _, _ = pw.Write(b.Bytes()[:b.Len()/2]) }()
+	req, _ := http.NewRequest("POST", srv.URL+"/lever/api/rooms/"+roomCW1+"/files", pr)
+	for k, v := range map[string]string{"Tailscale-User-Login": "c@x", "Content-Type": ct, "Origin": "https://" + testServeHost, uploadHeader: "1"} {
+		req.Header.Set(k, v)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	resp, err := srv.Client().Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusCreated {
+		t.Fatal(resp.Status)
+	}
+}
+
+func TestFileRatesAndTurns(t *testing.T) {
+	cfg, fc := filesConfig(t)
+	fc.ff.files, fc.ff.data = []ChatFile{{Name: "a.txt", Kind: chatfiles.KindText, Preview: true}}, "x"
+	h := newTestHandler(cfg)
+	g := h.(*gate)
+	g.files.turnWait = 10 * time.Millisecond
+	fc.ff.hold = make(chan struct{})
+	out := make(chan int, fileReadsAtOnce)
+	for range fileReadsAtOnce {
+		go func() { out <- chatDo(h, "c@x", "GET", filePath(roomCW1, "0")).Code }()
+	}
+	for end := time.Now().Add(10 * time.Second); len(fc.got()) < fileReadsAtOnce && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if rw := chatDo(h, "c@x", "GET", filePath(roomCW1, "0")); rw.Code != 429 || errorOf(rw) != "busy" {
+		t.Fatalf("one login holds any number of reads: %d %s", rw.Code, rw.Body)
+	}
+	close(fc.ff.hold)
+	for range fileReadsAtOnce {
+		if c := <-out; c != 200 {
+			t.Fatal(c)
+		}
+	}
+	for range fileReadsPerMinute {
+		g.files.reads.take("c@x", time.Now())
+	}
+	if rw := chatDo(h, "c@x", "GET", filePath(roomCW1, "0")); rw.Code != 429 || errorOf(rw) != "rate" {
+		t.Fatalf("%d %s", rw.Code, rw.Body)
+	}
+	for range uploadsPerHour {
+		g.files.uploads.take("c@x", time.Now())
+	}
+	if rw := upload(t, h, "c@x", roomCW1, "a.pdf", "x"); rw.Code != 429 || errorOf(rw) != "rate" {
+		t.Fatalf("%d %s", rw.Code, rw.Body)
+	}
+	if rw := chatDo(h, chatOp, "GET", filePath(roomOpW1, "0")); rw.Code != 200 {
+		t.Fatalf("another login: %d", rw.Code)
+	}
+}
+
+// A post names its uploads; a login or an instance without uploads names none.
+func TestPostWithFiles(t *testing.T) {
+	body := `{"text":"","key":"k","files":["` + testUpload + `"]}`
+	cfg, fc := filesConfig(t)
+	if rw := chatPost(newTestHandler(cfg), "c@x", roomPath(roomCW1, "messages"), body); rw.Code != http.StatusCreated || !slices.Equal(fc.ff.sent, []string{testUpload}) {
+		t.Fatalf("%d %s %v", rw.Code, rw.Body, fc.ff.sent)
+	}
+	for want, set := range map[string]func(*FilesConfig){"off": func(c *FilesConfig) { c.Excluded = []string{"c@x"} }, "uploads-off": func(c *FilesConfig) { c.NoUploads = true }} {
+		cfg, fc := filesConfig(t)
+		set(cfg.Files)
+		if rw := chatPost(newTestHandler(cfg), "c@x", roomPath(roomCW1, "messages"), body); errorOf(rw) != want || len(fc.got()) != 0 {
+			t.Errorf("%s: %d %s", want, rw.Code, rw.Body)
+		}
+	}
+}
+
+// The page's fields, and what a login that may not use files reads.
+func TestMessageFilesInTheHistory(t *testing.T) {
+	cfg, fc := filesConfig(t)
+	page := ChatPage{Messages: []ChatMessage{{ID: testMessage, FromKind: "agent", From: "w1", Time: t0, PreviewsOff: true,
+		Files: []ChatFile{{N: 0, Name: "a.html", Size: 3, Kind: "page", Preview: true}}}}}
+	fc.setPage("c@x", roomCW1, page)
+	want := `"files":[{"n":0,"name":"a.html","size":3,"kind":"page","preview":true}],"previewsOff":true`
+	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", roomPath(roomCW1, "messages")); !strings.Contains(rw.Body.String(), want) {
+		t.Fatalf("%s", rw.Body)
+	}
+	cfg.Files.Excluded = []string{"c@x"}
+	h := newTestHandler(cfg)
+	if rw := chatDo(h, "c@x", "GET", roomPath(roomCW1, "messages")); strings.Contains(rw.Body.String(), `"preview":true`) || !strings.Contains(rw.Body.String(), "a.html") {
+		t.Fatalf("%s", rw.Body)
+	}
+	if rw := chatDo(h, "c@x", "GET", chatAgentsPath); strings.Contains(rw.Body.String(), `"files"`) {
+		t.Fatalf("%s", rw.Body)
+	}
+}
+
+func TestAgentsAnswerCarriesTheFilesConfig(t *testing.T) {
+	cfg, _ := filesConfig(t)
+	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", chatAgentsPath); !strings.Contains(rw.Body.String(),
+		`"files":{"maxBytes":64,"extensions":["pdf","xlsm","txt","html"],"uploads":true,"scripts":true}`) {
+		t.Fatalf("%s", rw.Body)
+	}
+	cfg.Files.NoUploads, cfg.Files.NoScripts = true, true
+	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", chatAgentsPath); !strings.Contains(rw.Body.String(), `"uploads":false,"scripts":false`) {
+		t.Fatalf("%s", rw.Body)
+	}
+}
+
+// fileHeaders are the headers of every answer with a file's bytes, and of
+// every refusal: want is what differs.
+func checkFileHeaders(t *testing.T, name string, rw *httptest.ResponseRecorder, want map[string]string) {
+	t.Helper()
+	all := map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+		"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": inertDocument,
+		"Access-Control-Allow-Origin": "", "Set-Cookie": "", "Content-Disposition": ""}
+	for k, v := range want {
+		all[k] = v
+	}
+	for k, v := range all {
+		if got := rw.Header().Get(k); got != v {
+			t.Errorf("%s: %s = %q, want %q", name, k, got, v)
+		}
+	}
+}
+
+func TestDownload(t *testing.T) {
+	cfg, fc := filesConfig(t)
+	var lines lockedLines
+	cfg.Audit = lines.add
+	h := newTestHandler(cfg)
+	// Whatever the file is, and also with no preview.
+	for _, f := range []ChatFile{{Name: "a.html", Kind: "page", Preview: true}, {Name: "a.png", Kind: "image"}, {Name: "a.pdf", Kind: "pdf"}} {
+		fc.ff.files, fc.ff.data = []ChatFile{f}, "<script>alert(1)</script>"
+		rw := chatDo(h, "c@x", "GET", filePath(roomCW1, "0"))
+		if rw.Code != http.StatusOK || rw.Body.String() != fc.ff.data {
+			t.Fatalf("%d %s", rw.Code, rw.Body)
+		}
+		checkFileHeaders(t, f.Name, rw, map[string]string{"Content-Type": "application/octet-stream", "Content-Disposition": contentDisposition(f.Name),
+			"Content-Length": "25"})
+	}
+	if l := lines.last(); l.Decision != DecisionFileDownload || l.MessageID != testMessage {
+		t.Fatalf("%+v", l)
+	}
+	if rw := chatDo(h, "c@x", "HEAD", filePath(roomCW1, "0")); rw.Code != 200 || rw.Body.Len() != 0 {
+		t.Fatalf("HEAD: %d %s", rw.Code, rw.Body)
+	}
+}
+
+func TestView(t *testing.T) {
+	cfg, fc := filesConfig(t)
+	h := newTestHandler(cfg)
+	for f, mt := range map[ChatFile]string{
+		{Name: "a.png", Kind: "image", Preview: true}:   "image/png",
+		{Name: "a.JPG", Kind: "image", Preview: true}:   "image/jpeg",
+		{Name: "a.md", Kind: "markdown", Preview: true}: "text/plain; charset=utf-8",
+		{Name: "a.csv", Kind: "csv", Preview: true}:     "text/plain; charset=utf-8",
+		{Name: "a.html", Kind: "page", Preview: true}:   "",
+		{Name: "a.svg", Kind: "image", Preview: true}:   "", // no type of ours
+		{Name: "a.pdf", Kind: "pdf", Preview: true}:     "",
+		{Name: "a.png", Kind: "image"}:                  "",
+	} {
+		fc.ff.files, fc.ff.data = []ChatFile{f}, "<script>"
+		rw := chatDo(h, "c@x", "GET", filePath(roomCW1, "0/view"))
+		if mt == "" {
+			if rw.Code != http.StatusForbidden || errorOf(rw) != "no-preview" {
+				t.Errorf("%+v: %d %s", f, rw.Code, rw.Body)
+			}
+			checkFileHeaders(t, f.Name, rw, map[string]string{"Content-Type": "application/json"})
+			continue
+		}
+		if rw.Code != http.StatusOK || rw.Body.String() != "<script>" {
+			t.Errorf("%+v: %d %s", f, rw.Code, rw.Body)
+		}
+		checkFileHeaders(t, f.Name, rw, map[string]string{"Content-Type": mt, "Content-Disposition": "inline"})
+	}
+	if got := fc.got(); !strings.HasSuffix(got[0], " true") {
+		t.Fatalf("the broker is not told that the file is shown: %v", got)
+	}
+}
+
+// The document's policy names no source but what the document holds itself.
+func TestFramePolicy(t *testing.T) {
+	for _, scripts := range []bool{true, false} {
+		var names []string
+		for _, d := range strings.Split(frameCSP(scripts), ";") {
+			f := strings.Fields(d)
+			names = append(names, f[0])
+			want := map[string][]string{"default-src": {"'none'"}, "script-src": {"'unsafe-inline'"}, "style-src": {"'unsafe-inline'"},
+				"img-src": {"data:"}, "font-src": {"data:"}, "media-src": {"data:"}, "webrtc": {"'block'"}, "base-uri": {"'none'"},
+				"form-action": {"'none'"}, "frame-ancestors": {"'self'"}, "sandbox": {"allow-scripts"}}
+			if !scripts {
+				want["script-src"], want["sandbox"] = []string{"'none'"}, []string{}
+			}
+			if w, ok := want[f[0]]; !ok || !slices.Equal(w, f[1:]) {
+				t.Errorf("scripts %v: directive %q", scripts, d)
+			}
+		}
+		if len(names) != 11 || names[0] != "sandbox" {
+			t.Errorf("scripts %v: %v", scripts, names)
+		}
+	}
+}
+
+func TestFrame(t *testing.T) {
+	cfg, fc := filesConfig(t)
+	fc.ff.files, fc.ff.data = []ChatFile{{Name: "a.html", Kind: "page", Preview: true}}, "<script>1</script>"
+	h := newTestHandler(cfg)
+	rw := chatDo(h, "c@x", "GET", framePath(roomCW1), framed...)
+	if rw.Code != http.StatusOK || rw.Body.String() != fc.ff.data {
+		t.Fatalf("%d %s", rw.Code, rw.Body)
+	}
+	checkFileHeaders(t, "frame", rw, map[string]string{"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": frameCSP(true), "X-Frame-Options": "SAMEORIGIN"})
+
+	// Any other load gets no document, and the broker is not asked.
+	n := len(fc.got())
+	for name, hdr := range map[string][]string{
+		"a tab":              {"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"},
+		"typed":              {"Sec-Fetch-Site", "none", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"},
+		"a frame of none":    {"Sec-Fetch-Site", "none", "Sec-Fetch-Dest", "iframe"},
+		"no headers":         nil,
+		"an object":          {"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Dest", "object"},
+		"a fetch":            {"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"},
+		"another site":       {"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe"},
+		"a neighbour's":      {"Sec-Fetch-Site", "same-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe"},
+		"another site's tab": {"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"},
+	} {
+		rw := chatDo(h, "c@x", "GET", framePath(roomCW1), hdr...)
+		if rw.Code != http.StatusForbidden || strings.Contains(rw.Body.String(), "<script>") || rw.Header().Get("X-Frame-Options") != "DENY" ||
+			!strings.Contains(rw.Header().Get("Content-Security-Policy"), "default-src 'none'") {
+			t.Errorf("%s: %d %v %s", name, rw.Code, rw.Header(), rw.Body)
+		}
+	}
+	if len(fc.got()) != n {
+		t.Errorf("the broker was asked: %v", fc.got()[n:])
+	}
+
+	// A refusal inside the frame says why, as text under the same policy
+	// without scripts.
+	refused := map[string]string{"Content-Type": "text/plain; charset=utf-8", "Content-Security-Policy": frameCSP(false), "X-Frame-Options": "SAMEORIGIN"}
+	for name, f := range map[string]ChatFile{"a closed agent's": {Name: "a.html", Kind: "page"}, "a picture": {Name: "a.png", Kind: "image", Preview: true}} {
+		fc.ff.files = []ChatFile{f}
+		rw := chatDo(h, "c@x", "GET", framePath(roomCW1), framed...)
+		if rw.Code != http.StatusForbidden || strings.Contains(rw.Body.String(), "<script>") {
+			t.Errorf("%s: %d %s", name, rw.Code, rw.Body)
+		}
+		checkFileHeaders(t, name, rw, refused)
+	}
+	fc.ff.err = &ChatError{Status: http.StatusGone, Word: "gone"}
+	rw = chatDo(h, "c@x", "GET", framePath(roomCW1), framed...)
+	if rw.Code != http.StatusGone || !strings.Contains(rw.Body.String(), "30 days") {
+		t.Errorf("%d %s", rw.Code, rw.Body)
+	}
+	checkFileHeaders(t, "gone", rw, refused)
+
+	cfg.Files.NoScripts, fc.ff.err, fc.ff.files = true, nil, []ChatFile{{Name: "a.html", Kind: "page", Preview: true}}
+	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", framePath(roomCW1), framed...); rw.Header().Get("Content-Security-Policy") != frameCSP(false) {
+		t.Errorf("scripts off: %v", rw.Header())
+	}
+}
+
+// Every read route: who, where and what does not exist.
+func TestFileReadRefusals(t *testing.T) {
+	for _, p := range []struct {
+		path func(room string) string
+		hdr  []string
+	}{
+		{func(room string) string { return filePath(room, "0") }, nil},
+		{func(room string) string { return filePath(room, "0/view") }, nil},
+		{framePath, framed},
+	} {
+		for name, tc := range map[string]struct {
+			set  func(*Config, *fakeChat)
+			room string
+			code int
+		}{
+			"files off":      {func(c *Config, _ *fakeChat) { c.Files = nil }, roomCW1, 404},
+			"login off":      {func(c *Config, _ *fakeChat) { c.Files.Excluded = []string{"c@x"} }, roomCW1, 404},
+			"another's room": {func(*Config, *fakeChat) {}, roomOpW1, 403},
+			"no room":        {func(*Config, *fakeChat) {}, "room-x", 404},
+			"no such file":   {func(_ *Config, f *fakeChat) { f.ff.files = nil }, roomCW1, 404},
+			"gone":           {func(_ *Config, f *fakeChat) { f.ff.err = &ChatError{Status: 410, Word: "gone"} }, roomCW1, 410},
+			"down":           {func(_ *Config, f *fakeChat) { f.ff.err = io.ErrUnexpectedEOF }, roomCW1, 503},
+		} {
+			cfg, fc := filesConfig(t)
+			fc.ff.files, fc.ff.data = []ChatFile{{Name: "a.html", Kind: "page", Preview: true}}, "secret"
+			tc.set(&cfg, fc)
+			rw := chatDo(newTestHandler(cfg), "c@x", "GET", p.path(tc.room), p.hdr...)
+			if rw.Code != tc.code || strings.Contains(rw.Body.String(), "secret") || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Errorf("%s %s: %d %s", p.path("R"), name, rw.Code, rw.Body)
+			}
+			if csp := rw.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") && !strings.Contains(csp, "sandbox") {
+				t.Errorf("%s %s: CSP %q", p.path("R"), name, csp)
+			}
+		}
+	}
+	cfg, _ := filesConfig(t)
+	h := newTestHandler(cfg)
+	for _, bad := range []string{filePath(roomCW1, "8"), filePath(roomCW1, "00"), filePath(roomCW1, "-1"), filePath(roomCW1, "x"),
+		"/lever/api/rooms/" + roomCW1 + "/messages/nope/files/0", "/lever/api/files/w1"} {
+		if rw := chatDo(h, "c@x", "GET", bad); rw.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", bad, rw.Code)
+		}
+	}
+}
+
+// The page of one file runs lever's own scripts only, frames only a file's
+// document, and is framed by nothing.
+func TestFilePage(t *testing.T) {
+	cfg, _ := filesConfig(t)
+	h := newTestHandler(cfg)
+	path := "/lever/file/" + roomCW1 + "/" + testMessage + "/0"
+	if h.(*gate).chat.filePage.body == nil {
+		h.(*gate).chat.filePage = newChatFile("text/html; charset=utf-8", []byte("<!doctype html>"))
+	}
+	rw := chatDo(h, "c@x", "GET", path, "Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document")
+	csp := rw.Header().Get("Content-Security-Policy")
+	if rw.Code != http.StatusOK || rw.Header().Get("X-Frame-Options") != "DENY" || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("%d %v", rw.Code, rw.Header())
+	}
+	for _, need := range []string{"default-src 'none'", "; frame-src mac.ts.net/lever/view/", "frame-ancestors 'none'", "form-action 'none'",
+		"script-src mac.ts.net/lever/base.js mac.ts.net/lever/chatcore.js mac.ts.net/lever/file.js mac.ts.net/lever/fileview.js;", "trusted-types 'none'"} {
+		if !strings.Contains(csp, need) {
+			t.Errorf("the policy lacks %q: %s", need, csp)
+		}
+	}
+	if strings.Contains(csp, "unsafe") {
+		t.Errorf("%s", csp)
+	}
+	cfg.Files.Excluded = []string{"c@x"}
+	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", path); rw.Code != http.StatusNotFound {
+		t.Fatalf("login off: %d", rw.Code)
+	}
+}
+
+// With files on, the chat page may frame a file's document of its own
+// origin, by its path.
+func TestChatPageFramesFiles(t *testing.T) {
+	cfg, _ := filesConfig(t)
+	if csp := chatDo(newTestHandler(cfg), "c@x", "GET", chatPagePath).Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-src mac.ts.net/lever/view/;") {
+		t.Fatalf("%s", csp)
+	}
+	cfg.Files = nil
+	if csp := chatDo(newTestHandler(cfg), "c@x", "GET", chatPagePath).Header().Get("Content-Security-Policy"); strings.Contains(csp, "frame-src") {
+		t.Fatalf("%s", csp)
+	}
 }
 
 func multipartBody(t *testing.T, parts ...[3]string) (string, *bytes.Buffer) {
@@ -56,495 +638,6 @@ func multipartBody(t *testing.T, parts ...[3]string) (string, *bytes.Buffer) {
 	return mw.FormDataContentType(), &b
 }
 
-func uploadDo(t *testing.T, h http.Handler, login, agent string, ctype string, body io.Reader, hdr ...string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := proxyRequest("POST", "/lever/api/files/"+agent, body)
-	req.Header.Set("Tailscale-User-Login", login)
-	req.Header.Set("Content-Type", ctype)
-	req.Header.Set("Origin", "https://"+testServeHost)
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set(uploadHeader, "1")
-	for i := 0; i+1 < len(hdr); i += 2 {
-		if hdr[i+1] == "" {
-			req.Header.Del(hdr[i])
-		} else {
-			req.Header.Set(hdr[i], hdr[i+1])
-		}
-	}
-	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, req)
-	return rw
-}
-
-func upload(t *testing.T, h http.Handler, login, agent, name, content string, hdr ...string) *httptest.ResponseRecorder {
-	ct, b := multipartBody(t, [3]string{"file", name, content})
-	return uploadDo(t, h, login, agent, ct, b, hdr...)
-}
-
-func TestFilesRoutesAbsentWhenOff(t *testing.T) {
-	hub := newPageHub(t)
-	h := newTestHandler(chatConfig(t, hub))
-	for _, m := range []string{"GET", "POST"} {
-		if rw := chatDo(h, "c@x", m, "/lever/api/files/w1"); rw.Code != http.StatusNotFound {
-			t.Fatalf("%s off = %d", m, rw.Code)
-		}
-	}
-	if len(hub.reached()) != 0 {
-		t.Fatalf("the hub was asked: %v", hub.reached())
-	}
-}
-
-func TestUploadStoresTheFileAndRecord(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, ledger := filesCfg(t, hub)
-	var lines lockedLines
-	cfg.Audit = lines.add
-	rw := upload(t, newTestHandler(cfg), "c@x", "w1", "Report (final).pdf", "%PDF-1.7")
-	if rw.Code != http.StatusCreated {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	for k, v := range map[string]string{"Content-Type": "application/json", "Content-Security-Policy": "sandbox", "Cache-Control": "no-store"} {
-		if got := rw.Header().Get(k); got != v {
-			t.Errorf("%s = %q", k, got)
-		}
-	}
-	dir := filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))
-	ents, _ := os.ReadDir(dir)
-	if len(ents) != 1 || !strings.HasSuffix(ents[0].Name(), "-Report _final_.pdf") {
-		t.Fatalf("stored %v", ents)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, ents[0].Name())); string(b) != "%PDF-1.7" {
-		t.Fatalf("content %q", b)
-	}
-	l, _ := fileledger.Open(ledger)
-	recs, _ := l.List("w1")
-	if len(recs) != 1 || recs[0].Op != fileledger.OpUpload || recs[0].Login != "c@x" || recs[0].Name != "Report _final_.pdf" || recs[0].Size != 8 {
-		t.Fatalf("%+v", recs)
-	}
-	if !strings.Contains(rw.Body.String(), `"id":"`+recs[0].ID+`"`) {
-		t.Fatalf("answer %s", rw.Body)
-	}
-	all := lines.all()
-	if last := all[len(all)-1]; last.Decision != DecisionFileUpload || last.Status != http.StatusCreated {
-		t.Fatalf("audit %+v", last)
-	}
-	if len(hub.reached()) != 0 {
-		t.Fatalf("the hub was asked: %v", hub.reached())
-	}
-}
-
-func TestUploadGate(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	stale := cfg
-	stale.ContactSession = func(string) error { return errors.New("old skill") }
-	hubDown := cfg
-	hubDown.AgentRecords = func(context.Context) (map[string]AgentRecord, error) { return nil, errors.New("hub down") }
-	// No record: the session check still runs.
-	noRecord := stale
-	noRecord.AgentRecords = func(context.Context) (map[string]AgentRecord, error) { return map[string]AgentRecord{}, nil }
-	for name, tc := range map[string]struct {
-		cfg          Config
-		login, agent string
-		hdr          []string
-		status       int
-		word         string
-	}{
-		"see-only":          {cfg, "c@x", "w2", nil, 403, "not-allowed"},
-		"hidden":            {cfg, "c@x", "w3", nil, 403, "not-allowed"},
-		"manager unlisted":  {cfg, "c@x", "boss", nil, 403, "not-allowed"},
-		"operator any":      {cfg, chatOp, "w3", nil, 201, ""},
-		"operator boss":     {cfg, chatOp, "boss", nil, 201, ""},
-		"no origin":         {cfg, "c@x", "w1", []string{"Origin", ""}, 403, "origin"},
-		"not fresh":         {stale, "c@x", "w1", nil, 409, "not-fresh"},
-		"operator stale ok": {stale, chatOp, "w1", nil, 201, ""},
-		"hub down":          {hubDown, "c@x", "w1", nil, 503, "try-again"},
-		"operator hub down": {hubDown, chatOp, "w1", nil, 201, ""},
-		"no record, stale":  {noRecord, "c@x", "w1", nil, 409, "not-fresh"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rw := upload(t, newTestHandler(tc.cfg), tc.login, tc.agent, "a.pdf", "x", tc.hdr...)
-			if rw.Code != tc.status || tc.word != "" && !strings.Contains(rw.Body.String(), `"error":"`+tc.word+`"`) {
-				t.Fatalf("%d %s", rw.Code, rw.Body)
-			}
-			if tc.status == http.StatusServiceUnavailable && rw.Header().Get("Retry-After") == "" {
-				t.Fatal("a try-again answer says when")
-			}
-		})
-	}
-}
-
-func TestUploadFormRules(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	raw := func(ctype, body string) func() (string, io.Reader) {
-		return func() (string, io.Reader) { return ctype, strings.NewReader(body) }
-	}
-	form := func(parts ...[3]string) func() (string, io.Reader) {
-		return func() (string, io.Reader) { return multipartBody(t, parts...) }
-	}
-	for name, tc := range map[string]struct {
-		make   func() (string, io.Reader)
-		status int
-		word   string
-	}{
-		"json":        {raw("application/json", `{}`), 415, "bad-form"},
-		"no boundary": {raw("multipart/form-data", ""), 415, "bad-form"},
-		"field first": {form([3]string{"note", "", "hi"}, [3]string{"file", "a.pdf", "x"}), 400, "bad-form"},
-		"wrong field": {form([3]string{"upload", "a.pdf", "x"}), 400, "bad-form"},
-		"extension":   {form([3]string{"file", "a.exe", "x"}), 415, "extension"},
-	} {
-		ctype, body := tc.make()
-		rw := uploadDo(t, h, "c@x", "w1", ctype, body)
-		if rw.Code != tc.status || !strings.Contains(rw.Body.String(), `"error":"`+tc.word+`"`) {
-			t.Errorf("%s: %d %s", name, rw.Code, rw.Body)
-		}
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
-}
-
-func TestUploadOneFileOnly(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, ledger := filesCfg(t, hub)
-	ct, b := multipartBody(t, [3]string{"file", "a.pdf", "x"}, [3]string{"file", "b.pdf", "y"})
-	rw := uploadDo(t, newTestHandler(cfg), "c@x", "w1", ct, b)
-	if rw.Code != 400 || !strings.Contains(rw.Body.String(), "one-file") {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
-	l, _ := fileledger.Open(ledger)
-	if recs, _ := l.List("w1"); len(recs) != 0 {
-		t.Fatalf("recorded %+v", recs)
-	}
-}
-
-func TestUploadSizeLimits(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	if rw := upload(t, h, "c@x", "w1", "a.pdf", strings.Repeat("x", 65)); rw.Code != 413 {
-		t.Fatalf("part over max = %d %s", rw.Code, rw.Body)
-	}
-	// A declared length over the allowance is refused before reading.
-	ct, b := multipartBody(t, [3]string{"file", "a.pdf", "x"})
-	req := proxyRequest("POST", "/lever/api/files/w1", b)
-	req.ContentLength = 64 + 64<<10 + 1
-	for k, v := range map[string]string{"Tailscale-User-Login": "c@x", "Content-Type": ct, "Origin": "https://" + testServeHost, uploadHeader: "1"} {
-		req.Header.Set(k, v)
-	}
-	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, req)
-	if rw.Code != 413 {
-		t.Fatalf("declared over = %d", rw.Code)
-	}
-	// A chunked body (no length) far over the allowance stops at it.
-	ct, _ = multipartBody(t, [3]string{"file", "a.pdf", "x"})
-	big := io.MultiReader(strings.NewReader("--"+strings.TrimPrefix(ct, "multipart/form-data; boundary=")+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n"),
-		bytes.NewReader(make([]byte, 1<<20)))
-	req = proxyRequest("POST", "/lever/api/files/w1", big)
-	req.ContentLength = -1
-	for k, v := range map[string]string{"Tailscale-User-Login": "c@x", "Content-Type": ct, "Origin": "https://" + testServeHost, uploadHeader: "1"} {
-		req.Header.Set(k, v)
-	}
-	rw = httptest.NewRecorder()
-	h.ServeHTTP(rw, req)
-	if rw.Code != 413 {
-		t.Fatalf("chunked over = %d %s", rw.Code, rw.Body)
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
-}
-
-func TestUploadNeverFollowsALink(t *testing.T) {
-	for name, at := range map[string]string{".lever-files": chatfiles.Dir, "in": chatfiles.Dir + "/in", "key": chatfiles.Dir + "/in/" + chatfiles.Key("c@x")} {
-		t.Run(name, func(t *testing.T) {
-			hub := newPageHub(t)
-			cfg, tree, _ := filesCfg(t, hub)
-			outside := t.TempDir()
-			link := filepath.Join(tree, "workers/w1", at)
-			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(outside, link); err != nil {
-				t.Fatal(err)
-			}
-			rw := upload(t, newTestHandler(cfg), "c@x", "w1", "a.pdf", "x")
-			if rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), "workspace") {
-				t.Fatalf("%d %s", rw.Code, rw.Body)
-			}
-			if ents, _ := os.ReadDir(outside); len(ents) != 0 {
-				t.Fatalf("wrote through the link: %v", ents)
-			}
-		})
-	}
-}
-
-func TestUploadRateAndQuota(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg).(*gate)
-	now := time.Date(2026, 10, 7, 9, 0, 0, 0, time.UTC)
-	h.files.now = func() time.Time { return now }
-	for i := 0; i < uploadsPerHour; i++ {
-		now = now.Add(time.Second)
-		if rw := upload(t, h, "c@x", "w1", fmt.Sprintf("f%d.pdf", i), "x"); rw.Code != 201 {
-			t.Fatalf("%d: %d %s", i, rw.Code, rw.Body)
-		}
-	}
-	if rw := upload(t, h, "c@x", "w1", "late.pdf", "x"); rw.Code != 429 || !strings.Contains(rw.Body.String(), `"rate"`) {
-		t.Fatalf("31st: %d %s", rw.Code, rw.Body)
-	}
-	if rw := upload(t, h, "d@x", "w1", "d.pdf", "x"); rw.Code != 201 {
-		t.Fatalf("another login has its own rate: %d", rw.Code)
-	}
-	h.files.bytesPerDay = 10
-	now = now.Add(2 * time.Hour)
-	if rw := upload(t, h, "d@x", "w1", "q.pdf", strings.Repeat("x", 20)); rw.Code != 429 || !strings.Contains(rw.Body.String(), `"quota"`) {
-		t.Fatalf("quota: %d %s", rw.Code, rw.Body)
-	}
-}
-
-func TestUploadConcurrencyCap(t *testing.T) {
-	s := newFilesState(FilesConfig{})
-	var dones []func()
-	take := func(login string, op bool) bool {
-		d, ok := s.beginUpload(login, op)
-		if ok {
-			dones = append(dones, d)
-		}
-		return ok
-	}
-	if !take("c@x", false) || !take("c@x", false) {
-		t.Fatal("two for one login")
-	}
-	if take("c@x", false) {
-		t.Fatal("a third upload from one login")
-	}
-	if !take("d@x", false) {
-		t.Fatal("a second login")
-	}
-	if take("e@x", false) {
-		t.Fatal("a contact took the operator's slot")
-	}
-	if !take("op@x", true) {
-		t.Fatal("the operator's slot")
-	}
-	if take("op2@x", true) {
-		t.Fatal("over the total")
-	}
-	for _, d := range dones {
-		d()
-	}
-	if _, ok := s.beginUpload("c@x", false); !ok {
-		t.Fatal("slots not given back")
-	}
-	var wg sync.WaitGroup // race detector: concurrent begin/done
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if d, ok := s.beginUpload("r@x", i%2 == 0); ok {
-				d()
-			}
-		}()
-	}
-	wg.Wait()
-}
-
-func TestFileListPerLogin(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	for _, u := range [][2]string{{"c@x", "c.pdf"}, {"d@x", "d.pdf"}, {chatOp, "op.pdf"}} {
-		if rw := upload(t, h, u[0], "w1", u[1], "x"); rw.Code != 201 {
-			t.Fatal(u, rw.Code, rw.Body)
-		}
-	}
-	rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1")
-	if rw.Code != 200 || !strings.Contains(rw.Body.String(), `"name":"c.pdf"`) || strings.Contains(rw.Body.String(), "d.pdf") ||
-		strings.Contains(rw.Body.String(), "op.pdf") || !strings.Contains(rw.Body.String(), `"direction":"sent"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w2"); rw.Code != 403 {
-		t.Fatalf("see-only list = %d", rw.Code)
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/zz"); rw.Code != 404 {
-		t.Fatalf("bad id = %d", rw.Code)
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/W1"); rw.Code != 404 {
-		t.Fatalf("bad agent = %d", rw.Code)
-	}
-}
-
-func TestAgentsAnswerCarriesFilesLimits(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/agents")
-	if !strings.Contains(rw.Body.String(), `"files":{"maxBytes":64,"extensions":["pdf","xlsm","txt"],"uploads":true,"shares":true}`) {
-		t.Fatalf("%s", rw.Body)
-	}
-	rw = chatDo(newTestHandler(chatConfig(t, hub)), "c@x", "GET", "/lever/api/agents")
-	if strings.Contains(rw.Body.String(), `"files"`) {
-		t.Fatalf("off: %s", rw.Body)
-	}
-}
-
-func TestContactStillCannotUseHubAttachments(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	rw := chatDo(newTestHandler(cfg), "c@x", "POST", "/api/v1/chat/attachments", "Origin", "https://"+testServeHost)
-	if rw.Code != http.StatusNotFound {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-}
-
-func shareRec(t *testing.T, cfg Config, agent, login, name, content string) (string, string) {
-	t.Helper()
-	ws := cfg.Files.Workspaces[agent]
-	st, err := chatfiles.Store(cfg.Files.Tree, chatfiles.OutDir(ws, login), name, strings.NewReader(content), cfg.Files.MaxBytes, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, _ := fileledger.Open(cfg.Files.LedgerDir)
-	id, _ := fileledger.NewID()
-	if err := l.Add(fileledger.Record{V: 1, Op: fileledger.OpShare, ID: id, Agent: agent, Login: login, Name: name, Rel: st.Rel,
-		SHA256: st.SHA256, Size: st.Size, At: time.Now()}, nil); err != nil {
-		t.Fatal(err)
-	}
-	return id, filepath.Join(cfg.Files.Tree, st.Rel)
-}
-
-func TestDownloadHeaders(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	html := "<html><script>alert(1)</script></html>"
-	id, _ := shareRec(t, cfg, "w1", "c@x", "v3 final.xlsm", html)
-	var lines lockedLines
-	cfg.Audit = lines.add
-	rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id)
-	if rw.Code != 200 || rw.Body.String() != html {
-		t.Fatalf("%d %q", rw.Code, rw.Body)
-	}
-	for k, v := range map[string]string{
-		"Content-Type":                 "application/octet-stream",
-		"Content-Disposition":          `attachment; filename="v3 final.xlsm"; filename*=UTF-8''v3%20final.xlsm`,
-		"X-Content-Type-Options":       "nosniff",
-		"Content-Security-Policy":      "sandbox",
-		"Cache-Control":                "no-store",
-		"X-Frame-Options":              "DENY",
-		"Referrer-Policy":              "no-referrer",
-		"Cross-Origin-Resource-Policy": "same-origin",
-		"Content-Length":               strconv.Itoa(len(html)),
-	} {
-		if got := rw.Header().Get(k); got != v {
-			t.Errorf("%s = %q, want %q", k, got, v)
-		}
-	}
-	all := lines.all()
-	if last := all[len(all)-1]; last.Decision != DecisionFileDownload || last.Status != 200 {
-		t.Fatalf("audit %+v", last)
-	}
-	if strings.Contains(fmt.Sprint(all), "alert") {
-		t.Fatal("file content in the audit")
-	}
-}
-
-func TestDownloadRefusesSwappedBytes(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	for name, tc := range map[string]struct {
-		swap   func(t *testing.T, p string)
-		status int
-		word   string
-	}{
-		"same size": {func(t *testing.T, p string) { _ = os.WriteFile(p, []byte("SWAPPED!"), 0o644) }, 409, "changed"},
-		"appended": {func(t *testing.T, p string) {
-			f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-			_, _ = f.WriteString("x")
-			f.Close()
-		}, 409, "changed"},
-		"link":    {func(t *testing.T, p string) { _ = os.Remove(p); _ = os.Symlink("/etc/hosts", p) }, 409, "changed"},
-		"deleted": {func(t *testing.T, p string) { _ = os.Remove(p) }, 410, "gone"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			id, p := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "ORIGINAL")
-			tc.swap(t, p)
-			rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+id)
-			if rw.Code != tc.status || !strings.Contains(rw.Body.String(), tc.word) || strings.Contains(rw.Body.String(), "SWAPPED") {
-				t.Fatalf("%d %s", rw.Code, rw.Body)
-			}
-		})
-	}
-}
-
-func TestDownloadCrossLogin(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	id, _ := shareRec(t, cfg, "w1", "c@x", "c.xlsm", "for c")
-	if rw := chatDo(h, "d@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
-		t.Fatalf("another contact = %d %s", rw.Code, rw.Body)
-	}
-	unknown := strings.Repeat("0", 32)
-	a := chatDo(h, "d@x", "GET", "/lever/api/files/w1/"+id)
-	b := chatDo(h, "d@x", "GET", "/lever/api/files/w1/"+unknown)
-	if a.Code != b.Code || a.Body.String() != b.Body.String() {
-		t.Fatal("a foreign id and an unknown id must answer the same")
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w2/"+id); rw.Code != 403 {
-		t.Fatalf("through a see-only agent = %d", rw.Code)
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/boss/"+id); rw.Code != 403 {
-		t.Fatalf("through an unlisted agent = %d", rw.Code)
-	}
-	if rw := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 200 || rw.Body.String() != "for c" {
-		t.Fatalf("operator (spec 5 view) = %d", rw.Code)
-	}
-}
-
-func TestDownloadMethods(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	id, _ := shareRec(t, cfg, "w1", "c@x", "c.xlsm", "x")
-	for _, m := range []string{"POST", "HEAD", "DELETE", "PUT"} {
-		if rw := chatDo(h, "c@x", m, "/lever/api/files/w1/"+id, "Origin", "https://"+testServeHost); rw.Code != 405 {
-			t.Errorf("%s = %d", m, rw.Code)
-		}
-	}
-}
-
-func TestDownloadOwnUpload(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	rw := upload(t, h, "c@x", "w1", "mine.pdf", "%PDF")
-	var ans struct{ ID string }
-	_ = json.Unmarshal(rw.Body.Bytes(), &ans)
-	if got := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+ans.ID); got.Code != 200 || got.Body.String() != "%PDF" {
-		t.Fatalf("%d %s", got.Code, got.Body)
-	}
-}
-
-func TestDownloadRefusesAHardLink(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	id, p := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "ORIGINAL")
-	if err := os.Link(p, p+".2"); err != nil {
-		t.Fatal(err)
-	}
-	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 409 || !strings.Contains(rw.Body.String(), "changed") {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-}
-
 func TestContentDisposition(t *testing.T) {
 	for name, want := range map[string]string{
 		"a.pdf":      `attachment; filename="a.pdf"; filename*=UTF-8''a.pdf`,
@@ -557,426 +650,9 @@ func TestContentDisposition(t *testing.T) {
 	}
 }
 
-// A ledger line naming a file outside the login's own directory (written by
-// anything but lever) is not served.
-func TestDownloadRefusesARecordOutsideItsDirectory(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	st, err := chatfiles.Store(cfg.Files.Tree, chatfiles.OutDir("workers/w1", "d@x"), "d.xlsm", strings.NewReader("for d"), 64, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, _ := fileledger.Open(cfg.Files.LedgerDir)
-	id, _ := fileledger.NewID()
-	_ = l.Add(fileledger.Record{V: 1, Op: fileledger.OpShare, ID: id, Agent: "w1", Login: "c@x", Name: "d.xlsm", Rel: st.Rel,
-		SHA256: st.SHA256, Size: st.Size, At: time.Now()}, nil)
-	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-}
-
 func TestContentDispositionRefusesAnUnsanitizedName(t *testing.T) {
 	if got := contentDisposition(`a"b.pdf`); got != `attachment; filename="file"; filename*=UTF-8''file` {
 		t.Fatal(got)
-	}
-}
-
-func TestUploadNeedsTheUploadHeader(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	for _, v := range []string{"", "0", "true"} {
-		if rw := upload(t, h, "c@x", "w1", "a.pdf", "x", uploadHeader, v); rw.Code != 403 || !strings.Contains(rw.Body.String(), `"origin"`) {
-			t.Fatalf("%q: %d %s", v, rw.Code, rw.Body)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(tree, "workers/w1", chatfiles.Dir)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a refused upload touched the tree: %v", err)
-	}
-}
-
-// A refusal under the ledger lock comes before the copy: nothing of the
-// refused upload is left in the tree.
-func TestUploadRefusedByTheLedgerLeavesNothing(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg).(*gate)
-	h.files.bytesPerDay = 10
-	if rw := upload(t, h, "c@x", "w1", "q.pdf", strings.Repeat("x", 20)); rw.Code != 429 || !strings.Contains(rw.Body.String(), `"quota"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
-	if _, err := os.Stat(filepath.Join(tree, "workers/w1", chatfiles.Dir)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the refused upload created the exchange: %v", err)
-	}
-}
-
-func TestUploadBusyThroughTheHandler(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg).(*gate)
-	for i := 0; i < uploadsPerLogin; i++ {
-		if _, ok := h.files.beginUpload("c@x", false); !ok {
-			t.Fatal(i)
-		}
-	}
-	rw := upload(t, h, "c@x", "w1", "a.pdf", "x")
-	if rw.Code != 429 || !strings.Contains(rw.Body.String(), `"busy"`) || rw.Header().Get("Retry-After") == "" {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if _, err := os.Stat(filepath.Join(tree, "workers/w1", chatfiles.Dir)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a busy upload touched the tree: %v", err)
-	}
-	if rw := upload(t, h, "d@x", "w1", "d.pdf", "x"); rw.Code != 201 {
-		t.Fatalf("another login = %d", rw.Code)
-	}
-	// Three slots held (c@x twice, e@x): the last one is the operator's.
-	if _, ok := h.files.beginUpload("e@x", false); !ok {
-		t.Fatal("a third slot")
-	}
-	if rw := upload(t, h, "d@x", "w1", "d2.pdf", "x"); rw.Code != 429 || !strings.Contains(rw.Body.String(), `"busy"`) {
-		t.Fatalf("a contact on the last slot = %d %s", rw.Code, rw.Body)
-	}
-	if rw := upload(t, h, chatOp, "w1", "op.pdf", "x"); rw.Code != 201 {
-		t.Fatalf("the operator on the last slot = %d %s", rw.Code, rw.Body)
-	}
-}
-
-// The ledger append fails after the copy: the copy is removed.
-func TestUploadRemovesTheCopyWhenTheRecordFails(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, ledger := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	if rw := upload(t, h, "d@x", "w1", "first.pdf", "x"); rw.Code != 201 {
-		t.Fatal(rw.Code)
-	}
-	if err := os.Chmod(filepath.Join(ledger, "w1.jsonl"), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(filepath.Join(ledger, "w1.jsonl"), 0o600)
-	rw := upload(t, h, "c@x", "w1", "a.pdf", "x")
-	if rw.Code != 503 || !strings.Contains(rw.Body.String(), `"unavailable"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
-}
-
-// The staged file changes before the copy: the copy is removed and nothing
-// is recorded.
-func TestUploadComparesTheCopyWithTheStagedFile(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, ledger := filesCfg(t, hub)
-	setAfterStage(t, func(f *os.File) {
-		_, _ = f.WriteAt([]byte("Z"), 0)
-	})
-	rw := upload(t, newTestHandler(cfg), "c@x", "w1", "a.pdf", "abc")
-	if rw.Code != 500 || !strings.Contains(rw.Body.String(), `"failed"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
-	l, _ := fileledger.Open(ledger)
-	if recs, _ := l.List("w1"); len(recs) != 0 {
-		t.Fatalf("recorded %+v", recs)
-	}
-}
-
-// A reserved, not yet recorded upload counts against the quota.
-func TestUploadReservationsCount(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg).(*gate)
-	h.files.bytesPerDay = 10
-	led, err := h.files.led()
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	release, word, err := h.files.reserve(led, "w1", "c@x", now, 6)
-	if err != nil || word != "" {
-		t.Fatal(word, err)
-	}
-	if _, word, _ := h.files.reserve(led, "w1", "C@X", now, 6); word != "quota" {
-		t.Fatalf("second = %q", word)
-	}
-	release()
-	r2, word, _ := h.files.reserve(led, "w1", "c@x", now, 6)
-	if word != "" {
-		t.Fatalf("after release = %q", word)
-	}
-	r2()
-	if len(h.files.pending) != 0 {
-		t.Fatalf("pending %v", h.files.pending)
-	}
-}
-
-// Past uploadTriesPerHour a login gets rate even for uploads every other
-// check would refuse.
-func TestUploadAttemptsAreLimited(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	for i := 0; i < uploadTriesPerHour; i++ {
-		if rw := upload(t, h, "c@x", "w1", "a.exe", "x"); rw.Code != 415 {
-			t.Fatalf("%d: %d", i, rw.Code)
-		}
-	}
-	if rw := upload(t, h, "c@x", "w1", "a.pdf", "x"); rw.Code != 429 || !strings.Contains(rw.Body.String(), `"rate"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if rw := upload(t, h, "d@x", "w1", "a.pdf", "x"); rw.Code != 201 {
-		t.Fatalf("another login = %d", rw.Code)
-	}
-}
-
-func TestListAndDownloadRates(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg).(*gate)
-	now := time.Date(2026, 10, 7, 9, 0, 0, 0, time.UTC)
-	h.files.now = func() time.Time { return now }
-	for i := 0; i < listsPerMinute; i++ {
-		if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1"); rw.Code != 200 {
-			t.Fatal(i, rw.Code)
-		}
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1"); rw.Code != 429 || rw.Header().Get("Retry-After") == "" {
-		t.Fatalf("list over the rate = %d", rw.Code)
-	}
-	id, _ := shareRec(t, cfg, "w1", "c@x", "a.xlsm", "x")
-	for i := 0; i < downloadsPerMinute; i++ {
-		if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 200 {
-			t.Fatal(i, rw.Code)
-		}
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 429 {
-		t.Fatalf("download over the rate = %d", rw.Code)
-	}
-	if rw := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 200 {
-		t.Fatalf("another login = %d", rw.Code)
-	}
-	now = now.Add(time.Minute)
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 200 {
-		t.Fatalf("after the window = %d", rw.Code)
-	}
-}
-
-func TestDownloadSlots(t *testing.T) {
-	s := newFilesState(FilesConfig{})
-	d1, ok1 := s.beginDownload("c@x", false)
-	d2, ok2 := s.beginDownload("c@x", false)
-	if !ok1 || !ok2 {
-		t.Fatal("two for one login")
-	}
-	if _, ok := s.beginDownload("c@x", false); ok {
-		t.Fatal("a third for one login")
-	}
-	d3, ok3 := s.beginDownload("d@x", false)
-	if !ok3 {
-		t.Fatal("a second login")
-	}
-	if _, ok := s.beginDownload("e@x", false); ok {
-		t.Fatal("a contact took the operator's slot")
-	}
-	d4, ok4 := s.beginDownload("op@x", true)
-	if !ok4 {
-		t.Fatal("the operator's slot")
-	}
-	if _, ok := s.beginDownload("op2@x", true); ok {
-		t.Fatal("over the total")
-	}
-	for _, d := range []func(){d1, d2, d3, d4} {
-		d()
-	}
-	if _, ok := s.beginDownload("c@x", false); !ok {
-		t.Fatal("slots not given back")
-	}
-}
-
-func TestDownloadBusyThroughTheHandler(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg).(*gate)
-	id, _ := shareRec(t, cfg, "w1", "c@x", "a.xlsm", "x")
-	for i := 0; i < downloadsPerLogin; i++ {
-		if _, ok := h.files.beginDownload("c@x", false); !ok {
-			t.Fatal(i)
-		}
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 429 || !strings.Contains(rw.Body.String(), `"busy"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if rw := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 200 {
-		t.Fatalf("the operator = %d", rw.Code)
-	}
-}
-
-// setAfterStage: a test that uses it must not call t.Parallel.
-func setAfterStage(t *testing.T, f func(*os.File)) {
-	t.Helper()
-	prev := afterStage
-	afterStage = f
-	t.Cleanup(func() { afterStage = prev })
-}
-
-// A copy that cannot be removed is named in the audit line (path, never
-// content).
-func TestUploadAuditsAnOrphanCopy(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root removes from a read-only directory")
-	}
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	var lines lockedLines
-	cfg.Audit = lines.add
-	dir := filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))
-	setAfterStage(t, func(f *os.File) {
-		_, _ = f.WriteAt([]byte("Z"), 0)
-	})
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	h := newTestHandler(cfg).(*gate)
-	h.files.afterCopy = func() { _ = os.Chmod(dir, 0o500) }
-	defer os.Chmod(dir, 0o700)
-	rw := upload(t, h, "c@x", "w1", "a.pdf", "secret-bytes")
-	if rw.Code != 500 {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	all := lines.all()
-	last := all[len(all)-1]
-	if !strings.Contains(last.Error, "was not removed") || !strings.Contains(last.Error, "-a.pdf") || strings.Contains(fmt.Sprint(all), "secret-bytes") {
-		t.Fatalf("audit %+v", last)
-	}
-}
-
-func TestUploadsOff(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	if rw := upload(t, h, "c@x", "w1", "before.pdf", "x"); rw.Code != 201 {
-		t.Fatal(rw.Code)
-	}
-	var ans struct{ ID string }
-	cfg.Files.NoUploads = true
-	off := newTestHandler(cfg)
-	rw := upload(t, off, "c@x", "w1", "a.pdf", "x")
-	if rw.Code != 403 || !strings.Contains(rw.Body.String(), `"uploads-off"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 1 {
-		t.Fatalf("%v", ents)
-	}
-	list := chatDo(off, "c@x", "GET", "/lever/api/files/w1")
-	if list.Code != 200 || !strings.Contains(list.Body.String(), "before.pdf") {
-		t.Fatalf("%d %s", list.Code, list.Body)
-	}
-	var body struct{ Files []struct{ ID string } }
-	_ = json.Unmarshal(list.Body.Bytes(), &body)
-	ans.ID = body.Files[0].ID
-	if rw := chatDo(off, "c@x", "GET", "/lever/api/files/w1/"+ans.ID); rw.Code != 200 {
-		t.Fatalf("download = %d", rw.Code)
-	}
-	if a := chatDo(off, "c@x", "GET", "/lever/api/agents"); !strings.Contains(a.Body.String(), `"uploads":false,"shares":true`) {
-		t.Fatalf("%s", a.Body)
-	}
-}
-
-// uploads-off comes before the body is read: a body far over the limit
-// still gets uploads-off, not too-large.
-func TestUploadsOffBeforeTheBody(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	cfg.Files.NoUploads = true
-	if rw := upload(t, newTestHandler(cfg), "c@x", "w1", "a.pdf", strings.Repeat("x", 1000)); rw.Code != 403 || !strings.Contains(rw.Body.String(), `"uploads-off"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-}
-
-func TestSharesOffRefusesShareDownloads(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	id, _ := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "wb")
-	if rw := upload(t, newTestHandler(cfg), "c@x", "w1", "mine.pdf", "x"); rw.Code != 201 {
-		t.Fatal(rw.Code)
-	}
-	cfg.Files.NoShares = true
-	h := newTestHandler(cfg)
-	list := chatDo(h, "c@x", "GET", "/lever/api/files/w1")
-	if !strings.Contains(list.Body.String(), "v.xlsm") || !strings.Contains(list.Body.String(), "mine.pdf") {
-		t.Fatalf("the records stay listed: %s", list.Body)
-	}
-	if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 403 || !strings.Contains(rw.Body.String(), `"shares-off"`) {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if rw := chatDo(h, "d@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
-		t.Fatalf("another login's share id still answers like an unknown one: %d", rw.Code)
-	}
-	var body struct{ Files []struct{ ID, Name string } }
-	_ = json.Unmarshal(list.Body.Bytes(), &body)
-	for _, f := range body.Files {
-		if f.Name == "mine.pdf" {
-			if rw := chatDo(h, "c@x", "GET", "/lever/api/files/w1/"+f.ID); rw.Code != 200 {
-				t.Fatalf("an upload stays downloadable: %d", rw.Code)
-			}
-		}
-	}
-	if a := chatDo(h, "c@x", "GET", "/lever/api/agents"); !strings.Contains(a.Body.String(), `"uploads":true,"shares":false`) {
-		t.Fatalf("%s", a.Body)
-	}
-}
-
-// A files: false login gets the files-off 404 on every route and no files
-// object in its agents answer.
-func TestExcludedLoginHasNoFiles(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	id, _ := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "wb")
-	cfg.Files.Excluded = []string{"C@X"}
-	h := newTestHandler(cfg)
-	offBody := chatDo(newTestHandler(chatConfig(t, hub)), "c@x", "GET", "/lever/api/files/w1").Body.String()
-	for _, req := range []struct{ method, path string }{{"GET", "/lever/api/files/w1"}, {"GET", "/lever/api/files/w1/" + id}} {
-		if rw := chatDo(h, "c@x", req.method, req.path); rw.Code != 404 || rw.Body.String() != offBody {
-			t.Fatalf("%s %s = %d %s", req.method, req.path, rw.Code, rw.Body)
-		}
-	}
-	if rw := upload(t, h, "c@x", "w1", "a.pdf", "x"); rw.Code != 404 {
-		t.Fatalf("upload = %d %s", rw.Code, rw.Body)
-	}
-	if a := chatDo(h, "c@x", "GET", "/lever/api/agents"); strings.Contains(a.Body.String(), `"files"`) {
-		t.Fatalf("%s", a.Body)
-	}
-	if rw := upload(t, h, "d@x", "w1", "d.pdf", "x"); rw.Code != 201 {
-		t.Fatalf("another login keeps its files: %d", rw.Code)
-	}
-	cfg.Files.Excluded = []string{chatOp}
-	h = newTestHandler(cfg)
-	if rw := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
-		t.Fatalf("operator download = %d", rw.Code)
-	}
-	if rw := chatDo(h, chatOp, "GET", "/lever/api/contacts/c@x/agents/w1/files"); rw.Code != 404 {
-		t.Fatalf("operator view = %d", rw.Code)
-	}
-}
-
-func TestOperatorCannotDownloadAnExcludedLoginsRecord(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, _, _ := filesCfg(t, hub)
-	id, _ := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "wb")
-	if rw := chatDo(newTestHandler(cfg), chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 200 {
-		t.Fatalf("before = %d", rw.Code)
-	}
-	cfg.Files.Excluded = []string{"c@x"}
-	h := newTestHandler(cfg)
-	got := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+id)
-	unknown := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+strings.Repeat("0", 32))
-	if got.Code != 404 || got.Body.String() != unknown.Body.String() {
-		t.Fatalf("%d %s", got.Code, got.Body)
 	}
 }
 
@@ -1002,28 +678,4 @@ func (d *deadlineBody) Read(p []byte) (int, error) {
 		return n, os.ErrDeadlineExceeded
 	}
 	return n, err
-}
-
-// A body that misses the deadline answers 408 "timeout", not "bad-form",
-// wherever the read stops.
-func TestUploadBodyDeadlineIsATimeout(t *testing.T) {
-	hub := newPageHub(t)
-	cfg, tree, _ := filesCfg(t, hub)
-	h := newTestHandler(cfg)
-	ct, full := multipartBody(t, [3]string{"file", "a.pdf", "0123456789"})
-	whole := full.String()
-	head := whole[:strings.Index(whole, "0123")]
-	for name, body := range map[string]string{
-		"before the part": "",
-		"in the file":     head + "01234",
-		"after the file":  whole[:strings.LastIndex(whole, "--")],
-	} {
-		rw := uploadDo(t, h, "c@x", "w1", ct, &deadlineBody{strings.NewReader(body)})
-		if rw.Code != http.StatusRequestTimeout || !strings.Contains(rw.Body.String(), `"error":"timeout"`) {
-			t.Errorf("%s: %d %s", name, rw.Code, rw.Body)
-		}
-	}
-	if ents, _ := os.ReadDir(filepath.Join(tree, "workers/w1", chatfiles.Dir, "in", chatfiles.Key("c@x"))); len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
 }

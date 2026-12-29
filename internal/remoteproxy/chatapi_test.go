@@ -42,6 +42,7 @@ type fakeChat struct {
 	rooms                               map[string][]ChatRoom // by login
 	pages                               map[string]ChatPage   // by login + " " + room
 
+	ff         fakeFiles // files_test.go
 	events     chan ChatEvent
 	end        chan struct{} // a send ends the open Events stream
 	streams    atomic.Int32
@@ -149,6 +150,7 @@ func (f *fakeChat) History(_ context.Context, login, room string, before uint64,
 
 func (f *fakeChat) Send(_ context.Context, login, room string, p ChatPost) (ChatSent, bool, error) {
 	f.record(fmt.Sprintf("send %s %s %s %s %v", login, room, p.Key, p.Text, p.WholeRoom))
+	f.ff.sent = p.Files
 	if f.sendErr != nil {
 		return ChatSent{}, false, f.sendErr
 	}

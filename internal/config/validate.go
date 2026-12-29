@@ -792,17 +792,17 @@ func (a *App) validateRemote() error {
 		seenExt[e] = true
 	}
 	if fl.Enabled {
-		// A worker mounted inside the manager's exchange would read and write
-		// the manager's files. Case-folded: the tree may be on a
+		// A worker mounted inside the manager's directory would read and write
+		// the files the manager receives. Case-folded: the tree may be on a
 		// case-insensitive filesystem.
 		for _, w := range a.Workers {
 			if fsutil.RelOverlapFold(w.Dir, chatfiles.Dir) {
-				return fmt.Errorf("config: remote: files is on, and worker %q dir %q overlaps %s, the manager's file exchange; move the worker", w.Name, w.Dir, chatfiles.Dir)
+				return fmt.Errorf("config: remote: files is on, and worker %q dir %q overlaps %s, where the manager's received files are; move the worker", w.Name, w.Dir, chatfiles.Dir)
 			}
 		}
 		for _, e := range a.Manager.ReadOnly {
 			if fsutil.RelOverlapFold(e, chatfiles.Dir) {
-				return fmt.Errorf("config: remote: files is on, and manager.read_only %q covers %s: the manager could not write the files it shares", e, chatfiles.Dir)
+				return fmt.Errorf("config: remote: files is on, and manager.read_only %q covers %s, where lever puts the files the manager receives", e, chatfiles.Dir)
 			}
 		}
 	}
@@ -908,10 +908,11 @@ func validPushSubject(s string) error {
 
 var filesExtRE = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
 
-// filesActiveExts are types a browser renders or runs. Downloads are
-// attachments with nosniff and a sandbox CSP; refusing these too keeps one
-// mistake in those headers from serving a page on lever's origin.
-var filesActiveExts = []string{"html", "htm", "xhtml", "shtml", "svg", "js", "mjs", "xml"}
+// filesActiveExts are types a browser renders or runs that have no preview.
+// Every download is an attachment with nosniff and a sandbox CSP; refusing
+// these too keeps one mistake in those headers from serving a page on
+// lever's origin. html and htm are allowed: they have the locked frame.
+var filesActiveExts = []string{"xhtml", "shtml", "svg", "js", "mjs", "xml"}
 
 // validAgentMaxOpen refuses a max_open outside 1 to MaxAgentMaxOpen (0 is
 // unset).

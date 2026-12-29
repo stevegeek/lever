@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
@@ -201,6 +202,9 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 	}
 	if s.Post != nil {
 		found.msg.Room, found.msg.To, found.msg.Contacts, found.msg.RoomID = s.Post.Room, s.Post.To, s.Post.Contacts, s.Post.RoomID
+		for _, f := range s.Post.Files {
+			found.msg.Files = append(found.msg.Files, wire.MessageFile{Name: f.Name, Size: f.Size, SHA256: f.SHA256, Path: f.Path, Refused: f.Why})
+		}
 	}
 	return b.answerFound(caller, branch, what, found, now)
 }
@@ -209,13 +213,17 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 // without the "[lever: web chat from ...] ref=..." line the broker put
 // before it. A post that waited in the disk queue has the queue's own line
 // next ("[lever: sent at ..., queued while ...]", queuedLine), and one
-// after messages the agent was not sent has missedLine's; they are the
-// broker's too, and go. The person's text cannot hold such a line:
+// after messages the agent was not sent has missedLine's, and one with files
+// has fileLines'; they are the broker's too, and go. The person's text cannot hold such a line:
 // neutraliseMarkers rewrote any "[lever:" in it. A body with no second line
 // has no text.
 func webText(body string) string {
 	_, text, _ := strings.Cut(body, "\n")
-	return cutLeverLine(cutLeverLine(text, queuedLinePrefix), missedLinePrefix)
+	text = cutLeverLine(cutLeverLine(text, queuedLinePrefix), missedLinePrefix)
+	for range msgstore.MaxFiles {
+		text = cutLeverLine(text, fileLinePrefix)
+	}
+	return cutLeverLine(text, noTextLinePrefix)
 }
 
 type verifiedEntry struct {

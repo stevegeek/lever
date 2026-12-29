@@ -124,7 +124,7 @@ func TestVoiceTranscribes(t *testing.T) {
 	if rw.Code != http.StatusOK || strings.TrimSpace(rw.Body.String()) != `{"text":"hello Lever"}` {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
-	for k, v := range map[string]string{"Content-Type": "application/json", "Content-Security-Policy": "sandbox", "Cache-Control": "no-store"} {
+	for k, v := range map[string]string{"Content-Type": "application/json", "Content-Security-Policy": inertDocument, "Cache-Control": "no-store"} {
 		if got := rw.Header().Get(k); got != v {
 			t.Errorf("%s = %q", k, got)
 		}

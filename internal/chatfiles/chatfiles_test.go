@@ -1,8 +1,8 @@
 package chatfiles
 
 import (
-	"bytes"
-	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -15,23 +15,9 @@ import (
 	"github.com/stevegeek/lever/internal/fsutil"
 )
 
-var t0 = time.Date(2026, 10, 7, 10, 15, 0, 0, time.UTC)
-
 func TestContainerWorkspaceIsTheRuntimes(t *testing.T) {
 	if ContainerWorkspace != agentrt.ContainerWorkspace {
 		t.Fatalf("%q != %q", ContainerWorkspace, agentrt.ContainerWorkspace)
-	}
-}
-
-func TestKey(t *testing.T) {
-	k := Key("C@Example.com")
-	if k != Key("c@example.com") || len(k) != 25 || k[0] != 'k' || k == Key("d@example.com") {
-		t.Fatalf("key %q", k)
-	}
-	for _, c := range k[1:] {
-		if !strings.ContainsRune("0123456789abcdef", c) {
-			t.Fatalf("key %q", k)
-		}
 	}
 }
 
@@ -79,152 +65,203 @@ func TestExtAllowed(t *testing.T) {
 	}
 }
 
-func TestStoreWritesHashesAndRetriesATakenName(t *testing.T) {
+func body(s string) (*strings.Reader, string, int64) {
+	h := sha256.Sum256([]byte(s))
+	return strings.NewReader(s), hex.EncodeToString(h[:]), int64(len(s))
+}
+
+func TestStoreIsPrivateAndNeverReplaces(t *testing.T) {
 	tree := t.TempDir()
-	dir := InDir("workers/w1", "c@x")
-	s1, err := Store(tree, dir, "a.pdf", strings.NewReader("%PDF-1"), 100, t0)
-	if err != nil {
-		t.Fatal(err)
+	dir := InDir("workers/w1", "m1")
+	r, sha, n := body("one")
+	rel, err := Store(tree, dir, "a.pdf", r, sha, n)
+	if err != nil || rel != dir+"/a.pdf" {
+		t.Fatal(rel, err)
 	}
-	if s1.Rel != dir+"/20261007T101500Z-a.pdf" || s1.Size != 6 || len(s1.SHA256) != 64 {
-		t.Fatalf("%+v", s1)
+	if fi, _ := os.Lstat(filepath.Join(tree, rel)); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
 	}
-	fi, _ := os.Lstat(filepath.Join(tree, s1.Rel))
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v", fi.Mode().Perm())
+	if fi, _ := os.Lstat(filepath.Join(tree, dir)); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v", fi.Mode())
 	}
-	for _, d := range []string{"workers/w1/" + Dir, "workers/w1/" + Dir + "/in", dir} {
-		if fi, err := os.Lstat(filepath.Join(tree, d)); err != nil || fi.Mode().Perm() != 0o700 {
-			t.Fatalf("%s: %v %v", d, fi, err)
-		}
+	// The same bytes again are the same file; others get another name.
+	r, sha, n = body("one")
+	if again, err := Store(tree, dir, "a.pdf", r, sha, n); err != nil || again != rel {
+		t.Fatal(again, err)
 	}
-	s2, err := Store(tree, dir, "a.pdf", strings.NewReader("x"), 100, t0)
-	if err != nil || s2.Rel != dir+"/20261007T101500Z-2-a.pdf" {
-		t.Fatalf("second = %+v %v", s2, err)
+	r, sha, n = body("two")
+	other, err := Store(tree, dir, "a.pdf", r, sha, n)
+	if err != nil || other != dir+"/a-2.pdf" {
+		t.Fatal(other, err)
 	}
-	sha, size, err := Hash(context.Background(), tree, s1.Rel, 100)
-	if err != nil || sha != s1.SHA256 || size != 6 {
-		t.Fatalf("hash %s %d %v", sha, size, err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, _, err := Hash(ctx, tree, s1.Rel, 100); !errors.Is(err, context.Canceled) {
-		t.Fatalf("a done context: %v", err)
+	if b, _ := os.ReadFile(filepath.Join(tree, rel)); string(b) != "one" {
+		t.Fatalf("the first file changed: %q", b)
 	}
 }
 
-func TestStoreTooLargeLeavesNothing(t *testing.T) {
-	tree := t.TempDir()
-	dir := InDir("w", "c@x")
-	if _, err := Store(tree, dir, "a.pdf", strings.NewReader("12345"), 4, t0); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("err = %v", err)
-	}
-	ents, _ := os.ReadDir(filepath.Join(tree, dir))
-	if len(ents) != 0 {
-		t.Fatalf("left behind: %v", ents)
-	}
-}
-
-func TestStoreGivesUpAfterTenTakenNames(t *testing.T) {
-	tree := t.TempDir()
-	dir := InDir("w", "c@x")
-	for n := 1; n <= 10; n++ {
-		if _, err := Store(tree, dir, "a.pdf", strings.NewReader("x"), 10, t0); err != nil {
-			t.Fatal(n, err)
-		}
-	}
-	if _, err := Store(tree, dir, "a.pdf", strings.NewReader("x"), 10, t0); !errors.Is(err, ErrBusy) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestStoreRefusesALinkOnItsDir(t *testing.T) {
+func TestStoreRefusesPlantedLinks(t *testing.T) {
 	tree, outside := t.TempDir(), t.TempDir()
-	if err := os.MkdirAll(filepath.Join(tree, "w"), 0o755); err != nil {
+	dir := InDir("w", "m1")
+	// A link at the file's own name is passed over, never written through.
+	if err := os.MkdirAll(filepath.Join(tree, dir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(tree, "w", Dir)); err != nil {
+	victim := filepath.Join(outside, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Store(tree, InDir("w", "c@x"), "a.pdf", strings.NewReader("x"), 10, t0); !errors.Is(err, fsutil.ErrSymlink) {
+	if err := os.Symlink(victim, filepath.Join(tree, dir, "a.pdf")); err != nil {
+		t.Fatal(err)
+	}
+	r, sha, n := body("new")
+	if rel, err := Store(tree, dir, "a.pdf", r, sha, n); err != nil || rel != dir+"/a-2.pdf" {
+		t.Fatal(rel, err)
+	}
+	// A link on the way refuses the file.
+	if err := os.Symlink(outside, filepath.Join(tree, "w", Dir, "in", "x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Store(tree, "w/"+Dir+"/in/x", "a.pdf", r, sha, n); !errors.Is(err, fsutil.ErrSymlink) {
 		t.Fatalf("err = %v", err)
 	}
-	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
-		t.Fatalf("wrote through the link: %v", ents)
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatalf("written through the link: %q", b)
+	}
+	if ents, _ := os.ReadDir(outside); len(ents) != 1 {
+		t.Fatalf("written through the link: %v", ents)
 	}
 }
 
-func TestCopyVerifiedRefusesChangedBytes(t *testing.T) {
-	tree := t.TempDir()
-	s, err := Store(tree, OutDir("w", "c@x"), "v3.xlsm", strings.NewReader("ORIGINAL"), 100, t0)
-	if err != nil {
+func TestUnique(t *testing.T) {
+	long := strings.Repeat("a", MaxNameLen-4) + ".pdf"
+	got := Unique([]string{"a.png", "A.PNG", "a.png", "a-2.png", "b", long, long})
+	seen := map[string]bool{}
+	for _, n := range got {
+		if seen[strings.ToLower(n)] || SanitizeName(n) != n {
+			t.Fatalf("%q", got)
+		}
+		seen[strings.ToLower(n)] = true
+	}
+	if got[0] != "a.png" || got[1] != "A-2.PNG" || got[4] != "b" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestSweepRemovesOldMessagesOnly(t *testing.T) {
+	tree, outside := t.TempDir(), t.TempDir()
+	now := time.Now()
+	old, fresh := InDir("w", "old"), InDir("w", "fresh")
+	for _, d := range []string{old, fresh} {
+		r, sha, n := body("x")
+		if _, err := Store(tree, d, "a.txt", r, sha, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := filepath.Join(tree, "w", Dir, "in")
+	for _, d := range []string{filepath.Join(tree, "w", Dir, "github"), filepath.Join(in, "mine")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outside, "keep"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, n, err := CopyVerified(tree, s.Rel, s.SHA256, 100)
-	if err != nil || n != 8 {
+	if err := os.Symlink(outside, filepath.Join(in, strings.Repeat("a", 24))); err != nil {
+		t.Fatal(err)
+	}
+	past := now.Add(-Keep - time.Hour)
+	for _, d := range []string{filepath.Join(tree, old), filepath.Join(tree, "w", Dir, "github"), filepath.Join(in, "mine"), outside} {
+		if err := os.Chtimes(d, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := Sweep(tree, "w", now.Add(-Keep)); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	b, _ := io.ReadAll(f)
-	f.Close()
-	if string(b) != "ORIGINAL" {
-		t.Fatalf("copy %q", b)
+	if _, err := os.Stat(filepath.Join(tree, old)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the old message's files are still there: %v", err)
 	}
-	// The same size, rewritten in place: the inode and the length stay.
-	if err := os.WriteFile(filepath.Join(tree, s.Rel), []byte("SWAPPED!"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := CopyVerified(tree, s.Rel, s.SHA256, 100); !errors.Is(err, ErrChanged) {
-		t.Fatalf("rewritten: %v", err)
-	}
-	_ = os.Remove(filepath.Join(tree, s.Rel))
-	if _, _, err := CopyVerified(tree, s.Rel, s.SHA256, 100); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("deleted: %v", err)
-	}
-}
-
-func TestCopyVerifiedServesItsOwnCopy(t *testing.T) {
-	tree := t.TempDir()
-	s, _ := Store(tree, OutDir("w", "c@x"), "v.txt", strings.NewReader("ORIGINAL"), 100, t0)
-	f, _, err := CopyVerified(tree, s.Rel, s.SHA256, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	// A rewrite after the check does not reach what is served.
-	_ = os.WriteFile(filepath.Join(tree, s.Rel), []byte("SWAPPED!"), 0o644)
-	b, _ := io.ReadAll(f)
-	if !bytes.Equal(b, []byte("ORIGINAL")) {
-		t.Fatalf("served %q", b)
-	}
-	if _, err := os.Stat(f.Name()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the copy is still named on disk: %v", err)
-	}
-}
-
-func TestShareRel(t *testing.T) {
-	k := Key("c@x")
-	ok := Dir + "/out/" + k + "/v3.xlsm"
-	for p, want := range map[string]string{
-		ok:                                    "workers/w1/" + ok,
-		"/workspace/" + ok:                    "workers/w1/" + ok,
-		Dir + "/in/" + k + "/v3.xlsm":         "",
-		Dir + "/out/" + Key("d@x") + "/a.pdf": "",
-		Dir + "/out/" + k + "/sub/a.pdf":      "",
-		Dir + "/out/" + k + "/../in/a.pdf":    "",
-		Dir + "/out/" + k + "/.hidden.pdf":    "",
-		Dir + "/out/" + k + "/a b(1).pdf":     "",
-		Dir + "/out/" + k + "/":               "",
-		"/etc/passwd":                         "",
-		"/workspace/../lever/" + ok:           "",
-		Dir + "/out/" + k + `/a\b.pdf`:        "",
-	} {
-		rel, _, err := ShareRel("workers/w1", "c@x", p)
-		if want == "" && !errors.Is(err, ErrBadPath) || want != "" && (err != nil || rel != want) {
-			t.Errorf("%q: %q %v, want %q", p, rel, err, want)
+	for _, p := range []string{filepath.Join(tree, fresh, "a.txt"), filepath.Join(tree, "w", Dir, "github"), filepath.Join(in, "mine"), filepath.Join(outside, "keep")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Error(err)
 		}
 	}
-	if rel, name, err := ShareRel(".", "c@x", ok); err != nil || rel != ok || name != "v3.xlsm" {
-		t.Errorf("manager: %q %q %v", rel, name, err)
+	if n, err := Sweep(tree, "none", now); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+}
+
+func TestOpenOut(t *testing.T) {
+	tree := t.TempDir()
+	ws := filepath.Join(tree, "workers", "w1")
+	for p, b := range map[string]string{"out/r.csv": "a,b", "empty.txt": "", "big.txt": "0123456789", ".lever/ticket": "secret"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(ws, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, p), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tree, "secret.txt"), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(tree, "secret.txt"), filepath.Join(ws, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(tree, "secret.txt"), filepath.Join(ws, "hard.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"out/r.csv", "/workspace/out/r.csv", "./out/r.csv"} {
+		f, name, sha, size, err := OpenOut(tree, "workers/w1", p, 8)
+		if err != nil || name != "r.csv" || size != 3 || len(sha) != 64 {
+			t.Fatal(p, name, size, err)
+		}
+		// What is sent is the copy, whatever the agent writes meanwhile.
+		if err := os.WriteFile(filepath.Join(ws, "out/r.csv"), []byte("x,y"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := io.ReadAll(f); string(b) != "a,b" {
+			t.Fatalf("%q", b)
+		}
+		f.Close()
+		if err := os.WriteFile(filepath.Join(ws, "out/r.csv"), []byte("a,b"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, want := range map[string]error{
+		"../secret.txt": ErrBadPath, "/etc/passwd": ErrBadPath, "": ErrBadPath, "/workspace/../secret.txt": ErrBadPath,
+		".lever/ticket": ErrBadPath, `a\b`: ErrBadPath, "link.txt": fsutil.ErrSymlink, "hard.txt": fsutil.ErrHardLink,
+		"out": fsutil.ErrNotRegularFile, "none": os.ErrNotExist, "empty.txt": ErrEmpty, "big.txt": fsutil.ErrFileTooLarge,
+	} {
+		if f, _, _, _, err := OpenOut(tree, "workers/w1", p, 8); f != nil || !errors.Is(err, want) {
+			t.Errorf("%q: %v, want %v", p, err, want)
+		}
+	}
+}
+
+func TestKind(t *testing.T) {
+	for n, want := range map[string]string{"a.PNG": KindImage, "a.jpeg": KindImage, "a.svg": KindOther, "a.html": KindPage, "a.htm": KindPage,
+		"a.md": KindMarkdown, "a.csv": KindCSV, "a.pdf": KindPDF, "a.json": KindText, "a.html.zip": KindOther, "a": KindOther} {
+		if got := Kind(n); got != want {
+			t.Errorf("%s: %s, want %s", n, got, want)
+		}
+	}
+}
+
+func TestNeedsOutside(t *testing.T) {
+	for h, want := range map[string]bool{
+		`<img src="chart.png">`:                               true,
+		`<script src='https://cdn.example/x.js'></script>`:    true,
+		`<link rel="stylesheet" href="style.css">`:            true,
+		`<style>@import "a.css";</style>`:                     true,
+		`<style>b{background:url(bg.png)}</style>`:            true,
+		`<img src="data:image/png;base64,AAAA"><a href="#x">`: false,
+		`<a href="https://example.com">a link</a>`:            false,
+		`<style>b{fill:url(#g)}</style><script>1</script>`:    false,
+	} {
+		if got := NeedsOutside([]byte(h)); got != want {
+			t.Errorf("%s: %v, want %v", h, got, want)
+		}
 	}
 }
 

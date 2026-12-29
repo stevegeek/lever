@@ -29,6 +29,12 @@ var stageRoutes = []string{
 	"GET /lever/api/rooms/{room}/messages",
 	"POST /lever/api/rooms/{room}/messages",
 	"POST /lever/api/rooms/{room}/read",
+	"POST /lever/api/rooms/{room}/files",
+	"DELETE /lever/api/rooms/{room}/files/{file}",
+	"GET /lever/api/rooms/{room}/messages/{message}/files/{n}",
+	"GET /lever/api/rooms/{room}/messages/{message}/files/{n}/view",
+	"GET /lever/view/{room}/{message}/{n}",
+	"GET /lever/file/{room}/{message}/{n}",
 	"GET /lever/api/events",
 	"POST /lever/api/rooms",
 	"POST /lever/api/rooms/{room}/members",
@@ -99,7 +105,7 @@ func TestRouteTable(t *testing.T) {
 			t.Errorf("%s: outside %s", key, chatPrefix)
 		}
 		for _, seg := range strings.Split(row.pattern, "/") {
-			if name, ok := strings.CutPrefix(seg, "{"); ok && !slices.Contains([]string{"agent}", "name}", "file}", "room}"}, name) {
+			if name, ok := strings.CutPrefix(seg, "{"); ok && !slices.Contains([]string{"agent}", "name}", "file}", "room}", "message}", "n}"}, name) {
 				t.Errorf("%s: wildcard %s has no check", key, seg)
 			}
 		}
@@ -115,7 +121,7 @@ func TestRouteTable(t *testing.T) {
 			if row.rule == ruleRead || row.rule == ruleSocket {
 				t.Errorf("%s: a write with no write rule", key)
 			}
-			if row.rule == ruleUpload && key != "POST /lever/api/files/{agent}" {
+			if row.rule == ruleUpload && key != "POST /lever/api/rooms/{room}/files" {
 				t.Errorf("%s: the upload rule on a route that is not the upload", key)
 			}
 			if row.rule == ruleAudio && key != "POST "+voicePath {
@@ -157,7 +163,7 @@ func openGate(t *testing.T, cfg Config) *gate {
 
 // rowPath is a concrete path for a row's pattern.
 func rowPath(pattern string) string {
-	return strings.NewReplacer("{agent}", "w1", "{name}", "w1", "{file}", "0123456789abcdef0123456789abcdef", "{room}", "room-x").Replace(pattern)
+	return strings.NewReplacer("{agent}", "w1", "{name}", "w1", "{file}", "0123456789abcdef0123456789abcdef", "{room}", "room-x", "{message}", testMessage, "{n}", "0").Replace(pattern)
 }
 
 // writeRequest is a well-formed same-origin request for row by login.
@@ -436,9 +442,7 @@ func TestAuthorize(t *testing.T) {
 		{"c@x", ActChat, "w2", true}, // the broker decides
 		{"c@x", ActWake, "w1", true},
 		{"c@x", ActWake, "w2", false},
-		{"c@x", ActFiles, "w3", false},
-		{"c@x", ActFiles, "w1", true},
-		{"c@x", ActFiles, "", false},
+		{"c@x", ActFiles, "", true}, // the broker decides
 		{"c@x", ActWake, "", false},
 		{"c@x", ActLive, "w1", false},
 		{"c@x", ActInfo, "w1", false},
@@ -555,12 +559,10 @@ func TestAuthorizeBeforeMethodAndFeature(t *testing.T) {
 	}{
 		{"c@x", "PUT", "/lever/api/agents/w1/terminal", http.StatusForbidden, DecisionDenyAction},
 		{"c@x", "GET", "/lever/api/agents/w1/stop", http.StatusForbidden, DecisionDenyAction},
-		{"c@x", "GET", "/lever/api/files/w3", http.StatusForbidden, DecisionDenyAction},
-		{"c@x", "GET", "/lever/api/files/w1", http.StatusNotFound, DecisionNotFound},
+		{"c@x", "GET", filePath(roomCW1, "0"), http.StatusNotFound, DecisionDenyFile},
 		{"c@x", "PUT", "/lever/api/rooms", http.StatusMethodNotAllowed, DecisionDenyWrite},
 		{"c@x", "GET", "/lever/api/nothing", http.StatusNotFound, DecisionNotFound},
 		{chatOp, "PUT", "/lever/api/agents/w1/terminal", http.StatusMethodNotAllowed, DecisionDenyWrite},
-		{chatOp, "GET", "/lever/api/files/w3", http.StatusNotFound, DecisionNotFound},
 		{chatOp, "GET", "/lever/api/nothing", http.StatusNotFound, DecisionNotFound},
 	} {
 		rw := chatDo(g, tc.login, tc.method, tc.path)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
@@ -133,6 +134,8 @@ type ChatSendRequest struct {
 	Text      string `json:"text"`
 	Key       string `json:"key"`
 	WholeRoom bool   `json:"whole_room,omitempty"`
+	// Files are the ids of uploads the login put aside for the room.
+	Files []string `json:"files,omitempty"`
 }
 
 // ChatReadRequest is the body of POST PathOperatorChatRead: move login's own
@@ -172,6 +175,10 @@ type ChatMessage struct {
 	// or the key the server gives it is not the pinned one (and it is not
 	// an operator config pins, with its key, in that room).
 	Unverified bool `json:"unverified,omitempty"`
+	// Files are the message's files. PreviewsOff says that its agent has
+	// closed egress, so that none of them is shown in place.
+	Files       []ChatFile `json:"files,omitempty"`
+	PreviewsOff bool       `json:"previews_off,omitempty"`
 }
 
 // ChatSendResponse answers a post: the message, the names that resolved to
@@ -359,6 +366,10 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
+	if len(m.Files) > 0 {
+		v.Files, v.PreviewsOff = b.viewFiles(m)
+		b.places.put(m)
+	}
 	if v, ok := b.viewForeign(m, v); ok {
 		return v
 	}
@@ -447,7 +458,20 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 		b.chatRefuseRoom(w, actor, "send")
 		return
 	}
-	res, rf := b.postRoom(r.Context(), rooms.User(req.Login), room, req.Text, req.Key, postOpts{wholeRoom: req.WholeRoom})
+	opts, stored := postOpts{wholeRoom: req.WholeRoom}, func(bool) {}
+	if len(req.Files) > 0 {
+		opts.files, stored, ok = b.uploads.take(strings.ToLower(req.Login), b.roomID(room), req.Key, req.Files)
+		if !ok || len(req.Files) > msgstore.MaxFiles {
+			if ok {
+				stored(false)
+			}
+			b.audit("chat", actor, "deny", "send in "+keyKind(room)+" room: "+refuseNoFile)
+			writeChatRefusal(w, refusedNoFile)
+			return
+		}
+	}
+	res, rf := b.postRoom(r.Context(), rooms.User(req.Login), room, req.Text, req.Key, opts)
+	stored(rf == nil)
 	if rf != nil {
 		b.audit("chat", actor, "deny", "send in "+keyKind(room)+" room: "+rf.word)
 		writeChatRefusal(w, rf)

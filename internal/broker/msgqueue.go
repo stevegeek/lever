@@ -163,6 +163,8 @@ type queuedRoom struct {
 	Marker string          `json:"marker"`
 	Post   sentledger.Post `json:"post"`
 	Time   time.Time       `json:"time,omitzero"` // the message's signed time (clearedSince)
+	// Files are the message's files, fetched when the recipient runs.
+	Files []msgstore.File `json:"files,omitempty"`
 }
 
 const queuedMsgVersion = 1
@@ -1159,13 +1161,14 @@ func queuedLine(m queuedMsg) string {
 // queued web post's verified text.
 const queuedLinePrefix = "[lever: sent at "
 
-// queuedBody is m as it is delivered; missed is missedLine's.
-func queuedBody(m queuedMsg, ref, missed string) string {
+// queuedBody is m as it is delivered; missed is missedLine's, and files what
+// became of its files.
+func queuedBody(m queuedMsg, ref, missed string, files []sentledger.PostFile) string {
 	marker := queuedMarker(m.Kind)
 	if m.Room != nil {
 		marker = m.Room.Marker
 	}
-	return refLine(marker, ref) + "\n" + queuedLine(m) + "\n" + missed + neutraliseMarkers(m.Body)
+	return refLine(marker, ref) + "\n" + queuedLine(m) + "\n" + missed + fileLines(files, m.Body) + neutraliseMarkers(m.Body)
 }
 
 // roomState writes a queued room post's state for its recipient back to the
@@ -1196,6 +1199,7 @@ func (b *Broker) dropQueued(m queuedMsg, why string) {
 // post.
 func (b *Broker) dropQueuedAs(m queuedMsg, why, state string) {
 	defer b.roomState(m, state)
+	b.queuedFiles.forget(m.ID)
 	if err := b.queue.remove(m); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		b.audit("msg", m.Sender, "error", "queue->agent:"+m.Slug+": removing "+m.ID+": "+err.Error())
 	}
@@ -1325,7 +1329,9 @@ func (b *Broker) deliverQueued(ctx context.Context, slug string) (sent int) {
 
 // deliverGuarded sends slug's queue in order while slug runs, each message
 // on the live send's path, the lowest waiting first, until none waits. It
-// stops at the first message it could not send, which waits in its place,
+// stops at the first message it could not send, which waits in its place
+// (one whose files are still on their way is passed over, and sent once they
+// are here),
 // at a file left in its place ahead of the next message (sweepLocked's
 // held), and when ctx ends (a broker stopping) before a send begins. The
 // policy is checked again just before a send begins. The queue
@@ -1363,6 +1369,18 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		if ctx.Err() != nil {
 			return sent
 		}
+		var files []sentledger.PostFile
+		i := slices.IndexFunc(pending, func(m queuedMsg) (ready bool) {
+			if seq, _ := queueSeq(m.file); isHeld && held < seq {
+				return false
+			}
+			files, ready = b.queuedFilesReady(m)
+			return ready
+		})
+		if i < 0 {
+			return sent
+		}
+		m = pending[i]
 		unlock = b.queue.lock(slug)
 		// Again, just before the send: the sender or the recipient may have
 		// been revoked, purged or recycled during the phase read.
@@ -1384,6 +1402,7 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		missed := ""
 		if m.Room != nil {
 			p := m.Room.Post
+			p.Files = files
 			post = &p
 			if key, ok := b.queuedRoomKey(m.Room.Room); ok && m.Room.Seq != 0 {
 				missed = b.missedLine(ctx, key, rooms.Agent(slug), m.Room.Seq)
@@ -1392,7 +1411,7 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		// The policy is checked once more in the pane lock, and the wait
 		// for the lock is short: a message that cannot paste soon goes back
 		// to the queue for a later pass.
-		ref, err := b.sendRecordedPost(ctx, m.Recipient, slug, m.Kind, post, func(ref string) string { return queuedBody(m, ref, missed) },
+		ref, err := b.sendRecordedPost(ctx, m.Recipient, slug, m.Kind, post, func(ref string) string { return queuedBody(m, ref, missed, files) },
 			func() string { return b.queuedStillAllowed(m) }, queuePaneWait,
 			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt && b.mayInterrupt(m.Sender, slug), Project: b.instanceProject})
 		var refused refusedAtPaste
@@ -1435,6 +1454,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 		b.dropQueued(m, "the send failed with a runtime error after it began, so it may or may not have arrived; it is not sent again")
 		return false
 	}
+	b.queuedFiles.forget(m.ID)
 	if err := b.queue.endSend(m); err != nil {
 		b.audit("msg", m.Sender, "error", "queue->agent:"+slug+": removing "+m.ID+" after its send: "+err.Error()+"; marked sent, it is not sent again")
 	}

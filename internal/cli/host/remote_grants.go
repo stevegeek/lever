@@ -46,14 +46,13 @@ func grantDigest(app *config.App, u config.RemoteUser) string {
 		Chat      bool     `json:"chat"`
 		Files     bool     `json:"files"`
 		Uploads   bool     `json:"uploads"`
-		Shares    bool     `json:"shares"`
 		Voice     bool     `json:"voice"`
 		ReadAloud string   `json:"read_aloud"`
 		Global    string   `json:"global"`
 	}{
 		Tier: u.EffectiveTier(), Agents: agents, See: see,
 		Chat:  app.RemoteEnabled(),
-		Files: app.FilesOn() && u.FilesAllowed(), Uploads: app.FilesUploadsOn(), Shares: app.FilesSharesOn(),
+		Files: app.FilesOn() && u.FilesAllowed(), Uploads: app.FilesUploadsOn(),
 		Voice: app.VoiceOn() && u.VoiceAllowed(), ReadAloud: string(app.EffectiveReadAloud()),
 		Global: brokerctl.RemoteGlobalHash(app),
 	})

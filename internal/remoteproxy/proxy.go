@@ -94,8 +94,8 @@ type Config struct {
 	ChatAgent string
 	// Hub is the hub's name (config hub:, hub.go); "" is not a hub. It turns
 	// the page on with no manager and no agent: the route table drops every
-	// agent, lifecycle, terminal, files, voice and spawn row, and Files and
-	// Voice are not used. A hub sets no ChatAgent.
+	// agent, lifecycle, terminal, voice and spawn row, and Voice is not used.
+	// A hub sets no ChatAgent.
 	Hub string
 	// ChatCentral is the central chat server's host when chat is kept on
 	// one ("" for local chat). The page shows it to operators: that server
@@ -168,8 +168,8 @@ type Config struct {
 	// AgentInfo reads one agent's info for a login (the broker decides its
 	// tier itself). A refusal is a *WakeError. Nil answers 503.
 	AgentInfo func(ctx context.Context, login, agent string) (AgentInfo, error)
-	// Files turns on the chat page's file exchange (files.go). Nil: every
-	// /lever/api/files/ path is a 404.
+	// Files turns on the files of messages (files.go). Nil: their routes
+	// answer "off".
 	Files *FilesConfig
 	// Voice turns on dictation (voice.go) and, with Voice.Speech, read-aloud
 	// (speak.go). Nil: the routes are a 404.
@@ -347,10 +347,10 @@ func NewHandler(cfg Config) http.Handler {
 			cfg.Push.attach(g)
 		}
 	}
+	if cfg.pageOn() && cfg.Files != nil {
+		g.files = newFilesState(*cfg.Files)
+	}
 	if cfg.ChatAgent != "" && cfg.Hub == "" {
-		if cfg.Files != nil {
-			g.files = newFilesState(*cfg.Files)
-		}
 		if cfg.Voice != nil {
 			g.voice = newVoiceState(*cfg.Voice)
 			if cfg.Voice.Speech != nil {
@@ -391,7 +391,7 @@ type gate struct {
 	chat   *chatPage   // nil unless Config.ChatAgent or Hub is set
 	events *chatEvents // nil unless Config.Chat and ChatAgent or Hub are set
 	push   *Push       // nil unless Config.Push and ChatAgent or Hub are set
-	files  *filesState // nil unless Config.Files and ChatAgent are set, and no Hub
+	files  *filesState // nil unless Config.Files and ChatAgent or Hub are set
 	voice  *voiceState // nil unless Config.Voice and ChatAgent are set, and no Hub
 	speak  *speakState // nil unless Config.Voice.Speech is set too
 	wakes  wakeLimiter // the chat page's wake route, one per agent a minute

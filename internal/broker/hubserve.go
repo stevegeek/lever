@@ -32,6 +32,8 @@ type HubConfig struct {
 	// Rooms is the hub's rooms config: NoManager, its operators and their
 	// handles, the server's id and the pins.
 	Rooms rooms.Config
+	// Files is the hub's remote.files, for its page (no workspace).
+	Files FilesConfig
 	// Log receives the audit decisions; nil: a discard logger.
 	Log        *slog.Logger
 	Version    string
@@ -49,6 +51,7 @@ func NewHub(c HubConfig) (*Broker, error) {
 	}
 	b := New(Config{
 		Chat:       c.Chat,
+		Files:      c.Files,
 		Dispatch:   DispatchConfig{Rooms: c.Rooms},
 		Log:        c.Log,
 		Version:    c.Version,
@@ -87,6 +90,9 @@ var HubRoutes = []string{
 	"POST " + PathOperatorChatRead,
 	"GET " + PathOperatorChatEvents,
 	"GET " + PathOperatorChatDropped,
+	"POST " + PathOperatorChatFiles,
+	"DELETE " + PathOperatorChatFiles,
+	"GET " + PathOperatorChatFiles,
 	"POST " + PathOperatorRoomsCreate,
 	"POST " + PathOperatorRoomsAdd,
 	"POST " + PathOperatorRoomsRemove,
@@ -107,6 +113,9 @@ func (b *Broker) HubOperatorHandler() http.Handler {
 		"POST " + PathOperatorChatRead:      b.handleOperatorChatRead,
 		"GET " + PathOperatorChatEvents:     b.handleOperatorChatEvents,
 		"GET " + PathOperatorChatDropped:    b.handleOperatorChatDropped,
+		"POST " + PathOperatorChatFiles:     b.handleOperatorChatUpload,
+		"DELETE " + PathOperatorChatFiles:   b.handleOperatorChatUploadDrop,
+		"GET " + PathOperatorChatFiles:      b.handleOperatorChatFile,
 		"POST " + PathOperatorRoomsCreate:   b.handleOperatorRoomsCreate,
 		"POST " + PathOperatorRoomsAdd:      b.handleOperatorRoomsAdd,
 		"POST " + PathOperatorRoomsRemove:   b.handleOperatorRoomsRemove,

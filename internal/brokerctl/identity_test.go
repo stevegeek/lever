@@ -298,52 +298,32 @@ func TestRemoteConfigHashUnchangedWhileFilesOff(t *testing.T) {
 	}
 }
 
-// The per-direction and per-login switches change the stamps only when set
-// to their non-default value.
+// Each switch restarts the process that acts on it, and only when it is not
+// the default.
 func TestFilesSwitchesInTheStamps(t *testing.T) {
+	yes, no := true, false
 	app := remoteTestApp(t)
 	app.Remote.Files.Enabled = true
-	oldBroker := state.HashJSON(struct {
-		Broker        config.Broker
-		Workers       []config.Worker
-		VerifiedChat  bool
-		Rooms         rooms.Config
-		AgentMessages *agentMessagesStamp `json:",omitempty"`
-		Files         *struct {
-			MaxBytes   int64
-			Extensions []string
-			Contacts   []string
-			Operators  []string
-		} `json:",omitempty"`
-	}{app.Broker, app.Workers, ChatConfigured(app), RoomsConfig(app), nil, &struct {
-		MaxBytes   int64
-		Extensions []string
-		Contacts   []string
-		Operators  []string
-	}{app.EffectiveFilesMaxBytes(), app.EffectiveFilesExtensions(), []string{"c@x=w1"}, []string{"op@x"}}})
-	if ConfigHash(app) != oldBroker {
-		t.Fatal("defaults changed the broker stamp")
-	}
-	b0, p0 := ConfigHash(app), RemoteConfigHash(app, state.State{})
-	yes, no := true, false
-	app.Remote.Files.Uploads, app.Remote.Files.Shares = &yes, &yes
-	app.Remote.AllowedUsers[1].Files = &yes
-	if ConfigHash(app) != b0 || RemoteConfigHash(app, state.State{}) != p0 {
+	stamps := func() [2]string { return [2]string{ConfigHash(app), RemoteConfigHash(app, state.State{})} }
+	was := stamps()
+	app.Remote.Files.Uploads, app.Remote.Files.Shares, app.Remote.Files.Scripts, app.Remote.AllowedUsers[1].Files = &yes, &yes, &yes, &yes
+	if stamps() != was {
 		t.Fatal("explicit defaults changed a stamp")
 	}
-	app.Remote.Files.Uploads = &no
-	if ConfigHash(app) != b0 || RemoteConfigHash(app, state.State{}) == p0 {
-		t.Fatal("uploads off: the proxy restarts, the broker does not act on it")
-	}
-	app.Remote.Files.Uploads = &yes
-	app.Remote.Files.Shares = &no
-	if ConfigHash(app) == b0 || RemoteConfigHash(app, state.State{}) == p0 {
-		t.Fatal("shares off must restart both")
-	}
-	app.Remote.Files.Shares = &yes
-	app.Remote.AllowedUsers[1].Files = &no
-	if ConfigHash(app) == b0 || RemoteConfigHash(app, state.State{}) == p0 {
-		t.Fatal("a login with files: false must restart both")
+	for name, tc := range map[string]struct {
+		at            **bool
+		broker, proxy bool
+	}{
+		"uploads":      {&app.Remote.Files.Uploads, false, true},
+		"shares":       {&app.Remote.Files.Shares, true, false},
+		"scripts":      {&app.Remote.Files.Scripts, false, true},
+		"files: false": {&app.Remote.AllowedUsers[1].Files, false, true},
+	} {
+		*tc.at = &no
+		if now := stamps(); now[0] != was[0] != tc.broker || now[1] != was[1] != tc.proxy {
+			t.Errorf("%s: broker restarts %v, proxy restarts %v", name, now[0] != was[0], now[1] != was[1])
+		}
+		*tc.at = &yes
 	}
 	app.Remote.Files.Enabled = false
 	off := RemoteConfigHash(app, state.State{})

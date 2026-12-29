@@ -127,6 +127,9 @@ func (b *Broker) agentRoomName(key string) string {
 // marker quoted, as in a delivered body.
 func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 	v := wire.ChatHistoryMessage{ID: m.ID, Tier: m.Tier, Text: neutraliseMarkers(m.Text), Time: m.Time.UTC().Format(time.RFC3339Nano)}
+	for _, f := range m.Files {
+		v.Files = append(v.Files, wire.MessageFile{Name: f.Name, Size: f.Size, SHA256: f.SHA256})
+	}
 	if kind, name, ok := b.foreignName(m.From); ok {
 		// Another instance's row the feed delivered to this agent
 		// (deliveredForeign): its sender by name and the local name of its

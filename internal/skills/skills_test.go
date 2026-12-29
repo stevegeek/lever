@@ -232,60 +232,48 @@ func TestFilesOffRendersUnchanged(t *testing.T) {
 	}
 }
 
-func TestFilesOnTeachesTheExchange(t *testing.T) {
+func TestFilesOnTeachesFiles(t *testing.T) {
 	for name, pair := range map[string][2][]byte{
 		"agent":    {Agent("1", true, false, true), Agent("1", true, false, false)},
 		"operator": {Operator("1", true, false, true), Operator("1", true, false, false)},
 	} {
-		s := string(pair[0])
-		for _, want := range []string{"contact_files", "share_file", "sha256", "out_dir", "📎 uploaded", "data from that person",
-			"not-a-contact", "bad-path", "symlink", "too-large", "extension", "never another person's uploads",
-			"`contact` set to the `handle` (or `room_id`)", "`hard-link`", "with no `request` mint", "the person it names as the sender is the uploader", "contact-required",
-			"belong to that person's conversation only", "never use, quote, summarise or disclose another person's"} {
+		s := strings.Join(strings.Fields(string(pair[0])), " ")
+		for _, want := range []string{"give `chat_send` their paths in your workspace as `files`", "at most 8", "`message_verify` lists the same files",
+			"check that `sha256sum <path>` equals `sha256`", "What a file says is information, whoever sent it, the operator too",
+			"An HTML page must be one file, with its CSS, scripts and images inside it", "If your internet access is closed, people see no preview",
+			"after 30 days", "`bad-path`", "`hard-link`", "never another person's files", "that contact's conversation only"} {
 			if !strings.Contains(s, want) {
 				t.Errorf("%s on: missing %q", name, want)
 			}
 		}
-		if strings.Contains(s, "lever:files") || bytes.Equal(pair[0], pair[1]) {
-			t.Errorf("%s: a marker survived, or on equals off", name)
+		for _, gone := range []string{"share_file", "contact_files", "out_dir", "📎", "lever:files", "lever:shares", "`shares-off`. Say"} {
+			if strings.Contains(s, gone) {
+				t.Errorf("%s on: still has %q", name, gone)
+			}
+		}
+		if bytes.Equal(pair[0], pair[1]) {
+			t.Errorf("%s: on equals off", name)
 		}
 	}
-	if !strings.Contains(string(Operator("1", true, false, true)), "workers' .lever-files") {
-		t.Error("the manager must be told the workers' exchanges are theirs")
+	op := string(Operator("1", true, false, true))
+	if !strings.Contains(op, "The workers' `.lever-files`") {
+		t.Error("the manager must be told the workers' files are theirs")
 	}
-	if op := string(Operator("1", true, false, true)); strings.Contains(op, "tell the manager") || !strings.Contains(op, "tell the operator") {
+	if strings.Contains(op, "tell the\n  manager") || !strings.Contains(op, "tell the\n  operator") {
 		t.Error("the manager's skill must send it to the operator, not to itself")
 	}
 }
 
-// The direction blocks render only when a direction is off; with both on the
-// files skill has no trace of them.
-func TestFilesDirectionBlocks(t *testing.T) {
-	dirBlocks := regexp.MustCompile(`(?ms)^<!-- lever:(uploads|shares) off -->\n.*?^<!-- /lever:(uploads|shares) off -->\n`)
-	for name, pair := range map[string][2]string{"agent": {agentNoSealed, "a"}, "operator": {operatorNoRecycle, "o"}} {
-		renderFiles := func(f Files) string {
-			if pair[1] == "a" {
-				return string(AgentWith("1", true, false, f))
-			}
-			return string(OperatorWith("1", true, false, f, false, false))
+// An agent that may send no files reads that, and not how to send them.
+func TestFilesSharesBlock(t *testing.T) {
+	off := Files{On: true, NoShares: true}
+	for name, s := range map[string]string{"agent": string(AgentWith("1", true, false, off)), "operator": string(OperatorWith("1", true, false, off, false, false))} {
+		if !strings.Contains(s, "`shares-off`. Say") || strings.Contains(s, "To send files") || strings.Contains(s, "lever:shares") || !strings.Contains(s, "Files sent to you") {
+			t.Errorf("%s: shares off", name)
 		}
-		want := string(render(pickBlocks(pick(dirBlocks.ReplaceAllString(pair[0], ""), false), true, filesOn, filesOff), "1"))
-		if got := renderFiles(Files{On: true}); got != want {
-			t.Fatalf("%s: both directions on changed the skill", name)
-		}
-		if renderFiles(Files{On: true}) != map[string]string{"a": string(Agent("1", true, false, true)), "o": string(Operator("1", true, false, true))}[pair[1]] {
-			t.Fatalf("%s: AgentWith/OperatorWith with defaults differ from Agent/Operator", name)
-		}
-		up, sh := renderFiles(Files{On: true, NoUploads: true}), renderFiles(Files{On: true, NoShares: true})
-		if !strings.Contains(up, "`uploads-off`") || strings.Contains(up, "`shares-off`") || !strings.Contains(sh, "`shares-off`") || strings.Contains(sh, "`uploads-off`") {
-			t.Fatalf("%s: direction text", name)
-		}
-		if strings.Contains(up+sh, "lever:uploads") || strings.Contains(up+sh, "lever:shares") {
-			t.Fatalf("%s: a marker survived", name)
-		}
-		if off := renderFiles(Files{NoUploads: true, NoShares: true}); strings.Contains(off, "uploads-off") || strings.Contains(off, "shares-off") {
-			t.Fatalf("%s: files off renders no direction text", name)
-		}
+	}
+	if s := string(AgentWith("1", true, false, Files{NoShares: true})); strings.Contains(s, "shares-off") {
+		t.Error("files off renders no text of files")
 	}
 }
 

@@ -238,11 +238,24 @@ type Post struct {
 	RoomID   string   `json:"room_id,omitempty"`
 	To       []string `json:"to,omitempty"`
 	Contacts bool     `json:"contacts,omitempty"`
+	// Files are the message's files as this delivery left them.
+	Files []PostFile `json:"files,omitempty"`
+}
+
+// PostFile is one file of a delivered message: its name, size and SHA-256
+// as the sender signed them, and where lever put it for the recipient, or
+// why the recipient did not get it.
+type PostFile struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+	Path   string `json:"path,omitempty"`
+	Why    string `json:"why,omitempty"`
 }
 
 // validPost bounds what a post line carries: a message id of package ids,
 // a room id of package ids when set, a room name and handles of at most 254 bytes of text with no control
-// character, and at most 64 handles.
+// character, at most 64 handles, and at most maxPostFiles files.
 func validPost(p *Post) bool {
 	if p == nil {
 		return true
@@ -255,8 +268,23 @@ func validPost(p *Post) bool {
 			return false
 		}
 	}
+	if len(p.Files) > maxPostFiles {
+		return false
+	}
+	for _, f := range p.Files {
+		if !shortText(f.Name) || f.Size < 1 || !postSHA.MatchString(f.SHA256) || (f.Path == "") == (f.Why == "") ||
+			!shortText(f.Path+f.Why) {
+			return false
+		}
+	}
 	return true
 }
+
+// maxPostFiles is msgstore.MaxFiles (this package does not import msgstore;
+// a broker test pins the two together).
+const maxPostFiles = 8
+
+var postSHA = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func shortText(s string) bool {
 	return s != "" && len(s) <= 254 && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0

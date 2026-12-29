@@ -122,7 +122,7 @@ func (a *App) EffectiveAgentMaxChars() int {
 	return cmp.Or(a.Remote.AgentMessages.MaxChars, DefaultAgentMaxChars)
 }
 
-// FilesOn reports whether the chat page's file exchange is on.
+// FilesOn reports whether chat messages may carry files here.
 func (a *App) FilesOn() bool { return a.RemoteEnabled() && a.Remote.Files.Enabled }
 
 // EffectiveFilesMaxBytes is max_bytes with its default.
@@ -143,9 +143,14 @@ func (a *App) FilesUploadsOn() bool {
 	return a.FilesOn() && (a.Remote.Files.Uploads == nil || *a.Remote.Files.Uploads)
 }
 
-// FilesSharesOn reports whether agents may share files.
+// FilesSharesOn reports whether this instance's agents may send files.
 func (a *App) FilesSharesOn() bool {
 	return a.FilesOn() && (a.Remote.Files.Shares == nil || *a.Remote.Files.Shares)
+}
+
+// FilesScriptsOn reports whether scripts run in the preview of an HTML file.
+func (a *App) FilesScriptsOn() bool {
+	return a.FilesOn() && (a.Remote.Files.Scripts == nil || *a.Remote.Files.Scripts)
 }
 
 // FilesExcludedLogins is every allowed_users login with files: false, while

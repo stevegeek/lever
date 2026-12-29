@@ -35,14 +35,13 @@ func Agent(version string, verifiedChat, agentMessages, files bool) []byte {
 	return AgentWith(version, verifiedChat, agentMessages, Files{On: files})
 }
 
-// Files is remote.files as the skills render it. NoUploads and NoShares
-// keep the "uploads off" and "shares off" blocks inside the files block;
-// with both false the render is exactly Operator's or Agent's with files.
+// Files is remote.files as the skills render it. NoShares keeps the "shares
+// off" block inside the files block in place of the "shares on" one.
 type Files struct {
-	On, NoUploads, NoShares bool
+	On, NoShares bool
 }
 
-// OperatorWith is Operator with the file directions. recycle (some worker
+// OperatorWith is Operator with the files switch. recycle (some worker
 // has workers[].recyclable) keeps the "recycle on" blocks, and serviceHosts
 // (some tool runs on a service host) the "service-hosts on" blocks; off
 // renders no trace of them.
@@ -59,7 +58,7 @@ func OperatorFor(version string, _, agentMessages bool, f Files, recycle, servic
 	return render(src, version)
 }
 
-// AgentWith is Agent with the file directions.
+// AgentWith is Agent with the files switch.
 func AgentWith(version string, verifiedChat, agentMessages bool, f Files) []byte {
 	return AgentFor(version, verifiedChat, agentMessages, f, false)
 }
@@ -71,23 +70,17 @@ func AgentFor(version string, _, agentMessages bool, f Files, sealed bool) []byt
 	return render(src, version)
 }
 
-// pickFiles keeps the files variant, then, inside it, the "uploads off"
-// and "shares off" blocks only for a direction that is off.
+// pickFiles keeps the files variant, then, inside it, the shares variant.
 func pickFiles(src string, f Files) string {
 	src = pickBlocks(src, f.On, filesOn, filesOff)
-	src = pickBlocks(src, !f.NoUploads, uploadsOn, uploadsOff)
 	return pickBlocks(src, !f.NoShares, sharesOn, sharesOff)
 }
 
 var (
-	amOn     = block("agent-messages", "on")
-	amOff    = block("agent-messages", "off")
-	filesOn  = block("files", "on")
-	filesOff = block("files", "off")
-	// One variant each: the "on" blocks do not exist, so on drops the "off"
-	// ones and leaves the rest unchanged.
-	uploadsOn  = block("uploads", "on")
-	uploadsOff = block("uploads", "off")
+	amOn       = block("agent-messages", "on")
+	amOff      = block("agent-messages", "off")
+	filesOn    = block("files", "on")
+	filesOff   = block("files", "off")
 	sharesOn   = block("shares", "on")
 	sharesOff  = block("shares", "off")
 	recycleOn  = block("recycle", "on")

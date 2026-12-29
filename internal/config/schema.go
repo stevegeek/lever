@@ -464,22 +464,25 @@ const (
 	MaxAgentMaxChars = 16000
 )
 
-// Files is remote.files.
+// Files is remote.files: files in chat messages.
 type Files struct {
 	Enabled  bool  `yaml:"enabled"`
 	MaxBytes int64 `yaml:"max_bytes"`
 	// Extensions are lowercase, without the dot.
 	Extensions []string `yaml:"extensions"`
-	// Uploads and Shares turn one direction off (nil is on). A share already
-	// made is not downloadable while Shares is off.
+	// Uploads lets logins put files in their messages, Shares this
+	// instance's agents in theirs (nil is on).
 	Uploads *bool `yaml:"uploads"`
 	Shares  *bool `yaml:"shares"`
+	// Scripts lets the scripts of an HTML file run in its preview, which has
+	// no network and no access to the chat page (nil is on).
+	Scripts *bool `yaml:"scripts"`
 }
 
 const (
 	DefaultFilesMaxBytes = 25 << 20
-	// MaxFilesMaxBytes bounds max_bytes: a download is copied whole to a
-	// private temp file before it is served (chatfiles.CopyVerified).
+	// MaxFilesMaxBytes bounds max_bytes: the chat server takes no larger
+	// file (msgstore.MaxFile).
 	MaxFilesMaxBytes = 100 << 20
 )
 

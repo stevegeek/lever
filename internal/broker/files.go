@@ -1,395 +1,331 @@
 package broker
 
-// Files in the chat (remote.files). The files live in the agent's own
-// workspace; the record of them is the host ledger, which nothing in the jail
-// can write. The workspace comes from config, never the request. A share is
-// accepted only from the caller's own out/<key-of-to>/, with no link on the
-// path, and only to a login that may message the caller (or an operator).
-// An agent names the person by handle or by its direct room's id, and every
-// answer names people by handle: an agent never sees a login.
-// File content is never logged.
+// Files in chat messages (remote.files). A message signs each file's name,
+// size and SHA-256; the bytes lie on the chat server. What an agent sends is
+// read from its own workspace into a private copy first, so what is hashed,
+// stored and signed cannot change under the broker. What an agent receives
+// is fetched into a private copy, checked, and only then put in its
+// workspace, by the rules of this instance (filerecv.go). A file's content
+// is never logged.
 
 import (
+	"cmp"
+	"context"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/fileledger"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/wire"
 )
 
 // FilesConfig is remote.files as the broker needs it.
 type FilesConfig struct {
 	Enabled bool
-	// Workspaces maps each agent slug to its tree-relative workspace.
+	// Workspaces maps each configured agent to its workspace below Tree; a
+	// spawned agent's is in its record.
 	Tree       string
 	Workspaces map[string]string
 	MaxBytes   int64
 	Extensions []string
-	// LedgerDir "" means the state directory is inside the tree: every call
-	// answers unavailable.
-	LedgerDir string
-	Contacts  []FileContactEntry
-	Operators []string
-	// A login with files: false is in neither list, so it is no target.
+	// NoShares: this instance's agents send no files.
 	NoShares bool
 }
 
-// FileContactEntry is one contact login and the agents it may message.
-type FileContactEntry struct {
-	Login  string
-	Agents []string
+func (c FilesConfig) withDefaults() FilesConfig {
+	c.MaxBytes = cmp.Or(c.MaxBytes, 25<<20)
+	if len(c.Extensions) == 0 {
+		c.Extensions = chatfiles.DefaultExtensions
+	}
+	return c
 }
 
 const (
-	filesCallLimit     = 60 // list + share calls per agent per minute
-	filesSharesPerHour = 20 // per agent, from the ledger
-	filesBodyLimit     = 8 << 10
-	filesListMax       = 200 // newest records of each kind in a list answer
+	// What one sender's files may come to in a day: what an agent sends and
+	// a login uploads, and what one agent here takes from one sender.
+	fileSendBytesPerDay = 1 << 30
+	fileRecvBytesPerDay = 512 << 20
+	// filePutTime bounds storing the files of one message.
+	filePutTime = 4 * time.Minute
+	// fileBusyTries is how often a transfer the chat server has no room for
+	// is tried, fileBusyWait apart.
+	fileBusyTries = 5
 )
 
+// fileBusyWait is a variable for tests.
+var fileBusyWait = 2 * time.Second
+
+// The refusal words of files, beside those of the post path.
 const (
-	filesContactRequired = "contact-required"
-	refuseBadPath        = "bad-path"
-	refuseNotFound       = "not-found"
-	refuseSymlink        = "symlink"
-	refuseHardLink       = "hard-link"
-	refuseSharesOff      = "shares-off"
-	refuseNotFile        = "not-a-file"
-	refuseTooLarge       = "too-large"
-	refuseExtension      = "extension"
+	refuseSharesOff  = "shares-off"
+	refuseTooMany    = "too-many-files"
+	refuseBadPath    = "bad-path"
+	refuseNotFound   = "not-found"
+	refuseSymlink    = "symlink"
+	refuseHardLink   = "hard-link"
+	refuseNotFile    = "not-a-file"
+	refuseEmptyFile  = "empty-file"
+	refuseTooLarge   = "too-large"
+	refuseExtension  = "extension"
+	refuseFileQuota  = "quota"
+	refuseFilesFull  = "full"
+	refuseFilesBusy  = "busy"
+	refuseNoFile     = "no-file"
+	refuseGone       = "gone"
+	refuseNoPreview  = "no-preview"
+	refuseBadForm    = "bad-form"
+	fileNotesGeneral = "see the skill's rules for files"
 )
 
-type fileRecord struct {
-	dir    string
-	mu     sync.Mutex
-	ledger *fileledger.Ledger
+// postFile is one file of a post under way: what is signed, and the private
+// copy its bytes are read from (nil: a post of the same key stored it).
+type postFile struct {
+	msgstore.File
+	data *os.File
 }
 
-func (f *fileRecord) get() (*fileledger.Ledger, error) {
-	if f.dir == "" {
-		return nil, errors.New("the files ledger is off: the state directory is inside the tree")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.ledger == nil {
-		l, err := fileledger.Open(f.dir)
-		if err != nil {
-			return nil, err
+func closeFiles(files []postFile) {
+	for _, f := range files {
+		if f.data != nil {
+			f.data.Close()
 		}
-		f.ledger = l
 	}
-	return f.ledger, nil
 }
 
-// fileTarget returns the configured spelling and tier of login as a file
-// target of slug. The tier is config's policy's, and the files config must
-// agree: an operator, or a contact that lists slug. Logins compare
-// lowercased, never Unicode case-folded (that would match U+017F to "s"),
-// the same fold as config, the hub and chatfiles.Key.
-func (b *Broker) fileTarget(login, slug string) (canon, tier string, ok bool) {
-	switch tier = b.roomq().Tier(login); tier {
-	case rooms.TierOperator:
-		for _, op := range b.files.Operators {
-			if sameLogin(op, login) {
-				return op, tier, true
-			}
-		}
-	case rooms.TierContact:
-		for _, c := range b.files.Contacts {
-			if sameLogin(c.Login, login) && slices.Contains(c.Agents, slug) {
-				return c.Login, tier, true
-			}
-		}
-	}
-	return "", "", false
-}
-
-func sameLogin(a, b string) bool { return strings.ToLower(a) == strings.ToLower(b) }
-
-// filePerson resolves what an agent names a person by, a handle or the id
-// of its direct room with the person, to the person's login, among the
-// people slug shares a room with. Agents never see a login (plan 3.7), so
-// none is accepted.
-func (b *Broker) filePerson(slug, name string) (string, bool) {
-	if name == "" || b.rooms == nil {
-		return "", false
-	}
-	for _, p := range b.roomq().Peers(rooms.Agent(slug)) {
-		if p.Kind != rooms.KindUser {
+// onePerFile is files with one entry for each content, and names that
+// differ: a message lists no file and no name twice.
+func onePerFile(files []postFile) []postFile {
+	var out []postFile
+	var names []string
+	for _, f := range files {
+		if slices.ContainsFunc(out, func(g postFile) bool { return g.SHA256 == f.SHA256 }) {
 			continue
 		}
-		if h := b.roomq().Handle(p); h != "" && h == name {
-			return p.Name, true
-		}
-		if b.chatID != nil && ids.ValidRoom(name) && b.roomID(rooms.DirectKey(slug, p.Name)) == name {
-			return p.Name, true
-		}
+		out, names = append(out, f), append(names, f.Name)
 	}
-	return "", false
+	for i, n := range chatfiles.Unique(names) {
+		out[i].Name = n
+	}
+	return out
 }
 
-// directRoom is the id of slug's direct room with login, "" when chat has no
-// identity.
-func (b *Broker) directRoom(slug, login string) string {
-	if b.chatID == nil {
-		return ""
+func signedFiles(files []postFile) []msgstore.File {
+	var out []msgstore.File
+	for _, f := range files {
+		out = append(out, f.File)
 	}
-	return b.roomID(rooms.DirectKey(slug, login))
+	return out
 }
 
-func (b *Broker) fileTargets(slug, ws, login string) []wire.FileContact {
-	_, tier, ok := b.fileTarget(login, slug)
-	if !ok {
-		return []wire.FileContact{}
+// agentFiles reads the files the agent slug names in its workspace into
+// private copies the caller closes, and says whether an HTML one needs
+// something outside itself.
+func (b *Broker) agentFiles(slug string, paths []string) (files []postFile, outside bool, r *refusal) {
+	refuse := func(word, note string) ([]postFile, bool, *refusal) {
+		closeFiles(files)
+		return nil, false, refuseChat(http.StatusBadRequest, word, note)
 	}
-	return []wire.FileContact{{Handle: b.roomq().Handle(rooms.User(login)), Room: b.directRoom(slug, login), Tier: tier,
-		InDir:  chatfiles.ContainerPath(ws, chatfiles.InDir(ws, login)) + "/",
-		OutDir: chatfiles.ContainerPath(ws, chatfiles.OutDir(ws, login)) + "/"}}
-}
-
-func (b *Broker) handleFilesList(w http.ResponseWriter, r *http.Request) {
-	caller, ok := b.requireLiveAgent(w, r, "files", "")
-	if !ok {
-		return
+	switch {
+	case !b.files.Enabled:
+		return refuse(refuseOff, "files are off on this instance")
+	case b.files.NoShares:
+		return refuse(refuseSharesOff, "agents send no files on this instance: say it in the text instead")
+	case len(paths) > msgstore.MaxFiles:
+		return refuse(refuseTooMany, fmt.Sprintf("a message has at most %d files", msgstore.MaxFiles))
 	}
-	now := time.Now()
-	if ok, _ := b.filesRate.take(caller, now); !ok {
-		writeJSON(w, wire.FilesListResponse{Enabled: b.files.Enabled, Note: refuseRate, Contacts: []wire.FileContact{}, Uploads: []wire.FileInfo{}, Shares: []wire.FileInfo{}})
-		return
+	ws, err := b.agentWorkspace(slug)
+	if err != nil {
+		b.audit("files", slug, "error", "send: "+err.Error())
+		return refuse(refuseUnavailable, "lever has no workspace for you")
 	}
-	var req wire.FilesListRequest
-	_ = decodeBody(w, r, filesBodyLimit, &req)
-	empty := wire.FilesListResponse{Contacts: []wire.FileContact{}, Uploads: []wire.FileInfo{}, Shares: []wire.FileInfo{}}
-	if !b.files.Enabled {
-		empty.Note = "files are off on this instance"
-		writeJSON(w, empty)
-		return
-	}
-	_, slug, _, _ := b.identity(caller)
-	// One login per call, never every login's files at once.
-	if req.Contact == "" {
-		empty.Enabled, empty.Note = true, filesContactRequired
-		b.audit("files", caller, "deny", "list: no contact", "reason", filesContactRequired)
-		writeJSON(w, empty)
-		return
-	}
-	login, named := b.filePerson(slug, req.Contact)
-	contact, _, isTarget := b.fileTarget(login, slug)
-	if !named || !isTarget {
-		empty.Enabled, empty.Note = true, refuseNotContact
-		b.audit("files", caller, "deny", "list contact="+boundedLogin(req.Contact), "reason", refuseNotContact)
-		writeJSON(w, empty)
-		return
-	}
-	ws, wsOK := b.files.Workspaces[slug]
-	led, err := b.fileLedger.get()
-	if !wsOK || err != nil {
-		empty.Enabled, empty.Note = true, refuseUnavailable
-		detail := "no workspace for " + slug
+	for _, p := range paths {
+		data, name, sha, size, err := chatfiles.OpenOut(b.files.Tree, ws, p, b.files.MaxBytes)
 		if err != nil {
-			detail = err.Error()
+			word := fileFault(err)
+			return refuse(word, "a file is refused ("+word+"): "+fileNotesGeneral)
 		}
-		b.audit("files", caller, "error", "list: "+detail)
-		writeJSON(w, empty)
-		return
-	}
-	recs, err := led.List(slug)
-	if err != nil {
-		empty.Enabled, empty.Note = true, refuseUnavailable
-		b.audit("files", caller, "error", "list: "+err.Error())
-		writeJSON(w, empty)
-		return
-	}
-	out := wire.FilesListResponse{Enabled: true, MaxBytes: b.files.MaxBytes, Extensions: b.files.Extensions,
-		Contacts: b.fileTargets(slug, ws, contact), Uploads: []wire.FileInfo{}, Shares: []wire.FileInfo{}}
-	for _, rec := range recs {
-		if !sameLogin(rec.Login, contact) {
-			continue
+		files = append(files, postFile{File: msgstore.File{Name: name, Size: size, SHA256: sha}, data: data})
+		if !chatfiles.ExtAllowed(name, b.files.Extensions) {
+			return refuse(refuseExtension, "this instance takes files of these types: "+strings.Join(b.files.Extensions, ", "))
 		}
-		info := wire.FileInfo{ID: rec.ID, Handle: b.roomq().Handle(rooms.User(rec.Login)), Name: rec.Name, Size: rec.Size, SHA256: rec.SHA256,
-			Path: chatfiles.ContainerPath(ws, rec.Rel), At: rfc(rec.At)}
-		if rec.Op == fileledger.OpUpload {
-			out.Uploads = append(out.Uploads, info)
-		} else {
-			out.Shares = append(out.Shares, info)
+		if chatfiles.Kind(name) == chatfiles.KindPage {
+			raw, err := io.ReadAll(io.NewSectionReader(data, 0, size))
+			outside = outside || err == nil && chatfiles.NeedsOutside(raw)
 		}
 	}
-	out.Uploads, out.Shares = lastN(out.Uploads, filesListMax), lastN(out.Shares, filesListMax)
-	b.audit("files", caller, "allow", "list contact="+boundedLogin(contact), "uploads", len(out.Uploads), "shares", len(out.Shares))
-	writeJSON(w, out)
+	return files, outside, nil
 }
 
-func lastN[T any](s []T, n int) []T {
-	if len(s) > n {
-		return s[len(s)-n:]
+// outsideNote tells a sender why its page will look broken.
+const outsideNote = "an HTML file you sent refers to other files or addresses: nothing outside the page loads, " +
+	"so put its CSS, scripts and images inside it (images as data: URIs) and send it again"
+
+// agentWorkspace is slug's workspace, tree-relative. A spawned agent's is
+// checked to be the directory its spawn made.
+func (b *Broker) agentWorkspace(slug string) (string, error) {
+	if ws, ok := b.files.Workspaces[slug]; ok && b.files.Tree != "" {
+		return ws, nil
 	}
-	return s
+	rec, ok := b.workers.record(slug)
+	if !ok || b.files.Tree == "" {
+		return "", errors.New("no workspace for " + slug)
+	}
+	parent, dir, err := b.openAgentDir(rec)
+	if err != nil {
+		return "", err
+	}
+	dir.Close()
+	parent.Close()
+	return rec.Dir, nil
 }
 
-var errShareRate = errors.New(refuseRate)
-
-var errShareTimedOut = errors.New("timed out")
-
-// afterShareHash is a test seam between a share's hash and its record.
-var afterShareHash func()
-
-func shareRate(now time.Time) func([]fileledger.Record) error {
-	return func(prior []fileledger.Record) error {
-		n := 0
-		for _, p := range prior {
-			if p.Op == fileledger.OpShare && now.Sub(p.At) < time.Hour {
-				n++
-			}
-		}
-		if n >= filesSharesPerHour {
-			return errShareRate
-		}
-		return nil
-	}
-}
-
-func (b *Broker) handleFilesShare(w http.ResponseWriter, r *http.Request) {
-	caller, ok := b.requireLiveAgent(w, r, "files", "")
-	if !ok {
-		return
-	}
-	now := time.Now()
-	var req wire.FileShareRequest
-	refuse := func(word, note, detail string) {
-		b.audit("files", caller, "deny", "share to="+boundedLogin(req.To)+": "+detail, "reason", word)
-		writeJSON(w, wire.FileShareResponse{Reason: word, Note: note})
-	}
-	if ok, _ := b.filesRate.take(caller, now); !ok {
-		refuse(refuseRate, "too many calls this minute", "call rate")
-		return
-	}
-	if err := decodeBody(w, r, filesBodyLimit, &req); err != nil {
-		refuse(refuseBadPath, "the request was not valid JSON", "bad body")
-		return
-	}
-	if !b.files.Enabled {
-		refuse(refuseOff, "files are off on this instance", "off")
-		return
-	}
-	if b.files.NoShares {
-		refuse(refuseSharesOff, "sharing files is off on this instance: tell the login in the chat instead", "shares off")
-		return
-	}
-	_, slug, _, _ := b.identity(caller)
-	login, named := b.filePerson(slug, req.To)
-	to, _, ok := b.fileTarget(login, slug)
-	if !named || !ok {
-		refuse(refuseNotContact, "to must be a handle or a room from contact_files", "not a target of "+slug)
-		return
-	}
-	ws, wsOK := b.files.Workspaces[slug]
-	if !wsOK {
-		refuse(refuseUnavailable, "lever has no workspace for you", "no workspace")
-		return
-	}
-	rel, name, err := chatfiles.ShareRel(ws, to, req.Path)
-	if err != nil {
-		refuse(refuseBadPath, "path must be a file directly in that login's out_dir, named with letters, digits, '.', '_', '-' or spaces", "path")
-		return
-	}
-	if !chatfiles.ExtAllowed(name, b.files.Extensions) {
-		refuse(refuseExtension, "that file type is not accepted on this instance", "extension")
-		return
-	}
-	led, err := b.fileLedger.get()
-	if err != nil {
-		refuse(refuseUnavailable, "the host record is unavailable", "ledger: "+err.Error())
-		return
-	}
-	// A cheap pre-check so an agent past the limit cannot make the host hash
-	// max_bytes on every call; Add's check under the lock decides.
-	if prior, err := led.List(slug); err != nil {
-		refuse(refuseUnavailable, "the host record is unavailable", "ledger: "+err.Error())
-		return
-	} else if shareRate(now)(prior) != nil {
-		refuse(refuseRate, "too many shares this hour", "hourly rate")
-		return
-	}
-	// Past the TimeoutHandler bound the agent got 503 and may retry, so a
-	// call whose context is done records nothing.
-	sha, size, err := chatfiles.Hash(r.Context(), b.files.Tree, rel, b.files.MaxBytes)
-	if afterShareHash != nil {
-		afterShareHash()
-	}
-	if r.Context().Err() != nil {
-		refuse(refuseUnavailable, "the call timed out", "timed out")
-		return
-	}
-	if word := shareFault(err); word != "" {
-		refuse(word, "see the skill's share rules", "file: "+word)
-		return
-	}
-	id, err := fileledger.NewID()
-	if err != nil {
-		refuse(refuseUnavailable, "the host record is unavailable", "id: "+err.Error())
-		return
-	}
-	rec := fileledger.Record{V: 1, Op: fileledger.OpShare, ID: id, Agent: slug, Login: to, Name: name, Rel: rel,
-		SHA256: sha, Size: size, At: now}
-	// The lock wait can pass the bound too: check again under the lock.
-	rate := shareRate(now)
-	err = led.Add(rec, func(prior []fileledger.Record) error {
-		if r.Context().Err() != nil {
-			return errShareTimedOut
-		}
-		return rate(prior)
-	})
+// fileFault is the refusal word of an error of chatfiles.OpenOut.
+func fileFault(err error) string {
 	switch {
-	case errors.Is(err, errShareTimedOut):
-		refuse(refuseUnavailable, "the call timed out", "timed out")
-		return
-	case errors.Is(err, errShareRate):
-		refuse(refuseRate, "too many shares this hour", "hourly rate")
-		return
-	case err != nil:
-		refuse(refuseUnavailable, "the host record is unavailable", "record: "+err.Error())
-		return
-	}
-	b.audit("files", caller, "allow", "share to="+boundedLogin(req.To)+" name="+name, "id", id, "size", size)
-	writeJSON(w, wire.FileShareResponse{OK: true, ID: id, Name: name, SHA256: sha, Size: size})
-}
-
-// shareFault maps a Hash error to its refusal word ("" for none).
-func shareFault(err error) string {
-	switch {
-	case err == nil:
-		return ""
 	case errors.Is(err, fs.ErrNotExist):
 		return refuseNotFound
 	case errors.Is(err, fsutil.ErrSymlink):
 		return refuseSymlink
 	case errors.Is(err, fsutil.ErrHardLink):
 		return refuseHardLink
-	case errors.Is(err, fsutil.ErrEscapesTree):
+	case errors.Is(err, fsutil.ErrEscapesTree), errors.Is(err, chatfiles.ErrBadPath):
 		return refuseBadPath
 	case errors.Is(err, fsutil.ErrNotRegularFile):
 		return refuseNotFile
+	case errors.Is(err, chatfiles.ErrEmpty):
+		return refuseEmptyFile
 	case errors.Is(err, fsutil.ErrFileTooLarge), errors.Is(err, chatfiles.ErrTooLarge):
 		return refuseTooLarge
 	}
 	return refuseUnavailable
 }
 
-func (c FilesConfig) withDefaults() FilesConfig {
-	if c.MaxBytes <= 0 {
-		c.MaxBytes = 25 << 20
+// takesFile says why this instance does not take f, as a word and in words,
+// or "": the extension and the size of the sender's instance's config do not
+// count here.
+func (b *Broker) takesFile(f msgstore.File) (word, why string) {
+	switch {
+	case !b.files.Enabled:
+		return refuseOff, "files are off on this instance"
+	case !chatfiles.ExtAllowed(f.Name, b.files.Extensions):
+		return refuseExtension, "this instance does not take files of this type"
+	case f.Size > b.files.MaxBytes:
+		return refuseTooLarge, fmt.Sprintf("it is larger than the %d MiB this instance takes", b.files.MaxBytes>>20)
 	}
-	if len(c.Extensions) == 0 {
-		c.Extensions = chatfiles.DefaultExtensions
+	return "", ""
+}
+
+// putFiles stores the bytes of files on the chat server, for a message
+// sender posts in room next. The room's record is on the server first.
+func (b *Broker) putFiles(sender rooms.Party, room string, files []postFile) *refusal {
+	if !slices.ContainsFunc(files, func(f postFile) bool { return f.data != nil }) {
+		return nil
 	}
-	return c
+	rl := b.lockFor("room\x00" + room)
+	rl.Lock()
+	r := b.ensureRoom(sender, room)
+	rl.Unlock()
+	if r != nil {
+		return r
+	}
+	ctx, cancel := context.WithTimeout(b.background(), filePutTime)
+	defer cancel()
+	for _, f := range files {
+		if f.data == nil {
+			continue
+		}
+		err := b.whileBusy(ctx, func() error {
+			return b.chat.PutFile(ctx, b.roomID(room), f.SHA256, f.Size, io.NewSectionReader(f.data, 0, f.Size))
+		})
+		if err == nil {
+			continue
+		}
+		b.audit("chat", sender.String(), "error", "post in "+keyKind(room)+" room: storing a file: "+err.Error())
+		var ce *chatclient.Error
+		if errors.As(err, &ce) {
+			switch ce.Word {
+			case chatserver.WordFull:
+				return refuseChat(http.StatusInsufficientStorage, refuseFilesFull, "the chat server has no room for the file")
+			case chatserver.WordQuota:
+				return refuseChat(http.StatusTooManyRequests, refuseFileQuota, "this instance's files on the chat server are at their limit for now")
+			case chatserver.WordBusy:
+				return refuseChat(http.StatusTooManyRequests, refuseFilesBusy, "too many files are under way; send again in a moment")
+			}
+		}
+		return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the file cannot be stored now; send again")
+	}
+	return nil
+}
+
+// whileBusy runs a transfer again while the chat server says that too many
+// are under way.
+func (b *Broker) whileBusy(ctx context.Context, transfer func() error) error {
+	for try := 1; ; try++ {
+		err := transfer()
+		var ce *chatclient.Error
+		if err == nil || try == fileBusyTries || !errors.As(err, &ce) || ce.Word != chatserver.WordBusy {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(fileBusyWait):
+		}
+	}
+}
+
+// errNotTheFile: the chat server's bytes are not the signed file's.
+var errNotTheFile = errors.New("the chat server's bytes are not the file the sender signed")
+
+// fetchFile is the file f of the message msgID in the room id, as a private
+// copy whose size and hash are the signed ones. The caller closes it.
+func (b *Broker) fetchFile(ctx context.Context, roomID, msgID string, f msgstore.File) (*os.File, error) {
+	var out *os.File
+	err := b.whileBusy(ctx, func() error {
+		r, size, err := b.chat.GetFile(ctx, roomID, f.SHA256, msgID)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		if size != f.Size {
+			return errNotTheFile
+		}
+		data, sha, n, err := chatfiles.Stage(r, f.Size)
+		if err != nil {
+			if errors.Is(err, chatclient.ErrBreach) || errors.Is(err, chatfiles.ErrTooLarge) {
+				return errNotTheFile
+			}
+			return err
+		}
+		if sha != f.SHA256 || n != f.Size {
+			data.Close()
+			return errNotTheFile
+		}
+		out = data
+		return nil
+	})
+	return out, err
+}
+
+// fetchGone reports an error of fetchFile that says the file is no longer
+// kept (410), and fetchMissing one that says it is not there (404).
+func fetchGone(err error) bool    { return chatStatus(err) == http.StatusGone }
+func fetchMissing(err error) bool { return chatStatus(err) == http.StatusNotFound }
+
+func chatStatus(err error) int {
+	var ce *chatclient.Error
+	if errors.As(err, &ce) {
+		return ce.Status
+	}
+	return 0
 }

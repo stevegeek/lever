@@ -40,6 +40,9 @@ type webDelivery struct {
 	gen  string // the recipient's generation when queued (queueGeneration)
 	// senderGen is an agent sender's generation when it posted.
 	senderGen string
+	// wait is the post's files on their way; nil for a post with none. e is
+	// then set once they are here.
+	wait *fileWait
 	// notice gathers the post's failures for one notice to an agent
 	// sender; nil for a person's post.
 	notice *postNotice
@@ -151,8 +154,8 @@ func (q *webQueues) fullLocked(d webDelivery) string {
 	return ""
 }
 
-// add queues d and starts its agent's drainer; it says why not when a share
-// is full.
+// add queues d and starts its agent's drainer, or first the fetching of its
+// files; it says why not when a share is full.
 func (q *webQueues) add(d webDelivery) string {
 	q.mu.Lock()
 	if q.pending == nil {
@@ -163,19 +166,52 @@ func (q *webQueues) add(d webDelivery) string {
 		return why
 	}
 	q.pending[d.slug] = append(q.pending[d.slug], d)
-	start := !q.draining[d.slug]
-	q.draining[d.slug] = true
-	if start {
+	if d.wait != nil {
 		q.jobs.Add(1)
+		go q.fetch(d)
+	} else {
+		q.drainLocked(d.slug)
 	}
 	q.mu.Unlock()
-	if start {
-		go q.b.drainWeb(d.slug)
-	}
 	return ""
 }
 
-// drainWeb delivers slug's queue in order until it is empty. It is the
+// drainLocked starts slug's drainer unless it runs. The caller holds q.mu.
+func (q *webQueues) drainLocked(slug string) {
+	if !q.draining[slug] {
+		q.draining[slug] = true
+		q.jobs.Add(1)
+		go q.b.drainWeb(slug)
+	}
+}
+
+// fetch gets d's files; d keeps its place in the queue meanwhile, and holds
+// up no other post in it.
+func (q *webQueues) fetch(d webDelivery) {
+	defer q.jobs.Done()
+	files := q.b.receiveFiles(q.b.background(), d.slug, d.p.sender.String(), d.p.msg.Room, d.p.msg.ID, d.p.msg.Files)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	d.wait.files, d.wait.ready = files, true
+	q.drainLocked(d.slug)
+}
+
+// notRecordedWhy is why a delivery with no record in the sent ledger fails.
+const notRecordedWhy = "the delivery cannot be recorded"
+
+// recordWeb writes d's sent-ledger record, with what became of its files.
+func (b *Broker) recordWeb(d *webDelivery, files []sentledger.PostFile) error {
+	post := d.p.post
+	post.Files = files
+	e, err := b.beginSend(d.cn, d.slug, b.ledgerKind(d.p.sender, d.p.tier), &post, func(ref string) string {
+		return refLine(d.p.marker, ref) + "\n" + d.p.missed[d.slug] + fileLines(files, d.p.msg.Text) + neutraliseMarkers(d.p.msg.Text)
+	})
+	d.e = e
+	return err
+}
+
+// drainWeb delivers slug's queue in order, but for the posts whose files are
+// still on their way, until nothing is left to deliver. It is the
 // room delivery queue on the reviewed list of senders
 // (TestSendersAreOnlyTheListedOnes): every post it sends passed postRoom
 // (the rooms) when it was stored, and passes stillDeliverable again
@@ -187,14 +223,17 @@ func (b *Broker) drainWeb(slug string) {
 		q.mu.Lock()
 		delete(q.inflight, slug)
 		list := q.pending[slug]
-		if len(list) == 0 {
-			delete(q.pending, slug)
+		i := slices.IndexFunc(list, func(d webDelivery) bool { return d.wait == nil || d.wait.ready })
+		if i < 0 {
+			if len(list) == 0 {
+				delete(q.pending, slug)
+			}
 			delete(q.draining, slug)
 			q.mu.Unlock()
 			return
 		}
-		d := list[0]
-		q.pending[slug] = list[1:]
+		d := list[i]
+		q.pending[slug] = slices.Concat(list[:i], list[i+1:])
 		q.inflight[slug] = d
 		q.mu.Unlock()
 		to := rooms.Agent(slug)
@@ -203,6 +242,13 @@ func (b *Broker) drainWeb(slug string) {
 		if !b.waitKeyboard(slug) {
 			// The broker is stopping: the post is not sent.
 			return
+		}
+		if d.wait != nil {
+			if err := b.recordWeb(&d, d.wait.files); err != nil {
+				b.endState(d.p, to, msgstore.StateFailed, notRecordedWhy)
+				b.noticeDone(d.notice, slug, notRecordedWhy)
+				continue
+			}
 		}
 		// stillDeliverable runs again once the pane lock is held: a member
 		// can be removed while the post waits for a typed write.

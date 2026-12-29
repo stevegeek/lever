@@ -47,10 +47,6 @@ func (s State) MsgStore() string { return filepath.Join(s.Dir, "msgstore") }
 // calls used (package usageledger): one JSON-lines file per UTC day.
 func (s State) UsageLedger() string { return filepath.Join(s.Dir, "usage-ledger") }
 
-// FilesLedger is the record of the chat page's file exchange (package
-// fileledger): uploads written by the remote proxy, shares by the broker.
-func (s State) FilesLedger() string { return filepath.Join(s.Dir, "files-ledger") }
-
 // VoiceModels holds the pinned Whisper models `lever voice fetch` downloads
 // (0700, each file 0600); a tool whose -models points here checks the model
 // before each whisper-server start. Never audio or a transcript.

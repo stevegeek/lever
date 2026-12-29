@@ -640,13 +640,12 @@ func TestSkillTargetsFollowAgentMessages(t *testing.T) {
 	}
 }
 
-// The file directions reach every rendered skill: each "off" block only
-// while that direction is off.
+// remote.files.shares: false reaches every rendered skill.
 func TestSkillTargetsFollowFileDirections(t *testing.T) {
 	app := &config.App{Name: "boss", Tree: t.TempDir(), Workers: []config.Worker{{Name: "w1"}},
 		Remote: config.Remote{Enabled: true, Files: config.Files{Enabled: true},
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
-	no := false
+	no, off := false, "You cannot send files on this instance"
 	has := func(word string) bool {
 		ts := skillTargets(app)
 		if len(ts) != 2 {
@@ -663,20 +662,16 @@ func TestSkillTargetsFollowFileDirections(t *testing.T) {
 		}
 		return n > 0
 	}
-	if has("uploads-off") || has("shares-off") {
-		t.Fatal("defaults render no direction block")
+	if has(off) {
+		t.Fatal("defaults say that files cannot be sent")
 	}
-	app.Remote.Files.Uploads = &no
-	if !has("uploads-off") || has("shares-off") {
-		t.Fatal("uploads: false")
-	}
-	app.Remote.Files.Uploads, app.Remote.Files.Shares = nil, &no
-	if has("uploads-off") || !has("shares-off") {
+	app.Remote.Files.Shares = &no
+	if !has(off) {
 		t.Fatal("shares: false")
 	}
 	app.Remote.Files.Enabled = false
-	if has("uploads-off") || has("shares-off") {
-		t.Fatal("files off renders no direction block")
+	if has(off) {
+		t.Fatal("files off says it too")
 	}
 }
 

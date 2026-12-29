@@ -155,7 +155,6 @@ func TestValidateHubStructural(t *testing.T) {
 		"labels_file":    {func(a *App) { a.Remote.LabelsFile = "l" }, "remote.labels_file is not available"},
 		"agent_messages": {func(a *App) { a.Remote.AgentMessages.Enabled = true }, "remote.agent_messages is not available"},
 		"push subject":   {func(a *App) { a.Remote.Push.Enabled = true }, "push.subject"},
-		"files":          {func(a *App) { a.Remote.Files.Enabled = true }, "remote.files is not available"},
 		"voice":          {func(a *App) { a.Remote.Voice.Enabled = true }, "remote.voice is not available"},
 		"wildcard":       {func(a *App) { a.Remote.AllowWildcardBind = true }, "remote.allow_wildcard_bind is not available"},
 		"forwarded host": {func(a *App) { a.Remote.TrustForwardedHost = true }, "remote.trust_forwarded_host is not available"},
@@ -164,10 +163,10 @@ func TestValidateHubStructural(t *testing.T) {
 		"contact": {func(a *App) {
 			a.Remote.AllowedUsers = append(a.Remote.AllowedUsers, RemoteUser{Login: "c@x", Tier: TierContact, Agents: []string{"hub"}})
 		}, "is a contact"},
-		"user files": {func(a *App) {
+		"user voice": {func(a *App) {
 			f := false
-			a.Remote.AllowedUsers[0].Files = &f
-		}, "is a contact or names agents, files or voice"},
+			a.Remote.AllowedUsers[0].Voice = &f
+		}, "is a contact or names agents or voice"},
 		"no name":  {func(a *App) { a.Name = "" }, "name is required"},
 		"bad name": {func(a *App) { a.Name = "Hub" }, "must match"},
 	} {
@@ -177,9 +176,12 @@ func TestValidateHubStructural(t *testing.T) {
 			t.Errorf("%s: %v (want %q)", name, err, tc.want)
 		}
 	}
-	// A loopback bind other than the default is fine.
+	// A loopback bind other than the default is fine, and so are files, with
+	// each login's own switch.
 	a = base()
 	a.Remote.Bind = "::1"
+	no := false
+	a.Remote.Files.Enabled, a.Remote.AllowedUsers[0].Files = true, &no
 	if err := a.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +194,6 @@ func TestHubRemoteRules(t *testing.T) {
 		"no subject":  {hubRemote + "  push: {enabled: true}\n", "push.subject"},
 		"bad subject": {hubRemote + "  push: {enabled: true, subject: op@example.com}\n", "push.subject"},
 		"test hosts":  {hubRemote + "  push: {test_hosts: [\"127.0.0.1:9447\"]}\n", "push.test_hosts is set but push is off"},
-		"files":       {hubRemote + "  files: {enabled: true}\n", `"remote.files" (line`},
 		"hub typing":  {hubRemote + "  hub_typing: true\n", `"remote.hub_typing" (line`},
 		"hub origins": {hubRemote + "  hub_origins: [\"https://a.example.com\"]\n", `"remote.hub_origins" (line`},
 		"wildcard":    {hubRemote + "  bind: 0.0.0.0\n  allow_wildcard_bind: true\n", `"remote.allow_wildcard_bind" (line`},
@@ -203,6 +204,10 @@ func TestHubRemoteRules(t *testing.T) {
 		if _, err := LoadHubAware(writeHub(t, "hub: {}\n", "", tc.remote)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v (want %q)", name, err, tc.want)
 		}
+	}
+	files, err := LoadHubAware(writeHub(t, "hub: {}\n", "", hubRemote+"  files: {enabled: true, scripts: false}\n"))
+	if err != nil || !files.FilesOn() || files.FilesScriptsOn() {
+		t.Fatalf("files: %v", err)
 	}
 	// Push is an instance's block, off unless enabled.
 	app, err := LoadHubAware(writeHub(t, "hub: {}\n", "", hubRemote+"  push: {enabled: true, subject: \"mailto:op@example.com\"}\n"))

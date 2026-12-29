@@ -137,27 +137,6 @@ func TestSpawnedListIsCachedAndFailsToNone(t *testing.T) {
 	}
 }
 
-// The file exchange refuses a spawned agent with the answer of a hidden
-// one, and the list tells the page so.
-func TestFilesNotOfferedForSpawnedAgents(t *testing.T) {
-	hub := newPageHub(t)
-	cfg := spawnedConfig(t, hub, nil)
-	cfg.Files = &FilesConfig{Tree: t.TempDir(), MaxBytes: 1 << 20, Extensions: []string{".txt"}, LedgerDir: t.TempDir(),
-		Workspaces: map[string]string{"boss": ".", "w1": "workers/w1", "w2": "workers/w2", "w3": "workers/w3"}}
-	h := newTestHandler(cfg)
-	_, ans := agentsAs(t, h, chatOp)
-	for _, a := range ans.Agents {
-		if a.NoFiles != (a.Name == "s-abc234") {
-			t.Errorf("%s noFiles %v", a.Name, a.NoFiles)
-		}
-	}
-	spawned := chatDo(h, chatOp, "GET", "/lever/api/files/s-abc234", "Sec-Fetch-Site", "same-origin")
-	hidden := chatDo(h, chatOp, "GET", "/lever/api/files/zz", "Sec-Fetch-Site", "same-origin")
-	if spawned.Code != http.StatusForbidden || spawned.Code != hidden.Code || spawned.Body.String() != hidden.Body.String() {
-		t.Fatalf("spawned %d %q, hidden %d %q", spawned.Code, spawned.Body, hidden.Code, hidden.Body)
-	}
-}
-
 func TestWakeASpawnedAgent(t *testing.T) {
 	hub := newPageHub(t)
 	wr := &wakeRec{}

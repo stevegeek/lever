@@ -26,8 +26,12 @@ import (
 //
 //	GET  /lever/api/rooms                                   200 {rooms}
 //	GET  /lever/api/rooms/{room}/messages?before=&limit=    200 ChatPage
-//	POST /lever/api/rooms/{room}/messages {text, key, wholeRoom?}  201 new, 200 replay
+//	POST /lever/api/rooms/{room}/messages {text, key, wholeRoom?, files?}  201 new, 200 replay
 //	POST /lever/api/rooms/{room}/read {id}                  204
+//	POST /lever/api/rooms/{room}/files (a form)             201 ChatUpload (files.go)
+//	DELETE /lever/api/rooms/{room}/files/{id}               204
+//	GET  /lever/api/rooms/{room}/messages/{id}/files/{n}    the file, to keep
+//	GET  /lever/api/rooms/{room}/messages/{id}/files/{n}/view  a picture or a text, to show
 //	GET  /lever/api/events                                  SSE (chatevents.go)
 //
 // The answers' JSON fields, for the page:
@@ -39,7 +43,9 @@ import (
 //	             only), state
 //	ChatPage:    messages: [ChatMessage] (oldest first), more, read, unread
 //	ChatMessage: id, seq, kind, fromKind, from, tier, mine, to, text, time,
-//	             states, imported
+//	             states, imported, files: [ChatFile], previewsOff
+//	ChatFile:    n, name, size, kind, preview
+//	ChatUpload:  id, name, size
 //	ChatSent:    message, unresolved, replay (201 new, 200 replay)
 //	errors:      error, and handles and first on unknown_mention
 //
@@ -66,6 +72,9 @@ const (
 	chatPageMax = 200
 	// chatBackendWait bounds one backend call for a page request.
 	chatBackendWait = 30 * time.Second
+	// chatFilesWait bounds a post with files, which the broker stores on the
+	// chat server first.
+	chatFilesWait = 10 * time.Minute
 	// maxChatIDLen bounds a message id taken from the page.
 	maxChatIDLen = 128
 )
@@ -123,6 +132,10 @@ type ChatMessage struct {
 	// Unverified: a remote message whose instance chat.instances pins, sent
 	// with a key the server gives that is not the pinned one.
 	Unverified bool `json:"unverified,omitempty"`
+	// Files are the message's files. PreviewsOff says that its agent has
+	// closed egress, so that none of them is shown in place.
+	Files       []ChatFile `json:"files,omitempty"`
+	PreviewsOff bool       `json:"previewsOff,omitempty"`
 	// Past: a remote message signed by a key that is no longer its
 	// instance's (pin history): shown, never pushed. The page
 	// is not told.
@@ -168,6 +181,8 @@ type ChatPost struct {
 	Text      string `json:"text"`
 	Key       string `json:"key"`
 	WholeRoom bool   `json:"wholeRoom,omitempty"`
+	// Files are the ids of files the login put aside for the room.
+	Files []string `json:"files,omitempty"`
 }
 
 // ChatSent answers a post: the message with its recipients and their
@@ -226,6 +241,14 @@ type ChatBackend interface {
 	Send(ctx context.Context, login, room string, post ChatPost) (sent ChatSent, created bool, err error)
 	// MarkRead moves login's own read mark in room to id.
 	MarkRead(ctx context.Context, login, room, id string) error
+	// Upload puts body aside for login's next post in room, and DropUpload
+	// drops one no post named. Upload closes body once nothing reads it.
+	Upload(ctx context.Context, login, room, name string, body io.ReadCloser) (ChatUpload, error)
+	DropUpload(ctx context.Context, login, room, id string) error
+	// File is file n of a message login may read; view asks for it only if
+	// it may be shown in place. The caller closes the bytes, which are f.Size
+	// long.
+	File(ctx context.Context, login, room, message string, n int, view bool) (f ChatFile, data io.ReadCloser, err error)
 	// Events streams every room's changes. It calls each with Kind "open"
 	// once the stream is up, and blocks until the stream ends.
 	Events(ctx context.Context, each func(ChatEvent)) error
@@ -242,6 +265,10 @@ func chatRefusal(err error) (int, string) {
 	var ce *ChatError
 	if !errors.As(err, &ce) {
 		return http.StatusServiceUnavailable, "unavailable"
+	}
+	switch ce.Word {
+	case "no-file", "full", "quota", "busy":
+		return fileWords[ce.Word], ce.Word
 	}
 	switch ce.Status {
 	case http.StatusBadRequest:
@@ -386,6 +413,9 @@ func (g *gate) serveRooms(c *call) {
 				m.State, _ = agentState(rec, found, recErr != nil)
 			}
 		}
+		if rm.Last != nil {
+			g.hideFiles(c.login, rm.Last)
+		}
 		rm.Unread = min(max(rm.Unread, 0), msgstore.MaxUnread)
 		out = append(out, rm)
 		roomIDs = append(roomIDs, rm.ID)
@@ -434,10 +464,23 @@ func (g *gate) serveRoomHistory(c *call) {
 	if page.Messages == nil {
 		page.Messages = []ChatMessage{}
 	}
+	for i := range page.Messages {
+		g.hideFiles(c.login, &page.Messages[i])
+	}
 	page.Unread = min(max(page.Unread, 0), msgstore.MaxUnread)
 	n := len(page.Messages)
 	c.line.Count = &n
 	g.answerChatJSON(c.w, c.r, c.line, DecisionChat, http.StatusOK, page)
+}
+
+// hideFiles: a login that may not use files reads their names only.
+func (g *gate) hideFiles(login string, m *ChatMessage) {
+	if g.filesOnFor(login) {
+		return
+	}
+	for i := range m.Files {
+		m.Files[i].Preview = false
+	}
 }
 
 // readChatBody decodes exactly one JSON object with only the fields of
@@ -471,7 +514,19 @@ func (g *gate) serveRoomPost(c *call) {
 		g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, word)
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
+	wait := chatBackendWait
+	if len(in.Files) > 0 {
+		if !g.filesOnFor(c.login) {
+			g.refuseFile(c, "off")
+			return
+		}
+		if g.files.cfg.NoUploads {
+			g.refuseFile(c, "uploads-off")
+			return
+		}
+		wait = chatFilesWait
+	}
+	ctx, cancel := context.WithTimeout(c.r.Context(), wait)
 	defer cancel()
 	sent, created, err := g.cfg.Chat.Send(ctx, c.login, room, in)
 	if err != nil {

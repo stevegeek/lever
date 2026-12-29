@@ -42,9 +42,6 @@ type agentEntry struct {
 	Activity string `json:"activity,omitempty"`
 	// Template: the agent was spawned from it (operator only).
 	Template string `json:"template,omitempty"`
-	// NoFiles: the file exchange is not offered for this agent (a spawned
-	// agent has no configured workspace for it yet).
-	NoFiles bool `json:"noFiles,omitempty"`
 }
 
 type agentsAnswer struct {
@@ -88,7 +85,8 @@ type filesInfo struct {
 	MaxBytes   int64    `json:"maxBytes"`
 	Extensions []string `json:"extensions"`
 	Uploads    bool     `json:"uploads"`
-	Shares     bool     `json:"shares"`
+	// Scripts: an HTML file's scripts run in its preview.
+	Scripts bool `json:"scripts"`
 }
 
 const (
@@ -241,7 +239,7 @@ func markSpawned(ans *agentsAnswer, spawned map[string]SpawnedAgent) {
 		if !ok {
 			continue
 		}
-		ans.Agents[i].Template, ans.Agents[i].NoFiles = a.Template, true
+		ans.Agents[i].Template = a.Template
 		if ans.Agents[i].Label == "" {
 			ans.Agents[i].Label = cmp.Or(a.Label, "from template "+a.Template)
 		}
@@ -344,7 +342,7 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	}
 	if g.filesOnFor(v.login) {
 		ans.Files = &filesInfo{MaxBytes: g.files.cfg.MaxBytes, Extensions: g.files.cfg.Extensions,
-			Uploads: !g.files.cfg.NoUploads, Shares: !g.files.cfg.NoShares}
+			Uploads: !g.files.cfg.NoUploads, Scripts: !g.files.cfg.NoScripts}
 	}
 	ans.NewConversation = v.tier == config.TierOperator && g.cfg.NewConversation != nil
 	ans.Terminal = v.tier == config.TierOperator && g.cfg.Terminal != nil

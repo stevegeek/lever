@@ -347,11 +347,25 @@ type VerifiedMessage struct {
 	Contacts bool     `json:"contacts,omitempty"`
 	// RoomID is the room's id, to answer in it with chat_send.
 	RoomID string `json:"room_id,omitempty"`
+	// Files are the message's files, from the record of the delivery.
+	Files []MessageFile `json:"files,omitempty"`
 	// Repeat marks a message this agent already verified at FirstVerified,
 	// within the grace period. A repeat carries no text and is not a second
 	// authority: act on it only if the message was not acted on yet.
 	Repeat        bool   `json:"repeat,omitempty"`
 	FirstVerified string `json:"first_verified,omitempty"`
+}
+
+// MessageFile is one file of a message: its name, size and SHA-256 as the
+// sender signed them. In a message_verify answer Path is where lever put it
+// for the caller, or Refused why the caller did not get it; chat_history
+// gives neither.
+type MessageFile struct {
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	SHA256  string `json:"sha256"`
+	Path    string `json:"path,omitempty"`
+	Refused string `json:"refused,omitempty"`
 }
 
 // The agent's chat tools (plan 3.7). The caller is always the mTLS
@@ -404,6 +418,9 @@ type ChatSendRequest struct {
 	// ReplyTo is the ref of the message this one answers, or empty: the
 	// broker addresses the answer to that message's sender.
 	ReplyTo string `json:"reply_to,omitempty"`
+	// Files are the paths of files in the caller's workspace to send with
+	// the message, which may then have no text.
+	Files []string `json:"files,omitempty"`
 }
 
 // ChatSendResponse answers PathChatSend, always with HTTP 200. OK: the
@@ -413,7 +430,10 @@ type ChatSendRequest struct {
 // contact's rule: not running, or its session not fresh). Unresolved holds
 // the mentions that named no member. Refused: Reason is one fixed word
 // (not-allowed, unknown_mention, bad-ref, limit, rate, too-long, empty,
-// bad-text, unavailable), with NextAllowedAt on a limit that time will lift.
+// bad-text, unavailable; and for files off, shares-off, too-many-files,
+// bad-path, not-found, symlink, hard-link, not-a-file, empty-file,
+// too-large, extension, quota, full, busy), with NextAllowedAt on a limit
+// that time will lift.
 type ChatSendResponse struct {
 	OK            bool     `json:"ok"`
 	ID            string   `json:"id,omitempty"`
@@ -463,6 +483,8 @@ type ChatHistoryMessage struct {
 	To   []string `json:"to,omitempty"`
 	Time string   `json:"time"`
 	Text string   `json:"text"`
+	// Files are the message's files.
+	Files []MessageFile `json:"files,omitempty"`
 }
 
 // ChatHistoryResponse answers PathChatHistory, always with HTTP 200.
@@ -479,72 +501,6 @@ type ChatHistoryResponse struct {
 	Before   uint64               `json:"before,omitempty"`
 	Reason   string               `json:"reason,omitempty"`
 	Note     string               `json:"note"`
-}
-
-// FilesListRequest asks PathFilesList for the caller's exchange with one
-// person, Contact (required: no call lists every person's files): the
-// person's handle, or the id of the caller's direct room with the person.
-type FilesListRequest struct {
-	Contact string `json:"contact,omitempty"`
-}
-
-// FilesListResponse answers PathFilesList: the contact with its directories
-// as the caller's container sees them, and the caller's recorded uploads from
-// and shares to it, oldest first. Note "rate", "contact-required" or
-// "not-a-contact" means nothing is listed.
-type FilesListResponse struct {
-	Enabled    bool          `json:"enabled"`
-	Note       string        `json:"note,omitempty"`
-	MaxBytes   int64         `json:"max_bytes,omitempty"`
-	Extensions []string      `json:"extensions,omitempty"`
-	Contacts   []FileContact `json:"contacts"`
-	Uploads    []FileInfo    `json:"uploads"`
-	Shares     []FileInfo    `json:"shares"`
-}
-
-// FileContact is one person the caller may share with: its handle (absent
-// for a person with none), the direct room's id, its tier, and its in and
-// out directories as the caller's container sees them.
-type FileContact struct {
-	Handle string `json:"handle,omitempty"`
-	Room   string `json:"room_id"`
-	Tier   string `json:"tier"`
-	InDir  string `json:"in_dir"`
-	OutDir string `json:"out_dir"`
-}
-
-// FileInfo is one recorded file: Path is where the caller's container sees
-// it, At RFC 3339 UTC.
-type FileInfo struct {
-	ID     string `json:"id"`
-	Handle string `json:"handle,omitempty"`
-	Name   string `json:"name"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
-	Path   string `json:"path"`
-	At     string `json:"at"`
-}
-
-// FileShareRequest asks PathFilesShare to record the file at Path (in the
-// caller's out directory for To) as shared with To: a handle or a direct
-// room id, as in FilesListRequest.
-type FileShareRequest struct {
-	To   string `json:"to"`
-	Path string `json:"path"`
-}
-
-// FileShareResponse answers PathFilesShare, always with HTTP 200. Refused:
-// Reason is one fixed word (not-a-contact, bad-path, not-found, symlink,
-// hard-link, not-a-file, too-large, extension, rate, off, shares-off,
-// unavailable).
-type FileShareResponse struct {
-	OK     bool   `json:"ok"`
-	Reason string `json:"reason,omitempty"`
-	Note   string `json:"note,omitempty"`
-	ID     string `json:"id,omitempty"`
-	Name   string `json:"name,omitempty"`
-	SHA256 string `json:"sha256,omitempty"`
-	Size   int64  `json:"size,omitempty"`
 }
 
 // DirectiveSubmitRequest is the {statement,signature} envelope of

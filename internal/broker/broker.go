@@ -20,6 +20,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
@@ -563,10 +564,11 @@ type Broker struct {
 	chatReads hourBudget
 
 	// files is remote.files. fileSends counts each sender's bytes of files
-	// over a day, fileRecv each agent's from each sender; uploads are the
+	// over a day and fileKept over the time they are kept, fileRecv each agent's from each sender; uploads are the
 	// page's files that wait for their post.
 	files       FilesConfig
 	fileSends   hourBudget
+	fileKept    hourBudget
 	fileRecv    hourBudget
 	uploads     uploads
 	places      messagePlaces
@@ -652,7 +654,7 @@ func (b *Broker) Start() {
 			b.sweepJob.Add(1)
 			go b.sweepOldPending(time.Now())
 		}
-		if b.files.Enabled && b.files.Tree != "" {
+		if b.files.Tree != "" { // with files off too: those received before still go
 			b.recJob.Add(1)
 			go b.runFileSweep()
 		}
@@ -787,7 +789,7 @@ func New(c Config) *Broker {
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(),
-		fileSends:   hourBudget{window: 24 * time.Hour}, fileRecv: hourBudget{window: 24 * time.Hour},
+		fileSends:   hourBudget{window: 24 * time.Hour}, fileRecv: hourBudget{window: 24 * time.Hour}, fileKept: hourBudget{window: chatfiles.Keep},
 		archiveDir: d.ArchiveDir, backupConversation: d.BackupConversation, dailyBackup: d.DailyBackup, removeConversations: d.RemoveConversations, conversationDir: d.ConversationDir, agentLoopEvery: time.Minute,
 		captureSem: make(chan struct{}, 1),
 		spawnRate:  newRateWindow(managerSpawnRateLimit), inheritedUnsettled: inherited,

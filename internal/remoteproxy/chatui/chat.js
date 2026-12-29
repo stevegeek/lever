@@ -71,6 +71,7 @@ import {
   voiceRequestMs,
   FILES_MAX,
   PAGE_WARNING,
+  canReachOut,
   PREVIEWS_OFF,
   filePagePath,
   filesOf,
@@ -101,6 +102,8 @@ import {
   AGENT_NAME,
   ROOM_ID,
   api,
+  POST_FILES_MS,
+  noFileText,
   postJSON,
   shown,
   hashRoom,
@@ -2444,14 +2447,15 @@ function drawFiles() {
 function card(room, m, f) {
   return fileCard(room, m, f, {
     icon: el.fileget.children[0],
+    none: noFileText(m, f, roster && roster.files),
     show: f.open ? (from) => viewFile(room, m, f, from) : null,
-    save: m.previewsOff && f.kind === 'page' ? (from) => warnFile(room, m, f, from) : null,
+    save: m.previewsOff && canReachOut(f) ? (from) => warnFile(room, m, f, from) : null,
   });
 }
 
 // fileBlock is a message's files: pictures shown, others as cards.
 function fileBlock(m) {
-  const drawn = JSON.stringify([filesOf(m), m.previewsOff]);
+  const drawn = JSON.stringify([filesOf(m), m.previewsOff, filesOf(m).map((f) => noFileText(m, f, roster && roster.files))]);
   const held = blocks.get(m.id);
   if (held && held.drawn === drawn) return held.node;
   const node = document.createElement('div');
@@ -2518,8 +2522,8 @@ function closeFile(refocus) {
   if (refocus) (from.isConnected ? from : inView(el.files)).focus();
 }
 
-// warnFile asks before the download of a page whose preview is off: its own
-// policy does not go with it.
+// warnFile asks before the download of a file whose preview is off and that
+// can reach the web: no policy of lever's goes with it.
 function warnFile(room, m, f, from) {
   setText(el.warntext, PAGE_WARNING);
   downloadLink(el.warnget, room, m, f);
@@ -2797,7 +2801,7 @@ function newKey() {
 // whole: the person confirmed "send to the whole room" after the server
 // refused a first name that is no member.
 function post({ c, text, files, key, whole }) {
-  return postJSON(`${roomPath(c.id)}/messages`, { text, key, ...(files.length ? { files: files.map((f) => f.id) } : {}), ...(whole ? { wholeRoom: true } : {}) });
+  return postJSON(`${roomPath(c.id)}/messages`, { text, key, ...(files.length ? { files: files.map((f) => f.id) } : {}), ...(whole ? { wholeRoom: true } : {}) }, files.length ? POST_FILES_MS : undefined);
 }
 
 // unclear: no answer, or a fault in between. The broker may have stored the
@@ -2837,8 +2841,13 @@ function errorWord(res) {
   return res && res.body && typeof res.body === 'object' && typeof res.body.error === 'string' ? res.body.error : '';
 }
 
-// sameSend: a, a job or a record, is a send of this text and these files.
-const sameSend = (a, text, files) => a.text === text && JSON.stringify((a.files || []).map((f) => f.id)) === JSON.stringify(files.map((f) => f.id));
+// sameSend: a, a job or a record, is a send of this text and these files. A
+// file uploaded again has another id and is the same file: the message then
+// keeps its key, and the server compares the content.
+const sameSend = (a, text, files) => {
+  const names = (l) => JSON.stringify(l.map((f) => [f.name, f.size]));
+  return a.text === text && names(a.files || []) === names(files);
+};
 
 // newJob is a send of text and files in room c. The same as the room's unsent
 // record goes under its key; reused: an earlier attempt may be stored under it.
@@ -3086,7 +3095,9 @@ async function deliver(job) {
     job.whole = true;
     res = await post(job);
   }
-  if (connectionState(res) !== 'lost') return { res };
+  // busy: an earlier attempt at this message, whose answer was lost, still
+  // stores its files, or other files are on their way.
+  if (connectionState(res) !== 'lost' && errorWord(res) !== 'busy') return { res };
   // It may be stored all the same.
   job.reused = true;
   return { res, lost: res };

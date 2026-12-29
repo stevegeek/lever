@@ -42,7 +42,9 @@ const rooms = [
   { id: rid(2), name: 'direct', shape: 'direct', canPost: true, members: [agent('closed'), me] },
   { id: rid(3), name: 'team', shape: 'group', canPost: true, members: [agent('design'), agent('closed'), me] },
 ];
-const at = (hm) => new Date(`2026-11-07T${hm}:00Z`).toISOString();
+// Yesterday: a file is offered for 30 days.
+const DAY = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+const at = (hm) => new Date(`${DAY}T${hm}:00Z`).toISOString();
 const mine = (seq, text, files, over) => ({ id: `m${seq}`, seq, kind: 'msg', fromKind: 'user', from: 'op', tier: 'operator', mine: true, text, time: at('09:41'), files, ...over });
 const said = (seq, from, text, files, over) => ({ id: `m${seq}`, seq, kind: 'msg', fromKind: 'agent', from, text, time: at('09:46'), files, ...over });
 const f = (n, name, size, kind, preview = true) => ({ n, name, size, kind, preview });

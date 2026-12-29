@@ -245,11 +245,11 @@ func Sweep(tree, ws string, before time.Time) (int, error) {
 }
 
 // Stage copies src, at most max bytes, into an unlinked 0600 temp file
-// outside the tree and returns it at offset 0 with its sha256 and size.
+// in dir (the system's own when "") and returns it at offset 0 with its sha256 and size.
 // Nothing is sent, served or put in an agent's tree before the whole of it
 // was read and every limit checked.
-func Stage(src io.Reader, max int64) (*os.File, string, int64, error) {
-	tmp, err := os.CreateTemp("", "lever-file-*")
+func Stage(dir string, src io.Reader, max int64) (*os.File, string, int64, error) {
+	tmp, err := os.CreateTemp(dir, "lever-file-*")
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("%w: %w", ErrStage, err)
 	}
@@ -294,11 +294,11 @@ func (h *hostWriter) Write(p []byte) (int, error) {
 }
 
 // OpenOut copies the file an agent of workspace ws names as p into a private
-// file and returns it with its name, SHA-256 and size: what is hashed, sent
+// file in the directory stage (see Stage) and returns it with its name, SHA-256 and size: what is hashed, sent
 // and signed is the copy, which the agent cannot change. p is a path in the
 // container or relative to the workspace. No link is followed, and the two
 // directories lever itself keeps in a tree are refused.
-func OpenOut(tree, ws, p string, max int64) (f *os.File, name, sha string, size int64, err error) {
+func OpenOut(stage, tree, ws, p string, max int64) (f *os.File, name, sha string, size int64, err error) {
 	p = path.Clean(strings.TrimPrefix(p, ContainerWorkspace+"/"))
 	if p == "." || strings.ContainsAny(p, "\\\x00") || !filepath.IsLocal(filepath.FromSlash(p)) {
 		return nil, "", "", 0, ErrBadPath
@@ -313,7 +313,7 @@ func OpenOut(tree, ws, p string, max int64) (f *os.File, name, sha string, size 
 		return nil, "", "", 0, err
 	}
 	defer src.Close()
-	f, sha, size, err = Stage(src, max)
+	f, sha, size, err = Stage(stage, src, max)
 	if err == nil && size == 0 {
 		f.Close()
 		f, err = nil, ErrEmpty

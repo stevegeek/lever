@@ -4,7 +4,7 @@
 // frame, and its own address is never opened as a tab.
 
 import { pageAt } from './base.js';
-import { PAGE_WARNING, PREVIEWS_OFF, agentList, api, errorText, filesOf, fromName, historyItems, historyPath, sizeText, when } from './chatcore.js';
+import { PAGE_WARNING, PREVIEWS_OFF, agentList, api, canReachOut, errorText, filesOf, fromName, historyItems, historyPath, sizeText, when } from './chatcore.js';
 import { downloadLink, make, showFile } from './fileview.js';
 
 const PAGE = 50;
@@ -50,7 +50,7 @@ async function start() {
   downloadLink($('fileget'), room, m, f);
   $('fileget').hidden = false;
   if (f.open) void showFile($('filebody'), { room, m, f, roster, links: false, rows: sub, ready: () => $('fileget').focus() });
-  else if (m.previewsOff) say(PREVIEWS_OFF, ...(f.kind === 'page' ? [PAGE_WARNING] : []));
+  else if (m.previewsOff) say(PREVIEWS_OFF, ...(canReachOut(f) ? [PAGE_WARNING] : []));
   else say('This type of file cannot be shown here. Download it to open it.');
 }
 

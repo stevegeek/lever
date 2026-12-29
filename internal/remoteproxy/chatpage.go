@@ -39,7 +39,7 @@ import (
 //go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/sidecol.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
 //go:embed chatui/attach.js chatui/fileview.js chatui/file.html chatui/file.js
 //go:embed chatui/farview.js chatui/embedterminal.html chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css
-//go:embed chatui/*.html chatui/terminal.css chatui/terminal.js
+//go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
 

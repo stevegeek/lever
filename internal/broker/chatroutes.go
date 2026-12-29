@@ -460,13 +460,17 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 	}
 	opts, stored := postOpts{wholeRoom: req.WholeRoom}, func(bool) {}
 	if len(req.Files) > 0 {
-		opts.files, stored, ok = b.uploads.take(strings.ToLower(req.Login), b.roomID(room), req.Key, req.Files)
-		if !ok || len(req.Files) > msgstore.MaxFiles {
-			if ok {
-				stored(false)
+		word := refuseNoFile
+		if len(req.Files) <= msgstore.MaxFiles {
+			opts.files, stored, word = b.uploads.take(strings.ToLower(req.Login), b.roomID(room), req.Key, req.Files)
+		}
+		if word != "" {
+			b.audit("chat", actor, "deny", "send in "+keyKind(room)+" room: "+word)
+			rf := refusedNoFile
+			if word == refuseFilesBusy {
+				rf = refuseChat(http.StatusTooManyRequests, word, "a message with these files is being stored")
 			}
-			b.audit("chat", actor, "deny", "send in "+keyKind(room)+" room: "+refuseNoFile)
-			writeChatRefusal(w, refusedNoFile)
+			writeChatRefusal(w, rf)
 			return
 		}
 	}

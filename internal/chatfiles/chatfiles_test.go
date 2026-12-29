@@ -212,7 +212,7 @@ func TestOpenOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"out/r.csv", "/workspace/out/r.csv", "./out/r.csv"} {
-		f, name, sha, size, err := OpenOut(tree, "workers/w1", p, 8)
+		f, name, sha, size, err := OpenOut("", tree, "workers/w1", p, 8)
 		if err != nil || name != "r.csv" || size != 3 || len(sha) != 64 {
 			t.Fatal(p, name, size, err)
 		}
@@ -233,7 +233,7 @@ func TestOpenOut(t *testing.T) {
 		".lever/ticket": ErrBadPath, `a\b`: ErrBadPath, "link.txt": fsutil.ErrSymlink, "hard.txt": fsutil.ErrHardLink,
 		"out": fsutil.ErrNotRegularFile, "none": os.ErrNotExist, "empty.txt": ErrEmpty, "big.txt": fsutil.ErrFileTooLarge,
 	} {
-		if f, _, _, _, err := OpenOut(tree, "workers/w1", p, 8); f != nil || !errors.Is(err, want) {
+		if f, _, _, _, err := OpenOut("", tree, "workers/w1", p, 8); f != nil || !errors.Is(err, want) {
 			t.Errorf("%q: %v, want %v", p, err, want)
 		}
 	}
@@ -275,7 +275,7 @@ func TestContainerPath(t *testing.T) {
 }
 
 func TestStageIsPrivateAndBounded(t *testing.T) {
-	f, sha, n, err := Stage(strings.NewReader("hello"), 10)
+	f, sha, n, err := Stage("", strings.NewReader("hello"), 10)
 	if err != nil || n != 5 || len(sha) != 64 {
 		t.Fatal(sha, n, err)
 	}
@@ -286,7 +286,7 @@ func TestStageIsPrivateAndBounded(t *testing.T) {
 	if b, _ := io.ReadAll(f); string(b) != "hello" {
 		t.Fatalf("%q", b)
 	}
-	if _, _, _, err := Stage(strings.NewReader("12345"), 4); !errors.Is(err, ErrTooLarge) {
+	if _, _, _, err := Stage("", strings.NewReader("12345"), 4); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -296,11 +296,11 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("client went away") }
 
 func TestStageTellsABodyErrorFromAHostFault(t *testing.T) {
-	if _, _, _, err := Stage(failingReader{}, 10); err == nil || errors.Is(err, ErrStage) {
+	if _, _, _, err := Stage("", failingReader{}, 10); err == nil || errors.Is(err, ErrStage) {
 		t.Fatalf("a body error is not a host fault: %v", err)
 	}
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
-	if _, _, _, err := Stage(strings.NewReader("x"), 10); !errors.Is(err, ErrStage) {
+	if _, _, _, err := Stage("", strings.NewReader("x"), 10); !errors.Is(err, ErrStage) {
 		t.Fatalf("no temp dir: %v", err)
 	}
 }

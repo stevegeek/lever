@@ -36,6 +36,9 @@ type FilesConfig struct {
 	// spawned agent's is in its record.
 	Tree       string
 	Workspaces map[string]string
+	// Stage is the directory of the private copies files pass through (""
+	// is the system's temporary one, which may be memory).
+	Stage      string
 	MaxBytes   int64
 	Extensions []string
 	// NoShares: this instance's agents send no files.
@@ -55,6 +58,14 @@ const (
 	// a login uploads, and what one agent here takes from one sender.
 	fileSendBytesPerDay = 1 << 30
 	fileRecvBytesPerDay = 512 << 20
+	// What the chat server keeps of one sender's files, at most: a part of
+	// its store for an instance's rooms (2 GiB), so that no agent and no
+	// contact fills it for everyone. An operator has the day's limit only.
+	fileKeptAgent   = 512 << 20
+	fileKeptContact = 256 << 20
+	// filePageScan is how much of an HTML file is read to tell its sender
+	// what will not load.
+	filePageScan = 4 << 20
 	// filePutTime bounds storing the files of one message.
 	filePutTime = 4 * time.Minute
 	// fileBusyTries is how often a transfer the chat server has no room for
@@ -80,12 +91,59 @@ const (
 	refuseFileQuota  = "quota"
 	refuseFilesFull  = "full"
 	refuseFilesBusy  = "busy"
+	refuseFilesWait  = "waiting"
 	refuseNoFile     = "no-file"
 	refuseGone       = "gone"
 	refuseNoPreview  = "no-preview"
 	refuseBadForm    = "bad-form"
 	fileNotesGeneral = "see the skill's rules for files"
 )
+
+// sendLeft says whether sender may send any more bytes of files: nothing is
+// copied for one that may not.
+func (b *Broker) sendLeft(sender rooms.Party) bool {
+	return b.fileSends.fits(sender.String(), b.now(), 1, 0, fileSendBytesPerDay) && b.keepsFiles(sender, 1)
+}
+
+// keepLimit is how many bytes of sender's files the chat server keeps (0: no
+// limit of the sender's own).
+func (b *Broker) keepLimit(sender rooms.Party) int {
+	switch {
+	case sender.Kind == rooms.KindAgent:
+		return fileKeptAgent
+	case b.roomq().Tier(sender.Name) == rooms.TierContact:
+		return fileKeptContact
+	}
+	return 0
+}
+
+// keepsFiles says whether n more bytes of sender's files may be kept; they
+// count once their message is stored.
+func (b *Broker) keepsFiles(sender rooms.Party, n int) bool {
+	return b.fileKept.fits(sender.String(), b.now(), n, 0, b.keepLimit(sender))
+}
+
+// newBytes is the size of the files that are not on the chat server yet.
+func newBytes(files []postFile) (n int) {
+	for _, f := range files {
+		if f.data != nil {
+			n += int(f.Size)
+		}
+	}
+	return n
+}
+
+const fileQuotaNote = "too many bytes of files: at most 1 GiB in a day, and in 30 days 512 MiB for an agent and 256 MiB for a contact"
+
+// stageRoom reports whether the disk of the private copies has room for n
+// more bytes.
+func (b *Broker) stageRoom(n int64) error {
+	free, err := freeBytes(cmp.Or(b.files.Stage, os.TempDir()))
+	if err == nil && free < fileDiskFree+uint64(n) {
+		err = errors.New("the disk is nearly full")
+	}
+	return err
+}
 
 // postFile is one file of a post under way: what is signed, and the private
 // copy its bytes are read from (nil: a post of the same key stored it).
@@ -148,8 +206,12 @@ func (b *Broker) agentFiles(slug string, paths []string) (files []postFile, outs
 		b.audit("files", slug, "error", "send: "+err.Error())
 		return refuse(refuseUnavailable, "lever has no workspace for you")
 	}
+	if err := b.stageRoom(int64(len(paths)) * b.files.MaxBytes); err != nil {
+		b.audit("files", slug, "error", "send: "+err.Error())
+		return refuse(refuseUnavailable, "lever cannot copy your files now")
+	}
 	for _, p := range paths {
-		data, name, sha, size, err := chatfiles.OpenOut(b.files.Tree, ws, p, b.files.MaxBytes)
+		data, name, sha, size, err := chatfiles.OpenOut(b.files.Stage, b.files.Tree, ws, p, b.files.MaxBytes)
 		if err != nil {
 			word := fileFault(err)
 			return refuse(word, "a file is refused ("+word+"): "+fileNotesGeneral)
@@ -159,7 +221,7 @@ func (b *Broker) agentFiles(slug string, paths []string) (files []postFile, outs
 			return refuse(refuseExtension, "this instance takes files of these types: "+strings.Join(b.files.Extensions, ", "))
 		}
 		if chatfiles.Kind(name) == chatfiles.KindPage {
-			raw, err := io.ReadAll(io.NewSectionReader(data, 0, size))
+			raw, err := io.ReadAll(io.NewSectionReader(data, 0, min(size, filePageScan)))
 			outside = outside || err == nil && chatfiles.NeedsOutside(raw)
 		}
 	}
@@ -300,7 +362,7 @@ func (b *Broker) fetchFile(ctx context.Context, roomID, msgID string, f msgstore
 		if size != f.Size {
 			return errNotTheFile
 		}
-		data, sha, n, err := chatfiles.Stage(r, f.Size)
+		data, sha, n, err := chatfiles.Stage(b.files.Stage, r, f.Size)
 		if err != nil {
 			if errors.Is(err, chatclient.ErrBreach) || errors.Is(err, chatfiles.ErrTooLarge) {
 				return errNotTheFile

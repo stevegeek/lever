@@ -135,15 +135,23 @@ func (u *uploads) drop(login, room, id string) {
 }
 
 // take lends the uploads ids to a post of login in room under key; done ends
-// the loan, and uses them up when the message is stored.
-func (u *uploads) take(login, room, key string, ids []string) (files []postFile, done func(stored bool), ok bool) {
+// the loan, and uses them up when the message is stored. word refuses:
+// refuseFilesBusy while another post of them is under way (the same one,
+// whose answer was lost), else refuseNoFile.
+func (u *uploads) take(login, room, key string, ids []string) (files []postFile, done func(stored bool), word string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for i, id := range ids {
 		x := u.m[id]
-		if x == nil || x.login != login || x.room != room || x.busy || x.key != "" && x.key != key || slices.Contains(ids[:i], id) {
-			return nil, nil, false
+		if x == nil || x.login != login || x.room != room || x.key != "" && x.key != key || slices.Contains(ids[:i], id) {
+			return nil, nil, refuseNoFile
 		}
+		if x.busy {
+			word = refuseFilesBusy
+		}
+	}
+	if word != "" {
+		return nil, nil, word
 	}
 	for _, id := range ids {
 		u.m[id].busy = true
@@ -160,7 +168,7 @@ func (u *uploads) take(login, room, key string, ids []string) (files []postFile,
 				x.file.data, x.key = nil, key
 			}
 		}
-	}, true
+	}, ""
 }
 
 // handleOperatorChatUpload puts a file aside for one post of the login in
@@ -191,7 +199,15 @@ func (b *Broker) handleOperatorChatUpload(w http.ResponseWriter, r *http.Request
 		deny(http.StatusUnsupportedMediaType, refuseExtension, "this type of file is not taken")
 		return
 	}
-	data, sha, size, err := chatfiles.Stage(r.Body, b.files.MaxBytes)
+	if !b.sendLeft(rooms.User(login)) {
+		deny(http.StatusTooManyRequests, refuseFileQuota, "too many bytes of files")
+		return
+	}
+	if err := b.stageRoom(b.files.MaxBytes); err != nil {
+		b.chatUnavailable(w, actor, "upload", err)
+		return
+	}
+	data, sha, size, err := chatfiles.Stage(b.files.Stage, r.Body, b.files.MaxBytes)
 	switch {
 	case errors.Is(err, chatfiles.ErrTooLarge):
 		deny(http.StatusRequestEntityTooLarge, refuseTooLarge, "the file is too large")
@@ -210,13 +226,13 @@ func (b *Broker) handleOperatorChatUpload(w http.ResponseWriter, r *http.Request
 	f := postFile{File: msgstore.File{Name: name, Size: size, SHA256: sha}, data: data}
 	if !b.fileSends.take(rooms.User(login).String(), b.now(), int(size), 0, fileSendBytesPerDay) {
 		data.Close()
-		deny(http.StatusTooManyRequests, refuseFileQuota, "too many bytes of files today")
+		deny(http.StatusTooManyRequests, refuseFileQuota, "too many bytes of files")
 		return
 	}
 	id, ok := b.uploads.add(strings.ToLower(login), b.roomID(room), f, b.files.MaxBytes)
 	if !ok {
 		data.Close()
-		deny(http.StatusTooManyRequests, refuseFileQuota, "too many files wait for a message")
+		deny(http.StatusTooManyRequests, refuseFilesWait, "too many files wait for a message")
 		return
 	}
 	b.audit("files", actor, "allow", "upload for "+keyKind(room)+" room", "size", size)

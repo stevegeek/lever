@@ -388,7 +388,8 @@ keeps the instance local.
   - *An agent with closed egress* gets no preview at all, since any request the reader's browser makes for its
     file would be a way out. Its own broker signs that into the message, from the same record that closes its
     model calls, and one that cannot be read counts as closed. A reader's instance needs no knowledge of
-    the agent. An instance that is taken over can leave the mark out.
+    the agent. An instance that is taken over can leave the mark out, and an agent
+    with internet access that passes the file on sends it without the mark: it could send the content out itself.
   - *A message this instance could not verify* has files to download and none to preview.
 - **What a page frames.** `frame-src` names this instance's own terminals, its frames for HTML files and the pinned instances with
   `frames: true`. The frame is

@@ -202,6 +202,16 @@ func TestUploadsAreOneLoginsForOnePost(t *testing.T) {
 		}
 	}
 	drop(op2Login) // not its own: nothing happens
+	// While a post holds them, the same post again is asked to wait: its
+	// first answer may have been lost.
+	_, done, word := f.b.uploads.take(opLogin, room, "k1", []string{up.ID})
+	if word != "" {
+		t.Fatal(word)
+	}
+	if _, w := postFilesAs(t, f.b, opLogin, room, "x", "k1", up.ID); w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), refuseFilesBusy) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	done(false)
 	first, w := postFilesAs(t, f.b, opLogin, room, "x", "k1", up.ID)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("%d %s", w.Code, w.Body)
@@ -244,13 +254,12 @@ func TestUploadLimits(t *testing.T) {
 			t.Errorf("%s: %d %s", name, w.Code, w.Header().Get(ReasonHeader))
 		}
 	}
-	var last int
+	var last *httptest.ResponseRecorder
 	for range uploadsPerLogin + 1 {
-		_, w := uploadAs(t, f.b, opLogin, room, "a.txt", "x")
-		last = w.Code
+		_, last = uploadAs(t, f.b, opLogin, room, "a.txt", "x")
 	}
-	if last != http.StatusTooManyRequests {
-		t.Fatalf("one login may hold any number of uploads: %d", last)
+	if last.Code != http.StatusTooManyRequests || last.Header().Get(ReasonHeader) != refuseFilesWait {
+		t.Fatalf("one login may hold any number of uploads: %d %s", last.Code, last.Body)
 	}
 	off := chatBroker(t)
 	if _, w := uploadAs(t, off.b, opLogin, off.id(rooms.DirectKey("scratch", opLogin)), "a.txt", "x"); w.Header().Get(ReasonHeader) != refuseOff {
@@ -290,7 +299,7 @@ func TestChatSendFiles(t *testing.T) {
 	if n := f.roomLen(t, rooms.DirectKey("scratch", opLogin)); n != 0 || f.chat.puts != 0 {
 		t.Fatalf("a refused file left %d messages and %d puts", n, f.chat.puts)
 	}
-	if r := send("/workspace/out/r.csv", "out/r.csv"); !r.OK || r.Note != "" {
+	if r := send("/workspace/out/r.csv", "out/r.csv"); !r.OK || r.Note != "1 of the files left out: the same content as another" {
 		t.Fatalf("%+v", r)
 	}
 	msgs := f.all(t, rooms.DirectKey("scratch", opLogin))
@@ -680,5 +689,104 @@ func TestFilesOfAQueuedMessage(t *testing.T) {
 	}
 	if len(f.b.queuedFiles.waits) != 0 {
 		t.Fatal("the broker still holds a sent message's files")
+	}
+}
+
+// An agent that stops while a message's files are on their way gets the
+// message when it runs again, as one posted to a stopped agent.
+func TestAnAgentThatStopsDuringTheFetchKeepsItsMessage(t *testing.T) {
+	tree := t.TempDir()
+	f := roomBroker(t, "running", withFiles(tree))
+	putFile(t, tree, "w/worker/a.txt", "one")
+	started, arrive := make(chan struct{}, 4), make(chan struct{})
+	chatOf(t, f.b).getFile = func(context.Context, string, string, string) (io.ReadCloser, int64, error) {
+		started <- struct{}{}
+		<-arrive
+		return io.NopCloser(strings.NewReader("one")), 3, nil
+	}
+	if r := sendFilesAs(t, f.b, "worker", wire.ChatSendRequest{Room: "core", Text: "@scratch look", Files: []string{"a.txt"}}); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	<-started
+	f.setPhase("scratch", "suspended")
+	close(arrive)
+	settle(f.b)
+	f.b.queueJobs.Wait()
+	if n := len(f.sentTo("scratch")); n != 0 || len(f.queued(t, "scratch")) != 1 {
+		t.Fatalf("%d sent, %d queued", n, len(f.queued(t, "scratch")))
+	}
+	f.setPhase("scratch", "running")
+	f.b.deliverQueued(context.Background(), "scratch")
+	eventually(t, "the message to be sent", func() bool { return len(f.sentTo("scratch")) == 1 })
+	f.b.queueJobs.Wait()
+	if body := f.sentTo("scratch")[0].Body; !strings.Contains(body, `"a.txt" (3 bytes): /workspace/.lever-files/in/`) {
+		t.Fatalf("%q", body)
+	}
+}
+
+// Files received earlier are removed at their time with files off too.
+func TestOldReceivedFilesGoWithFilesOff(t *testing.T) {
+	tree := t.TempDir()
+	f := chatBroker(t, withFiles(tree), func(c *Config) { c.Files.Enabled = false })
+	rel, err := chatfiles.Store(tree, chatfiles.InDir("w/scratch", "m1"), "a.txt", strings.NewReader("x"), shaOf("x"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.b.sweepFiles()
+	full := filepath.Join(tree, "w/scratch", strings.TrimPrefix(rel, "w/scratch/"))
+	if _, err := os.Stat(full); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-chatfiles.Keep - time.Hour)
+	if err := os.Chtimes(filepath.Dir(full), old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.b.sweepFiles()
+	if _, err := os.Stat(full); err == nil {
+		t.Fatal("an old file stayed")
+	}
+}
+
+// No agent and no contact fills the store for everyone: what is kept of each
+// is bounded, an operator's by the day only.
+func TestWhatIsKeptOfOneSendersFiles(t *testing.T) {
+	tree := t.TempDir()
+	f := chatBroker(t, withFiles(tree))
+	putFile(t, tree, "w/scratch/a.txt", "one")
+	send := func() wire.ChatSendResponse {
+		return sendFilesAs(t, f.b, "scratch", wire.ChatSendRequest{Room: f.id(rooms.DirectKey("scratch", opLogin)), Text: "x", Files: []string{"a.txt"}})
+	}
+	agent := rooms.Agent("scratch")
+	f.b.fileKept.take(agent.String(), time.Now(), fileKeptAgent-4, 0, 0)
+	if r := send(); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if r := send(); r.Reason != refuseFileQuota || !f.b.sendLeft(agent) {
+		t.Fatalf("%+v", r)
+	}
+	f.b.fileKept.take(agent.String(), time.Now(), 1, 0, 0)
+	if r := send(); r.Reason != refuseFileQuota || f.b.sendLeft(agent) {
+		t.Fatalf("%+v", r)
+	}
+	for login, left := range map[string]bool{opLogin: true, contactLogin: false} {
+		f.b.fileKept.take(rooms.User(login).String(), time.Now(), fileKeptContact, 0, 0)
+		if f.b.sendLeft(rooms.User(login)) != left {
+			t.Errorf("%s: left %v", login, !left)
+		}
+	}
+}
+
+// The private copies need room on the disk.
+func TestNoCopyOnAFullDisk(t *testing.T) {
+	tree := t.TempDir()
+	f := chatBroker(t, withFiles(tree))
+	putFile(t, tree, "w/scratch/a.txt", "one")
+	freeSpace(t, 1<<20)
+	room := f.id(rooms.DirectKey("scratch", opLogin))
+	if r := sendFilesAs(t, f.b, "scratch", wire.ChatSendRequest{Room: room, Text: "x", Files: []string{"a.txt"}}); r.Reason != refuseUnavailable {
+		t.Fatalf("%+v", r)
+	}
+	if _, w := uploadAs(t, f.b, opLogin, room, "a.txt", "x"); w.Code != http.StatusServiceUnavailable {
+		t.Fatal(w.Code)
 	}
 }

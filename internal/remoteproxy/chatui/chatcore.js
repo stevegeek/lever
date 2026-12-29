@@ -892,10 +892,22 @@ export function externalLink(raw) {
   } catch {
     return null;
   }
-  if (!/^https?:$/.test(u.protocol) || !u.hostname) return null;
+  if (!/^https?:$/.test(u.protocol) || !u.hostname || ownFile(u)) return null;
   // A host in punycode (a label starting xn--) was written with letters a to z
   // cannot spell, however the address was written.
   return { href: u.href, host: u.host, creds: !!(u.username || u.password), idn: /(^|[.])xn--/i.test(u.hostname) };
+}
+
+// ownFile is whether u is an address of this page's own API. A link to one in
+// a message would download a file past the page's words about it.
+function ownFile(u) {
+  const here = globalThis.location;
+  if (!here || u.hostname !== here.hostname) return false;
+  try {
+    return /[/]lever[/]+api([/]|$)/.test(decodeURIComponent(u.pathname));
+  } catch {
+    return true;
+  }
 }
 
 // A link in text is the longest run after the web scheme and two slashes with
@@ -1063,6 +1075,10 @@ const SEND_WORDS = {
   origin: 'the request did not come from this page',
   'no-file': 'a file waited too long and must upload again; press Send when it has',
   full: 'the chat server has no room for more files',
+  quota: 'too much sent in files for now; wait a while',
+  busy: 'other files are being sent; try again in a moment',
+  off: 'files are off here',
+  'uploads-off': 'sending files is off here',
 };
 
 // One fixed phrase per reason word the page knows, else the answer's text.
@@ -1502,6 +1518,9 @@ export function pushView({ available, permission, subscribed, busy, error }) {
 
 export const AGENT_NAME = NAME;
 export const FILES_MAX = 8; // in one message
+const FILE_KEEP_MS = 30 * 86400000; // the chat server's
+// Longer than the proxy waits for a post that stores files, so its answer comes first.
+export const POST_FILES_MS = 11 * 60000;
 export const UPLOAD_MS = 3600000; // the server's own body deadline: 10 min plus max_bytes at 64 KiB/s, at most 1 h
 
 export function filesConfig(body) {
@@ -1553,7 +1572,10 @@ export const framePath = (room, m, n) => `/lever/view/${fileKey(room, m, n)}`;
 export const filePagePath = (room, m, n) => `/lever/file/${fileKey(room, m, n)}#${m.seq}`;
 
 export const PREVIEWS_OFF = 'Previews are off for this agent. It has no internet access, and a preview could give it a way out.';
-export const PAGE_WARNING = 'Opened on your computer, this page can reach the internet.';
+export const PAGE_WARNING = 'Opened on your computer, this file can reach the internet.';
+// canReachOut is whether the program that opens a file of this kind on a
+// computer may load something from the web for it.
+export const canReachOut = (f) => ['page', 'pdf', 'other'].includes(f.kind);
 
 // pageNotice stands before and above a page someone made.
 export function pageNotice(name, scripts) {
@@ -1564,7 +1586,21 @@ export function viewErrorText(status, body) {
   const word = body && typeof body === 'object' ? body.error : '';
   if (word === 'gone') return 'This file is gone: files are kept for 30 days.';
   if (word === 'too-large') return 'This file is too large to show here. Download it to read it.';
+  if (word === 'rate' || word === 'busy') return 'Too many files at once. Try again in a moment.';
+  if (word === 'unavailable') return 'Files are unavailable right now. Try again in a moment.';
+  if (word === 'off') return 'Files are off here.';
+  if (word === 'no-preview') return 'This file cannot be shown here. Download it to open it.';
+  if (word === 'not-found') return 'This file was not found.';
   return `This file cannot be shown: ${errorText(status, body)}`;
+}
+
+// noFileText is why the server would refuse file f of message m, download
+// included, or '': cfg is the page's own rule for files, null for off.
+export function noFileText(m, f, cfg, now = Date.now()) {
+  if (!cfg) return 'Files are off here';
+  if (!cfg.extensions.includes(extension(f.name))) return 'This type is not taken here';
+  if (f.size > cfg.maxBytes) return 'Too big for here';
+  return now - Date.parse(m.time) > FILE_KEEP_MS ? 'No longer kept' : '';
 }
 
 export function sizeText(n) {
@@ -1611,6 +1647,7 @@ const UPLOAD_WORDS = {
   rate: 'Too many uploads this hour',
   quota: 'Too much uploaded today',
   busy: 'Other uploads are under way',
+  waiting: 'Too many files wait for a message. Send some, or wait an hour',
   timeout: 'The upload took too long',
   'bad-form': 'The upload was not understood',
   origin: 'The upload did not come from this page',

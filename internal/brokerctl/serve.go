@@ -234,7 +234,7 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 		cfg.MessageQueue = broker.MessageQueueConfig{Dir: st.MessageQueue(), MaxMessages: q.MaxMessages, MaxBytes: q.MaxBytes, Expiry: q.Expiry}
 	}
 	cfg.AgentMessages = AgentMessages(app)
-	cfg.Files = Files(app)
+	cfg.Files = stagedFiles(app, st)
 	cfg.Dispatch.BeginSession = func(agent string) func() error { return BeginSession(app, st, version, agent) }
 	// With the state directory inside the tree an agent could rewrite the
 	// registry (a record's template or spawner), so no agent is spawned or

@@ -300,9 +300,16 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			}
 		}
 	}
+	n := newBytes(opt.files)
+	if n > 0 && !b.keepsFiles(sender, n) {
+		return postResult{}, refuseChat(http.StatusTooManyRequests, refuseFileQuota, fileQuotaNote)
+	}
 	res, r := b.postOnce(ctx, sender, room, text, key, opt)
 	if r == refusedNoFile {
 		res, r = b.postOnce(ctx, sender, room, text, key, opt)
+	}
+	if n > 0 && r == nil && !res.Replay {
+		b.fileKept.take(sender.String(), b.now(), n, 0, 0)
 	}
 	return res, r
 }

@@ -10,8 +10,9 @@ func TestFilesConfigFromApp(t *testing.T) {
 	no := false
 	app := &config.App{Name: "hello", Tree: t.TempDir(), Workers: []config.Worker{{Name: "w1", Dir: "workers/w1"}},
 		Remote: config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{{Login: "op@x"}}}}
-	if Files(app).Enabled {
-		t.Fatal("off by default")
+	// The tree is passed on with files off too: old received files still go.
+	if c := Files(app); c.Enabled || c.Tree != app.Tree || c.Workspaces["w1"] == "" {
+		t.Fatalf("off by default: %+v", c)
 	}
 	app.Remote.Files.Enabled = true
 	c := Files(app)

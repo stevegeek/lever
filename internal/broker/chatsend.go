@@ -6,6 +6,7 @@ package broker
 // the text.
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -77,14 +78,13 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	outside := false
 	if len(req.Files) > 0 {
 		var rf *refusal
-		if opts.files, outside, rf = b.agentFiles(p.Name, req.Files); rf == nil {
+		over := refuseChat(http.StatusTooManyRequests, refuseFileQuota, fileQuotaNote)
+		if !b.sendLeft(p) {
+			rf = over // nothing is copied for one with nothing left
+		} else if opts.files, outside, rf = b.agentFiles(p.Name, req.Files); rf == nil {
 			defer closeFiles(opts.files)
-			bytes := 0
-			for _, f := range opts.files {
-				bytes += int(f.Size)
-			}
-			if !b.fileSends.take(p.String(), b.now(), bytes, 0, fileSendBytesPerDay) {
-				rf = refuseChat(http.StatusTooManyRequests, refuseFileQuota, "too many bytes of files today")
+			if !b.fileSends.take(p.String(), b.now(), newBytes(opts.files), 0, fileSendBytesPerDay) {
+				rf = over
 			}
 		}
 		if rf != nil {
@@ -109,6 +109,9 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	// have named one: the note says so.
 	if away := b.foreignTo(res.Msg); len(away) > 0 {
 		out.Note = "addressed to " + strings.Join(away, ", ") + ", of another instance"
+	}
+	if n := len(req.Files) - len(res.Msg.Files); n > 0 {
+		out.Note = strings.TrimPrefix(fmt.Sprintf("%s; %d of the files left out: the same content as another", out.Note, n), "; ")
 	}
 	if outside {
 		out.Note = strings.TrimPrefix(out.Note+"; "+outsideNote, "; ")

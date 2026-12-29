@@ -207,7 +207,8 @@ var fileWords = map[string]int{
 	"gone": http.StatusGone, "no-file": http.StatusConflict, "extension": http.StatusUnsupportedMediaType,
 	"too-large": http.StatusRequestEntityTooLarge, "bad-form": http.StatusBadRequest, "timeout": http.StatusRequestTimeout,
 	"rate": http.StatusTooManyRequests, "quota": http.StatusTooManyRequests, "busy": http.StatusTooManyRequests,
-	"full": http.StatusInsufficientStorage, "unavailable": http.StatusServiceUnavailable,
+	"waiting": http.StatusTooManyRequests,
+	"full":    http.StatusInsufficientStorage, "unavailable": http.StatusServiceUnavailable,
 }
 
 func (g *gate) refuseFile(c *call, word string) {

@@ -58,16 +58,18 @@ export function picture(room, m, f, lazy) {
 
 // fileCard is a file as a card. icon is the download sign to copy; show and
 // save are what its buttons do, show null when the file cannot be shown.
-// save returns true to take the download's place.
-export function fileCard(room, m, f, { icon, show, save }) {
+// save returns true to take the download's place. none says why the file can
+// be neither shown nor downloaded here, '' when it can.
+export function fileCard(room, m, f, { icon, none, show, save }) {
   const card = make('div', 'fcard');
   const tag = make('span', 'fic', fileTag(f.name));
   tag.setAttribute('aria-hidden', 'true');
   const text = make('span', 'fn');
   const name = make('b', '', f.name);
   name.title = f.name;
-  text.append(name, make('span', '', fileMeta(f)));
+  text.append(name, make('span', '', none ? `${fileMeta(f)} · ${none}` : fileMeta(f)));
   card.append(tag, text);
+  if (none) return card;
   if (show) {
     const b = make('button', 'fbtn', 'Open');
     b.type = 'button';

@@ -23,10 +23,10 @@ const (
 	// fileFetchTime bounds the files of one message, the wait for a turn
 	// included: past it the message goes without the rest.
 	fileFetchTime = 5 * time.Minute
-	// fileFetches is how many messages' files are fetched at once, one of
-	// each sender, which leaves the chat server's other transfers of this
-	// instance to its posts and its page.
-	fileFetches = 2
+	// fileFetches is how many messages' files are fetched at once. A client
+	// of a central server moves two files at a time: the other is left to
+	// this instance's posts and its page.
+	fileFetches = 1
 	// fileDiskFree is the disk space received files leave.
 	fileDiskFree = 2 << 30
 	// fileSweepEvery is how often old received files are looked for.

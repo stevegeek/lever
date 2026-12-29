@@ -1493,11 +1493,13 @@ covers it.
   policy lets it load nothing else. `files.scripts: false` keeps its scripts from running; it is the setting of
   the instance whose page you use, not the sender's.
 - **An agent with no internet access.** Its files show as cards with Download only, and a note
-  under them: a preview could give the agent a way out. The download of a web page it made asks first,
-  because the page can reach the internet once it is opened on your computer. This goes for an agent
+  under them: a preview could give the agent a way out. The download of a file that can reach the
+  internet once it is opened on your computer (a web page, a PDF, an office document) asks first. This goes for an agent
   whose `egress` is closed, by the instance, its worker entry or its template, and for one whose state cannot be
   read. The sending instance's broker decides it and signs it with the message, so it also holds
   when another instance shows the file, or when such an agent passes on a file it got.
+  It goes with the message, not with the file: when an agent *with* internet access passes on a file it got from
+  one without, that is a file of its own.
 - **How an agent sends files.** `chat_send` takes `files`: up to 8 paths in the agent's workspace. The
   broker reads each through directories it checks one by one, takes only a regular file with no symbolic
   or hard link, and copies it first, so what is sent, hashed and signed is one and the same. A later
@@ -1539,9 +1541,10 @@ covers it.
   and no preview. No log, audit line or record holds file content.
 - **Limits.** `max_bytes` and `extensions`; `svg`, `js`, `mjs`, `xml`, `xhtml` and `shtml` are refused at config load.
   Per login 120 uploads an hour (refused ones count), 600 file reads a minute, and 2 uploads and 4 reads
-  at once. A sender, login or agent, sends at most 1 GiB a day; an agent takes at most 512 MiB a day
+  at once. A sender, login or agent, sends at most 1 GiB a day, and in 30 days (as long as
+  files are kept) an agent at most 512 MiB and a contact 256 MiB, so that neither fills the store; an agent takes at most 512 MiB a day
   from one sender, where another instance counts as one sender. An upload waits an hour for its message. These counts start again with the
-  broker. No file is stored in a workspace that would leave less than 2 GiB of the disk free. The chat
+  broker. No file is copied or stored in a workspace when that would leave less than 2 GiB of the disk free. The chat
   server has [its own bounds](/chat-server/#files-on-the-server).
 - **Turning it on or off.** The skills change with the setting,
   so run `lever init` first (it rewrites them), then `lever apply` (it restarts the broker and
@@ -1560,7 +1563,7 @@ covers it.
   `{"error": "<word>"}`: `off` (404: files off, or a login with `files: false`), `not-allowed`, `origin`,
   `uploads-off` and `no-preview` (403), `not-found` (404), `no-file` (409: an upload that is no longer
   there), `gone` (410), `too-large` (413), `bad-form` (400), `extension` (415), `timeout` (408),
-  `rate`, `quota` and `busy` (429), `full` (507) and `unavailable` (503).
+  `rate`, `quota`, `waiting` and `busy` (429), `full` (507) and `unavailable` (503).
 - **The front.** The page sends every upload with the header `X-Lever-Upload: 1`, and the proxy
   refuses an upload without it. A browser sends such a header to another origin only after a
   CORS preflight, which the proxy never grants. A front must not answer `/lever/api/` with a

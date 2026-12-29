@@ -190,6 +190,20 @@ func (q *webQueues) drainLocked(slug string) {
 func (q *webQueues) fetch(d webDelivery) {
 	defer q.jobs.Done()
 	files := q.b.receiveFiles(q.b.background(), d.slug, d.p.sender.String(), d.p.msg.Room, d.p.msg.ID, d.p.msg.Files)
+	to := rooms.Agent(d.slug)
+	if phase := q.b.phases([]rooms.Party{to})[d.slug]; phase != agentrt.PhaseRunning && phase != phaseUnknown {
+		// It stopped while its files were on their way: the post goes where
+		// one to a stopped agent goes.
+		q.mu.Lock()
+		q.pending[d.slug] = slices.DeleteFunc(q.pending[d.slug], func(x webDelivery) bool { return x.wait == d.wait })
+		q.mu.Unlock()
+		why := ""
+		if state, _ := q.b.deliverRoom(d.p, to, phase); state == msgstore.StateFailed || state == msgstore.StateSkipped {
+			why = "the agent stopped before it arrived"
+		}
+		q.b.noticeDone(d.notice, d.slug, why)
+		return
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	d.wait.files, d.wait.ready = files, true

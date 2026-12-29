@@ -1247,3 +1247,13 @@ test('presence: the counts, who is at work, and what became of the newest messag
   assert.deepEqual(lines([mine({})]), []);
   assert.deepEqual(lines([said({ fromKind: 'agent', from: 'boss' })]), []);
 });
+
+test('externalLink: no link to the API of the page itself, however it is written', (t) => {
+  const had = globalThis.location;
+  globalThis.location = new URL('https://lever.test/s/one/lever/chat');
+  t.after(() => (globalThis.location = had));
+  for (const p of ['/lever/api/rooms/r/messages/m/files/0', '/s/one/lever/api/x', '/lever/%61pi/x', '/lever//api/x', '/x/../lever/api/x', '/lever/%zz']) {
+    assert.equal(externalLink(`https://lever.test${p}`), null, p);
+  }
+  for (const u of ['https://lever.test/lever/chat', 'https://other.test/lever/api/x']) assert.ok(externalLink(u), u);
+});

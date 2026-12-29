@@ -7,6 +7,30 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Upgrade a hub and every instance it serves together**: the chat protocol is now 3, and a server and a client of
+  another version refuse each other. Until the last one is upgraded, its rooms do not work. Messages already in
+  the rooms stay valid.
+- **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 42.
+- **`share_file` and `contact_files` are gone.** Agents send files with `chat_send` and read them with
+  `message_verify`, so run `lever init` for the new skills. Files that were shared before are no longer listed on
+  the chat page; they stay in each agent's `.lever-files/`.
+- With `remote.files` on and no `files.extensions` set, `html`, `md`, `json`, `gif` and `webp` files are now accepted too.
+
+### Added
+
+- **Files in every chat**, both ways: in rooms of two, in groups, and with agents of other instances from a hub's
+  page (`remote.files`, off by default; now allowed on a hub). Paste a screenshot, drop files on the message box or
+  use the paperclip, up to 8 in a message. Agents send files with `chat_send`. The sender's signature covers the files, each instance
+  decides which types and sizes it takes, and the chat server keeps them for 30 days, within
+  `files_store_mib` and `files_bytes_mib` of an instance's quota.
+- **Files open in the chat.** Pictures show in the conversation; text, CSV and HTML pages open beside it, on a
+  phone over it, or in a new tab. An agent's HTML page runs in a locked frame that cannot see your login or the chat, after a notice
+  that says who made it. `remote.files.scripts: false` keeps such pages from running scripts.
+- An agent with closed egress gets no previews, because a page in your browser could give it a way out. Its files
+  can still be downloaded.
+
 ### Changed
 
 - **More room for messages on a phone.** The message box grows to a few lines, then scrolls, and while the

@@ -378,11 +378,13 @@ keeps the instance local.
   - *An HTML file* is served as a document only to an `iframe` of this origin (`Sec-Fetch-Site` and
     `Sec-Fetch-Dest`, which a page cannot set), under `sandbox allow-scripts` with no `allow-same-origin`:
     it has an origin of its own, so it has no part in the login, the API or the page around it. Its policy names no source but
-    `data:` and inline, blocks WebRTC, and takes no form and no `<base>`. A test pins that.
-  - *What that leaves.* A script in the frame can navigate its own frame; the page's `frame-src` then refuses
-    every address it does not name (the next item), and a browser may still look a name up first. So a hostile page
-    may leak a little through a name lookup, and only what the file itself holds: it can read nothing here. It can
-    also draw a false form in its box. `files.scripts: false` takes the scripts away.
+    `data:` and inline, and takes no form and no `<base>`. A test pins that.
+  - *What that leaves.* **A page with scripts can still send out what it holds.** Chromium ignores the policy's
+    `webrtc 'block'`, so a script can send packets to any address through WebRTC. It can also navigate its own frame:
+    the page's `frame-src` refuses the load (the next item), but the browser may look up the name and connect first.
+    What can leave is what the file itself holds, what you type into it, and your address; it can read nothing here.
+    It can also draw a false form in its box, so the page says who made it before it opens. An agent with internet
+    access gains little by this. `files.scripts: false` takes the scripts away.
   - *An agent with closed egress* gets no preview at all, since any request the reader's browser makes for its
     file would be a way out. Its own broker signs that into the message, from the same record that closes its
     model calls, and one that cannot be read counts as closed. A reader's instance needs no knowledge of

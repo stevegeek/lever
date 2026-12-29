@@ -473,6 +473,18 @@ textarea {
   font: inherit;
   resize: none;
 }
+/* .box shows the focus. */
+#text:focus-visible { outline: none; }
+/* A phone: the messages keep the room. A chat with one agent names it in the
+   header, so the line that says who gets the text is for a screen reader. */
+@media (max-width: 719.98px) {
+  form { padding-top: 6px; padding-bottom: calc(6px + var(--kbinset, env(safe-area-inset-bottom))); }
+  .box { padding: 3px 4px 3px 12px; }
+  .tohint { margin-top: 4px; font-size: 12px; }
+  body.onlytwo .tohint { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #text { max-height: max(46px, min(130px, calc(var(--vvh, 100dvh) * .22))); }
+  body.keyboard .tabs { display: none; }
+}
 textarea::placeholder { color: var(--muted); opacity: 1; }
 #send {
   height: 44px;

@@ -7,8 +7,19 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Changed
+
+- **More room for messages on a phone.** The message box grows to a few lines, then scrolls, and while the
+  keyboard is up the Chat and Terminal tabs are hidden. In a chat with one agent, the line over the box that says
+  who gets the text is gone from a phone's screen: the header names the agent.
+- Opening a chat puts the cursor in its message box on a touch screen too, and so does loading the page with a
+  chat open on a computer.
+
 ### Fixed
 
+- The message box no longer draws a second, square outline over the line above it.
+- An empty strip could stay between the message box and a phone's keyboard.
+- An agent whose instance has the same name is no longer called "boss on boss" there.
 - **Web search works in the manager again.** On an instance with open egress, the broker refused the manager's web
   search ("closed egress"), and images and documents by URL, unless the instance was itself named `manager`.
 

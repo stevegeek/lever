@@ -1492,7 +1492,7 @@ function applyLists(l) {
     openWant = null;
     openRoom(id);
     // It opens late: a field the person went to meanwhile keeps the focus.
-    if (!/^(?:INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) typeHere();
+    if (!/^(?:INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) typeHere(false);
   }
 }
 
@@ -1606,6 +1606,8 @@ function syncAvatar(r) {
 }
 
 function syncToHint() {
+  // On a phone the header alone names a chat's one agent (chat.css).
+  document.body.classList.toggle('onlytwo', !!chat && isDirect(chat.room, roster));
   setText(el.tohint, chat && chat.room.canPost ? toHint(chat.room, roster, el.text.value) : '');
 }
 
@@ -2613,10 +2615,12 @@ function openRoom(id) {
 }
 
 // typeHere puts the cursor in the message box of a chat the person chose, and
-// says whether it did. Not on a touch screen: its keyboard would cover the
-// chat.
-function typeHere() {
-  if (!chat || view !== 'chat' || el.form.hidden || el.text.disabled || !window.matchMedia('(pointer: fine)').matches) return false;
+// says whether it did. On a touch screen a tap that opens the chat brings the
+// keyboard up too; iOS does that only inside the tap's own event. Opened by
+// anything but a tap in the page (byTap false), a touch screen is left alone.
+function typeHere(byTap = true) {
+  if (!byTap && !window.matchMedia('(pointer: fine)').matches) return false;
+  if (!chat || view !== 'chat' || el.form.hidden || el.text.disabled) return false;
   el.text.focus();
   return true;
 }
@@ -3263,7 +3267,7 @@ function onWorkerMessage(ev) {
   if (room && roomById(room)) {
     openRoom(room);
     setView('chat');
-    typeHere();
+    typeHere(false);
   }
   else if (name && roster) openAgentRoom(name);
   onAct();
@@ -3387,6 +3391,7 @@ async function start() {
   } else {
     closeChat();
   }
+  typeHere(false);
   void setupPush();
 }
 
@@ -3673,18 +3678,37 @@ if (typeof ResizeObserver === 'function') {
 // does this for Chrome on Android only. chat.css sizes .app from --vvh and
 // moves it down by --vvtop, so the header stays at the top of what is seen.
 // A pinch zoom (scale not 1) leaves the page its own size. With the
-// keyboard up, the visible part much shorter than the window, the
-// composer drops the home indicator's inset, which iOS still reports.
+// keyboard up the composer drops the home indicator's inset, which iOS still
+// reports, and a phone hides the tabs (body.keyboard). The keyboard is up
+// when the visible part is much shorter than the window, or, where the
+// window shrinks with it, than the tallest seen at this width while a field
+// of a touch screen has the focus.
+let tallest = { width: 0, height: 0 };
+let lastHeight = 0;
+function keyboardUp(vv) {
+  if (vv.width !== tallest.width) tallest = { width: vv.width, height: 0 };
+  // Much taller again: the keyboard went, if there was one, so this is the
+  // whole height (a split screen may have taken the rest).
+  if (vv.height - lastHeight > 100) tallest.height = 0;
+  lastHeight = vv.height;
+  tallest.height = Math.max(tallest.height, vv.height, window.innerHeight);
+  if (window.innerHeight - vv.height > 150) return true;
+  return tallest.height - vv.height > 150 && !window.matchMedia('(pointer: fine)').matches &&
+    /^(?:INPUT|TEXTAREA)$/.test((document.activeElement || {}).tagName || '');
+}
 function fitViewport() {
   const vv = window.visualViewport;
   const root = document.documentElement.style;
   if (!vv || Math.abs(vv.scale - 1) > 0.01) {
     for (const k of ['--vvh', '--vvtop', '--kbinset']) root.removeProperty(k);
+    document.body.classList.remove('keyboard');
     return;
   }
   root.setProperty('--vvh', `${Math.floor(vv.height)}px`);
   root.setProperty('--vvtop', `${Math.round(vv.offsetTop)}px`);
-  if (window.innerHeight - vv.height > 150) root.setProperty('--kbinset', '0px');
+  const up = keyboardUp(vv);
+  document.body.classList.toggle('keyboard', up);
+  if (up) root.setProperty('--kbinset', '0px');
   else root.removeProperty('--kbinset');
   stickToEnd();
 }
@@ -3693,6 +3717,9 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('scroll', fitViewport);
   // Some iOS releases report a rotation's size late, or only here.
   window.addEventListener('resize', fitViewport);
+  // Leaving the field closes the keyboard. Later, so that a tap on Send meets
+  // the button where it was.
+  document.addEventListener('focusout', () => setTimeout(fitViewport, 400));
   fitViewport();
 }
 // A web address in a message opens only through this dialog: it names the

@@ -78,6 +78,8 @@ for (const [name, list] of [['one agent', '#direct'], ['a group', '#rooms']]) {
   const gap = await page.evaluate(() => window.innerHeight - document.querySelector('.box').getBoundingClientRect().bottom);
   check(`${name}: no empty strip under the box`, gap >= 0 && gap <= 10, gap);
   check(`${name}: the page is no wider than the screen`, await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await page.evaluate(() => document.activeElement.blur());
+  check(`${name}: leaving the box ends it without a resize`, await until(() => page.evaluate(() => !document.body.classList.contains('keyboard'))));
   await page.fill('#text', '');
   await page.setViewportSize({ width: 402, height: 800 });
   check(`${name}: the page is as before without the keyboard`, await until(() => page.evaluate(() => !document.body.classList.contains('keyboard'))));

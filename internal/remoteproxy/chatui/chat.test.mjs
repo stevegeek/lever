@@ -2942,6 +2942,15 @@ test('viewport: the page is sized to what is seen above the keyboard; a zoom is 
   env.moveViewport({ height: 420 });
   assert.equal(env.rootProps['--kbinset'], '0px');
   assert.ok(env.document.body.classList.contains('keyboard'));
+  // A split screen the page took for a keyboard: the first growth ends it.
+  globalThis.window.innerHeight = 200;
+  env.moveViewport({ height: 200 });
+  globalThis.window.innerHeight = 420;
+  env.moveViewport({ height: 420 });
+  assert.ok(!env.document.body.classList.contains('keyboard'));
+  globalThis.window.innerHeight = 200;
+  env.moveViewport({ height: 200 });
+  assert.ok(env.document.body.classList.contains('keyboard'));
   globalThis.window.innerHeight = 800;
   env.moveViewport({ height: 800 });
   assert.equal(env.rootProps['--kbinset'], undefined);

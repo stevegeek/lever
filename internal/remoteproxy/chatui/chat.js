@@ -1492,7 +1492,7 @@ function applyLists(l) {
     openWant = null;
     openRoom(id);
     // It opens late: a field the person went to meanwhile keeps the focus.
-    if (!/^(?:INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) typeHere();
+    if (!/^(?:INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '')) typeHere(false);
   }
 }
 
@@ -2616,8 +2616,10 @@ function openRoom(id) {
 
 // typeHere puts the cursor in the message box of a chat the person chose, and
 // says whether it did. On a touch screen a tap that opens the chat brings the
-// keyboard up too; iOS does that only inside the tap's own event.
-function typeHere() {
+// keyboard up too; iOS does that only inside the tap's own event. Opened by
+// anything but a tap in the page (byTap false), a touch screen is left alone.
+function typeHere(byTap = true) {
+  if (!byTap && !window.matchMedia('(pointer: fine)').matches) return false;
   if (!chat || view !== 'chat' || el.form.hidden || el.text.disabled) return false;
   el.text.focus();
   return true;
@@ -3265,7 +3267,7 @@ function onWorkerMessage(ev) {
   if (room && roomById(room)) {
     openRoom(room);
     setView('chat');
-    typeHere();
+    typeHere(false);
   }
   else if (name && roster) openAgentRoom(name);
   onAct();
@@ -3389,8 +3391,7 @@ async function start() {
   } else {
     closeChat();
   }
-  // No tap opened it: a touch screen is left alone.
-  if (window.matchMedia('(pointer: fine)').matches) typeHere();
+  typeHere(false);
   void setupPush();
 }
 
@@ -3683,8 +3684,13 @@ if (typeof ResizeObserver === 'function') {
 // window shrinks with it, than the tallest seen at this width while a field
 // of a touch screen has the focus.
 let tallest = { width: 0, height: 0 };
+let lastHeight = 0;
 function keyboardUp(vv) {
   if (vv.width !== tallest.width) tallest = { width: vv.width, height: 0 };
+  // Much taller again: the keyboard went, if there was one, so this is the
+  // whole height (a split screen may have taken the rest).
+  if (vv.height - lastHeight > 100) tallest.height = 0;
+  lastHeight = vv.height;
   tallest.height = Math.max(tallest.height, vv.height, window.innerHeight);
   if (window.innerHeight - vv.height > 150) return true;
   return tallest.height - vv.height > 150 && !window.matchMedia('(pointer: fine)').matches &&
@@ -3711,6 +3717,9 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('scroll', fitViewport);
   // Some iOS releases report a rotation's size late, or only here.
   window.addEventListener('resize', fitViewport);
+  // Leaving the field closes the keyboard. Later, so that a tap on Send meets
+  // the button where it was.
+  document.addEventListener('focusout', () => setTimeout(fitViewport, 400));
   fitViewport();
 }
 // A web address in a message opens only through this dialog: it names the

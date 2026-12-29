@@ -9,7 +9,7 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
-- **More room for messages on a phone.** The message box grows to about five lines, then scrolls, and while the
+- **More room for messages on a phone.** The message box grows to a few lines, then scrolls, and while the
   keyboard is up the Chat and Terminal tabs are hidden. In a chat with one agent, the line over the box that says
   who gets the text is gone from a phone's screen: the header names the agent.
 - Opening a chat puts the cursor in its message box on a touch screen too, and so does loading the page with a
@@ -19,7 +19,7 @@ version bump moves the block under the new version heading.
 
 - The message box no longer draws a second, square outline over the line above it.
 - An empty strip could stay between the message box and a phone's keyboard.
-- An agent whose instance has the same name is no longer called "lever-dev on lever-dev" there.
+- An agent whose instance has the same name is no longer called "boss on boss" there.
 
 ## [2.0.0-alpha.12] - 2026-12-28
 

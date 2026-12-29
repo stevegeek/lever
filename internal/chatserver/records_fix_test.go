@@ -326,7 +326,7 @@ func (pp *prodPath) do(t *testing.T, who *Caller, method, path string, body []by
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set(ProtocolHeader, "2")
+	req.Header.Set(ProtocolHeader, "3")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

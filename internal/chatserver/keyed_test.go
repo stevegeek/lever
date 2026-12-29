@@ -125,7 +125,7 @@ func dialKeyed(t *testing.T, network, addr string, id *identity.Identity, server
 // refused certificate at its first read).
 func askOn(c net.Conn, path string) (int, []byte, error) {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(c, "GET "+path+" HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 2\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "GET "+path+" HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 3\r\n\r\n"); err != nil {
 		return 0, nil, err
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)

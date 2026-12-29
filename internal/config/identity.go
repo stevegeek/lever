@@ -150,6 +150,10 @@ type ChatServerQuota struct {
 	BytesMiB int `yaml:"bytes_mib"`
 	Rooms    int `yaml:"rooms"`
 	StoreMiB int `yaml:"store_mib"`
+	// The files in the instance's rooms, and the file bytes it puts in an
+	// hour.
+	FilesStoreMiB int `yaml:"files_store_mib"`
+	FilesBytesMiB int `yaml:"files_bytes_mib"`
 }
 
 // maxQuotaValue bounds each field of a ChatServerQuota.
@@ -175,7 +179,7 @@ var (
 	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
 	chatServeKeys    = []string{"listen", "instances"}
 	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota", "url", "frames", "wake"}
-	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib"}
+	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib", "files_store_mib", "files_bytes_mib"}
 	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
 
@@ -459,7 +463,7 @@ func (a *App) validateChatServe() error {
 			}
 		}
 		if q := in.Quota; q != nil {
-			for _, v := range []int{q.Posts, q.BytesMiB, q.Rooms, q.StoreMiB} {
+			for _, v := range []int{q.Posts, q.BytesMiB, q.Rooms, q.StoreMiB, q.FilesStoreMiB, q.FilesBytesMiB} {
 				if v < 0 || v > maxQuotaValue {
 					return fmt.Errorf("%s: a quota is at most %d (0 or left out: the default)", what, maxQuotaValue)
 				}

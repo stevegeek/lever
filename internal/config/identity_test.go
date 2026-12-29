@@ -297,7 +297,7 @@ func serveHub(t *testing.T, serve func(c identity.Card) string, remote string) (
 func serveBlock(listen string) func(identity.Card) string {
 	return func(c identity.Card) string {
 		return "  serve:\n    listen: \"" + listen + "\"\n    instances:\n      - {instance: " + c.ID + ", fingerprint: \"" + c.Fingerprint() +
-			"\", card: lab.card.json, name: lab, quota: {posts: 100}}\n"
+			"\", card: lab.card.json, name: lab, quota: {posts: 100, files_store_mib: 512, files_bytes_mib: 64}}\n"
 	}
 }
 
@@ -313,7 +313,8 @@ func TestChatServeLoads(t *testing.T) {
 		t.Fatalf("serves %v, central %v", app.ServesChat(), app.Chat.Central())
 	}
 	in := app.Chat.Serve.Instances
-	if len(in) != 1 || in[0].Name != "lab" || in[0].Quota == nil || in[0].Quota.Posts != 100 {
+	if len(in) != 1 || in[0].Name != "lab" || in[0].Quota == nil || in[0].Quota.Posts != 100 ||
+		in[0].Quota.FilesStoreMiB != 512 || in[0].Quota.FilesBytesMiB != 64 {
 		t.Fatalf("instances %+v", in)
 	}
 	pin, ok := in[0].Pin()

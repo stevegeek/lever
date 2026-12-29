@@ -278,7 +278,7 @@ func (s *Server) addTenant(p identity.Pin) error {
 	return nil
 }
 
-// openRecords reads the records and guest bytes of t's store in dir,
+// openRecords reads the records, guest bytes and files of t's store in dir,
 // removes the tombstones past their keep time, and drops the rows of every
 // tombstone and the rows before each live record's cut (a write that
 // stopped between the record and the rows).
@@ -302,6 +302,9 @@ func (s *Server) openRecords(t *tenant, dir string) error {
 		}
 	}
 	if t.guests, err = openGuests(dir, t.instance, t.store, recs, now); err != nil {
+		return err
+	}
+	if t.files, err = openFiles(dir); err != nil {
 		return err
 	}
 	t.recs = recs
@@ -423,6 +426,10 @@ func (s *Server) Serve(ctx context.Context) error {
 			return ctx
 		},
 	}
+	sctx, stopSweep := context.WithCancel(ctx)
+	swept := make(chan struct{})
+	go func() { defer close(swept); s.sweepLoop(sctx) }()
+	defer func() { stopSweep(); <-swept }()
 	errc := make(chan error, 2)
 	go func() { errc <- hs.Serve(s.t.Listener()) }()
 	if s.local != nil {
@@ -433,9 +440,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("chatserver: %w", err)
 	case <-ctx.Done():
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	dctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := hs.Shutdown(sctx); err != nil {
+	if err := hs.Shutdown(dctx); err != nil {
 		_ = hs.Close()
 	}
 	<-errc // the accept loops have ended
@@ -503,6 +510,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/rooms/{room}/messages", s.post)
 	mux.HandleFunc("GET /v1/rooms/{room}/messages", s.history)
 	mux.HandleFunc("POST /v1/rooms/{room}/marks", s.mark)
+	mux.HandleFunc("PUT /v1/rooms/{room}/files/{sha256}", s.putFile)
+	mux.HandleFunc("GET /v1/rooms/{room}/files/{sha256}", s.getFile)
 	mux.HandleFunc("POST /v1/summary", s.summary)
 	mux.HandleFunc("POST /v1/states", s.states)
 	mux.HandleFunc("POST /v1/offers", s.offers)
@@ -605,8 +614,8 @@ func (k *refusedKeys) list() []RefusedKey {
 // malformed requests without a handler; neither carries any data. On the
 // Unix transport an unproved connection is closed at Accept anyway.)
 //
-// It also refuses a query on every route but history and the room list,
-// which parse their own.
+// It also refuses a query on every route but history, a file and the room
+// list, which parse their own.
 func authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := callerOf(r); !ok {
@@ -614,7 +623,7 @@ func authenticate(next http.Handler) http.Handler {
 			refuse(w, http.StatusUnauthorized, WordUnauthenticated, "")
 			return
 		}
-		if r.URL.RawQuery != "" && !(r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/messages") || r.URL.Path == "/v1/rooms")) {
+		if r.URL.RawQuery != "" && !(r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/messages") || strings.Contains(r.URL.Path, "/files/") || r.URL.Path == "/v1/rooms")) {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "this route takes no query")
 			return
 		}

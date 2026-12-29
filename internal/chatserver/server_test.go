@@ -123,7 +123,7 @@ func do(t *testing.T, s *Server, who *Caller, method, path string, body any) ans
 		return pp.(*prodPath).do(t, who, method, path, raw)
 	}
 	req := httptest.NewRequest(method, path, rd)
-	req.Header.Set(ProtocolHeader, "2")
+	req.Header.Set(ProtocolHeader, "3")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -148,6 +148,8 @@ func TestNoRouteWithoutAuthentication(t *testing.T) {
 		{"POST", postPath(rm)},
 		{"GET", postPath(rm)},
 		{"POST", "/v1/rooms/" + rm + "/marks"},
+		{"PUT", "/v1/rooms/" + rm + "/files/" + strings.Repeat("a", 64)},
+		{"GET", "/v1/rooms/" + rm + "/files/" + strings.Repeat("a", 64) + "?message=" + msgID(inst, 1)},
 		{"POST", "/v1/summary"},
 		{"GET", "/nope"},
 	} {
@@ -306,7 +308,7 @@ func TestStrictBodies(t *testing.T) {
 		}
 	}
 	req := httptest.NewRequest("POST", postPath(rm), bytes.NewReader(good))
-	req.Header.Set(ProtocolHeader, "2")
+	req.Header.Set(ProtocolHeader, "3")
 	req.Header.Set("Content-Type", "text/plain")
 	req = req.WithContext(context.WithValue(req.Context(), callerKey{}, *local))
 	rec := httptest.NewRecorder()

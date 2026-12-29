@@ -351,7 +351,7 @@ func TestRoomListPages(t *testing.T) {
 
 func ids2rev(i int) uint64 { return uint64(i%5 + 1) }
 
-// TestProtocolHeader: every call carries protocol 2; another value or
+// TestProtocolHeader: every call carries protocol 3; another value or
 // none is refused with 426 and the shared words, hello included.
 func TestProtocolHeader(t *testing.T) {
 	s := handlerServer(t)
@@ -363,10 +363,11 @@ func TestProtocolHeader(t *testing.T) {
 	}{
 		{"none (protocol 1)", nil, 426, "caller 1"},
 		{"protocol 1", []string{"1"}, 426, "caller 1"},
-		{"protocol 3", []string{"3"}, 426, "caller 3"},
+		{"protocol 2", []string{"2"}, 426, "caller 2"},
+		{"protocol 4", []string{"4"}, 426, "caller 4"},
 		{"not a number", []string{"two"}, 426, "caller 0"},
-		{"twice", []string{"2", "2"}, 426, "caller 0"},
-		{"protocol 2", []string{"2"}, 200, ""},
+		{"twice", []string{"3", "3"}, 426, "caller 0"},
+		{"protocol 3", []string{"3"}, 200, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for _, path := range []string{"/v1/hello", "/v1/rooms?owner=" + inst} {
@@ -383,7 +384,7 @@ func TestProtocolHeader(t *testing.T) {
 				if c.code == 426 {
 					var e ErrorAnswer
 					_ = json.Unmarshal(rec.Body.Bytes(), &e)
-					want := "chat: this server speaks protocol 2 and the " + c.caller + ": run the chat server on a hub of this version, and upgrade every instance of that hub together"
+					want := "chat: this server speaks protocol 3 and the " + c.caller + ": run the chat server on a hub of this version, and upgrade every instance of that hub together"
 					if e.Error != WordProtocol || e.Detail != want {
 						t.Fatalf("%s = %s", path, rec.Body)
 					}

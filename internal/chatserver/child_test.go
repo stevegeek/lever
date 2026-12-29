@@ -512,7 +512,7 @@ func TestSandboxSelfTest(t *testing.T) {
 // served list with quotas, and a malformed one is refused.
 func TestHandoffRoundTrip(t *testing.T) {
 	key, sup, a := memID(t), memID(t), memID(t)
-	q := Quota{Posts: 1, Bytes: 2, Rooms: 3, Store: 4, Conns: 5}
+	q := Quota{Posts: 1, Bytes: 2, Rooms: 3, Store: 4, Conns: 5, FilesStore: 6, FilesBytes: 7}
 	var buf bytes.Buffer
 	if err := WriteHandoff(&buf, Handoff{Server: key, Supervisor: sup.Pin(), Served: []Served{{Pin: a.Pin(), Quota: &q}}}); err != nil {
 		t.Fatal(err)

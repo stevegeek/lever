@@ -696,3 +696,17 @@ func TestChatChildRestartChecksFormat(t *testing.T) {
 		t.Fatal("a child started without its format file")
 	}
 }
+
+// TestChatQuota: each key of a served instance's quota sets its bound, and
+// one left out is the default.
+func TestChatQuota(t *testing.T) {
+	if got := chatQuota(config.ChatServerQuota{}); got != chatserver.DefaultQuota || got.Check() != nil {
+		t.Fatalf("defaults = %+v", got)
+	}
+	got := chatQuota(config.ChatServerQuota{Posts: 1, BytesMiB: 2, Rooms: 3, StoreMiB: 4, FilesStoreMiB: 5, FilesBytesMiB: 6})
+	want := chatserver.Quota{Posts: 1, Bytes: 2 << 20, Rooms: 3, Store: 4 << 20, Conns: chatserver.DefaultQuota.Conns,
+		FilesStore: 5 << 20, FilesBytes: 6 << 20}
+	if got != want {
+		t.Fatalf("quota = %+v, want %+v", got, want)
+	}
+}

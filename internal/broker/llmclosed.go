@@ -42,6 +42,10 @@ func (b *Broker) llmEgressClosed(caller string) bool {
 	if !ok {
 		return false
 	}
+	// The manager's record has its agent name, not its certificate's.
+	if caller == b.manager {
+		caller = b.managerSlug
+	}
 	closed, _, err := sr.EgressState(caller, "")
 	return closed || err != nil
 }

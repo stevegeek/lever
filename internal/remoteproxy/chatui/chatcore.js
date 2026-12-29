@@ -30,8 +30,8 @@ const MENTION = /^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/;
 export const REQUEST_MS = 60000;
 
 // api requests path, a /lever/ path, under the page's own prefix (base.js).
-// It never throws. It answers {ok, status, body, retryAfter, redirect}:
-// body is the answer's JSON, else its text; a network fault or no answer in
+// It never throws. It answers {ok, status, body, retryAfter, redirect, text}:
+// body is the answer's JSON, else its text (text is always the text); a network fault or no answer in
 // time is status 0 with a sentence for body. A redirect is never followed:
 // a front that wants a new sign-in answers with one, which followed would
 // read as a 200; it is status 0 with redirect set.
@@ -51,7 +51,7 @@ export async function api(path, init, ms = REQUEST_MS) {
       // not JSON: keep the text
     }
     const retryAfter = res.headers && typeof res.headers.get === 'function' ? str(res.headers.get('Retry-After')) : '';
-    return { ok: res.ok, status: res.status, body, retryAfter };
+    return { ok: res.ok, status: res.status, body, retryAfter, text: raw };
   } catch {
     return { ok: false, status: 0, retryAfter: '', body: limit.signal.aborted ? 'no answer in time' : 'cannot reach the server' };
   } finally {
@@ -440,8 +440,8 @@ export function placeholder(room, roster) {
 // preview is a room's last line for the list: "who: text", one line.
 export function preview(room, roster) {
   const m = room.last;
-  if (!m || !m.text) return '';
-  return oneLine(`${fromName(m, roster)}: ${m.text}`, PREVIEW_MAX);
+  const text = m && (m.text || filesOf(m).map((f) => f.name).join(', '));
+  return text ? oneLine(`${fromName(m, roster)}: ${text}`, PREVIEW_MAX) : '';
 }
 
 // A page of a room (GET /lever/api/rooms/{room}/messages): {messages, more,
@@ -494,6 +494,7 @@ export function messageItem(m) {
     time: str(m.time),
     states,
     imported: m.imported === true,
+    ...messageFiles(m),
     // Only a remote message has one: the name its instance gives itself,
     // and whether its key is not the one this instance pins for it.
     ...(m.fromKind === 'remote' ? { instance: INSTANCE.test(str(m.instance)) ? m.instance : '', person: PERSON.test(str(m.person)) ? m.person : '',
@@ -537,6 +538,17 @@ export function dropBefore(held, starts) {
   return gone;
 }
 
+// when is a message's time as the page shows it: the day only when it is not
+// today.
+export function when(m) {
+  const t = Date.parse(str(m.time));
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return sameDay ? hm : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hm}`;
+}
+
 export function messageText(m) {
   return str(m && m.text);
 }
@@ -553,7 +565,8 @@ export function mergeMessages(map, items) {
   for (const m of items) {
     if (!m || !m.id) continue;
     const old = map.get(m.id);
-    if (!old || old.text !== m.text || old.seq !== m.seq || !sameStates(old.states, m.states) || old.imported !== m.imported || old.unverified !== m.unverified) {
+    if (!old || old.text !== m.text || old.seq !== m.seq || !sameStates(old.states, m.states) || old.imported !== m.imported || old.unverified !== m.unverified ||
+      JSON.stringify(filesOf(old)) !== JSON.stringify(filesOf(m)) || old.previewsOff !== m.previewsOff) {
       map.set(m.id, m);
       changed = true;
     }
@@ -577,7 +590,7 @@ export function sortedMessages(map) {
 // 'user' (another person), 'remote' (an agent of another instance, shown with
 // its instance's name), or 'hidden' (nothing to show).
 export function classify(m) {
-  if (!messageText(m)) return 'hidden';
+  if (!messageText(m) && !filesOf(m).length) return 'hidden';
   if (m.kind === 'system' || m.fromKind === 'system') return 'system';
   // Written by exactly one of an agent and a person of another instance.
   if (m.fromKind === 'remote') return m.instance && !!m.from !== !!m.person ? 'remote' : 'hidden';
@@ -891,10 +904,11 @@ export function externalLink(raw) {
 const LINK_RUN = /https?:\/\/[^\s<>"'`]+/gi;
 function trimLink(s) {
   let end = s.length;
+  const opened = s.includes('(');
   while (end > 0) {
     const c = s[end - 1];
     if ('.,;:!?*]}>'.includes(c)) end--;
-    else if (c === ')' && !s.slice(0, end).includes('(')) end--;
+    else if (c === ')' && !opened) end--;
     else break;
   }
   return s.slice(0, end);
@@ -1047,6 +1061,8 @@ const SEND_WORDS = {
   'bad-request': 'the message was not understood',
   unavailable: 'the chat is unavailable right now',
   origin: 'the request did not come from this page',
+  'no-file': 'a file waited too long and must upload again; press Send when it has',
+  full: 'the chat server has no room for more files',
 };
 
 // One fixed phrase per reason word the page knows, else the answer's text.
@@ -1134,8 +1150,6 @@ export function agentList(body) {
     const a = { name, role: r.role === 'manager' ? 'manager' : 'worker', access, state, label: oneLine(r.label, LABEL_MAX) };
     if (access === 'message') {
       a.activity = state === 'running' && ACTIVITIES.has(str(r.activity)) ? r.activity : '';
-      // noFiles: the file exchange is not offered for this agent (spawned).
-      if (r.noFiles === true) a.noFiles = true;
     }
     agents.push(a);
   }
@@ -1484,81 +1498,193 @@ export function pushView({ available, permission, subscribed, busy, error }) {
   return { hidden: false, disabled: !!busy, text: subscribed ? 'Turn off notifications' : 'Turn on notifications', note: error || '' };
 }
 
-export const FILE_LIST_MAX = 200;
-export const UPLOAD_MS = 3600000; // the server's own body deadline: 10 min plus max_bytes at 64 KiB/s, at most 1 h
+// Files in the chat (remote.files).
 
-const FILE_ID = /^[0-9a-f]{32}$/;
 export const AGENT_NAME = NAME;
+export const FILES_MAX = 8; // in one message
+export const UPLOAD_MS = 3600000; // the server's own body deadline: 10 min plus max_bytes at 64 KiB/s, at most 1 h
 
 export function filesConfig(body) {
   const f = body && typeof body === 'object' ? body.files : null;
   if (!f || typeof f !== 'object' || !Number.isInteger(f.maxBytes) || f.maxBytes <= 0 || !Array.isArray(f.extensions)) return null;
   return { maxBytes: f.maxBytes, extensions: f.extensions.filter((e) => typeof e === 'string' && /^[a-z0-9]{1,10}$/.test(e)),
-    // A direction is on unless the answer says false (remote.files.uploads/shares).
-    uploads: f.uploads !== false, shares: f.shares !== false };
+    uploads: f.uploads === true, scripts: f.scripts === true };
 }
 
-// Only rows with a well-formed id; the name is one line of text.
-export function fileList(body) {
-  if (!body || typeof body !== 'object' || !Array.isArray(body.files)) return null;
-  const out = [];
-  for (const f of body.files.slice(0, FILE_LIST_MAX)) {
-    if (!f || typeof f !== 'object' || typeof f.id !== 'string' || !FILE_ID.test(f.id)) continue;
-    out.push({ id: f.id, name: oneLine(f.name, 120) || 'file', size: Number.isInteger(f.size) && f.size >= 0 ? f.size : 0,
-      at: typeof f.at === 'string' ? f.at : '', direction: f.direction === 'received' ? 'received' : 'sent' });
+// KIND_WORDS: the kinds of file the server names, as a card says them.
+const KIND_WORDS = { image: 'Image', text: 'Text', markdown: 'Text', csv: 'Table', pdf: 'PDF', page: 'Page', other: '' };
+// What the page can show. A PDF is not: the browser's viewer needs a plugin
+// or a frame with the page's own origin.
+const SHOWN = new Set(['image', 'text', 'markdown', 'csv', 'page']);
+const FILE_NAME_MAX = 120;
+
+// messageFiles is a message's files, {files, previewsOff}, or {} with none:
+// each {n, name, size, kind, open}, n its number in the message, open when it
+// can be shown and not only downloaded.
+function messageFiles(m) {
+  const files = [];
+  for (const f of Array.isArray(m.files) ? m.files.slice(0, FILES_MAX) : []) {
+    if (!f || typeof f !== 'object' || !Number.isInteger(f.n) || f.n < 0 || f.n >= FILES_MAX || files.some((x) => x.n === f.n)) continue;
+    const kind = Object.hasOwn(KIND_WORDS, str(f.kind)) ? f.kind : 'other';
+    files.push({ n: f.n, name: oneLine(f.name, FILE_NAME_MAX) || 'file', size: Number.isInteger(f.size) && f.size >= 0 ? f.size : 0, kind,
+      open: f.preview === true && m.previewsOff !== true && SHOWN.has(kind) });
   }
-  return out;
+  return files.length ? { files, previewsOff: m.previewsOff === true } : {};
+}
+
+export const filesOf = (m) => (m && m.files) || [];
+
+export const fileMeta = (f) => [KIND_WORDS[f.kind], sizeText(f.size)].filter(Boolean).join(' · ');
+
+// fileTag is the short word on a file's icon: its extension.
+export function fileTag(name) {
+  const ext = extension(name);
+  return ext && ext.length <= 4 ? ext.toUpperCase() : 'FILE';
+}
+
+// The addresses of file n of a message, built here and never taken from an
+// answer: the download, the bytes the page shows, the document for the
+// frame, and lever's page around the same (its fragment is the message's
+// sequence number, which finds the message in one read).
+const fileKey = (room, m, n) => `${encodeURIComponent(room)}/${encodeURIComponent(m.id)}/${n}`;
+export const downloadPath = (room, m, n) => `${roomPath(room)}/messages/${encodeURIComponent(m.id)}/files/${n}`;
+export const viewPath = (room, m, n) => `${downloadPath(room, m, n)}/view`;
+export const framePath = (room, m, n) => `/lever/view/${fileKey(room, m, n)}`;
+export const filePagePath = (room, m, n) => `/lever/file/${fileKey(room, m, n)}#${m.seq}`;
+
+export const PREVIEWS_OFF = 'Previews are off for this agent. It has no internet access, and a preview could give it a way out.';
+export const PAGE_WARNING = 'Opened on your computer, this page can reach the internet.';
+
+// pageNotice stands before and above a page someone made.
+export function pageNotice(name, scripts) {
+  return `This page was made by ${name}${scripts ? ' and can run scripts' : ''}. It can't see your login or this chat. Don't type passwords into it.`;
+}
+
+export function viewErrorText(status, body) {
+  const word = body && typeof body === 'object' ? body.error : '';
+  if (word === 'gone') return 'This file is gone: files are kept for 30 days.';
+  if (word === 'too-large') return 'This file is too large to show here. Download it to read it.';
+  return `This file cannot be shown: ${errorText(status, body)}`;
 }
 
 export function sizeText(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1048576) return `${Math.round(n / 1024)} KB`;
-  return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1048576).toFixed(1).replace(/\.0$/, '')} MB`;
 }
 
-// fileCheck runs before any request; the server checks the same and more.
-export function fileCheck(file, cfg) {
-  const name = typeof file.name === 'string' ? file.name : '';
+function extension(name) {
   const dot = name.lastIndexOf('.');
-  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-  if (!ext || !cfg.extensions.includes(ext)) {
-    return `Files of type ${ext ? `.${ext}` : 'with no extension'} are not accepted (${cfg.extensions.map((e) => `.${e}`).join(', ')}).`;
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+// uploadName is the name a file goes up under: in the server's own letters
+// (it would replace any other), and unlike every name in taken, as a message
+// holds no name twice and every pasted picture is "image.png".
+export function uploadName(raw, taken) {
+  const clean = str(raw).replace(/[^A-Za-z0-9._ -]/gu, '_').trim().replace(/^[.-]/, '_').replace(/[. ]+$/, '') || 'file';
+  const dot = clean.lastIndexOf('.');
+  const ext = dot > 0 && clean.length - dot <= 16 ? clean.slice(dot) : '';
+  const base = clean.slice(0, clean.length - ext.length);
+  for (let i = 1; ; i++) {
+    const tail = (i > 1 ? `-${i}` : '') + ext;
+    const name = base.slice(0, FILE_NAME_MAX - tail.length) + tail;
+    if (!taken.includes(name)) return name;
   }
-  if (file.size > cfg.maxBytes) return `The file is ${sizeText(file.size)}; the limit is ${sizeText(cfg.maxBytes)}.`;
-  return '';
+}
+
+// fileCheck says why a file cannot be sent, before any request; the server
+// checks the same and more.
+export function fileCheck(file, cfg) {
+  const ext = extension(str(file.name));
+  if (!ext) return "Can't send a file with no type";
+  if (!cfg.extensions.includes(ext)) return `Can't send .${ext} files`;
+  if (file.size > cfg.maxBytes) return `Too big: ${sizeText(file.size)}, the limit is ${sizeText(cfg.maxBytes)}`;
+  return file.size > 0 ? '' : 'This file is empty';
 }
 
 const UPLOAD_WORDS = {
-  'too-large': 'the file is too large',
-  extension: 'that file type is not accepted',
-  rate: 'too many uploads this hour; try again later',
-  quota: 'too much uploaded today; try again tomorrow',
-  busy: 'other uploads are under way; try again in a moment',
-  'not-fresh': 'the agent must restart before it takes files; ask the manager',
-  'try-again': "the agent's state cannot be checked now; try again in a moment",
-  'not-allowed': 'you may not send files to this agent',
-  'one-file': 'send one file at a time',
-  'bad-form': 'the upload was not understood',
-  timeout: 'the upload took too long; try again on a faster connection',
-  workspace: "the agent's file folder is not usable; tell the operator",
-  unavailable: 'files are unavailable right now',
-  origin: 'the upload did not come from this page',
+  off: 'Files are off here',
+  'uploads-off': 'Sending files is off here',
+  extension: 'This type of file is not accepted',
+  'too-large': 'This file is too big',
+  rate: 'Too many uploads this hour',
+  quota: 'Too much uploaded today',
+  busy: 'Other uploads are under way',
+  timeout: 'The upload took too long',
+  'bad-form': 'The upload was not understood',
+  origin: 'The upload did not come from this page',
+  'not-allowed': 'You may not send files here',
+  unavailable: 'Files are unavailable right now',
 };
+// Another try would get the same answer.
+const UPLOAD_FINAL = new Set(['off', 'uploads-off', 'extension', 'too-large', 'not-allowed']);
 
-export function uploadErrorText(status, body) {
-  const word = body && typeof body === 'object' && typeof body.error === 'string' ? body.error : '';
-  return Object.hasOwn(UPLOAD_WORDS, word) ? UPLOAD_WORDS[word] : errorText(status, body);
+// uploadRefusal reads a refused upload: {why, final}.
+export function uploadRefusal(status, body) {
+  const word = body && typeof body === 'object' ? str(body.error) : '';
+  const known = Object.hasOwn(UPLOAD_WORDS, word);
+  return { why: known ? UPLOAD_WORDS[word] : `Not uploaded: ${errorText(status, body)}`, final: known && UPLOAD_FINAL.has(word) };
 }
 
-// The agent reads the note as this login's message and looks the file up.
-export function uploadNote(name) {
-  return `📎 uploaded ${name}`;
+// sendBlock says why a message cannot go yet, from its files' states; ''
+// when it can. A refused file is not sent, so it holds nothing up.
+export function sendBlock(states) {
+  const up = states.filter((s) => s === 'queued' || s === 'up').length;
+  if (up) return up === 1 ? 'You can send when the file is uploaded.' : `You can send when the ${up} files are uploaded.`;
+  const failed = states.filter((s) => s === 'failed').length;
+  if (failed) return failed === 1 ? 'A file did not upload. Try again or remove it, then send.' : `${failed} files did not upload. Try again or remove them, then send.`;
+  return '';
 }
 
-// downloadPath is '' unless the agent name and id are ones the page builds a
-// link from.
-export function downloadPath(agent, id) {
-  return AGENT_NAME.test(agent) && FILE_ID.test(id) ? `/lever/api/files/${agent}/${id}` : '';
+// csvTable reads a CSV text: {rows, total, cols, wide}. rows are the first
+// maxRows, each cut to maxCols cells; total counts them all, cols is the
+// widest, wide says cells were cut. The separator is the one of comma,
+// semicolon and tab the first line holds most of, outside quotes.
+export function csvTable(text, maxRows, maxCols) {
+  const first = str(text).replace(/"[^"]*"/g, '').split('\n', 1)[0];
+  const sep = [',', ';', '\t'].reduce((a, b) => (first.split(b).length > first.split(a).length ? b : a));
+  const out = { rows: [], total: 0, cols: 0, wide: false };
+  let row = [];
+  let n = 0; // cells of this row, the cut ones too
+  let cell = '';
+  let any = false; // the row holds something, if only an empty quoted cell
+  const endCell = () => {
+    if (n < maxCols) row.push(cell);
+    else out.wide = true;
+    n++;
+    cell = '';
+  };
+  const endRow = () => {
+    if (any) {
+      endCell();
+      out.total++;
+      out.cols = Math.max(out.cols, row.length);
+      if (out.rows.length < maxRows) out.rows.push(row);
+    }
+    [row, n, cell, any] = [[], 0, '', false];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' && cell === '') {
+      any = true;
+      for (i++; i < text.length; i++) {
+        if (text[i] !== '"') cell += text[i];
+        else if (text[i + 1] === '"') cell += text[++i];
+        else break;
+      }
+    } else if (c === sep) {
+      any = true;
+      endCell();
+    } else if (c === '\n' || c === '\r') {
+      endRow();
+    } else {
+      any = true;
+      cell += c;
+    }
+  }
+  endRow();
+  return out;
 }
 
 // Dictation and read-aloud (remote.voice). A transcript goes into the message

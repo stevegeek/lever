@@ -559,16 +559,85 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
   background: var(--bg);
   color: var(--text);
   font: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 #attach:disabled { opacity: 0.45; }
-/* It stays in view over a long chat, which opens at its end. */
-.filespanel { position: sticky; top: 0; z-index: 2; max-height: 60%; overflow-y: auto; max-width: 764px; margin: 8px auto 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-.filespanel .notice { margin: 8px auto; }
+/* Files waiting in the message box: a picture as a thumbnail, any other as a
+   chip, each with its remove button on the corner. A phone keeps them on one
+   line that scrolls, so the messages keep their room. */
+.pend { list-style: none; display: flex; gap: 12px; margin: 0; padding: 10px 10px 6px 0; overflow-x: auto; overscroll-behavior-x: contain; }
+.pend > li { position: relative; flex: none; height: 64px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.pend .pbody { display: flex; align-items: center; gap: 8px; height: 100%; }
+.pthumb { width: 64px; }
+.pthumb canvas { width: 62px; height: 62px; border-radius: 9px; }
+.pfile { max-width: min(280px, 72vw); padding: 0 14px 0 8px; }
+.pfile .fic { width: 34px; height: 40px; }
+.pfile .fn b { font-size: 13px; }
+.pfile.bad { border-color: var(--hot); }
+.pfile.bad .fn span { color: var(--bad); white-space: normal; line-height: 1.25; display: block; }
+.pend progress { position: absolute; left: 6px; right: 6px; bottom: 5px; width: calc(100% - 12px); height: 5px; border: 0; border-radius: 3px; overflow: hidden; appearance: none; background: var(--line); }
+.pend progress::-webkit-progress-bar { background: var(--line); }
+.pend progress::-webkit-progress-value { background: var(--accent); }
+.pend progress::-moz-progress-bar { background: var(--accent); }
+.pdrop { position: absolute; top: -9px; right: -9px; width: 24px; height: 24px; padding: 0; border: 2px solid var(--bg); border-radius: 50%; background: var(--text); color: var(--bg); font: 700 11px/1 system-ui, sans-serif; cursor: pointer; }
+/* What a finger meets is 44px wide. */
+.pdrop::after { content: ""; position: absolute; inset: -12px; }
+.pagain { flex: none; min-height: 44px; margin-right: -6px; padding: 0 6px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 13px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.box.dropping { border-color: var(--accent); border-style: dashed; background: var(--own); }
+@media (min-width: 720px) {
+  .pend { flex-wrap: wrap; max-height: 172px; overflow-y: auto; }
+}
+/* A message's files: a picture in a box of one size, so nothing moves when it
+   loads; any other as a card. */
+.fic { flex: none; display: flex; align-items: center; justify-content: center; width: 40px; height: 46px; border-radius: 8px; background: var(--chip); color: var(--accent); font-size: 11px; font-weight: 700; }
+.fn { flex: 1; min-width: 0; }
+.fn b { display: block; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fn span { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mfiles { display: flex; flex-direction: column; gap: 6px; width: 340px; margin-top: 6px; }
+.msg.mine .mfiles { align-items: flex-end; max-width: 100%; margin: 0 0 6px; }
+.shot { display: block; width: 240px; max-width: 100%; height: 165px; padding: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--soft); cursor: pointer; }
+.shot img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; color: var(--muted); font-size: 13px; }
+.fcard { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--text); }
+.fbtn { flex: none; min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.dl { flex: none; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); }
+.dl:hover { background: var(--chip); }
+.filesoff { margin: 0; font-size: 13px; color: var(--muted); }
+/* The files of the loaded messages. It stays in view over a long chat, which
+   opens at its end; -12px is main's padding. */
+.filespanel { position: sticky; top: -12px; z-index: 2; max-height: 60%; overflow-y: auto; max-width: 764px; margin: 0 auto 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.filespanel .notice { margin: 8px auto; font-size: 13px; }
 .filelist { list-style: none; margin: 0; padding: 0; }
-.filelist .file { display: grid; grid-template-columns: auto 1fr auto; gap: 0.5rem; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); }
-.filelist .file:first-child { border-top: 0; }
-.filelist .file a { color: var(--accent); overflow-wrap: anywhere; }
-.filelist .who, .filelist .meta { font-size: 12px; color: var(--muted); }
+.filelist li { padding: 6px 0; }
+.filelist .meta { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+/* An open file: over the whole page, or from 1100px a column in the
+   terminal's place (chat.js syncFile). */
+.fileview { position: fixed; inset: 0; flex-direction: column; width: 100vw; height: var(--vvh, 100dvh); max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); }
+.fileview[open] { display: flex; }
+.pvbar { flex: none; display: flex; align-items: center; gap: 6px; min-height: calc(60px + env(safe-area-inset-top)); padding: calc(6px + env(safe-area-inset-top)) 12px 6px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.pvbar h1, .pvbar h2 { margin: 0; font-size: 15px; line-height: 1.35; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvbar p { margin: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvbar .iconbtn .shut { display: none; }
+.pvbody { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.pvview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pvview.image { align-items: center; justify-content: center; padding: 12px; background: var(--soft); }
+.pvview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.pvview iframe { flex: 1; width: 100%; border: 0; background: #ffffff; }
+.pvsafe { flex: none; margin: 0; padding: 8px 14px; background: var(--chip); color: var(--text); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.pvask { display: flex; flex-direction: column; align-items: center; gap: 16px; max-width: 26rem; margin: auto; padding: 24px; text-align: center; }
+.pvask .pvsafe { padding: 0; background: transparent; font-size: 16px; }
+.pvask .fbtn { min-width: 8rem; font-size: 16px; }
+.pvtext { flex: 1; min-height: 0; overflow: auto; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pvtext.plain { font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.pvtext:focus-visible, .csvbox:focus-visible { outline-offset: -2px; }
+.csvbox { flex: 1; min-height: 0; overflow: auto; }
+.pvnote { position: sticky; left: 0; margin: 0; padding: 8px 14px; font-size: 13px; color: var(--muted); }
+.csv { min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.csv th, .csv td { max-width: 24rem; padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; overflow-wrap: anywhere; min-width: 4rem; }
+.csv th { position: sticky; top: 0; background: var(--soft); font-size: 13px; }
+.csv .num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.filepage { display: flex; flex-direction: column; }
 #mic {
   height: 44px;
   min-width: 2.75rem;
@@ -718,7 +787,7 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 /* The info modal: facts only, then the terminal link and the buttons. */
 .agentinfo { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; border: 0; border-radius: 14px; background: var(--panel); color: var(--text); }
 /* One backdrop for every dialog of the page: the info modal and the room dialogs. */
-.agentinfo::backdrop, .dlg::backdrop, .extdlg::backdrop { background: rgb(12 34 36 / .5); }
+.agentinfo::backdrop, .dlg::backdrop, .extdlg::backdrop, .fileview::backdrop { background: rgb(12 34 36 / .5); }
 .infohead { display: flex; align-items: center; gap: 12px; }
 .infohead h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 .infohead .mdot { width: 12px; height: 12px; }
@@ -741,11 +810,16 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
   .memberpanel { position: static; grid-column: 2; grid-row: 1 / 9; width: 19rem; height: auto; max-height: none; min-height: 0; border-left: 1px solid var(--line); }
   #live.dock, .termside { position: relative; grid-column: 2; grid-row: 1 / 9; width: var(--livew, 28rem); border-left: 1px solid var(--line); }
   .termside { display: flex; }
+  .fileview { position: relative; inset: auto; grid-column: 2; grid-row: 1 / 9; width: var(--livew, 28rem); height: auto; min-height: 0; border-left: 1px solid var(--line); }
+  .fileview .pvbar { min-height: 68px; }
+  .fileview #fileclose { order: 1; }
+  .fileview .goback { display: none; }
+  .fileview .iconbtn .shut { display: block; }
   .termstrip { display: block; grid-column: 2; grid-row: 1 / 9; width: 34px; padding: 14px 0; border: 0; border-left: 1px solid var(--line); background: #0e1819; color: #e9f1f0; font: inherit; font-size: 13px; writing-mode: vertical-rl; text-align: start; cursor: pointer; }
   .termstrip:hover, .termstrip:focus-visible { background: #1b2a2c; }
   /* The grip: a strip on the column's left edge. Dragging it left widens
      the column; the choice is kept on the device (agentpanel.js). */
-  #live.dock .livegrip, .termside .livegrip { display: block; position: absolute; z-index: 2; top: 0; bottom: 0; left: -4px; width: 9px; cursor: col-resize; touch-action: none; }
+  #live.dock .livegrip, .termside .livegrip, .fileview .livegrip { display: block; position: absolute; z-index: 2; top: 0; bottom: 0; left: -4px; width: 9px; cursor: col-resize; touch-action: none; }
   #live.dock .livewhen { order: 1; flex: 1 0 100%; }
   #live.dock .livelink { padding: 0 9px; font-size: 13px; }
   #live.dock #liveagent { max-width: 7rem; }

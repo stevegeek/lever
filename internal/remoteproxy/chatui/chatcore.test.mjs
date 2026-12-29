@@ -15,11 +15,8 @@ import {
   speechConfig,
   speechParts,
   filesConfig,
-  fileList,
   sizeText,
   fileCheck,
-  uploadErrorText,
-  uploadNote,
   downloadPath,
   classify,
   errorText,
@@ -107,6 +104,18 @@ import {
   unverifiedMark,
   roomStateMark,
   roomStateNote,
+  csvTable,
+  fileMeta,
+  filePagePath,
+  fileTag,
+  filesOf,
+  framePath,
+  pageNotice,
+  sendBlock,
+  uploadName,
+  uploadRefusal,
+  viewErrorText,
+  viewPath,
 } from './chatcore.js';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
@@ -457,8 +466,6 @@ test('agentList reads every field as data of unknown shape', () => {
   assert.equal(row({ role: 'admin' }).role, 'worker');
   assert.equal(row({ activity: 'thinking' }).activity, '', 'only the page\'s three activity words');
   assert.equal(row({ state: 'stopped', activity: 'working' }).activity, '', 'activity belongs to a running agent');
-  assert.equal(row({ noFiles: true }).noFiles, true);
-  assert.equal(row({ noFiles: 'yes' }).noFiles, undefined);
   assert.equal(row({ label: 'a'.repeat(80) }).label.length, 60);
   assert.equal(row({ label: { x: 1 } }).label, '');
   assert.equal(agentList({ tier: 'root', agents: [] }).tier, 'contact', 'only "operator" earns the operator view');
@@ -641,61 +648,102 @@ test('pushView', () => {
   assert.equal(pushView({ available: true, permission: 'granted', error: 'x' }).note, 'x');
 });
 
-test('filesConfig: only a well-formed object turns files on', () => {
-  assert.deepEqual(filesConfig({ files: { maxBytes: 100, extensions: ['pdf', 'BAD', '.x', 'xlsm', 7] } }), { maxBytes: 100, extensions: ['pdf', 'xlsm'], uploads: true, shares: true });
+test('filesConfig: only a well-formed object turns files on; each switch only by true', () => {
+  assert.deepEqual(filesConfig({ files: { maxBytes: 100, extensions: ['pdf', 'BAD', '.x', 'xlsm', 7], uploads: true, scripts: 'yes' } }), { maxBytes: 100, extensions: ['pdf', 'xlsm'], uploads: true, scripts: false });
   for (const body of [{}, { files: null }, { files: { maxBytes: 0, extensions: [] } }, { files: { maxBytes: '5', extensions: [] } }, { files: { maxBytes: 5 } }]) {
     assert.equal(filesConfig(body), null, JSON.stringify(body));
   }
   assert.equal(agentList({ agents: [] }).files, null);
-  assert.deepEqual(agentList({ agents: [], files: { maxBytes: 9, extensions: ['pdf'] } }).files, { maxBytes: 9, extensions: ['pdf'], uploads: true, shares: true });
 });
 
-test('fileList: rows need a 32-hex id; names are one line; direction is a fixed word', () => {
-  const id = 'a'.repeat(32);
-  const l = fileList({ files: [
-    { id, name: 'x\n<b>y</b>', size: 3, at: '2026-10-07T10:00:00Z', direction: 'received' },
-    { id: '../../x', name: 'bad' },
-    { id: 'b'.repeat(32), name: '', size: -1, direction: 'evil' },
-  ] });
-  assert.equal(l.length, 2);
-  assert.equal(l[0].name, 'x <b>y</b>');
-  assert.equal(l[0].direction, 'received');
-  assert.deepEqual([l[1].name, l[1].size, l[1].direction], ['file', 0, 'sent']);
-  assert.equal(fileList({ nope: 1 }), null);
+test('messageItem keeps a message\'s well-formed files, and what may be opened', () => {
+  const m = (files, over = {}) => messageItem({ id: 'm1', kind: 'msg', fromKind: 'agent', from: 'boss', text: '', files, ...over });
+  assert.deepEqual(filesOf(m([
+    { n: 0, name: 'a\n\u202eb.html', size: 5, kind: 'page', preview: true }, { n: 0, name: 'twice' }, { n: 8, name: 'x' }, { n: '1' }, null,
+    { n: 2, name: '', size: -1, kind: 'constructor', preview: true }, { n: 3, name: 'c.pdf', size: 1, kind: 'pdf', preview: true }, { n: 4, name: 'd.csv', size: 1, kind: 'csv', preview: 'true' },
+  ])), [
+    { n: 0, name: 'a b.html', size: 5, kind: 'page', open: true }, { n: 2, name: 'file', size: 0, kind: 'other', open: false },
+    { n: 3, name: 'c.pdf', size: 1, kind: 'pdf', open: false }, { n: 4, name: 'd.csv', size: 1, kind: 'csv', open: false },
+  ]);
+  const one = [{ n: 0, name: 'a.png', size: 1, kind: 'image', preview: true }];
+  assert.equal(filesOf(m(one, { previewsOff: true }))[0].open, false);
+  assert.equal(classify(m(one)), 'agent', 'files alone are a message');
+  assert.equal(classify(m([])), 'hidden');
+  assert.equal(preview({ last: m(one) }, null), 'boss: a.png');
+  const map = new Map();
+  mergeMessages(map, [m(one)]);
+  assert.equal(mergeMessages(map, [m(one)]), false);
+  assert.equal(mergeMessages(map, [m([{ ...one[0], preview: false }])]), true);
 });
 
-test('sizeText, uploadNote, downloadPath', () => {
-  assert.equal(sizeText(512), '512 B');
-  assert.equal(sizeText(2048), '2 KB');
-  assert.equal(sizeText(25 * 1048576), '25.0 MB');
-  assert.equal(uploadNote('a.pdf'), '📎 uploaded a.pdf');
-  assert.equal(downloadPath('deal-1', 'c'.repeat(32)), `/lever/api/files/deal-1/${'c'.repeat(32)}`);
-  for (const [a, i] of [['../x', 'c'.repeat(32)], ['deal-1', '../x'], ['Deal', 'c'.repeat(32)], ['deal-1', 'C'.repeat(32)]]) assert.equal(downloadPath(a, i), '');
+test('the addresses of a file are built from its room, message and number', () => {
+  const room = rid(1);
+  const m = { id: 'a/../b', seq: 7 };
+  assert.equal(downloadPath(room, m, 2), `/lever/api/rooms/${room}/messages/a%2F..%2Fb/files/2`);
+  assert.equal(viewPath(room, m, 2), `/lever/api/rooms/${room}/messages/a%2F..%2Fb/files/2/view`);
+  assert.equal(framePath(room, m, 2), `/lever/view/${room}/a%2F..%2Fb/2`);
+  assert.equal(filePagePath(room, m, 2), `/lever/file/${room}/a%2F..%2Fb/2#7`);
 });
 
-test('fileCheck refuses a file over the limit or of another type before any request', () => {
-  const cfg = { maxBytes: 1000, extensions: ['pdf', 'xlsm'] };
+test('sizeText, fileMeta and fileTag', () => {
+  assert.deepEqual([512, 2048, 25 * 1048576, 1.55 * 1048576].map(sizeText), ['512 B', '2 KB', '25 MB', '1.6 MB']);
+  assert.equal(fileMeta({ kind: 'csv', size: 2048 }), 'Table · 2 KB');
+  assert.equal(fileMeta({ kind: 'other', size: 1 }), '1 B');
+  assert.deepEqual(['a.html', 'a.tar.gz', 'noext', 'a.numbers'].map(fileTag), ['HTML', 'GZ', 'FILE', 'FILE']);
+});
+
+test('uploadName: the server\'s letters, and no name twice', () => {
+  assert.equal(uploadName('image.png', []), 'image.png');
+  assert.equal(uploadName('image.png', ['image.png', 'image-2.png']), 'image-3.png');
+  assert.equal(uploadName('\u00fcber uns (1).pdf', []), '_ber uns _1_.pdf');
+  assert.equal(uploadName('.env', []), '_env');
+  assert.equal(uploadName('\u{1f600}', []), '_');
+  assert.equal(uploadName('...', []), '_');
+  const long = uploadName(`${'a'.repeat(300)}.pdf`, []);
+  assert.equal(long.length, 120);
+  assert.equal(uploadName(`${'a'.repeat(300)}.pdf`, [long]), `${'a'.repeat(114)}-2.pdf`);
+});
+
+test('fileCheck refuses a file before any request', () => {
+  const cfg = { maxBytes: 25 * 1048576, extensions: ['pdf', 'xlsm'] };
   assert.equal(fileCheck({ name: 'a.PDF', size: 10 }, cfg), '');
-  assert.match(fileCheck({ name: 'a.pdf', size: 1001 }, cfg), /limit/);
-  assert.match(fileCheck({ name: 'a.exe', size: 1 }, cfg), /\.exe.*not accepted/);
-  assert.match(fileCheck({ name: 'noext', size: 1 }, cfg), /not accepted/);
+  assert.equal(fileCheck({ name: 'a.pdf', size: 61 * 1048576 }, cfg), 'Too big: 61 MB, the limit is 25 MB');
+  assert.equal(fileCheck({ name: 'a.exe', size: 1 }, cfg), "Can't send .exe files");
+  assert.match(fileCheck({ name: 'noext', size: 1 }, cfg), /no type/);
+  assert.match(fileCheck({ name: 'a.pdf', size: 0 }, cfg), /empty/);
 });
 
-test('uploadErrorText maps the fixed words', () => {
-  assert.match(uploadErrorText(413, { error: 'too-large' }), /too large/);
-  assert.match(uploadErrorText(429, { error: 'rate' }), /many/);
-  assert.match(uploadErrorText(409, { error: 'not-fresh' }), /restart/);
-  assert.match(uploadErrorText(503, { error: 'try-again' }), /try again/);
-  assert.match(uploadErrorText(408, { error: 'timeout' }), /too long/);
-  assert.match(uploadErrorText(0, 'cannot reach the server'), /cannot reach/);
-  for (const word of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
-    assert.equal(uploadErrorText(400, { error: word }), `${word} (HTTP 400)`);
-  }
+test('uploadRefusal: fixed words, and whether another try can help', () => {
+  assert.deepEqual(uploadRefusal(413, { error: 'too-large' }), { why: 'This file is too big', final: true });
+  assert.equal(uploadRefusal(429, { error: 'rate' }).final, false);
+  assert.deepEqual(uploadRefusal(0, 'cannot reach the server'), { why: 'Not uploaded: cannot reach the server', final: false });
+  for (const word of ['constructor', '__proto__', 'toString']) assert.equal(uploadRefusal(400, { error: word }).why, `Not uploaded: ${word} (HTTP 400)`);
 });
 
-test('filesConfig: uploads and shares are on unless the answer says false', () => {
-  assert.deepEqual(filesConfig({ files: { maxBytes: 9, extensions: ['pdf'] } }), { maxBytes: 9, extensions: ['pdf'], uploads: true, shares: true });
-  assert.deepEqual(filesConfig({ files: { maxBytes: 9, extensions: [], uploads: false, shares: false } }), { maxBytes: 9, extensions: [], uploads: false, shares: false });
+test('sendBlock: an upload under way or failed holds the message, a refused file does not', () => {
+  assert.equal(sendBlock([]), '');
+  assert.equal(sendBlock(['ready', 'refused']), '');
+  assert.match(sendBlock(['up', 'failed']), /when the file is uploaded/);
+  assert.match(sendBlock(['up', 'queued', 'ready']), /the 2 files are/);
+  assert.match(sendBlock(['failed', 'ready']), /A file did not upload/);
+  assert.match(sendBlock(['failed', 'failed']), /^2 files did not/);
+});
+
+test('csvTable: quotes, line ends, the separator, and the limits', () => {
+  assert.deepEqual(csvTable('a,b\r\n"x, ""y""\nz",2\n\n,\n', 10, 10), { rows: [['a', 'b'], ['x, "y"\nz', '2'], ['', '']], total: 3, cols: 2, wide: false });
+  assert.deepEqual(csvTable('"a;b";c\n1,5;2', 10, 10).rows, [['a;b', 'c'], ['1,5', '2']]);
+  assert.deepEqual(csvTable('a\tb', 10, 10).rows, [['a', 'b']]);
+  assert.deepEqual(csvTable('1,2,3\n4\n5', 2, 2), { rows: [['1', '2'], ['4']], total: 3, cols: 2, wide: true });
+  assert.deepEqual(csvTable('', 2, 2), { rows: [], total: 0, cols: 0, wide: false });
+  assert.deepEqual(csvTable('"open', 2, 2).rows, [['open']]);
+});
+
+test('pageNotice and viewErrorText', () => {
+  assert.equal(pageNotice('w1', true), "This page was made by w1 and can run scripts. It can't see your login or this chat. Don't type passwords into it.");
+  assert.doesNotMatch(pageNotice('w1', false), /script/);
+  assert.match(viewErrorText(410, { error: 'gone' }), /30 days/);
+  assert.match(viewErrorText(413, { error: 'too-large' }), /Download/);
+  assert.match(viewErrorText(0, 'cannot reach the server'), /cannot reach/);
 });
 
 test('voiceConfig: only a well-formed object turns the mic on', () => {

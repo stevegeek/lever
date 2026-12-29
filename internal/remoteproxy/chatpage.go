@@ -37,6 +37,7 @@ import (
 
 //go:generate go run chaticons_gen.go
 //go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/sidecol.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
+//go:embed chatui/attach.js chatui/fileview.js chatui/file.html chatui/file.js
 //go:embed chatui/farview.js chatui/embedterminal.html chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css
 //go:embed chatui/*.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
@@ -201,7 +202,7 @@ type chatPage struct {
 func newChatPage(cfg Config) *chatPage {
 	p := &chatPage{files: map[string]chatFile{}}
 	add := func(route, contentType string, body []byte) { p.files[route] = newChatFile(contentType, body) }
-	for _, assets := range []map[string]pageAsset{chatAssets, terminalAssets, embedAssets} {
+	for _, assets := range []map[string]pageAsset{chatAssets, filePageAssets, terminalAssets, embedAssets} {
 		for route, f := range assets {
 			body, err := chatUI.ReadFile(f.name)
 			if err != nil {

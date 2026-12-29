@@ -222,7 +222,7 @@ test('a phone hides the live panel\'s buttons, not the info modal\'s', () => {
     assert.equal(display(all, acts, [info], width), 'flex', `info at ${width}px`);
   }
   for (const width of [720, 1280]) assert.equal(display(all, acts, [live], width), 'flex', `live at ${width}px`);
-  assert.equal((css.match(/::backdrop/g) || []).length, 4, 'one backdrop rule for the three dialogs, one for the members sheet');
+  assert.equal((css.match(/::backdrop/g) || []).length, 5, 'one backdrop rule for the dialogs, one for the members sheet');
   assert.match(css, /\.memberpanel::backdrop \{/);
-  assert.match(css, /\.agentinfo::backdrop, \.dlg::backdrop, \.extdlg::backdrop \{/);
+  assert.match(css, /\.agentinfo::backdrop, \.dlg::backdrop, \.extdlg::backdrop, \.fileview::backdrop \{/);
 });

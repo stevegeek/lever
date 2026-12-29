@@ -70,6 +70,9 @@ func TestHubRouteTable(t *testing.T) {
 		"POST " + pushSubsPath,
 		"DELETE " + pushSubsPath,
 	}
+	for p := range filePageAssets {
+		want = append(want, "GET "+p)
+	}
 	for p := range chatAssets {
 		want = append(want, "GET "+p)
 	}

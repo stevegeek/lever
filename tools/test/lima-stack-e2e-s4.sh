@@ -555,7 +555,7 @@ for l in sys.stdin:
 print(sum(1 for s in seen.values() if s >= {"open", "take", "release", "close"}))' <<<"$tlog")
 checkx "the audit log holds open, take, release and close, with counts, for a typing session ($aud)" '[ "${aud:-0}" -ge 1 ]'
 checkx "and none of the typed text" '! grep -qF "typed$TAG" "$BLOG" "$ST/remote-audit.jsonl" "$ST/remote.log" 2>/dev/null'
-checkx "after the sessions end no limactl child of the terminal is left on the host" 'waitfor 15 "! pgrep -f \"attach-session -f ignore-size\" >/dev/null"'
+checkx "after the sessions end no limactl child of the terminal is left on the host" 'waitfor 15 "! pgrep -f \"limactl.*attach-session -f ignore-size\" >/dev/null"'
 checkx "and no tmux client of it in the container" 'waitfor 15 "[ \"\$(tmuxclients worker3)\" = 0 ]"'
 
 say "the lifecycle buttons: a worker"

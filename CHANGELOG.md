@@ -20,6 +20,8 @@ version bump moves the block under the new version heading.
 - The message box no longer draws a second, square outline over the line above it.
 - An empty strip could stay between the message box and a phone's keyboard.
 - An agent whose instance has the same name is no longer called "boss on boss" there.
+- **Web search works in the manager again.** On an instance with open egress, the broker refused the manager's web
+  search ("closed egress"), and images and documents by URL, unless the instance was itself named `manager`.
 
 ## [2.0.0-alpha.12] - 2026-12-28
 

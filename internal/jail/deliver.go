@@ -22,6 +22,9 @@ const (
 	// DeliveryUnknown: the body may sit in the prompt. Never send it again:
 	// a second paste would duplicate it.
 	DeliveryUnknown
+	// NotDeliveredQuestion: nothing was pasted, since a question is on the
+	// screen (questionFn).
+	NotDeliveredQuestion
 )
 
 // deliverScript pastes stdin into claude's pane as one bracketed paste and
@@ -51,9 +54,14 @@ const (
 //     while a paste still reaches claude, and not as a bracketed one. It
 //     does nothing outside a mode.
 //
-// The exit status says how far it got: 10, 11 and 13 before anything was
-// pasted, 12 after the paste.
-const deliverScript = `t=lever:agent
+//   - a question on the screen (questionFn) ends it before any key: the
+//     Enter would answer it, and an interrupt's Escape or C-c too.
+//
+// The exit status says how far it got: 10, 11, 13 and 14 (a question) before
+// anything was pasted, 12 after the paste.
+const deliverScript = questionFn + `
+t=lever:agent
+question "$t" && exit 14
 key() { tmux copy-mode -q -t "$t" ';' send-keys -t "$t" "$1"; }
 if [ "$2" = 1 ]; then
   key Escape || exit 13
@@ -69,7 +77,7 @@ exit 0`
 // deliverArg0 is the script's $0, a fixed name in the container's ps.
 const deliverArg0 = "lever-deliver"
 
-// deliverTimeout bounds one delivery exec: two sleeps, five tmux calls and
+// deliverTimeout bounds one delivery exec: two sleeps, six tmux calls and
 // the podman exec round trip (about 0.8 s measured) with room for a loaded
 // VM. A variable so tests can shorten it.
 var deliverTimeout = 20 * time.Second
@@ -124,6 +132,8 @@ func deliverOutcome(ctx context.Context, res proc.Result, err error) (DeliverRes
 		return DeliveryUnknown, fmt.Errorf("delivering into the pane: %w", &ProbeExitError{Code: res.Code})
 	}
 	switch res.Code {
+	case 14:
+		return NotDeliveredQuestion, fmt.Errorf("delivering into the pane: %w", &ProbeExitError{Code: res.Code})
 	case 10, 11, 13:
 		return NotDelivered, fmt.Errorf("delivering into the pane: %w", &ProbeExitError{Code: res.Code})
 	}

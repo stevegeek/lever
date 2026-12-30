@@ -262,7 +262,9 @@ func (f *sharedFeed) loginOK(instance, login string, now time.Time) bool {
 // agent, recorded in the sent ledger as remote:<instance>/<agent> (or the
 // person's kind, as its operator when operator). The files of one that has
 // some are fetched first (handleRecordRow then runs it beside the feed).
-func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from ids.Party, operator bool, m msgstore.Message, to rooms.Party) {
+// hold (nil for none) queues it when a question waits in the agent's
+// terminal; without it the message fails there.
+func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from ids.Party, operator bool, m msgstore.Message, to rooms.Party, hold func()) {
 	f := &b.shared
 	end := func(state, why string) {
 		b.feedAudit(id, why, "shared room "+b.roomName(key)+": a row to an agent not delivered: "+why, "delivery", state)
@@ -275,8 +277,14 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	}
 	// Never queued and never waking: only a running agent gets it.
 	running := func() bool {
-		if b.phases([]rooms.Party{to})[to.Name] == agentrt.PhaseRunning {
+		switch b.phases([]rooms.Party{to})[to.Name] {
+		case agentrt.PhaseRunning:
 			return true
+		case phaseQuestion:
+			if hold != nil {
+				hold()
+				return false
+			}
 		}
 		end(msgstore.StateSkipped, "not running")
 		return false
@@ -353,8 +361,12 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		}
 		return ""
 	}, agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
+	if errors.Is(err, agentrt.ErrQuestion) && hold != nil && b.queue != nil {
+		hold()
+		return
+	}
 	if err != nil {
-		if errors.Is(err, agentrt.ErrNotReady) || errors.Is(err, errPaneWait) {
+		if errors.Is(err, agentrt.ErrNotReady) && !errors.Is(err, agentrt.ErrQuestion) || errors.Is(err, errPaneWait) {
 			f.mu.Lock()
 			if f.notReady == nil {
 				f.notReady = map[string]time.Time{}

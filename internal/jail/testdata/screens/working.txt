@@ -1,0 +1,14 @@
+❯ a message
+  of two lines
+
+● Reading the file
+
+✻ Working… (12s)
+
+────────────────────────────────────────────────────────────────────────────────
+❯ first line
+  second line
+
+  fourth
+──────────────────────────────────────────────────────────────── a session name ─
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

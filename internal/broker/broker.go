@@ -294,6 +294,9 @@ type DispatchConfig struct {
 	// container (jail.AgentProbe.CapturePane): the live stream
 	// (panewatch.go). nil ⇒ the route answers 502.
 	CapturePane func(ctx context.Context, agent string, rows int) (string, error)
+	// AsksQuestion reports whether agent's claude waits for an answer in its
+	// terminal (jail.AgentProbe.AsksQuestion).
+	AsksQuestion func(ctx context.Context, agent string) (bool, error)
 	// Terminal runs the web terminal's execs (terminal.go). nil: no
 	// terminal on this backend; PathOperatorAgentsTerminal answers 501.
 	Terminal *TerminalExec
@@ -447,8 +450,10 @@ type Broker struct {
 	containerRunning func(ctx context.Context, worker string) (bool, error)
 	agentMigrated    func(agent string) (bool, error)
 	capturePane      func(ctx context.Context, agent string, rows int) (string, error)
-	panes            paneWatch   // the live output stream (panewatch.go)
-	recycleRate      *rateWindow // recycles per worker
+	asksQuestion     func(ctx context.Context, agent string) (bool, error)
+	questions        agentQuestions // question.go
+	panes            paneWatch      // the live output stream (panewatch.go)
+	recycleRate      *rateWindow    // recycles per worker
 	reenrolEvents    chan string
 	reenrolNow       func() time.Time
 	// reenrolLockWait bounds how long a heal waits for the worker lock
@@ -770,6 +775,7 @@ func New(c Config) *Broker {
 		containerRunning:  d.ContainerRunning,
 		agentMigrated:     d.AgentMigrated,
 		capturePane:       d.CapturePane,
+		asksQuestion:      d.AsksQuestion,
 		recycleRate:       newRateWindow(recycleRateLimit),
 		reenrolEvents:     make(chan string, reenrolQueueDepth),
 		reenrolNow:        time.Now,

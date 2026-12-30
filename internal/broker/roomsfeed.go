@@ -494,7 +494,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 				b.deliverRemoteOperator(ctx, fr, inst, from.Name, m, q)
 				return
 			}
-			b.deliverForeign(ctx, fr.key, fr.id, inst, from, operator, m, q)
+			b.deliverForeign(ctx, fr.key, fr.id, inst, from, operator, m, q, nil)
 		}
 		if len(m.Files) == 0 {
 			deliver(ctx)
@@ -541,9 +541,16 @@ func (b *Broker) deliverRemoteOperator(ctx context.Context, fr feedRoom, inst, l
 	}
 	phase := b.phases([]rooms.Party{to})[to.Name]
 	if phase == agentrt.PhaseRunning {
-		b.deliverForeign(ctx, fr.key, fr.id, inst, ids.Party{Kind: ids.KindUser, Instance: inst, Name: login}, true, m, to)
+		b.deliverForeign(ctx, fr.key, fr.id, inst, ids.Party{Kind: ids.KindUser, Instance: inst, Name: login}, true, m, to,
+			func() { b.queueRemoteOperator(fr, inst, login, m, to, cn, slug, phaseQuestion) })
 		return
 	}
+	b.queueRemoteOperator(fr, inst, login, m, to, cn, slug, phase)
+}
+
+// queueRemoteOperator is deliverRemoteOperator's queue.
+func (b *Broker) queueRemoteOperator(fr feedRoom, inst, login string, m msgstore.Message, to rooms.Party, cn, slug, phase string) {
+	kind := sentledger.RemotePersonKind(inst, login, true)
 	marker := b.remoteOperatorMarker(fr.key, inst, login)
 	waker := ""
 	if b.recRooms.joins[inst].Wake {

@@ -401,6 +401,13 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		}
 		return jail.AgentProbe{R: jr}.CapturePane(ctx, id, rows)
 	}
+	d.AsksQuestion = func(ctx context.Context, agent string) (bool, error) {
+		id, err := pr.LiveContainer(ctx, agent)
+		if err != nil {
+			return false, err
+		}
+		return jail.AgentProbe{R: jr}.AsksQuestion(ctx, id)
+	}
 	// The web terminal, on Lima only: spike S2 passed there. OrbStack has no
 	// terminal until it is run there (plan 4.4, Backends).
 	if app.Backend == config.BackendLima {

@@ -69,6 +69,10 @@ func msgSend(c brokerCaller) *cobra.Command {
 				cmd.Printf("Sent to %s.\n", to)
 				return nil
 			}
+			if res.Phase == wire.PhaseQuestion {
+				cmd.Printf("Queued for %s, not delivered: a question waits for an answer in its terminal. %d message(s) wait for it; they go out once it is answered.\n", to, res.Waiting)
+				return nil
+			}
 			cmd.Printf("Queued for %s, not delivered: it is not running (phase %s). %d message(s) wait for it; they go out when it next runs.\n",
 				to, res.Phase, res.Waiting)
 			if res.Waking {

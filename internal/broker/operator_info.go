@@ -115,6 +115,9 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 		} else if a := agentrt.FindAgent(agents, name); a != nil {
 			st := agentStateOf(*a)
 			info.State, info.Activity = st.Phase, st.Activity
+			if st.Phase == agentrt.PhaseRunning && b.questions.state(name) == questionOpen {
+				info.Activity = "a question waits in its terminal"
+			}
 			if st.ContainerDown {
 				info.State = PhaseRunningContainerDownToken
 			}

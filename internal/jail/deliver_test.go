@@ -93,6 +93,7 @@ func TestDeliverPaneExitStatuses(t *testing.T) {
 		{"load failed", proc.Result{Code: 10}, exitErr, NotDelivered},
 		{"paste failed", proc.Result{Code: 11}, exitErr, NotDelivered},
 		{"interrupt failed", proc.Result{Code: 13}, exitErr, NotDelivered},
+		{"a question on the screen", proc.Result{Code: 14}, exitErr, NotDeliveredQuestion},
 		{"enter failed", proc.Result{Code: 12}, exitErr, DeliveryUnknown},
 		{"other status", proc.Result{Code: 1}, exitErr, DeliveryUnknown},
 		{"podman error", proc.Result{Code: 125, Stderr: "Error: no such container"}, exitErr, DeliveryUnknown},
@@ -167,6 +168,7 @@ func runDeliverScript(t *testing.T, body, intr, fail string) (int, []string, str
 	dir := t.TempDir()
 	logf, buf := filepath.Join(dir, "log"), filepath.Join(dir, "buf")
 	stub := `tmux() {
+  [ "$1" = -u ] && return 0 # the look at the screen: TestQuestionScreens
   if [ "$1 $2 $3 $4 $5" = "copy-mode -q -t lever:agent ;" ]; then
     shift 5; printf 'leave any mode; ' >> "$LOG"
   fi

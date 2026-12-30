@@ -768,7 +768,7 @@ func (b *Broker) phases(to []rooms.Party) map[string]string {
 		case agentrt.RunningContainerDown(agentrt.PhaseLabel(a.Phase), a.ContainerStatus):
 			out[p.Name] = phaseRunningContainerDown
 		default:
-			out[p.Name] = agentrt.PhaseLabel(a.Phase)
+			out[p.Name] = b.messagePhase(p.Name, agentrt.PhaseLabel(a.Phase))
 		}
 	}
 	return out
@@ -786,6 +786,9 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	cn, slug, _, ok := b.identity(to.Name)
 	if !ok {
 		return b.endState(p, to, msgstore.StateFailed, "not an agent of this instance"), queueAnswer{}
+	}
+	if phase == phaseQuestion && !b.questionHolds(slug, p.tier) {
+		phase = agentrt.PhaseRunning
 	}
 	running := phase == agentrt.PhaseRunning || phase == phaseUnknown
 	if p.tier == rooms.TierContact {
@@ -825,6 +828,12 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 		}
 		return msgstore.StatePending, queueAnswer{}
 	}
+	return b.queueRoom(p, to, cn, slug, phase)
+}
+
+// queueRoom puts one post for one recipient agent on the disk queue. A
+// contact's post is never queued: the caller sees to that.
+func (b *Broker) queueRoom(p roomPost, to rooms.Party, cn, slug, phase string) (string, queueAnswer) {
 	// Only a mention wakes, and only for a sender who may wake by today's
 	// rule (wakeRefusal): an operator, or the manager. A whole-room post
 	// never wakes; msg send asks with wake, and its target is its mention.

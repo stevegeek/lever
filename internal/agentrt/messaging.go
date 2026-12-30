@@ -2,6 +2,7 @@ package agentrt
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -113,9 +114,13 @@ func StatusLabel(status string) string {
 // ErrNotDelivered promise that nothing reached the agent; ErrDeliveryUnknown
 // must never be retried, since the text may already sit in the prompt and a
 // second paste would duplicate it.
+//
+// ErrQuestion is an ErrNotReady: claude waits for an answer in its terminal,
+// which the pasted text and its Enter would give.
 var (
 	ErrNotRunning      = errors.New("the agent is not running; nothing was delivered")
 	ErrNotReady        = errors.New("the agent's claude is not ready for input; nothing was delivered")
+	ErrQuestion        = fmt.Errorf("a question in its terminal waits for an answer: %w", ErrNotReady)
 	ErrNotDelivered    = errors.New("the message was not delivered; nothing was pasted")
 	ErrDeliveryUnknown = errors.New("the message may have been delivered; do not send it again")
 )

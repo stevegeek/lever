@@ -692,6 +692,21 @@ mgr msg send --to worker "$SCK" | tail -1 | sed 's/^/      | /'
 checkx "a message to a scrolled terminal arrives in the transcript" 'waitfor 45 "[ \$(txcount $SCK) -ge 1 ]"'
 checkx "and the terminal is out of copy mode" '[ -z "$(WK tmux display-message -p -t lever:agent "#{pane_mode}" | tr -d "\r")" ]'
 checkx "and leaves the worker's container up" 'X ps --format "{{.Names}}" | grep -qx lever--worker'
+# A menu of Claude Code's on the screen: the message's Enter would pick from
+# it, so the message waits in the queue until the menu is gone.
+QMK="stack-e2e-question-$$"
+queuedhas() { (cd "$INST" && "$LEVER" msg list --to worker 2>&1) | grep -q -- "$1"; }
+wkmenu() { WK tmux -u capture-pane -p -t lever:agent | grep -q "Select model"; }
+waitfor 60 'WK tmux -u capture-pane -p -t lever:agent | grep -q "^❯"'
+WK tmux send-keys -t lever:agent -l /model; sleep 1; WK tmux send-keys -t lever:agent Enter
+checkx "the worker's Claude Code shows a menu" 'waitfor 20 wkmenu'
+mgr msg send --to worker "$QMK" | tail -1 | sed 's/^/      | /'
+checkx "a message sent over the menu waits in the queue" 'waitfor 60 "queuedhas $QMK"'
+checkx "and the menu is still open, the message in no transcript" 'wkmenu && [ "$(txcount "$QMK")" = 0 ]'
+doctor_run
+checkx "doctor names the worker's question" '[[ "$(doctor_row "agent questions")" == "! agent questions"*worker* ]]'
+WK tmux send-keys -t lever:agent Escape
+checkx "it arrives once the menu is closed" 'waitfor 90 "[ \$(txcount $QMK) -ge 1 ]"'
 checkx "the manager reads its inbox through the broker (notifications)" 'X exec "lever--$NAME" lever-manager msg list >/dev/null 2>&1'
 HMK="stack-e2e-host-note-$$"
 checkx "lever msg send to the manager" '(cd "$INST" && "$LEVER" msg send --to "$NAME" "$HMK" 2>&1) | grep -q Sent'

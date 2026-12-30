@@ -1,6 +1,7 @@
 package podmanrt
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -23,7 +24,9 @@ type paneRunner struct {
 	ps      string
 	ready   func(id string) (proc.Result, error) // nil: "ready"
 	deliver func(id string) (proc.Result, error) // nil: exit 0
-	hold    time.Duration                        // how long a delivery exec takes
+	// question is what a look at the screen says; "": none.
+	question string
+	hold     time.Duration // how long a delivery exec takes
 
 	mu         sync.Mutex
 	calls      []proc.Call
@@ -75,6 +78,8 @@ func (p *paneRunner) RunStdin(ctx context.Context, stdin io.Reader, _ map[string
 			return p.deliver(id)
 		}
 		return proc.Result{}, nil
+	case slices.Contains(args, "lever-question"):
+		return proc.Result{Stdout: cmp.Or(p.question, "none\n")}, nil
 	case slices.Contains(args, "exec"):
 		id := args[slices.Index(args, "--user")+2]
 		if p.ready != nil {
@@ -225,6 +230,16 @@ func TestMessageNotReady(t *testing.T) {
 		}
 	}
 
+	// A question that comes before the start hook is named.
+	asks := newPaneRunner(runningPS(rec))
+	asks.ready = func(string) (proc.Result, error) { return proc.Result{Stdout: "pending\n"}, nil }
+	asks.question = "question\n"
+	actx, acancel := context.WithTimeout(context.Background(), time.Second)
+	defer acancel()
+	if err := msgRuntime(t, asks, rec).Message(actx, agentrt.MsgOpts{To: "worker", Body: "x"}); !errors.Is(err, agentrt.ErrQuestion) || asks.count(isDeliver) != 0 {
+		t.Fatalf("a question before the hook: %v", err)
+	}
+
 	// Ready on the third wait: delivered.
 	pr := newPaneRunner(runningPS(rec))
 	var mu sync.Mutex
@@ -254,6 +269,7 @@ func TestMessageDeliveryErrors(t *testing.T) {
 		{10, agentrt.ErrNotDelivered},
 		{11, agentrt.ErrNotDelivered},
 		{13, agentrt.ErrNotDelivered},
+		{14, agentrt.ErrQuestion},
 		{12, agentrt.ErrDeliveryUnknown},
 		{1, agentrt.ErrDeliveryUnknown},
 		{124, agentrt.ErrDeliveryUnknown},

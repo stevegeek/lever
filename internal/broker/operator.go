@@ -41,7 +41,27 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "messaging unavailable", http.StatusBadGateway)
 		return
 	}
-	if refusal, reason, phase := b.notRunningCheck(r.Context(), operatorActor, slug, toManager); refusal != "" {
+	refusal, reason, phase := b.notRunningCheck(r.Context(), operatorActor, slug, toManager)
+	ref := ""
+	if refusal == "" {
+		var err error
+		ref, err = b.sendRecorded(r.Context(), cn, slug, sentledger.KindOperatorNote,
+			func(ref string) string { return markedBody(operatorNoteMarker, ref, req.Body) },
+			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: req.Interrupt, Project: b.instanceProject})
+		switch {
+		case errors.Is(err, errNotRecorded):
+			http.Error(w, "note not sent: "+err.Error(), http.StatusBadGateway)
+			return
+		case errors.Is(err, agentrt.ErrQuestion):
+			// Nothing was pasted: it waits as for an agent that does not run.
+			refusal, reason, phase = notRunningText(operatorActor, slug, toManager, phaseQuestion)
+		case err != nil:
+			b.audit("msg", "operator", "error", "note->"+cn+" "+ref+": "+err.Error())
+			http.Error(w, "runtime error", http.StatusBadGateway)
+			return
+		}
+	}
+	if refusal != "" {
 		status, audited := http.StatusConflict, refusal
 		if reason == ReasonNotRunning && b.queue != nil {
 			ans, err := b.enqueue(r.Context(), queuedSend{caller: operatorActor, to: req.To, recipientCN: cn, slug: slug,
@@ -58,18 +78,6 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 		}
 		b.audit("msg", "operator", "deny", "note->"+cn+": "+audited)
 		refusePhase(w, reason, phase, refusal, status)
-		return
-	}
-	ref, err := b.sendRecorded(r.Context(), cn, slug, sentledger.KindOperatorNote,
-		func(ref string) string { return markedBody(operatorNoteMarker, ref, req.Body) },
-		agentrt.MsgOpts{To: "agent:" + slug, Interrupt: req.Interrupt, Project: b.instanceProject})
-	if errors.Is(err, errNotRecorded) {
-		http.Error(w, "note not sent: "+err.Error(), http.StatusBadGateway)
-		return
-	}
-	if err != nil {
-		b.audit("msg", "operator", "error", "note->"+cn+" "+ref+": "+err.Error())
-		http.Error(w, "runtime error", http.StatusBadGateway)
 		return
 	}
 	b.audit("msg", "operator", "allow", "note->"+cn, "ref", ref)

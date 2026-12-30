@@ -1,0 +1,6 @@
+ Claude Code
+
+❯ a message
+  ⎿  6 skills available
+
+● an answer

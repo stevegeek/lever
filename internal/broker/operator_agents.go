@@ -22,6 +22,9 @@ type AgentState struct {
 	Activity string `json:"activity,omitempty"`
 	// ContainerDown: the record says running and its container is not live.
 	ContainerDown bool `json:"container_down,omitempty"`
+	// Question: a question waits for an answer in its terminal, and messages
+	// to it are queued.
+	Question bool `json:"question,omitempty"`
 	// ContainerCreated: the record says running over a container that was
 	// created and never started (a manager after a guest kill); the
 	// proxy shows it down once it stays so.
@@ -45,7 +48,9 @@ func (b *Broker) handleOperatorAgentsState(w http.ResponseWriter, r *http.Reques
 		if !IsAgentName(a.Slug) {
 			continue
 		}
-		out = append(out, agentStateOf(a))
+		s := agentStateOf(a)
+		s.Question = s.Phase == agentrt.PhaseRunning && b.questions.state(a.Slug) == questionOpen
+		out = append(out, s)
 	}
 	writeJSON(w, out)
 }

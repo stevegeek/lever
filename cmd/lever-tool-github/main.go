@@ -5,8 +5,8 @@
 // branch with a short-lived GitHub App token. The jail never holds a GitHub
 // credential.
 //
-// With -ops it also offers pr_open, pr_status, pr_merge, release, the CI and
-// issue operations and branch_delete, each its own capability and each call
+// With -ops it also offers pr_open, pr_status, pr_merge, release, tags, the CI
+// and issue operations and branch_delete, each its own capability and each call
 // with a token narrowed to the repository and the permissions that operation
 // needs.
 package main
@@ -332,6 +332,13 @@ func ciRunsBackstop(o opts) func(captool.ValidatedContext, map[string]string) er
 	})
 }
 
+func tagsBackstop(o opts) func(captool.ValidatedContext, map[string]string) error {
+	return opBackstop(ghpush.OpTags, o.repos, func(a map[string]string) error {
+		_, err := ghpush.ValidateTagsLimit(a["limit"])
+		return err
+	})
+}
+
 func ciLogBackstop(o opts) func(captool.ValidatedContext, map[string]string) error {
 	return opBackstop(ghpush.OpCILog, o.repos, func(a map[string]string) error {
 		if err := ghpush.ValidateJobID(a["job_id"]); err != nil {
@@ -538,6 +545,20 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 					return asResult(nil, errNotes)
 				}
 				return asResult(g.Release(context.Background(), c.Caller, a["repo"], a["tag"]))
+			},
+		},
+		ghpush.OpTags: {
+			Name: ghpush.OpTags,
+			Description: "list the repository's newest tags (read-only), each with the commit (sha) it points to: versions first, the highest first, then other tags. " +
+				"total is how many tags were read; truncated says that there may be more",
+			Params: []captool.ParamSpec{
+				repoParam,
+				{Name: "limit", Type: "string", Description: "how many tags, 1-100; default 20"},
+			},
+			CaveatParam: caveat,
+			Backstop:    tagsBackstop(o),
+			Handler: func(c captool.ValidatedContext, a map[string]string) (any, error) {
+				return asResult(g.Tags(context.Background(), c.Caller, a["repo"], a["limit"]))
 			},
 		},
 		ghpush.OpCIRuns: {

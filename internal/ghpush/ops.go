@@ -29,7 +29,7 @@ const (
 	OpRelease  = "release"
 )
 
-var AllOps = []string{OpPush, OpFetch, OpPROpen, OpPREdit, OpPRStatus, OpPRMerge, OpRelease, OpCIRuns, OpCILog,
+var AllOps = []string{OpPush, OpFetch, OpPROpen, OpPREdit, OpPRStatus, OpPRMerge, OpRelease, OpTags, OpCIRuns, OpCILog,
 	OpIssueList, OpIssueRead, OpIssueComment, OpIssueClose, OpBranchDelete}
 
 // OpPermissions is the App permission set each operation's token is
@@ -44,6 +44,7 @@ var OpPermissions = map[string]Permissions{
 	OpPRStatus: {"pull_requests": "read", "checks": "read", "statuses": "read"},
 	OpPRMerge:  {"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read"},
 	OpRelease:  {"contents": "write"},
+	OpTags:     {"contents": "read"},
 	OpCIRuns:   {"actions": "read"},
 	OpCILog:    {"actions": "read"},
 
@@ -882,34 +883,26 @@ func (o *Ops) Release(ctx context.Context, caller, repo, tag string) (res Releas
 		return res, err
 	}
 	defer unlock()
-	for page := 1; ; page++ {
-		if page > maxTagPages {
-			return res, fmt.Errorf("more than %d tags; cannot compare them all", maxTagPages*100)
+	tags, more, err := o.listTags(ctx, tok, repo)
+	if err != nil {
+		return res, err
+	}
+	if more {
+		return res, fmt.Errorf("more than %d tags; cannot compare them all", maxTagPages*100)
+	}
+	for _, t := range tags {
+		if t.Name == tag {
+			return res, fmt.Errorf("tag %q already exists", tag)
 		}
-		var tags []struct {
-			Name string `json:"name"`
+		if !o.ReleaseTag.MatchString(t.Name) {
+			continue
 		}
-		q := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
-		if err := o.API.do(ctx, tok, http.MethodGet, "/repos/"+repo+"/tags?"+q.Encode(), nil, &tags); err != nil {
-			return res, fmt.Errorf("list tags: %w", err)
+		have, err := parseSemver(t.Name)
+		if err != nil {
+			return res, fmt.Errorf("existing tag %q matches the release pattern but is not a semantic version; cannot order it", t.Name)
 		}
-		for _, t := range tags {
-			if t.Name == tag {
-				return res, fmt.Errorf("tag %q already exists", tag)
-			}
-			if !o.ReleaseTag.MatchString(t.Name) {
-				continue
-			}
-			have, err := parseSemver(t.Name)
-			if err != nil {
-				return res, fmt.Errorf("existing tag %q matches the release pattern but is not a semantic version; cannot order it", t.Name)
-			}
-			if compareSemver(want, have) <= 0 {
-				return res, fmt.Errorf("tag %q is not greater than the existing tag %q", tag, t.Name)
-			}
-		}
-		if len(tags) < 100 {
-			break
+		if compareSemver(want, have) <= 0 {
+			return res, fmt.Errorf("tag %q is not greater than the existing tag %q", tag, t.Name)
 		}
 	}
 	var ref ghRef

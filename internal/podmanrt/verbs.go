@@ -485,7 +485,6 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err := r.oldTokenGone(rec.Name); err != nil {
 		return err
 	}
-	r.leaveOldToken(&rec)
 	ws, err := jail.ResolveInTree(ctx, r.c.Runner, r.c.Tree, rec.Workspace)
 	if err != nil {
 		return fmt.Errorf("podmanrt: workspace of %q: %w", rec.Name, err)

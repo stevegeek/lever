@@ -2116,7 +2116,6 @@ G sh -c 'd=/run/user/$(id -u)/lever/env; mkdir -p "$d" && (umask 077 && echo CLA
 tail -2 "$WORK/up-old.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up starts the manager from the old record ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "the record holds the mode no more" '[ -z "$(mrec llm_auth)" ]'
-checkx "the manager starts with Claude Code's question about the account off" '[ "$(MG sh -c "printf %s \"\$CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG\"" 2>/dev/null)" = 1 ]'
 checkx "the left-behind env file is gone" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
 tlen=$(MG sh -c 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | wc -c' 2>/dev/null | tr -d ' ')
 checkx "the manager's environment holds no token (${tlen:-?} bytes)" '[ "$tlen" = 0 ]'

@@ -11,14 +11,6 @@ import (
 
 const oldTokenMode = "subscription"
 
-// accountQuestionOff turns off Claude Code's question "This session belongs
-// to another account". The conversation of an agent that held the
-// subscription token is that account's; through the broker Claude Code sees
-// an API key and asks, though the account that pays is the same. Only such
-// an agent gets it (Record.SameAccount): with a Console key the account did
-// change, and the question stands.
-const accountQuestionOff = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1"
-
 // OldTokenAgents names the agents whose container may still hold the token.
 func (r *Runtime) OldTokenAgents() ([]string, error) {
 	f, err := r.c.Store.Load()
@@ -79,16 +71,8 @@ func (r *Runtime) oldTokenGone(agent string) error {
 		return err
 	}
 	_, err = r.c.Store.Change(agent, func(rec *Record) error {
-		r.leaveOldToken(rec)
+		rec.OldLLMAuth = ""
 		return nil
 	})
 	return err
-}
-
-// leaveOldToken takes rec out of oldTokenMode, its old container gone.
-func (r *Runtime) leaveOldToken(rec *Record) {
-	if rec.OldLLMAuth == oldTokenMode && r.c.OAuthToken {
-		rec.SameAccount = true
-	}
-	rec.OldLLMAuth = ""
 }

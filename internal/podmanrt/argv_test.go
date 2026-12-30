@@ -87,20 +87,11 @@ func TestRunArgvGolden(t *testing.T) {
 		Mount{Source: "/mnt/tree/shared/docs", Target: "/shared/docs", ReadOnly: true},
 		Mount{Source: "/mnt/tree/shared/out", Target: "/shared/out"})
 
-	paid := c
-	paid.OAuthToken = true
-	same := argvRecord()
-	same.SameAccount = true
-
 	for _, tc := range []struct {
 		name string
 		rec  Record
 		want []string
 	}{
-		{"from subscription mode, now on a Console key", same, join(head(same), []string{"--cpus", "2"}, envFlags("1"),
-			fixedMounts, []string{"--", "lever.local/agent:1", "init"})},
-		{"from subscription mode", same, join(head(same), []string{"--cpus", "2"}, envFlags("1"),
-			[]string{"--env", "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1"}, fixedMounts, []string{"--", "lever.local/agent:1", "init"})},
 		{"plain", plain, join(head(plain), []string{"--cpus", "2"}, envFlags("1"),
 			fixedMounts, []string{"--", "lever.local/agent:1", "init"})},
 		{"rm confirm", confirm, join(head(confirm), []string{"--cpus", "2"}, envFlags("0"),
@@ -113,11 +104,7 @@ func TestRunArgvGolden(t *testing.T) {
 			[]string{"--", "lever.local/agent:1", "init"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			conf := c
-			if tc.name == "from subscription mode" {
-				conf = paid
-			}
-			got, err := runArgv(conf, tc.rec, ws)
+			got, err := runArgv(c, tc.rec, ws)
 			if err != nil {
 				t.Fatal(err)
 			}

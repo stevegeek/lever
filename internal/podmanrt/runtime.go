@@ -33,10 +33,7 @@ type Config struct {
 	// resolves it, the one address a closed agent may reach. Unset: no closed
 	// agent starts.
 	Broker netip.AddrPort
-	// OAuthToken: the broker pays with a subscription token
-	// (broker.oauth_token_file), not a Console key.
-	OAuthToken bool
-	Now        func() time.Time
+	Now    func() time.Time
 	// StallAfter is how long a working agent may go unheard before it reads
 	// stalled; 0 is 15 minutes.
 	StallAfter time.Duration

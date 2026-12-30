@@ -17,6 +17,7 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/state"
 )
 
 // The chat history: each login's DM with each agent, as export read it,
@@ -32,14 +33,15 @@ const (
 	chatImportRows = 2000
 	// chatImportSkew is how far past now a row's time may be.
 	chatImportSkew = 5 * time.Minute
-	// chatServeLock is the chat server's lock in its state directory
-	// (chatserver's lockFile).
-	chatServeLock = "serve.lock"
 )
 
 // importSourceRE is a row's id at the hub: the row's message id derives from
 // it (ids.ImportedMessage), so a run again writes each row once.
 var importSourceRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// chatServeLock is the lock the chat server holds while it serves its
+// socket (chatserver.BindSocket).
+func chatServeLock(st state.State) string { return st.ChatSock() + ".lock" }
 
 // importChat is step 2.
 func (e *Env) importChat(dir string, opts ImportOpts) error {
@@ -74,7 +76,7 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	if err := ensurePrivateDir(st.ChatDir()); err != nil {
 		return err
 	}
-	unlock, err := hostledger.TryLockFile(filepath.Join(st.ChatDir(), chatServeLock))
+	unlock, err := hostledger.TryLockFile(chatServeLock(st))
 	if errors.Is(err, hostledger.ErrLocked) {
 		return errors.New("a chat server runs on this state directory; stop it (`lever stop`) and run import again")
 	}

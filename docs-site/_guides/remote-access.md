@@ -778,6 +778,8 @@ An instance upgraded from 1.x holds its old web chat as imported rows, written o
 - **Imported rows are marked** on the page ("imported from the old chat"). They are signed as
   imports, never as messages, so they never verify as a delivery, never reach an agent, are never
   returned by `chat_history`, never count as unread and never count toward an agent's limits.
+- `lever-upgrade-1x convert-chat` makes them ordinary messages, without the mark. Run it before
+  you upgrade past 2.0.0-beta.1: later versions show no imported rows.
 - Chat history from a pre-release build (`.lever-state/msgstore/`) is not read, moved or shown.
   `lever up` names the directory in one line.
 

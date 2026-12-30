@@ -441,6 +441,10 @@ keeps the instance local.
 - **Rows from a 1.x upgrade** (written by `lever-upgrade-1x`, see the
   [upgrade guide](/upgrade-from-1x/)) are signed as imports: they never verify as a delivery,
   never reach a pane or a tool, and never count as unread.
+- **`lever-upgrade-1x convert-chat`** signs them again as ordinary messages. They are then readable
+  with `chat_history` like any other old message of the room, still never delivered into a session
+  and never proven by `message_verify`. The rows of a login that is not an operator carry the
+  contact tier, so the contact rules hold for them. Their text is as 1.x's hub held it: nothing signed it there.
 
 ### 12.10 What is left
 

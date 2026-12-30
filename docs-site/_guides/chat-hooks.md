@@ -33,7 +33,7 @@ Then restart the chat page: `lever apply` on an instance, or the hub's service. 
   way to name them all. A room of two is named by its id, and so is a room another instance owns. A room's name means
   only a room of this instance.
 - **A room with a contact in it is left out** unless the hook has `contacts: true`. The contact then sees the links
-  and their titles too. Each call says whether the room holds a contact, so the service can leave titles out.
+  and their titles too. A room that is no longer used is left out as well. Each call says whether the room holds a contact, so the service can leave titles out.
 - **Links go only where you say.** An address that does not start with an entry of `links` is dropped. Such a link opens
   at once, in a new tab, with no "This link leaves Lever" question: list only addresses you trust.
 - **The socket is the lock.** The service gets no login and no key from Lever. The socket must
@@ -48,7 +48,8 @@ and when some of its links were dropped.
 
 ## The contract
 
-Lever sends one HTTP/1.1 request at a time to each socket:
+Lever connects to the socket for each call and sends one HTTP/1.1 request at a time for each hook. (`lever doctor`
+connects and sends nothing.)
 
 ```
 POST /v1/annotate
@@ -91,12 +92,13 @@ The answer is status 200 and, within 2 seconds:
 | `ttl` | Seconds Lever keeps the answer, also for messages with no note: 10 to 3600, 300 when left out. |
 | `notes[].id` | A message of this request. |
 | `notes[].match` | Words of that message, exactly as written, 1 to 100 characters on one line. Each place they stand as whole words becomes a link: no letter, digit or `_` beside them. Code, mentions and web addresses are left alone. |
-| `notes[].href` | An `http` or `https` address that starts with an entry of `links`: plain ASCII, at most 2048 characters, with no user name and no `..`, `//` or escaped slash, dot or percent sign in its path. |
+| `notes[].href` | An `http` or `https` address that starts with an entry of `links`: plain ASCII, at most 2048 characters, with no user name and no `.` or `..` part, `//` or escaped slash, dot or percent sign in its path. |
 | `notes[].title` | Optional: one line of text of at most 200 characters, shown when a person points at the link. |
 
-At most 20 notes for one message, one for the same words, and 256 KiB for the answer. A note that breaks a rule
+At most 20 notes for one message, one for the same words, 200 links drawn in one message, and 256 KiB for the answer. A note that breaks a rule
 is dropped and the others stay. With any other status or body, or no answer in time, there are no links; Lever then waits 5 seconds
-before the next call, and twice as long after each further failure, up to 5 minutes.
+before it asks about that room again, and twice as long after each further failure, up to 5 minutes. When it cannot connect, the wait is for every
+room of the hook. So handle a message your code cannot read, and answer for the others: agents write the text.
 
 The links on the last 50 messages of an open room are asked for again when their `ttl` is over. Earlier messages are asked about when
 they are loaded.

@@ -353,7 +353,8 @@ const messages = new Map();
 const notes = new Map();
 const notesAsked = new Set(); // the messages of the newest page asked about
 let notesDue = 0; // when to ask about them again
-let notesReading = false;
+let notesFor = null; // the open room (chat) a request for notes is under way for
+let notesMissed = false; // a message came during it
 let generation = 0; // counts restarts of the message list
 // chat.unsent: {text, files, key, at} for a send under way or without an answer
 // that it was stored, written before the post and kept per login and room
@@ -1432,14 +1433,30 @@ function oldestSeq() {
 // when it holds one not asked about, or their notes are due again.
 async function readNotes(items) {
   const c = chat;
-  if (!c || !c.room.notes || notesReading || (Date.now() < notesDue && items.every((m) => notesAsked.has(m.id)))) return;
-  notesReading = true;
+  if (!c || !c.room.notes || (Date.now() < notesDue && items.every((m) => notesAsked.has(m.id)))) return;
+  if (notesFor === c) {
+    notesMissed = true;
+    return;
+  }
+  notesFor = c;
+  notesMissed = false;
   notesDue = Date.now() + NOTES_AGAIN_MS;
   for (const m of items) notesAsked.add(m.id);
   const got = await askNotes(c, 0);
-  notesReading = false;
-  if (chat !== c) refreshSoon(); // the open room's were not asked for
-  else if (got) notesDue = Date.now() + got.next;
+  if (notesFor !== c) return;
+  notesFor = null;
+  if (chat !== c) return;
+  if (got) notesDue = Date.now() + got.next;
+  if (notesMissed) refreshSoon();
+}
+
+// readOlderNotes asks for those of an earlier page, and again a few times
+// for the messages no answer came for.
+async function readOlderNotes(c, before, items, tries) {
+  if (chat !== c || !c.room.notes) return;
+  const got = await askNotes(c, before);
+  const open = items.some((m) => messageText(m) && classify(m) !== 'system' && !notes.has(m.id));
+  if (open && tries > 1) setTimeout(() => void readOlderNotes(c, before, items, tries - 1), got ? got.next : NOTES_AGAIN_MS);
 }
 
 // askNotes takes the notes of the page before a sequence number into the
@@ -1479,7 +1496,7 @@ async function loadOlder() {
   render(false);
   el.scroll.scrollTop += el.scroll.scrollHeight - height;
   pinned = nearBottom();
-  if (c.room.notes) void askNotes(c, before);
+  void readOlderNotes(c, before, items, 4);
 }
 
 // readList reads the agent list and the room list together: {roster, rooms,

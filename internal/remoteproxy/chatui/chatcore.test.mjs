@@ -1278,6 +1278,8 @@ test('noteParts: a note is a link on whole words of plain text only', () => {
   assert.equal(draw('a <b>T12</b>', [N('T12')]), 'a <b>[note T12]</b>');
   assert.deepEqual(noteParts([{ kind: 'text', text: 'see T12' }], [N('T12', 'Fix it')]), [{ kind: 'text', text: 'see ' },
     { kind: 'note', text: 'T12', href: 'https://work.example/t/T12', title: 'Fix it' }]);
+  assert.equal(draw('a.b axb C++ (C++)', [N('a.b'), N('C++')]), '[note a.b] axb [note C++] ([note C++])');
+  assert.equal(draw('a😀1 😀1 a\u{1D7D8} \u{1D7D8}', [N('😀1'), N('\u{1D7D8}')]), 'a😀1 [note 😀1] a\u{1D7D8} [note \u{1D7D8}]');
   const parts = [{ kind: 'text', text: 'x' }];
   assert.equal(noteParts(parts, undefined), parts);
 });
@@ -1298,4 +1300,23 @@ test('notesAnswer and mergeNotes: only links to the web, and what changed', () =
   assert.equal(mergeNotes(held, new Map([['m1', []]])), true);
   assert.equal(mergeNotes(held, new Map()), false);
   assert.equal(notesPath('i.r1', 7, 50), '/lever/api/rooms/i.r1/notes?limit=50&before=7');
+});
+
+// An agent writes the text: words that nearly match, thousands of times, must
+// not hold up the page.
+test('noteParts: a hostile message is cut in a moment', () => {
+  const notes = [{ match: 'T1', href: 'https://w.example/1', title: '' }];
+  let text = 'T1 '.repeat(2500);
+  for (let i = 20; i < 39; i++) {
+    notes.push({ match: `T${i}`, href: 'https://w.example/2', title: '' });
+    text += `aT${i} `.repeat(70);
+  }
+  text += notes.map((n) => n.match).join(' ');
+  const parts = segments(text, new Set());
+  const start = performance.now();
+  let out;
+  for (let i = 0; i < 50; i++) out = noteParts(parts, notes);
+  assert.ok(performance.now() - start < 2000, `${performance.now() - start} ms for a page of 50`);
+  assert.equal(out.filter((p) => p.kind === 'note').length, 200);
+  assert.equal(out.map((p) => p.text).join(''), text);
 });

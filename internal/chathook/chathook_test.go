@@ -87,6 +87,31 @@ func TestBadAnswers(t *testing.T) {
 	}
 }
 
+// What the service sends never gets into an error, however it breaks HTTP.
+func TestErrorsQuoteNothing(t *testing.T) {
+	for _, raw := range []string{
+		"SECRET\r\n\r\n", "HTTP/1.1 200 OK\r\nSECRET words\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: SECRET\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: SECRET\r\n\r\n", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nSECRET\r\n",
+		"HTTP/1.1 200 OK\r\nX: " + strings.Repeat("SECRET", 10000) + "\r\n\r\n", "HTTP/1.1 500 SECRET\r\nContent-Length: 0\r\n\r\n", "",
+	} {
+		c := service(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				_, _ = io.WriteString(conn, raw)
+				conn.Close()
+			}
+		})
+		_, err := c.Annotate(context.Background(), Room{}, []Message{msg("m", "x")})
+		if !errors.Is(err, ErrAnswer) || strings.Contains(err.Error(), "SECRET") || len(err.Error()) > 200 {
+			t.Errorf("%.40q: %.200v", raw, err)
+		}
+	}
+	if _, err := (&Client{Socket: "/nonexistent/s"}).Annotate(context.Background(), Room{}, nil); !errors.Is(err, ErrSocket) || !strings.Contains(err.Error(), "no such file") {
+		t.Errorf("no socket: %v", err)
+	}
+}
+
 // A slow service costs at most Timeout.
 func TestSlowService(t *testing.T) {
 	stop := make(chan struct{})
@@ -123,7 +148,7 @@ func TestNoteRules(t *testing.T) {
 		"javascript:alert(1)", "//work.example/t/1", "/t/1", "http://work.example/t/1", "https://work.example/other", "https://work.example/t",
 		"https://work.example.evil.test/t/1", "https://work.example:444/t/1", "https://work.example@evil.test/t/1", "https://a@work.example/t/1",
 		"https://work.example/t/../x", "https://work.example/t/%2e%2e/x", "https://work.example/t/..%2fx", "https://work.example/t/%252e%252e/x",
-		`https://work.example/t/..\x`, "https://work.example/t//evil.test", "https://work.example/t/a b", "https://work.example/t/\n1", "https://wörk.example/t/1",
+		`https://work.example/t/..\x`, "https://work.example/t//evil.test", "https://work.example/t/..;/x", "https://work.example/t/.;a/x", "https://work.example/t/a b", "https://work.example/t/\n1", "https://wörk.example/t/1",
 		"https://work.example/t/" + strings.Repeat("a", MaxHref),
 	} {
 		bad["the link "+href] = Note{"m1", "T12", href, ""}
@@ -281,8 +306,32 @@ func TestBookBacksOff(t *testing.T) {
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
 	b.Notes(gone, Room{ID: "r"}, []Message{msg("z", "T1")})
-	if b.failing() {
+	if b.failing("r") {
 		t.Fatal("a cancelled request counts as a failure")
+	}
+}
+
+// A message the service cannot take costs its own room the links, not the
+// others; a service that is gone is not asked for any room.
+func TestBookHoldsOneRoom(t *testing.T) {
+	b, calls, status, now, _, _ := bookOf(t)
+	ctx := context.Background()
+	for range 5 {
+		status.Store(500)
+		b.Notes(ctx, Room{ID: "bad"}, []Message{msg("a", "T1")})
+		status.Store(200)
+		if notes, _ := b.Notes(ctx, Room{ID: "good"}, []Message{msg("b", "T1")}); len(notes["b"]) != 1 {
+			t.Fatal("no links in the other room")
+		}
+		*now = now.Add(time.Minute)
+	}
+	n := calls.Load()
+	b.Client.Socket += "x"
+	for _, r := range []string{"bad", "good", "third"} {
+		b.Notes(ctx, Room{ID: r}, []Message{msg("c", "T1")})
+	}
+	if calls.Load() != n || len(b.holds) != 2 || b.holds[""].fails != 1 {
+		t.Fatalf("%d calls, holds %+v", calls.Load()-n, b.holds)
 	}
 }
 
@@ -313,7 +362,29 @@ func TestBookBounds(t *testing.T) {
 		}
 		b.Notes(ctx, Room{ID: "r"}, page)
 	}
-	if len(b.kept) > maxKept {
-		t.Fatalf("%d messages kept", len(b.kept))
+	size := func() (n int) {
+		for k, p := range b.kept {
+			n += k.size(p)
+		}
+		return n
+	}
+	if len(b.kept) > maxKept || b.size != size() {
+		t.Fatalf("%d messages kept, size %d of %d", len(b.kept), b.size, size())
+	}
+	// The largest answers.
+	for i := range 40 {
+		var part []Message
+		a := Answer{TTL: MaxTTL}
+		for j := range 20 {
+			id := fmt.Sprint("huge", i, "-", j)
+			part = append(part, msg(id, "x"))
+			for range MaxNotes {
+				a.Notes = append(a.Notes, Note{id, "x", strings.Repeat("h", MaxHref), strings.Repeat("t", MaxTitle)})
+			}
+		}
+		b.keep(Room{ID: "r"}, part, a, nil)
+		if b.size > maxKeptBytes || b.size != size() {
+			t.Fatalf("%d bytes kept, counted %d", size(), b.size)
+		}
 	}
 }

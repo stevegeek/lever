@@ -95,8 +95,12 @@ type answer struct {
 	Notes []Note `json:"notes"`
 }
 
-// ErrAnswer is an answer that is not the contract's.
-var ErrAnswer = errors.New("bad answer")
+// ErrAnswer is an answer that is not the contract's, or none in time.
+// ErrSocket is a service that cannot be reached at all.
+var (
+	ErrAnswer = errors.New("bad answer")
+	ErrSocket = errors.New("cannot be reached")
+)
 
 // Annotate asks for the notes of msgs. Its errors never quote the service's
 // words or a message.
@@ -117,11 +121,7 @@ func (c *Client) Annotate(ctx context.Context, room Room, msgs []Message) (Answe
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.client().Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return Answer{}, err
+		return Answer{}, callErr(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -129,7 +129,7 @@ func (c *Client) Annotate(ctx context.Context, room Room, msgs []Message) (Answe
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxAnswer+1))
 	if err != nil {
-		return Answer{}, err
+		return Answer{}, callErr(err)
 	}
 	if len(raw) > MaxAnswer {
 		return Answer{}, fmt.Errorf("%w: more than %d bytes", ErrAnswer, MaxAnswer)
@@ -142,6 +142,24 @@ func (c *Client) Annotate(ctx context.Context, room Room, msgs []Message) (Answe
 		return Answer{}, fmt.Errorf("%w: v is %d, want %d", ErrAnswer, a.V, version)
 	}
 	return c.check(a, msgs), nil
+}
+
+// callErr says what went wrong in fixed words: net/http's own quote what the
+// service sent, which may be a message.
+func callErr(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, ErrSocket):
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return ue.Err
+		}
+		return err
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%w: none within %v", ErrAnswer, Timeout)
+	}
+	return fmt.Errorf("%w: not HTTP, or cut short", ErrAnswer)
 }
 
 // Reach reports whether something listens on the socket.
@@ -157,18 +175,23 @@ func (c *Client) Reach(ctx context.Context) error {
 
 func (c *Client) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	if err := CheckSocket(c.Socket); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrSocket, err)
 	}
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", c.Socket)
+	conn, err := d.DialContext(ctx, "unix", c.Socket)
+	if err != nil && ctx.Err() == nil {
+		return nil, fmt.Errorf("%w: %w", ErrSocket, err)
+	}
+	return conn, err
 }
 
 func (c *Client) client() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
-			Proxy:             nil, // the socket, never a proxy from the environment
-			DialContext:       c.dial,
-			DisableKeepAlives: true, // a kept one could be dead after a restart
+			Proxy:                  nil, // the socket, never a proxy from the environment
+			DialContext:            c.dial,
+			MaxResponseHeaderBytes: 16 << 10,
+			DisableKeepAlives:      true, // a kept one could be dead after a restart
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -253,7 +276,8 @@ func parseURL(s string) (*url.URL, error) {
 		}
 	}
 	for _, seg := range strings.Split(u.Path, "/") {
-		if seg == "." || seg == ".." {
+		// Some servers read "..;x" as "..".
+		if seg, _, _ = strings.Cut(seg, ";"); seg == "." || seg == ".." {
 			return nil, errors.New("must have no dot segment in its path")
 		}
 	}

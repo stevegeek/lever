@@ -30,6 +30,9 @@ const notesWait = 8 * time.Second
 // instance's own is known by its name: a room of two has none, and another
 // owner chooses the name of its room.
 func (g *gate) hooksOf(login string, rm *ChatRoom) (hooks []ChatHook, contacts bool) {
+	if rm.Source == "retired" {
+		return nil, false // the list does not say whether a contact wrote there
+	}
 	contacts = rm.Contacts || g.tierFor(login) != config.TierOperator
 	for _, h := range g.cfg.Hooks {
 		if contacts && !h.Contacts {

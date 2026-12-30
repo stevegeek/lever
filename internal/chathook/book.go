@@ -2,7 +2,7 @@ package chathook
 
 import (
 	"context"
-	"maps"
+	"errors"
 	"sync"
 	"time"
 )
@@ -10,12 +10,15 @@ import (
 const (
 	backoffMin = 5 * time.Second
 	backoffMax = 5 * time.Minute
-	// maxKept bounds the messages whose notes a Book keeps.
-	maxKept = 4096
+	// maxKept and maxKeptBytes bound what a Book keeps.
+	maxKept      = 4096
+	maxKeptBytes = 16 << 20
 )
 
 // Book asks one hook about messages it holds no notes for, and keeps the
-// answers. One call at a time; after a failed one it waits before the next.
+// answers. One call at a time; after a failed one it waits before the next:
+// for that room alone when the service gave no good answer, since a message
+// in it may be why, and for every room when it cannot be reached.
 type Book struct {
 	Client *Client
 	Now    func() time.Time // tests; nil: time.Now
@@ -28,8 +31,13 @@ type Book struct {
 
 	mu    sync.Mutex
 	kept  map[bookKey]page
+	size  int             // of kept, in bytes
+	holds map[string]hold // by room id; "" for every room
+}
+
+type hold struct {
 	fails int
-	hold  time.Time
+	until time.Time
 }
 
 // bookKey: whether the room holds a contact is part of it, since a service
@@ -42,6 +50,14 @@ type bookKey struct {
 type page struct {
 	notes []Note
 	until time.Time
+}
+
+func (k bookKey) size(p page) int {
+	n := 256 + len(k.room) + len(k.msg)
+	for _, x := range p.notes {
+		n += 64 + len(x.ID) + len(x.Match) + len(x.Href) + len(x.Title)
+	}
+	return n
 }
 
 func (b *Book) now() time.Time {
@@ -72,7 +88,7 @@ func (b *Book) Notes(ctx context.Context, room Room, msgs []Message) (notes map[
 	for _, m := range msgs {
 		p, ok := b.kept[bookKey{room.ID, m.ID, room.Contacts}]
 		if !ok || !p.until.After(now) {
-			p.until = b.hold // when the next call may be made
+			p.until = b.heldUntil(room.ID) // when the next call may be made
 		} else {
 			notes[m.ID] = p.notes
 		}
@@ -88,7 +104,7 @@ func (b *Book) missing(room Room, msgs []Message) []Message {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	if now.Before(b.hold) {
+	if now.Before(b.heldUntil(room.ID)) {
 		return nil
 	}
 	var out []Message
@@ -108,7 +124,7 @@ func (b *Book) fill(ctx context.Context, room Room, msgs []Message) {
 		if err != nil && ctx.Err() != nil {
 			return // the reader left: nothing is known of the service
 		}
-		if b.Report != nil && ((err != nil) != b.failing() || a.Dropped > 0) {
+		if b.Report != nil && ((err != nil) != b.failing(room.ID) || a.Dropped > 0) {
 			b.Report(err, a.Dropped)
 		}
 		b.keep(room, part, a, err)
@@ -118,10 +134,19 @@ func (b *Book) fill(ctx context.Context, room Room, msgs []Message) {
 	}
 }
 
-func (b *Book) failing() bool {
+func (b *Book) failing(room string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.fails > 0
+	return b.holds[""].fails+b.holds[room].fails > 0
+}
+
+// heldUntil is when room may be asked about again. b.mu is held.
+func (b *Book) heldUntil(room string) time.Time {
+	all, one := b.holds[""].until, b.holds[room].until
+	if one.After(all) {
+		return one
+	}
+	return all
 }
 
 func (b *Book) keep(room Room, part []Message, a Answer, err error) {
@@ -129,26 +154,54 @@ func (b *Book) keep(room Room, part []Message, a Answer, err error) {
 	defer b.mu.Unlock()
 	now := b.now()
 	if err != nil {
-		b.hold = now.Add(min(backoffMin<<min(b.fails, 10), backoffMax))
-		b.fails++
+		of := room.ID
+		if errors.Is(err, ErrSocket) {
+			of = ""
+		}
+		if b.holds == nil {
+			b.holds = map[string]hold{}
+		}
+		h := b.holds[of]
+		b.holds[of] = hold{h.fails + 1, now.Add(min(backoffMin<<min(h.fails, 10), backoffMax))}
 		return
 	}
-	b.fails, b.hold = 0, time.Time{}
+	delete(b.holds, "")
+	delete(b.holds, room.ID)
 	if b.kept == nil {
 		b.kept = map[bookKey]page{}
-	}
-	if len(b.kept)+len(part) > maxKept {
-		maps.DeleteFunc(b.kept, func(_ bookKey, p page) bool { return !p.until.After(now) })
-	}
-	if len(b.kept)+len(part) > maxKept {
-		clear(b.kept)
 	}
 	byID := map[string][]Note{}
 	for _, n := range a.Notes {
 		byID[n.ID] = append(byID[n.ID], n)
 	}
 	for _, m := range part {
-		b.kept[bookKey{room.ID, m.ID, room.Contacts}] = page{byID[m.ID], now.Add(a.TTL)}
+		k, p := bookKey{room.ID, m.ID, room.Contacts}, page{byID[m.ID], now.Add(a.TTL)}
+		b.drop(k)
+		if n := k.size(p); len(b.kept) >= maxKept || b.size+n > maxKeptBytes {
+			b.makeRoom(now)
+		}
+		b.kept[k] = p
+		b.size += k.size(p)
+	}
+}
+
+func (b *Book) drop(k bookKey) {
+	if p, ok := b.kept[k]; ok {
+		b.size -= k.size(p)
+		delete(b.kept, k)
+	}
+}
+
+// makeRoom drops what is old, and everything when that frees less than half.
+func (b *Book) makeRoom(now time.Time) {
+	for k, p := range b.kept {
+		if !p.until.After(now) {
+			b.drop(k)
+		}
+	}
+	if len(b.kept) > maxKept/2 || b.size > maxKeptBytes/2 {
+		clear(b.kept)
+		b.size = 0
 	}
 }
 

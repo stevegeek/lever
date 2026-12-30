@@ -169,6 +169,14 @@ func TestHookRoomsByName(t *testing.T) {
 			t.Errorf("source %q: %d hooks", source, len(hooks))
 		}
 	}
+	// By its id: any room but a retired one.
+	hook.Rooms = []string{roomCore}
+	g.cfg.Hooks = []ChatHook{hook}
+	for source, want := range map[string]int{"hub": 1, "": 1, "retired": 0} {
+		if hooks, _ := g.hooksOf(chatOp, &ChatRoom{ID: roomCore, Name: "x", Source: source}); len(hooks) != want {
+			t.Errorf("by id, source %q: %d hooks", source, len(hooks))
+		}
+	}
 }
 
 // A service that fails costs the page nothing but the links.

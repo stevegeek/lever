@@ -282,47 +282,39 @@ export function mergeNotes(held, notes) {
 }
 
 // noteParts cuts the plain text among a message's parts (segments) where a
-// note's words stand as whole words: {kind: 'note', text, href, title}. The
-// first place wins, then the longest words. Code, mentions and web addresses
-// stay as they are.
+// note's words stand as whole words (no letter, digit or "_" beside them):
+// {kind: 'note', text, href, title}. The first place wins, then the longest
+// words. Code, mentions and web addresses stay as they are. An agent writes
+// the text, so it is one pass over it, with at most NOTE_LINKS links.
+const NOTE_LINKS = 200;
 const WORD = /[\p{L}\p{N}_]/u;
 export function noteParts(parts, notes) {
   if (!notes || !notes.length) return parts;
-  const byLength = [...notes].sort((a, b) => b.match.length - a.match.length);
+  const of = new Map(notes.map((n) => [n.match, n]));
+  const words = [...of.keys()].sort((a, b) => b.length - a.length).map((w) => w.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'));
+  const find = new RegExp(`(?:${words.join('|')})(?![\\p{L}\\p{N}_])`, 'gu');
+  let left = NOTE_LINKS;
   return parts.flatMap((p) => {
     if (p.kind !== 'text') return [p];
     const out = [];
     const t = p.text;
     let from = 0;
-    for (;;) {
-      let at = -1;
-      let note = null;
-      for (const n of byLength) {
-        const i = wordAt(t, n.match, from);
-        if (i >= 0 && (at < 0 || i < at)) {
-          at = i;
-          note = n;
-        }
+    find.lastIndex = 0;
+    for (let m = find.exec(t); m && left > 0; m = find.exec(t)) {
+      const at = m.index;
+      if (at > 0 && WORD.test(charBefore(t, at))) {
+        find.lastIndex = at + [...m[0]][0].length; // never inside a character of two units
+        continue;
       }
-      if (!note) break;
       if (at > from) out.push({ kind: 'text', text: t.slice(from, at) });
-      out.push({ kind: 'note', text: note.match, href: note.href, title: note.title });
-      from = at + note.match.length;
+      const note = of.get(m[0]);
+      out.push({ kind: 'note', text: m[0], href: note.href, title: note.title });
+      from = at + m[0].length;
+      left--;
     }
     if (from < t.length) out.push({ kind: 'text', text: t.slice(from) });
     return out;
   });
-}
-
-// wordAt is where words stands in t at or after from, with no letter, digit
-// or "_" on either side; -1 for nowhere.
-function wordAt(t, words, from) {
-  for (let i = t.indexOf(words, from); i >= 0; i = t.indexOf(words, i + 1)) {
-    const before = [...t.slice(Math.max(0, i - 2), i)].pop() || '';
-    const after = [...t.slice(i + words.length, i + words.length + 2)][0] || '';
-    if (!WORD.test(before) && !WORD.test(after)) return i;
-  }
-  return -1;
 }
 
 // isMe: m is the reading login. An operator's list names people by login;

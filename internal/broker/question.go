@@ -41,7 +41,7 @@ const (
 )
 
 // agentQuestions is the agents last seen with a question. In memory only: a
-// broker that starts again learns it at the next message or report.
+// broker that starts again looks (findQuestions).
 type agentQuestions struct {
 	mu   sync.Mutex
 	open map[string]questionState
@@ -160,8 +160,9 @@ func (b *Broker) lookForQuestion(slug string) {
 	}()
 }
 
-// lookOnce is one run of questionLooks. A question that is already open
-// takes one look, which may end it.
+// lookOnce is one run of questionLooks. It ends at a question on the screen.
+// One that was open and is gone may be followed by the next, not drawn yet,
+// so the looks go on.
 func (b *Broker) lookOnce(ctx context.Context, slug string) {
 	waits := b.questions.waits
 	if waits == nil {
@@ -178,11 +179,37 @@ func (b *Broker) lookOnce(ctx context.Context, slug string) {
 			if b.questions.state(slug) == questionPast {
 				b.afterResume(slug) // what waited goes out now
 			}
-			return
+			if b.questions.state(slug) == questionOpen {
+				return
+			}
+			continue
 		}
 		if asks, err := b.seesQuestion(ctx, slug); err == nil && asks {
 			b.setQuestion(slug, questionOpen)
 			return
+		}
+	}
+}
+
+// findQuestions looks once at each running agent, for the questions that were
+// open before the broker started: claude does not report them again.
+func (b *Broker) findQuestions(ctx context.Context) {
+	if b.asksQuestion == nil {
+		return
+	}
+	lctx, cancel := context.WithTimeout(ctx, agentLoopListTimeout)
+	agents, err := b.runtime.List(lctx, b.instanceProject)
+	cancel()
+	if err != nil {
+		b.audit("msg", "lever", "error", "the agents could not be listed to look for open questions: "+err.Error())
+		return
+	}
+	for _, a := range agents {
+		if agentrt.PhaseLabel(a.Phase) != agentrt.PhaseRunning || agentrt.RunningContainerDown(agentrt.PhaseRunning, a.ContainerStatus) {
+			continue
+		}
+		if asks, err := b.seesQuestion(ctx, a.Slug); err == nil && asks {
+			b.setQuestion(a.Slug, questionOpen)
 		}
 	}
 }

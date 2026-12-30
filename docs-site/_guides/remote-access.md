@@ -1377,7 +1377,7 @@ on a real device yet (Linux Chrome, iPhone).
   agent in one of its rooms starts to wait there: a question, or an approval. This holds for every agent, of another
   instance too, in a room the login has opened. The push carries `{"v":1,"room":"<room id>","agent":"<name>","kind":"question"}`,
   nothing of the question, and a tap opens the chat: the room of two with the agent, else the smallest room it is in.
-  One for each question, at most one an agent a minute, within the 6 a minute of all rooms. What already waits when
+  One each time it starts to wait (a question that follows another at once gives no second one), at most one an agent a minute, within the 6 a minute of all rooms. What already waits when
   the proxy starts, or when a device is turned on, gives none. Contacts never get one.
 - **Turning it on.** Per device, from **Turn on notifications** in the agent list (the browser
   asks for permission then). On an iPhone, add the page to the Home Screen first and open it from

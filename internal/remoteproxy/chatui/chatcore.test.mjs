@@ -1258,6 +1258,7 @@ test('presence: the counts, who is at work, and what became of the newest messag
   assert.deepEqual(askingIn(r, asks).map((m) => m.name), ['dev']);
   assert.equal(askingText([{ name: 'dev' }]).title, 'dev is waiting for an answer');
   assert.deepEqual(askingText([{ name: 'dev' }, { name: 'w1' }]), { title: 'dev and w1 are waiting for an answer', text: 'A question is open in their terminal. Messages wait until it is answered.' });
+  assert.equal(askingText([{ name: 'w2', kind: 'remote', instance: 'lab' }]).text, 'A question is open in its terminal. A message may not get there until it is answered.');
   assert.deepEqual(lines([said({ fromKind: 'agent', from: 'boss' })]), []);
 });
 

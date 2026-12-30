@@ -86,6 +86,11 @@ func TestQuestionPush(t *testing.T) {
 	wantNone(t, "no rooms", e.pass())
 	e.chat.roomsErr = nil
 	wantNone(t, "after the failed reads", e.pass())
+	current := e.g.cfg.LoginCurrent
+	e.g.cfg.LoginCurrent = func(string) error { return errors.New("half-written") }
+	wantNone(t, "no grants", e.pass())
+	e.g.cfg.LoginCurrent = current
+	wantNone(t, "after the failed read of the grants", e.pass())
 
 	// A second question within the minute is told once the minute is over.
 	e.asks("w1", false)
@@ -110,9 +115,10 @@ func TestQuestionPushOfAnotherInstance(t *testing.T) {
 	}
 	state("idle")
 	e.pass()
-	e.p.setForeign(chatOp, map[string]bool{farRoom: true})
 	state("question")
+	// The list of foreign rooms (setForeign) does not hold it yet.
 	wantNone(t, "a room the login never opened", e.pass())
+	e.p.setForeign(chatOp, map[string]bool{farRoom: true})
 	e.open(chatOp, farRoom)
 	wantPush(t, "once opened", e.pass(), farRoom, "builder")
 	state("unreachable")
@@ -123,6 +129,19 @@ func TestQuestionPushOfAnotherInstance(t *testing.T) {
 	e.pass()
 	state("question")
 	wantPush(t, "a new question", e.pass(), farRoom, "builder")
+
+	// The proxy starts before the states are there.
+	e.seen = nil
+	state("")
+	e.pass()
+	state("question")
+	wantNone(t, "a question from before the start", e.pass())
+	state("idle")
+	e.pass()
+	state("unreachable")
+	e.pass()
+	state("question")
+	wantPush(t, "one asked while out of reach", e.pass(), farRoom, "builder")
 }
 
 // A spawned agent with a question gets that push, not the "waiting" one too.

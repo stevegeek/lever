@@ -334,6 +334,33 @@ func TestReportedQuestion(t *testing.T) {
 	}
 }
 
+// The next question may not be drawn when the look after the last answer
+// comes.
+func TestNextQuestionDrawnLate(t *testing.T) {
+	f := queueBroker(t, "running")
+	f.b.questions.waits = []time.Duration{0, 0, 0}
+	f.b.setQuestion("scratch", questionOpen)
+	var looks atomic.Int32
+	f.b.asksQuestion = func(context.Context, string) (bool, error) { return looks.Add(1) == 3, nil }
+	f.b.lookForQuestion("scratch")
+	f.b.queueJobs.Wait()
+	if looks.Load() != 3 || f.b.questions.state("scratch") != questionOpen {
+		t.Fatalf("%d looks, state %v", looks.Load(), f.b.questions.state("scratch"))
+	}
+}
+
+// A broker that starts finds the questions of the agents that run.
+func TestFindQuestions(t *testing.T) {
+	for phase, want := range map[string]questionState{"running": questionOpen, "suspended": questionNone} {
+		f := queueBroker(t, phase)
+		f.asking(t)
+		f.b.findQuestions(context.Background())
+		if st := f.b.questions.state("scratch"); st != want {
+			t.Fatalf("%s: %v", phase, st)
+		}
+	}
+}
+
 // claude reports before it draws: a later look finds the question. Reports
 // during a look start no second one.
 func TestReportedQuestionDrawnLate(t *testing.T) {

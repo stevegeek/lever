@@ -1,6 +1,7 @@
 package remoteproxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // The question push: when an agent starts to wait for an answer in its
@@ -25,11 +27,20 @@ const pushQuestionEvery = 30 * time.Second
 
 const pushKindQuestion = "question"
 
-// asking is an agent that waits, and the room its push opens.
+// asking is what one read says of an agent, and the room its push opens.
 type asking struct {
 	name, room string
+	word       askWord
 	rank       int // the best room has the lowest
 }
+
+type askWord int
+
+const (
+	askOpen    askWord = iota
+	askNone            // it waits for no answer
+	askUnknown         // its instance says nothing of it
+)
 
 func (p *Push) watchQuestions(ctx context.Context) {
 	t := time.NewTicker(pushQuestionEvery)
@@ -52,8 +63,9 @@ func (p *Push) watchQuestions(ctx context.Context) {
 	}
 }
 
-// questionPass is one read for each login. seen holds, by login, the agents
-// whose question it was told of; the first read of a login only learns what
+// questionPass is one read for each login. seen holds, by login, each agent
+// read, true when its question was told of. The first read of a login, and
+// the first word of an agent whose state was not known, only teach what
 // already waits, so a proxy that starts again pushes nothing twice.
 func (p *Push) questionPass(ctx context.Context, seen map[string]map[string]bool) map[string]map[string]bool {
 	next := map[string]map[string]bool{}
@@ -67,6 +79,9 @@ func (p *Push) questionPass(ctx context.Context, seen map[string]map[string]bool
 		if had {
 			next[login] = was // until this read says otherwise
 		}
+		if !p.g.loginCurrent(login) {
+			continue
+		}
 		if !recsRead {
 			var err error
 			if recs, err = p.g.records(ctx); err != nil {
@@ -78,23 +93,25 @@ func (p *Push) questionPass(ctx context.Context, seen map[string]map[string]bool
 		if err != nil {
 			continue
 		}
-		open, unknown := p.askingAgents(login, list, recs)
+		agents := p.askingAgents(login, list, recs)
 		now := map[string]bool{}
-		for k := range was {
-			// An instance out of reach says nothing of its agents.
-			if unknown[k] {
+		for _, k := range slices.Sorted(maps.Keys(agents)) {
+			told, known := was[k]
+			switch a := agents[k]; a.word {
+			case askNone:
+				now[k] = false
+			case askUnknown:
+				now[k] = told || !known
+			case askOpen:
+				if had && !told {
+					if wait, _ := p.takeRoomSlot(login, "question\x00"+k); wait > 0 {
+						now[k] = false // a later pass tells it
+						continue
+					}
+					p.notifyQuestion(context.WithoutCancel(ctx), login, a)
+				}
 				now[k] = true
 			}
-		}
-		for _, k := range slices.Sorted(maps.Keys(open)) {
-			a := open[k]
-			if had && !was[k] {
-				if wait, _ := p.takeRoomSlot(login, "question\x00"+k); wait > 0 {
-					continue // a later pass tells it
-				}
-				p.notifyQuestion(context.WithoutCancel(ctx), login, a)
-			}
-			now[k] = true
 		}
 		next[login] = now
 	}
@@ -111,12 +128,13 @@ func keepSeen(next, seen map[string]map[string]bool) map[string]map[string]bool 
 	return next
 }
 
-// askingAgents is, by instance and name, the agents of login's own rooms that
-// wait for an answer, and those whose state is not known.
-func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]AgentRecord) (open map[string]asking, unknown map[string]bool) {
-	open, unknown = map[string]asking{}, map[string]bool{}
+// askingAgents is the agents of login's own rooms, by instance and name. A
+// room of another owner counts once the login opened it, by this list and
+// not by p.foreign, which may be of an older one.
+func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]AgentRecord) map[string]asking {
+	out := map[string]asking{}
 	for _, r := range list {
-		if !r.CanPost || !ids.ValidRoom(r.ID) || p.unopened(login, r.ID) {
+		if !r.CanPost || !ids.ValidRoom(r.ID) || r.Source == rooms.SourceHub && !p.store.Opened(login, r.ID) {
 			continue
 		}
 		// A chat with the agent alone first, then the smallest room.
@@ -129,25 +147,24 @@ func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]Agent
 				continue
 			}
 			k := m.Instance + "/" + m.Name
+			state := m.State
 			if m.Instance == "" {
 				rec, ok := recs[m.Name]
-				if _, activity := agentState(rec, ok, false); activity != "question" {
-					continue
-				}
-			} else {
-				if m.State == "" || m.State == "unreachable" {
-					unknown[k] = true
-				}
-				if m.State != "question" {
-					continue
-				}
+				_, state = agentState(rec, ok, false)
 			}
-			if had, ok := open[k]; !ok || rank < had.rank || rank == had.rank && strings.Compare(r.ID, had.room) < 0 {
-				open[k] = asking{name: m.Name, room: r.ID, rank: rank}
+			a := asking{name: m.Name, room: r.ID, word: askNone, rank: rank}
+			switch {
+			case state == "question":
+				a.word = askOpen
+			case m.Instance != "" && (state == "" || state == "unreachable"):
+				a.word = askUnknown
+			}
+			if had, ok := out[k]; !ok || cmp.Or(cmp.Compare(a.word, had.word), cmp.Compare(rank, had.rank), strings.Compare(r.ID, had.room)) < 0 {
+				out[k] = a
 			}
 		}
 	}
-	return open, unknown
+	return out
 }
 
 func (p *Push) notifyQuestion(ctx context.Context, login string, a asking) {

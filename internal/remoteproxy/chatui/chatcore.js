@@ -1350,8 +1350,10 @@ export const askingIn = (room, activityOf) => room.members.filter((m) => presenc
 // a line.
 export function askingText(members) {
   const one = members.length === 1;
+  // Another instance does not keep every message for later.
+  const kept = members.every((m) => m.kind !== 'remote');
   return { title: `${listed(members.map((m) => m.name))} ${one ? 'is' : 'are'} ${QUESTION}`,
-    text: `A question is open in ${one ? 'its' : 'their'} terminal. Messages wait until it is answered.` };
+    text: `A question is open in ${one ? 'its' : 'their'} terminal. ${kept ? 'Messages wait' : 'A message may not get there'} until it is answered.` };
 }
 
 const PRESENCE_ORDER = ['working', QUESTION, 'idle', 'running', 'asleep', 'stopped', 'unreachable'];

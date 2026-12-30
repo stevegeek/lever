@@ -426,7 +426,7 @@ keeps the instance local.
   carries a room id, an agent's name or both, encrypted for the device, never text; the push services learn the timing. The
   key and the devices are 0600 in `push/`: who takes them can show a notification with a fixed title. A
   hostile instance's rooms push to a login 10 times a day before the login opens them, and a login gets
-  at most 6 message pushes a minute, so an instance whose rooms it opened can fill that but not hold another
+  at most 6 pushes a minute for messages and questions, so an instance whose rooms it opened can fill that but not hold another
   room's push back for good.
 - **Rooms from the page.** Each change (make, add, remove, rename, delete) is one new revision of the
   room's record, written to a 0600 host file by a new file and a rename before it is put on the server.

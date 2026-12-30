@@ -913,6 +913,22 @@ func TestChatEventsReloadAfterTheStreamEnds(t *testing.T) {
 	eventually(t, "the reconnect", func() bool { return e.fc.streams.Load() == 2 })
 }
 
+// Each stream that opened starts the wait before the next over: many
+// restarts of the broker in a row never add up to a long one.
+func TestChatEventsReconnectSoonAfterEachRestart(t *testing.T) {
+	fc, e := newFakeChat(), newChatEvents()
+	e.backoffMin, e.backoffMax = time.Millisecond, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.run(ctx, fc); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	// Doubled each time, the last waits would be 16 s and more.
+	for i := range 16 {
+		eventually(t, "a new stream", func() bool { return fc.streams.Load() == int32(i+1) })
+		fc.end <- struct{}{}
+	}
+}
+
 // A revoked login's stream closes.
 func TestChatEventsRevokedLoginStreamCloses(t *testing.T) {
 	e := startChatEvents(t)

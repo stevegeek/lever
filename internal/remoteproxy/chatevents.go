@@ -88,7 +88,7 @@ type chatEvents struct {
 	subs map[string]*loginSubs // by lower-case login
 	all  map[*chatSub]struct{} // the push: every room's events
 
-	backoffMin, backoffMax, healthy time.Duration
+	backoffMin, backoffMax time.Duration
 	// listRooms reads the ids of the rooms login may read; nil: no room
 	// event reaches a login that is not an operator.
 	listRooms func(ctx context.Context, login string) ([]string, error)
@@ -99,7 +99,7 @@ type chatEvents struct {
 
 func newChatEvents() *chatEvents {
 	return &chatEvents{subs: map[string]*loginSubs{}, all: map[*chatSub]struct{}{},
-		backoffMin: time.Second, backoffMax: 30 * time.Second, healthy: time.Minute, now: time.Now}
+		backoffMin: time.Second, backoffMax: 30 * time.Second, now: time.Now}
 }
 
 func eventLogin(login string) string { return strings.ToLower(login) }
@@ -309,7 +309,9 @@ func (e *chatEvents) reload() {
 }
 
 // run holds the backend stream until ctx ends, reconnecting with jittered
-// backoff. Only the broker's three kinds, naming a room id, pass; "open"
+// backoff, which starts over once a stream opens: a broker restarted a few
+// times in a minute is back within seconds of each start, not after a wait
+// that grew over all of them. Only the broker's three kinds, naming a room id, pass; "open"
 // and the stream's end become a reload.
 func (e *chatEvents) run(ctx context.Context, b ChatBackend) {
 	if b == nil {
@@ -320,10 +322,10 @@ func (e *chatEvents) run(ctx context.Context, b ChatBackend) {
 	e.mu.Unlock()
 	backoff := e.backoffMin
 	for {
-		start := time.Now()
 		_ = b.Events(ctx, func(ev ChatEvent) {
 			switch ev.Kind {
 			case ChatEventOpen:
+				backoff = e.backoffMin
 				e.reload()
 			case ChatEventMessage, ChatEventDelivery, ChatEventRead, ChatEventState:
 				if ids.ValidRoom(ev.Room) {
@@ -335,9 +337,6 @@ func (e *chatEvents) run(ctx context.Context, b ChatBackend) {
 			return
 		}
 		e.reload()
-		if time.Since(start) >= e.healthy {
-			backoff = e.backoffMin
-		}
 		wait := time.Duration(float64(backoff) * (0.8 + 0.4*rand.Float64()))
 		backoff = min(backoff*2, e.backoffMax)
 		select {

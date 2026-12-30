@@ -12,6 +12,9 @@ version bump moves the block under the new version heading.
 - **Upgrade a hub and every instance it serves together**: the chat protocol is now 3, and a server and a client of
   another version refuse each other. Until the last one is upgraded, its rooms do not work. Messages already in
   the rooms stay valid.
+- **An instance upgraded from 1.x: convert its chat history now.** With Lever stopped, run `lever-upgrade-1x
+  convert-chat` once in the instance's directory. It writes the messages imported from 1.x as ordinary ones and keeps
+  a copy of what it changed. The next version no longer shows imported messages and has no upgrade tool.
 - **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 42.
 - **`share_file` and `contact_files` are gone.** Agents send files with `chat_send` and read them with
   `message_verify`, so run `lever init` for the new skills. Files that were shared before are no longer listed on
@@ -53,6 +56,8 @@ version bump moves the block under the new version heading.
   `chat.instances[].join.operators` wait in the queue and go out within 30 seconds of the answer. The chat page shows
   *question in its terminal*, and `lever doctor` has a new row, *agent questions*.
 - The message box no longer draws a second, square outline over the line above it.
+- After Lever restarted a few times within a minute, an open chat page could take up to 30 seconds to show new
+  messages by itself again. It now takes a few seconds after each restart.
 - An empty strip could stay between the message box and a phone's keyboard.
 - An agent whose instance has the same name is no longer called "boss on boss" there.
 - **Web search works in the manager again.** On an instance with open egress, the broker refused the manager's web

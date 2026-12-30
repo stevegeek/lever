@@ -7,12 +7,6 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
-### Added
-
-- **The GitHub tool can list tags.** The new read-only `tags` operation returns the newest tags of a repository, each
-  with the commit it points to, the highest version first. It is off by default: add `tags` to the tool's `-ops`,
-  its `operations` and the `obtain` of the agents that may use it. The GitHub App needs no new permission.
-
 ### Changed
 
 - **More room for messages on a phone.** The message box grows to a few lines, then scrolls, and while the
@@ -20,6 +14,9 @@ version bump moves the block under the new version heading.
   who gets the text is gone from a phone's screen: the header names the agent.
 - Opening a chat puts the cursor in its message box on a touch screen too, and so does loading the page with a
   chat open on a computer.
+- **The GitHub tool can list tags.** The new read-only `tags` operation returns the newest tags of a repository, each
+  with the commit it points to, the highest version first. It is off by default: add `tags` to the tool's `-ops`,
+  its `operations` and the `obtain` of the agents that may use it. The GitHub App needs no new permission.
 
 ### Fixed
 

@@ -1,0 +1,140 @@
+package remoteproxy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// questionEnv is a trigger env whose agents' and rooms' states the test sets.
+type questionEnv struct {
+	*triggerEnv
+	recs map[string]AgentRecord
+	err  error
+	seen map[string]map[string]bool
+}
+
+const farInstance = "33333333-3333-4444-8555-666666666666"
+
+const farRoom = farInstance + ".r00000000000000000000000000000001"
+
+func newQuestionEnv(t *testing.T) *questionEnv {
+	t.Helper()
+	e := &questionEnv{recs: map[string]AgentRecord{}}
+	e.triggerEnv = newTriggerEnv(t, func(c *Config) {
+		c.AgentRecords = func(context.Context) (map[string]AgentRecord, error) { return e.recs, e.err }
+	})
+	e.p.store.Add(chatOp, sub("op"))
+	e.p.store.Add("c@x", sub("contact"))
+	return e
+}
+
+func (e *questionEnv) asks(agent string, on bool) {
+	e.recs[agent] = AgentRecord{Phase: "running", Activity: "working", Question: on}
+}
+
+// pass is one read, a minute after the last.
+func (e *questionEnv) pass() []string {
+	e.now = e.now.Add(pushEvery + time.Second)
+	return e.soon()
+}
+
+func (e *questionEnv) soon() []string {
+	e.seen = e.p.questionPass(context.Background(), e.seen)
+	e.fs.mu.Lock()
+	defer e.fs.mu.Unlock()
+	out := e.fs.sent
+	e.fs.sent = nil
+	return out
+}
+
+func wantPush(t *testing.T, what string, got []string, room, agent string) {
+	t.Helper()
+	want := fmt.Sprintf(`/op {"v":1,"room":"%s","agent":"%s","kind":"question"}`, room, agent)
+	if len(got) != 1 || !strings.HasSuffix(got[0], want) {
+		t.Fatalf("%s: sent %v", what, got)
+	}
+}
+
+func wantNone(t *testing.T, what string, got []string) {
+	t.Helper()
+	if len(got) != 0 {
+		t.Fatalf("%s: sent %v", what, got)
+	}
+}
+
+// One push for each question, to operators only, that opens the chat with the
+// agent; none for what waited before the proxy started.
+func TestQuestionPush(t *testing.T) {
+	e := newQuestionEnv(t)
+	e.asks("w1", true)
+	wantNone(t, "a question from before the start", e.pass())
+	e.asks("w1", false)
+	wantNone(t, "answered", e.pass())
+	e.asks("w1", true)
+	wantPush(t, "a new question", e.pass(), roomOpW1, "w1")
+	wantNone(t, "the same question", e.pass())
+
+	// A failed read of the states, or of the rooms, forgets nothing.
+	e.err = errors.New("the broker restarts")
+	wantNone(t, "no states", e.pass())
+	e.err = nil
+	e.chat.roomsErr = errors.New("the broker restarts")
+	wantNone(t, "no rooms", e.pass())
+	e.chat.roomsErr = nil
+	wantNone(t, "after the failed reads", e.pass())
+
+	// A second question within the minute is told once the minute is over.
+	e.asks("w1", false)
+	e.pass()
+	e.asks("w1", true)
+	wantPush(t, "the next question", e.pass(), roomOpW1, "w1")
+	e.asks("w1", false)
+	e.soon()
+	e.asks("w1", true)
+	wantNone(t, "within the minute", e.soon())
+	wantPush(t, "after the minute", e.pass(), roomOpW1, "w1")
+}
+
+// An agent of another instance, by the state that instance gives.
+func TestQuestionPushOfAnotherInstance(t *testing.T) {
+	e := newQuestionEnv(t)
+	state := func(s string) {
+		e.chat.mu.Lock()
+		defer e.chat.mu.Unlock()
+		e.chat.rooms[chatOp] = []ChatRoom{{ID: farRoom, Name: "hub-3333333333334444-00000000000000000000000000000001", Shape: "group", Source: "hub", CanPost: true,
+			Members: []ChatMember{{Kind: "agent", Name: "builder", Instance: farInstance, State: s}, {Kind: "user", Handle: "op", Login: chatOp}}}}
+	}
+	state("idle")
+	e.pass()
+	e.p.setForeign(chatOp, map[string]bool{farRoom: true})
+	state("question")
+	wantNone(t, "a room the login never opened", e.pass())
+	e.open(chatOp, farRoom)
+	wantPush(t, "once opened", e.pass(), farRoom, "builder")
+	state("unreachable")
+	wantNone(t, "out of reach", e.pass())
+	state("question")
+	wantNone(t, "back with the same question", e.pass())
+	state("working")
+	e.pass()
+	state("question")
+	wantPush(t, "a new question", e.pass(), farRoom, "builder")
+}
+
+// A spawned agent with a question gets that push, not the "waiting" one too.
+func TestQuestionPushReplacesTheWaitingPush(t *testing.T) {
+	e := newWaitingEnv(t)
+	e.g.cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {
+		return map[string]AgentRecord{"s-abc234": {Phase: "running", Question: true}}, nil
+	}
+	seen := e.p.waitingPass(context.Background(), nil)
+	e.set(spawnedAt("s-abc234", t0))
+	seen = e.p.waitingPass(context.Background(), seen)
+	if s := e.sent(); len(s) != 0 || seen["s-abc234"].IsZero() {
+		t.Fatalf("sent %v, seen %v", s, seen)
+	}
+}

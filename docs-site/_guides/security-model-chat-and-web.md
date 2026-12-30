@@ -423,7 +423,7 @@ keeps the instance local.
 - **Notifications** (`remote.push`, on an instance or a hub). The process connects out to four push
   services only, on 443, at public addresses it resolves itself, with no proxy and no redirect, so a
   subscription cannot name an internal address; the check runs at subscribe and at every send. A push
-  carries a room id or an agent's name, encrypted for the device, never text; the push services learn the timing. The
+  carries a room id, an agent's name or both, encrypted for the device, never text; the push services learn the timing. The
   key and the devices are 0600 in `push/`: who takes them can show a notification with a fixed title. A
   hostile instance's rooms push to a login 10 times a day before the login opens them, and a login gets
   at most 6 message pushes a minute, so an instance whose rooms it opened can fill that but not hold another

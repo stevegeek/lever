@@ -7,6 +7,27 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 43. Then restart each
+  instance (`lever stop && lever up`).
+- **Upgrade a hub no later than its instances.** A chat server of 2.0.0-beta.1 refuses the new state `question`, and then
+  shows no state for the agents of the instance that sent it.
+
+### Added
+
+- **The chat says when an agent waits for an answer.** When Claude Code asks a question or for an approval in an
+  agent's terminal, the chat page shows it within seconds, with no message sent: a mark in the list, a line under the
+  agent's name, and, for operators, a bar over the message box with a button that opens the terminal. A hub's page
+  shows it for the agents of its instances.
+- **A notification for it**, on an operator's devices with notifications on: "<agent> is waiting for an answer in its
+  terminal". It says nothing of the question. Agents of other instances give one too, in rooms you have opened.
+
+### Changed
+
+- Messages that waited for a question in the terminal go out as soon as the agent goes on, not only at the next look
+  30 seconds later.
+
 ## [2.0.0-beta.1] - 2026-12-30
 
 ### Upgrade

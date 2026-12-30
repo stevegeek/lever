@@ -52,12 +52,14 @@ func (p *Push) waitingPass(ctx context.Context, seen map[string]time.Time) map[s
 	}
 	next := map[string]time.Time{}
 	var fresh []string
+	// One with a question in its terminal gets that push (push_question.go).
+	recs, _ := p.g.records(ctx)
 	for _, a := range live {
 		if a.WaitingSince.IsZero() {
 			continue
 		}
 		next[a.Name] = a.WaitingSince
-		if prev, ok := seen[a.Name]; seen != nil && (!ok || !prev.Equal(a.WaitingSince)) {
+		if prev, ok := seen[a.Name]; seen != nil && (!ok || !prev.Equal(a.WaitingSince)) && !recs[a.Name].Question {
 			fresh = append(fresh, a.Name)
 		}
 	}

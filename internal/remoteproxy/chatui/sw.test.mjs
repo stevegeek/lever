@@ -91,6 +91,20 @@ test('a waiting push says the agent waits, and nothing more', async () => {
   }
 });
 
+test('a question push names an agent of a listed room, and nothing of the question', async () => {
+  const env = await loadSW({ rooms: [...ROOMS.slice(0, 2), { id: R3, shape: 'group', members: [{ kind: 'agent', name: 'builder' }] }] });
+  await env.push(`{"v":1,"room":"${R1}","agent":"w1","kind":"question"}`);
+  await env.push(`{"v":1,"room":"${R3}","agent":"builder","kind":"question"}`);
+  await env.push(`{"v":1,"room":"${R1}","agent":"nobody","kind":"question"}`);
+  assert.deepEqual(env.shown.map((s) => s.title), ['w1 is waiting for an answer in its terminal', 'builder is waiting for an answer in its terminal', 'An agent is waiting for an answer in its terminal']);
+  assert.deepEqual(env.shown[0].o.data, { room: R1 });
+  assert.notEqual(env.shown[0].o.tag, R1); // it does not replace a message's
+  assert.equal(env.shown[0].o.body, undefined);
+  const down = await loadSW({ fetchFails: true });
+  await down.push(`{"v":1,"room":"${R1}","agent":"w1","kind":"question"}`);
+  assert.equal(down.shown[0].title, 'An agent is waiting for an answer in its terminal');
+});
+
 test('a tap focuses an open chat or opens one', async () => {
   let env = await loadSW({ windows: ['https://mac.ts.net/lever/chat'] });
   assert.equal(await env.click({ room: R1 }), true);

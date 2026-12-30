@@ -19,6 +19,7 @@
   --bad: #b3261e;
   --ok: #1b7f3b;
   --warn: #8a5a00;
+  --ask: #fff4dc;
   --chip: #eaf1f0;
   --code: #eaf1f0;
   --side: #12383b;
@@ -57,6 +58,7 @@
     --bad: #f2867f;
     --ok: #6fdc95;
     --warn: #f2c46f;
+    --ask: #33290f;
     --chip: #223436;
     --code: #0e1819;
     --side: #0c2224;
@@ -184,6 +186,7 @@ body {
   .rooms .rhead .rstate.pending::before { animation: none; }
 }
 .rooms .preview { grid-column: 2; min-width: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rooms .preview.asks { color: var(--warn); }
 /* A name's avatar: round for a person, square for an agent, an outline for a
    group room. An agent's state is the dot on its corner. */
 .avatar { position: relative; flex: none; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; background: var(--who); color: var(--face); font-size: 13px; font-weight: 700; }
@@ -200,6 +203,7 @@ body {
 .mdot.st-unreachable { background: transparent; border: 2px dashed var(--bad); }
 @keyframes working { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .mdot.st-working { animation: none; } }
+.mdot.st-question { background: var(--warn); border-radius: 2px; }
 .mdot.st-suspended, .mdot.st-stopped, .mdot.st-unknown { background: transparent; border: 2px solid var(--muted); }
 .mdot.st-error, .mdot.st-no-record, .mdot.st-not-fresh { background: var(--bad); }
 /* The members of a group room: a column beside the chat from 1100px, else a
@@ -265,6 +269,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.25; font-weight: 700; overflow: 
 .state.ok::before, .state.bad::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--ok); }
 .state.bad::before { background: var(--bad); }
 .state.bad { color: var(--bad); }
+.state.asks { color: var(--warn); }
 /* The open room's state, under its title: it wraps, it is read whole. */
 .roomnote { margin: 2px 0 0; font-size: 13px; color: var(--warn); overflow-wrap: anywhere; }
 nav { display: flex; gap: 8px; }
@@ -409,6 +414,13 @@ main {
 .msg .receipt { display: inline-flex; align-items: center; gap: 6px; }
 .receipt .mdot { width: 10px; height: 10px; }
 .nowline { color: var(--warn); }
+/* An agent waits for an answer in its terminal. */
+.askbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: calc(100% - 32px); max-width: 764px; margin: 8px auto 0; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; background: var(--ask); }
+.askbar[hidden] { display: none; }
+.askbar > div { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.askbar strong { display: block; font-weight: 600; color: var(--warn); }
+.askbar span { font-size: 13px; color: var(--muted); }
+.askbar button { flex: none; min-height: 44px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer; }
 .msg .again { align-self: flex-end; margin: 4px 0 0; padding: 2px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 .msg.imported .body { opacity: 0.85; }
 .msg.thinking .body { display: flex; align-items: center; gap: 5px; padding: 8px 0; }
@@ -483,7 +495,7 @@ textarea {
   .tohint { margin-top: 4px; font-size: 12px; }
   body.onlytwo .tohint { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #text { max-height: max(46px, min(130px, calc(var(--vvh, 100dvh) * .22))); }
-  body.keyboard .tabs { display: none; }
+  body.keyboard .tabs, body.keyboard .askbar span { display: none; }
 }
 textarea::placeholder { color: var(--muted); opacity: 1; }
 #send {
@@ -522,7 +534,7 @@ body.tabbed #pane-chat header { border-bottom: 0; }
   .tabs { padding: 0; }
   .tabs button { flex: 1; }
 }
-body.termview #contactmark, body.termview #contactroom, body.termview #scroll, body.termview .conn, body.termview #error, body.termview #composer { display: none; }
+body.termview #contactmark, body.termview #contactroom, body.termview #scroll, body.termview .conn, body.termview .askbar, body.termview #error, body.termview #composer { display: none; }
 .termaway { flex: 1; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 14px; width: 100%; max-width: 30rem; margin: 0 auto; padding: 28px; }
 .termaway.framed { max-width: none; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 12px 16px; min-height: 0; }
 .termaway.framed h2 { font-size: 16px; }
@@ -797,7 +809,7 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .agentinfo .agentmsg { margin-top: 10px; }
 @media (min-width: 1100px) {
-  #pane-chat { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto auto; }
+  #pane-chat { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto auto auto; }
   #pane-chat header { grid-column: 1; grid-row: 1; }
   #tabs { grid-column: 1; grid-row: 2; }
   #roombar { grid-column: 1; grid-row: 3; }
@@ -805,17 +817,18 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
   #scroll { grid-column: 1; grid-row: 5; }
   .conn { grid-column: 1; grid-row: 6; }
   #error { grid-column: 1; grid-row: 7; }
-  #composer { grid-column: 1; grid-row: 8; }
-  #termaway, #live.fill { grid-column: 1; grid-row: 5 / 9; }
-  .memberpanel { position: static; grid-column: 2; grid-row: 1 / 9; width: 19rem; height: auto; max-height: none; min-height: 0; border-left: 1px solid var(--line); }
-  #live.dock, .termside { position: relative; grid-column: 2; grid-row: 1 / 9; width: var(--livew, 28rem); border-left: 1px solid var(--line); }
+  .askbar { grid-column: 1; grid-row: 8; }
+  #composer { grid-column: 1; grid-row: 9; }
+  #termaway, #live.fill { grid-column: 1; grid-row: 5 / 10; }
+  .memberpanel { position: static; grid-column: 2; grid-row: 1 / 10; width: 19rem; height: auto; max-height: none; min-height: 0; border-left: 1px solid var(--line); }
+  #live.dock, .termside { position: relative; grid-column: 2; grid-row: 1 / 10; width: var(--livew, 28rem); border-left: 1px solid var(--line); }
   .termside { display: flex; }
-  .fileview { position: relative; inset: auto; grid-column: 2; grid-row: 1 / 9; width: var(--livew, 28rem); height: auto; min-height: 0; border-left: 1px solid var(--line); }
+  .fileview { position: relative; inset: auto; grid-column: 2; grid-row: 1 / 10; width: var(--livew, 28rem); height: auto; min-height: 0; border-left: 1px solid var(--line); }
   .fileview .pvbar { min-height: 68px; }
   .fileview #fileclose { order: 1; }
   .fileview .goback { display: none; }
   .fileview .iconbtn .shut { display: block; }
-  .termstrip { display: block; grid-column: 2; grid-row: 1 / 9; width: 34px; padding: 14px 0; border: 0; border-left: 1px solid var(--line); background: #0e1819; color: #e9f1f0; font: inherit; font-size: 13px; writing-mode: vertical-rl; text-align: start; cursor: pointer; }
+  .termstrip { display: block; grid-column: 2; grid-row: 1 / 10; width: 34px; padding: 14px 0; border: 0; border-left: 1px solid var(--line); background: #0e1819; color: #e9f1f0; font: inherit; font-size: 13px; writing-mode: vertical-rl; text-align: start; cursor: pointer; }
   .termstrip:hover, .termstrip:focus-visible { background: #1b2a2c; }
   /* The grip: a strip on the column's left edge. Dragging it left widens
      the column; the choice is kept on the device (agentpanel.js). */

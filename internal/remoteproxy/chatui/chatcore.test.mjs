@@ -41,6 +41,7 @@ import {
   pairPlace,
   toHint,
   preview,
+  presence,
   presenceText,
   receipts,
   segments,
@@ -1228,6 +1229,8 @@ test('presence: the counts, who is at work, and what became of the newest messag
   assert.equal(workingLine(room({ members: [ME] }), act), '');
   assert.equal(presenceText(r.members[5], NOW), 'unreachable, last seen 6 min ago');
   assert.equal(presenceText({ state: 'unreachable', seen: '' }, NOW), 'unreachable');
+  assert.equal(presenceText({ state: 'question' }, NOW), 'question in its terminal');
+  assert.equal(presence({ kind: 'remote', state: 'question' }, ''), 'question in its terminal');
   assert.equal(presenceText({ state: '', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined: lab offers no agent with this name');
   assert.equal(presenceText({ state: 'idle', notJoined: 'not-joined', instanceName: 'lab' }, NOW), 'not joined: lab has not let it in');
   assert.equal(presenceText({ state: 'unreachable', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined when lab was last connected');

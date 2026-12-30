@@ -111,6 +111,7 @@ func TestNextActivity(t *testing.T) {
 		{ev("stop"), []string{idle, idle, idle, waiting, blocked, done}},
 		{ev("notification"), []string{waiting, waiting, waiting, waiting, blocked, done}},
 		{ev("tool"), curs},
+		{ev("question"), curs},
 		{st("blocked"), []string{blocked, blocked, blocked, blocked, blocked, blocked}},
 		{st("ask_user"), []string{waiting, waiting, waiting, waiting, waiting, waiting}},
 		{st("task_completed"), []string{done, done, done, done, done, done}},

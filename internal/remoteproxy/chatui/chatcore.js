@@ -1148,7 +1148,7 @@ const STATES = new Set(['running', 'starting', 'suspended', 'stopped', 'error', 
 const ACTIVITIES = new Set(['working', 'waiting', 'idle', 'question']);
 const QUESTION = 'question in its terminal';
 // The words the server gives for an agent of another instance.
-const FAR_STATES = new Set(['working', 'idle', 'asleep', 'stopped', 'unreachable']);
+const FAR_STATES = new Set(['working', 'idle', 'question', 'asleep', 'stopped', 'unreachable']);
 const LABEL_MAX = 60;
 
 // agentList is null when body is not a list. A row needs a name and a known
@@ -1300,7 +1300,7 @@ export function chipText(a) {
 // is not known.
 export function presence(m, activity) {
   if (!m || m.kind === 'user') return '';
-  if (m.kind === 'remote') return m.state;
+  if (m.kind === 'remote') return m.state === 'question' ? QUESTION : m.state;
   switch (m.state) {
     case 'running':
       return activity === 'question' ? QUESTION : activity === 'working' ? 'working' : activity ? 'idle' : 'running';
@@ -1337,6 +1337,7 @@ export function notJoinedText(m) {
 export function presenceText(m, now) {
   const out = notJoinedText(m);
   if (out) return out;
+  if (m.state === 'question') return QUESTION;
   if (m.state !== 'unreachable') return m.state;
   const at = ago(m.seen, now);
   return at ? `unreachable, last seen ${at}` : 'unreachable';

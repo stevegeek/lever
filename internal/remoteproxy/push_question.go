@@ -1,0 +1,178 @@
+package remoteproxy
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
+)
+
+// The question push: when an agent starts to wait for an answer in its
+// terminal, every operator login with a push subscription that is a member of
+// a room with it gets one push, which names the room and the agent and holds
+// nothing of the question. The agent may be another instance's: its state is
+// that instance's word, so its pushes are bounded as messages are
+// (takeRoomSlot), and a room of another owner that the login has not opened
+// gives none.
+
+// pushQuestionEvery is how often the states are read with no event.
+const pushQuestionEvery = 30 * time.Second
+
+const pushKindQuestion = "question"
+
+// asking is what one read says of an agent, and the room its push opens.
+type asking struct {
+	name, room string
+	word       askWord
+	rank       int // the best room has the lowest
+}
+
+type askWord int
+
+const (
+	askOpen    askWord = iota
+	askNone            // it waits for no answer
+	askUnknown         // its instance says nothing of it
+)
+
+func (p *Push) watchQuestions(ctx context.Context) {
+	t := time.NewTicker(pushQuestionEvery)
+	defer t.Stop()
+	seen := map[string]map[string]bool{}
+	for {
+		seen = p.questionPass(ctx, seen)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			continue
+		case <-p.asks:
+		}
+		select { // several states change at once
+		case <-ctx.Done():
+			return
+		case <-time.After(p.debounce):
+		}
+	}
+}
+
+// questionPass is one read for each login. seen holds, by login, each agent
+// read, true when its question was told of. The first read of a login, and
+// the first word of an agent whose state was not known, only teach what
+// already waits, so a proxy that starts again pushes nothing twice.
+func (p *Push) questionPass(ctx context.Context, seen map[string]map[string]bool) map[string]map[string]bool {
+	next := map[string]map[string]bool{}
+	var recs map[string]AgentRecord
+	recsRead := p.g.isHub() // a hub has no agent of its own
+	for _, login := range p.store.Logins() {
+		was, had := seen[login]
+		if p.g.tierFor(login) != config.TierOperator || len(p.store.Subs(login)) == 0 {
+			continue
+		}
+		if had {
+			next[login] = was // until this read says otherwise
+		}
+		if !p.g.loginCurrent(login) {
+			continue
+		}
+		if !recsRead {
+			var err error
+			if recs, err = p.g.records(ctx); err != nil {
+				return keepSeen(next, seen)
+			}
+			recsRead = true
+		}
+		list, err := p.g.pushRooms(ctx, login)
+		if err != nil {
+			continue
+		}
+		agents := p.askingAgents(login, list, recs)
+		now := map[string]bool{}
+		for _, k := range slices.Sorted(maps.Keys(agents)) {
+			told, known := was[k]
+			switch a := agents[k]; a.word {
+			case askNone:
+				now[k] = false
+			case askUnknown:
+				now[k] = told || !known
+			case askOpen:
+				if had && !told {
+					if wait, _ := p.takeRoomSlot(login, "question\x00"+k); wait > 0 {
+						now[k] = false // a later pass tells it
+						continue
+					}
+					p.notifyQuestion(context.WithoutCancel(ctx), login, a)
+				}
+				now[k] = true
+			}
+		}
+		next[login] = now
+	}
+	return next
+}
+
+// keepSeen is next with every login of seen it lacks.
+func keepSeen(next, seen map[string]map[string]bool) map[string]map[string]bool {
+	for l, s := range seen {
+		if _, ok := next[l]; !ok {
+			next[l] = s
+		}
+	}
+	return next
+}
+
+// askingAgents is the agents of login's own rooms, by instance and name. A
+// room of another owner counts once the login opened it, by this list and
+// not by p.foreign, which may be of an older one.
+func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]AgentRecord) map[string]asking {
+	out := map[string]asking{}
+	for _, r := range list {
+		if !r.CanPost || !ids.ValidRoom(r.ID) || r.Source == rooms.SourceHub && !p.store.Opened(login, r.ID) {
+			continue
+		}
+		// A chat with the agent alone first, then the smallest room.
+		rank := len(r.Members)
+		if r.Shape == "direct" {
+			rank = 0
+		}
+		for _, m := range r.Members {
+			if m.Kind != "agent" || !agentNameRE.MatchString(m.Name) {
+				continue
+			}
+			k := m.Instance + "/" + m.Name
+			state := m.State
+			if m.Instance == "" {
+				rec, ok := recs[m.Name]
+				_, state = agentState(rec, ok, false)
+			}
+			a := asking{name: m.Name, room: r.ID, word: askNone, rank: rank}
+			switch {
+			case state == "question":
+				a.word = askOpen
+			case m.Instance != "" && (state == "" || state == "unreachable"):
+				a.word = askUnknown
+			}
+			if had, ok := out[k]; !ok || cmp.Or(cmp.Compare(a.word, had.word), cmp.Compare(rank, had.rank), strings.Compare(r.ID, had.room)) < 0 {
+				out[k] = a
+			}
+		}
+	}
+	return out
+}
+
+func (p *Push) notifyQuestion(ctx context.Context, login string, a asking) {
+	payload, _ := json.Marshal(struct {
+		V     int    `json:"v"`
+		Room  string `json:"room"`
+		Agent string `json:"agent"`
+		Kind  string `json:"kind"`
+	}{1, a.room, a.name, pushKindQuestion})
+	p.sendAll(ctx, login, a.room, payload)
+}

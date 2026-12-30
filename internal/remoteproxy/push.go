@@ -81,6 +81,7 @@ type Push struct {
 	// held (push_watch.go): one push for each until the login opened it.
 	foreign map[string]map[string]bool
 
+	asks  chan struct{}   // an agent's state changed: watchQuestions looks
 	opens chan openedRoom // rooms opened on the page, for Run to store
 	sends chan struct{}   // maxSends requests under way
 
@@ -111,7 +112,7 @@ func NewPush(o PushOptions) (*Push, error) {
 	}
 	p := &Push{store: store, send: send, pub: pub, dir: o.Dir, test: o.TestHosts, audit: o.Audit, now: time.Now,
 		kicks: make(chan struct{}, 1), last: map[string]time.Time{}, sent: map[string][]time.Time{},
-		opens: make(chan openedRoom, openedQueue), sends: make(chan struct{}, maxSends), stopping: make(chan struct{}), writes: newLoginRate(pushWritesPerMinute, time.Minute),
+		asks: make(chan struct{}, 1), opens: make(chan openedRoom, openedQueue), sends: make(chan struct{}, maxSends), stopping: make(chan struct{}), writes: newLoginRate(pushWritesPerMinute, time.Minute),
 		backoffMin: time.Second, backoffMax: 5 * time.Minute, debounce: 2 * time.Second,
 		shutdownGrace: 5 * time.Second}
 	_ = WritePushStatus(o.Dir, PushStatus{At: p.now().UTC(), Result: "started", TestHosts: len(o.TestHosts) > 0})

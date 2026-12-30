@@ -21,6 +21,8 @@ const (
 	StatusEventStop         = "stop"
 	StatusEventNotification = "notification"
 	StatusEventTool         = "tool"
+	// StatusEventQuestion: claude is about to ask in its terminal.
+	StatusEventQuestion = "question"
 )
 
 // Statuses an agent reports with report_status.
@@ -34,7 +36,7 @@ const (
 // StatusEvents and StatusValues are the fixed lists; anything else is
 // refused.
 var (
-	StatusEvents = []string{StatusEventSessionStart, StatusEventPrompt, StatusEventStop, StatusEventNotification, StatusEventTool}
+	StatusEvents = []string{StatusEventSessionStart, StatusEventPrompt, StatusEventStop, StatusEventNotification, StatusEventTool, StatusEventQuestion}
 	StatusValues = []string{StatusBlocked, StatusAskUser, StatusTaskCompleted, StatusIdle}
 )
 

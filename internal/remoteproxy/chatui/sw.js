@@ -2,7 +2,9 @@
 // and keeps no cache, so the page's requests never pass through it and it
 // cannot serve a stale page. A push carries only {"v":1,"room":"<id>"} for
 // a message in a room, or {"v":1,"agent":"<name>","kind":"waiting"} when an
-// agent waits at its prompt; "new":true marks a room this login never opened,
+// agent waits at its prompt, or {"v":1,"room":"<id>","agent":"<name>",
+// "kind":"question"} when an agent of the room waits for an answer in its
+// terminal; "new":true marks a room this login never opened,
 // whose name another instance chose: it is not shown. A name is shown only if this login's own room
 // list (or agent list) holds that room (or lets it message that agent).
 
@@ -20,8 +22,8 @@ function parsePush(data) {
   }
   const ok = !!v && v.v === 1;
   const room = ok && typeof v.room === 'string' && ROOM.test(v.room) ? v.room : '';
-  const agent = ok && !room && typeof v.agent === 'string' && NAME.test(v.agent) ? v.agent : '';
-  return { room, unopened: v !== null && v.new === true, agent, waiting: ok && !!agent && v.kind === 'waiting' };
+  const agent = ok && typeof v.agent === 'string' && NAME.test(v.agent) ? v.agent : '';
+  return { room, unopened: v !== null && v.new === true, agent, waiting: !room && !!agent && v.kind === 'waiting', question: !!room && !!agent && v.kind === 'question' };
 }
 
 async function getList(path) {
@@ -42,11 +44,15 @@ async function listed(agent) {
   return Array.isArray(body && body.agents) && body.agents.some((a) => a && a.name === agent && a.access === 'message');
 }
 
+async function listedRoom(room) {
+  const body = await getList('/lever/api/rooms');
+  return (Array.isArray(body && body.rooms) && body.rooms.find((x) => x && x.id === room)) || null;
+}
+
 // roomTitle is the title for a message in room: the agent of a room of
 // two, or the room's name, when the login's room list holds the room.
 async function roomTitle(room) {
-  const body = await getList('/lever/api/rooms');
-  const r = Array.isArray(body && body.rooms) ? body.rooms.find((x) => x && x.id === room) : null;
+  const r = await listedRoom(room);
   if (!r) return 'New message';
   if (r.shape === 'direct' && Array.isArray(r.members)) {
     const a = r.members.find((m) => m && m.kind === 'agent' && typeof m.name === 'string' && NAME.test(m.name));
@@ -55,12 +61,24 @@ async function roomTitle(room) {
   return typeof r.name === 'string' && ROOM_NAME.test(r.name) ? `New message in ${r.name}` : 'New message';
 }
 
+// questionTitle names the agent when the login's room list holds it in room.
+async function questionTitle(room, agent) {
+  const r = await listedRoom(room);
+  const known = !!r && Array.isArray(r.members) && r.members.some((m) => m && m.kind === 'agent' && m.name === agent);
+  return `${known ? agent : 'An agent'} is waiting for an answer in its terminal`;
+}
+
 self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
     const p = parsePush(event.data);
     let title = 'New message';
     let data = {};
-    if (p.room) {
+    let tag = '';
+    if (p.question) {
+      title = await questionTitle(p.room, p.agent);
+      data = { room: p.room };
+      tag = `${p.room}?${p.agent}`; // beside a message's, not in its place
+    } else if (p.room) {
       title = p.unopened ? 'New message in a room you have not opened' : await roomTitle(p.room);
       data = { room: p.room };
     } else if (p.waiting) {
@@ -69,7 +87,7 @@ self.addEventListener('push', (event) => {
       data = { agent };
     }
     await self.registration.showNotification(title, {
-      tag: p.room || data.agent || 'lever',
+      tag: tag || p.room || data.agent || 'lever',
       data,
       icon: '/lever/icon-192.png',
     });

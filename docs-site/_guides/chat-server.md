@@ -705,8 +705,8 @@ addressees, here and there.
 ### What each agent is doing
 
 Every 5 seconds, and within about 2 seconds of a change of an agent's activity, each instance tells the chat server one word
-for each of its agents in a room with other instances: `working` (a turn runs), `idle`, `asleep`
-(suspended) or `stopped`. The server passes it on to the other member instances of a room that agent is in,
+for each of its agents in a room with other instances: `working` (a turn runs), `idle`, `question`
+(it waits for an answer in its terminal; the question itself is never sent), `asleep` (suspended) or `stopped`. The server passes it on to the other member instances of a room that agent is in,
 by the room's record, keeps it in memory for a minute, and refuses any other word: what an agent does never
 leaves its instance. An instance the server has not heard from for a minute reads as `unreachable`, with when it
 was last heard from.

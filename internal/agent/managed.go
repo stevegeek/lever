@@ -167,7 +167,7 @@ func mergeManagedSettings(settings map[string]any, c *wire.Claude) {
 	status := statusHookGroups()
 	// The status hooks of the other events: lever's old groups go, an
 	// agent's own stay.
-	for _, ev := range []string{"UserPromptSubmit", "Stop", "Notification", "PostToolUse"} {
+	for _, ev := range []string{"UserPromptSubmit", "Stop", "Notification", "PreToolUse", "PostToolUse"} {
 		groups, _ := hooks[ev].([]any)
 		kept := make([]any, 0, len(groups)+1)
 		for _, g := range groups {
@@ -232,23 +232,32 @@ var statusHookEvents = map[string]string{
 	"UserPromptSubmit": wire.StatusEventPrompt,
 	"Stop":             wire.StatusEventStop,
 	"Notification":     wire.StatusEventNotification,
+	"PreToolUse":       wire.StatusEventQuestion,
 	"PostToolUse":      wire.StatusEventTool,
 }
 
+// questionTools are the tools of claude that put a question in its terminal.
+const questionTools = "AskUserQuestion|ExitPlanMode"
+
 // statusHookGroups is lever's status hook group for each Claude Code event,
-// by event name. No matcher: every session start (the hook itself skips a
-// compaction), every notification and every tool. The timeout, in seconds,
+// by event name. No matcher but for PreToolUse, which is for questionTools:
+// every session start (the hook itself skips a compaction), every
+// notification and every tool that ran. The timeout, in seconds,
 // is Claude Code's bound on a hook that hangs; the hook bounds itself to 2 s.
 func statusHookGroups() map[string]any {
 	out := make(map[string]any, len(statusHookEvents))
 	for ev, status := range statusHookEvents {
-		out[ev] = map[string]any{
+		g := map[string]any{
 			"hooks": []any{map[string]any{
 				"type":    "command",
 				"command": wire.StatusHookPrefix + status,
 				"timeout": 5,
 			}},
 		}
+		if ev == "PreToolUse" {
+			g["matcher"] = questionTools
+		}
+		out[ev] = g
 	}
 	return out
 }

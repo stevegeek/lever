@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -321,7 +322,10 @@ func TestDictateCanceledDuringTranscriptionIsSent(t *testing.T) {
 // tool's own clip refusals are not sent.
 func TestDictateClientAnswerWords(t *testing.T) {
 	for word, notSent := range map[string]bool{WordCanceled: false, WordInterrupted: false, WordFailed: false, WordNotReady: true, WordBadAudio: true, WordTooLong: true} {
-		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// As the tool does: an answer before the clip is read can break
+			// the client's write.
+			_, _ = io.Copy(io.Discard, r.Body)
 			answerJSON(w, http.StatusServiceUnavailable, map[string]string{"error": word})
 		})
 		sock := serveDictate(t, h)

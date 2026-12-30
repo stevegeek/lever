@@ -291,7 +291,7 @@ func (f *fakeGH) serve(w http.ResponseWriter, r *http.Request) {
 		per, _ := strconv.Atoi(q.Get("per_page"))
 		var out []map[string]any
 		for i := (page - 1) * per; i < len(f.tags) && i < page*per; i++ {
-			out = append(out, map[string]any{"name": f.tags[i]})
+			out = append(out, map[string]any{"name": f.tags[i], "commit": map[string]any{"sha": shaMain}})
 		}
 		if out == nil {
 			out = []map[string]any{}

@@ -349,6 +349,28 @@ func TestCIBackstops(t *testing.T) {
 	}
 }
 
+func TestTagsBackstop(t *testing.T) {
+	ops := operations(mustParse(t, "-ops", "tags"), nil, nil)
+	if len(ops) != 1 || ops[0].Name != "tags" {
+		t.Fatalf("%+v", ops)
+	}
+	for _, c := range []struct {
+		op, repo, limit string
+		ok              bool
+	}{
+		{"tags", "stevegeek/lever", "", true},
+		{"tags", "stevegeek/lever", "100", true},
+		{"tags", "stevegeek/lever", "101", false},
+		{"tags", "x/y", "", false},
+		{"push", "stevegeek/lever", "", false},
+	} {
+		err := ops[0].Backstop(captool.ValidatedContext{Operation: c.op}, map[string]string{"repo": c.repo, "limit": c.limit})
+		if (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
 func TestIssueBackstops(t *testing.T) {
 	o := mustParse(t, "-ops", "issue_list,issue_read,issue_comment,issue_close")
 	ops := map[string]captool.Operation{}

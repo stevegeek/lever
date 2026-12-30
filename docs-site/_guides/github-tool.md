@@ -21,6 +21,7 @@ open the PR yourself: the `push` result includes a compare URL for this.
 
 You can also offer more operations with the `-ops` flag: `fetch`, which hands the agent a branch
 from GitHub as a bundle (see [4a. Reading a branch](#4a-reading-a-branch-fetch-opt-in)),
+`tags`, which lists the newest tags (see [4b. Listing tags](#4b-listing-tags-tags-opt-in)),
 `pr_open`, `pr_edit`, `pr_status`, `pr_merge`
 and `release` (see [6. PRs, merges and releases](#6-prs-merges-and-releases-opt-in)), the
 read-only `ci_runs` and `ci_log`, which let an agent see why CI failed (see
@@ -134,7 +135,7 @@ broker:
       command: [/home/you/.local/bin/lever-tool-github,
                 # -tree, -state, -app-id, -installation-id, -app-key as above
                 -repos, owner/name,
-                -ops, "push,fetch,pr_open,pr_status,pr_merge,release,ci_runs,ci_log,issue_list,issue_read,issue_comment,issue_close,branch_delete",
+                -ops, "push,fetch,pr_open,pr_status,pr_merge,release,tags,ci_runs,ci_log,issue_list,issue_read,issue_comment,issue_close,branch_delete",
                 -merge-methods, squash,
                 -merge-checks, "test,lint"]  # required with pr_merge: names, any or none
                 # pr_merge requires a person's approval by default
@@ -148,6 +149,7 @@ broker:
         - {name: pr_status, params: [repo, number]}
         - {name: pr_merge, params: [repo, number, method]}
         - {name: release, params: [repo, tag]}
+        - {name: tags, params: [repo, limit]}
         - {name: ci_runs, params: [repo, branch, limit]}
         - {name: ci_log, params: [repo, job_id, lines]}
         - {name: issue_list, params: [repo, state, limit]}
@@ -164,6 +166,7 @@ manager:
     - {tool: github, op: pr_status}
     - {tool: github, op: pr_merge}
     - {tool: github, op: release}
+    - {tool: github, op: tags}
     - {tool: github, op: ci_runs}
     - {tool: github, op: ci_log}
     - {tool: github, op: issue_list}
@@ -190,7 +193,7 @@ The broker adds `-backend` and `-admin` itself. Every other setting is a flag in
 | `-max-bundle` | no | Bundle size cap. Default 256 MiB. |
 | `-import-budget` | no | Bundle bytes that one caller can import (`push`) or receive (`fetch`) in one hour. Refused pushes and fetches count. The count is in memory and starts again when the tool restarts. Default 1 GiB. `0` turns the cap off. |
 | `-name` | no | Tool name. Default `github`. It must equal the `name` in the config. |
-| `-ops` | no | Comma list of the operations to offer: `push`, `fetch`, `pr_open`, `pr_edit`, `pr_status`, `pr_merge`, `release`, `ci_runs`, `ci_log`, `issue_list`, `issue_read`, `issue_comment`, `issue_close`, `branch_delete`. Default `push`. An operation not listed does not exist. |
+| `-ops` | no | Comma list of the operations to offer: `push`, `fetch`, `pr_open`, `pr_edit`, `pr_status`, `pr_merge`, `release`, `tags`, `ci_runs`, `ci_log`, `issue_list`, `issue_read`, `issue_comment`, `issue_close`, `branch_delete`. Default `push`. An operation not listed does not exist. |
 | `-merge-methods` | no | Comma list of the merge methods `pr_merge` may use: `squash`, `merge`, `rebase`. The first is the default. Default `squash`. |
 | `-merge-checks` | with `pr_merge` | What `pr_merge` requires of the checks on the PR head. A comma list of check names: these checks must be present and successful, and all others green. `any`: at least one successful check, and all green. `none`: no check is needed, but any that exist must be green. No default: when `-ops` offers `pr_merge`, the tool refuses to start without it. |
 | `-merge-require-review` | no | `pr_merge` requires an approving review by a person on the PR's head SHA, and no outstanding request for changes. Default `true`. Turn it off only with `-merge-require-review=false`; the tool then logs a warning when it starts. |
@@ -266,6 +269,22 @@ are, refused ones too, which limits how fast fetching under many names can fill 
 
 **Risk:** the agent reads everything on the branch it names, including work other people pushed.
 That is the point, but grant `fetch` only to agents that may read the whole repository.
+
+## 4b. Listing tags: `tags` (opt-in)
+
+`tags` lists the newest tags of a repository in `-repos`, each with its `name` and the `sha` of the
+commit it points to. It changes nothing. Each call gets a token narrowed to that repository and
+**Contents: read**, which the App already has for `push`, and writes an audit line (`github.tags`)
+with the caller, the repository and how many tags it returned.
+
+| Operation | Arguments | App permissions it needs |
+|---|---|---|
+| `tags` | `repo`, `limit` (optional, 1-100, default 20) | Contents: read |
+
+Tags that are semantic versions (with an optional leading `v`) come first, the highest first; the
+others follow in GitHub's order. A tag has no date here, so "newest" means the highest version.
+`total` is how many tags the tool read. It reads at most 2000; `truncated` says when it
+reached that, and then a higher version may be missing.
 
 ## 5. Refusals
 

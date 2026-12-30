@@ -49,7 +49,7 @@ func (b *Broker) handleOperatorAgentsState(w http.ResponseWriter, r *http.Reques
 			continue
 		}
 		s := agentStateOf(a)
-		s.Question = b.messagePhase(a.Slug, s.Phase) == phaseQuestion
+		s.Question = s.Phase == agentrt.PhaseRunning && b.questions.state(a.Slug) == questionOpen
 		out = append(out, s)
 	}
 	writeJSON(w, out)

@@ -787,6 +787,9 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	if !ok {
 		return b.endState(p, to, msgstore.StateFailed, "not an agent of this instance"), queueAnswer{}
 	}
+	if phase == phaseQuestion && !b.questionHolds(slug, p.tier) {
+		phase = agentrt.PhaseRunning
+	}
 	running := phase == agentrt.PhaseRunning || phase == phaseUnknown
 	if p.tier == rooms.TierContact {
 		// Stage 1's rule in every room: a contact's post reaches only a

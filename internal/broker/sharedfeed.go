@@ -277,8 +277,14 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	}
 	// Never queued and never waking: only a running agent gets it.
 	running := func() bool {
-		if b.phases([]rooms.Party{to})[to.Name] == agentrt.PhaseRunning {
+		switch b.phases([]rooms.Party{to})[to.Name] {
+		case agentrt.PhaseRunning:
 			return true
+		case phaseQuestion:
+			if hold != nil {
+				hold()
+				return false
+			}
 		}
 		end(msgstore.StateSkipped, "not running")
 		return false
@@ -360,7 +366,7 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		return
 	}
 	if err != nil {
-		if errors.Is(err, agentrt.ErrNotReady) || errors.Is(err, errPaneWait) {
+		if errors.Is(err, agentrt.ErrNotReady) && !errors.Is(err, agentrt.ErrQuestion) || errors.Is(err, errPaneWait) {
 			f.mu.Lock()
 			if f.notReady == nil {
 				f.notReady = map[string]time.Time{}

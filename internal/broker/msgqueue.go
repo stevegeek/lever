@@ -1307,7 +1307,7 @@ func (b *Broker) sweepLocked(slug string) (keep []queuedMsg, held uint64, ok boo
 	}
 	for _, m := range waiting {
 		if b.queue.expired(m, now) {
-			b.dropQueuedAs(m, "it waited "+b.queue.cfg.Expiry.String()+", the queue's expiry, and the recipient did not run", msgstore.StateExpired)
+			b.dropQueuedAs(m, "it waited "+b.queue.cfg.Expiry.String()+", the queue's expiry, and the recipient did not run or had a question in its terminal", msgstore.StateExpired)
 			continue
 		}
 		if why := b.queuedStillAllowed(m); why != "" {
@@ -1349,6 +1349,9 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		pending, held, isHeld := b.sweepLocked(slug)
 		unlock()
 		if len(pending) == 0 {
+			if b.questions.state(slug) == questionPast {
+				b.setQuestion(slug, questionNone)
+			}
 			return sent
 		}
 		m := pending[0]
@@ -1360,7 +1363,8 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		}
 		// Read before each send: the fewer sends that meet an agent gone
 		// away, the fewer are dropped below.
-		if _, _, phase := b.notRunningCheck(ctx, "lever", slug, toManager); phase != agentrt.PhaseRunning {
+		if _, _, phase := b.notRunningCheck(ctx, "lever", slug, toManager); phase != agentrt.PhaseRunning &&
+			(phase != phaseQuestion || b.questions.state(slug) == questionOpen) {
 			return sent
 		}
 		// A web terminal session holds the agent's keyboard: the queue

@@ -14,31 +14,36 @@ import (
 //
 // The input box is a line that starts with the prompt sign between two
 // rules, and nothing else at the left edge in between. A question has no
-// box, and the prompt sign marks one line of a list: the line above or below
-// it is indented to the same column at least.
+// box, and the prompt sign marks a choice: an indented one, or one at the
+// left edge with an indented line next to it. Nothing below it starts at the
+// left edge.
 //
-// Both must hold, so a screen it does not know is no question, and a Claude
-// Code that draws its box in another way still gets its messages. The
-// screen is the agent's own and is only matched; nothing of it is printed.
+// Both must hold, so a Claude Code that draws its box in another way still
+// gets its messages: its box, or its answer, is at the left edge below the
+// messages on the screen, which carry the prompt sign too. The screen is the
+// agent's own and is only matched; nothing of it is printed.
 const questionFn = `question() {
   tmux -u capture-pane -p -t "$1" 2>/dev/null | awk '
 function ind(s) { return match(s, /[^ ]/) ? RSTART - 1 : -1 }
 { l[NR] = $0 }
 END {
   for (i = 1; i < NR; i++) {
-    if (l[i] !~ /^──────────/ || l[i+1] !~ /^(❯|!)/) continue
+    if (l[i] !~ /^───/ || l[i+1] !~ /^(❯|!)/) continue
     for (j = i + 2; j <= NR; j++) {
-      if (l[j] ~ /^──────────/) exit 1
+      if (l[j] ~ /^───/) exit 1
       if (l[j] ~ /^[^ ]/) break
     }
   }
-  for (i = 1; i <= NR; i++) {
-    if (l[i] !~ /^ *❯ +[^ ]/) continue
-    c = ind(l[i]) + 2
+  for (i = NR; i > 0; i--) {
+    if (l[i] !~ /^ *❯ +[^ ]/) { if (l[i] ~ /^[^ ]/) exit 1; continue }
+    if (l[i] ~ /^ /) exit 0
+    if (l[i] ~ /^❯ +\[lever:/) exit 1
+    c = 2
     for (j = i + 1; j <= NR && ind(l[j]) < 0; j++);
     if (j <= NR && ind(l[j]) >= c && l[j] !~ /^ *⎿/) exit 0
     for (j = i - 1; j > 0 && ind(l[j]) < 0; j--);
     if (j > 0 && ind(l[j]) >= c && l[j] !~ /^ *⎿/) exit 0
+    exit 1
   }
   exit 1
 }'

@@ -255,7 +255,7 @@ func runArgv(c Config, rec Record, workspace string) ([]string, error) {
 		"--env", llmAuthEnv+"="+llmAuthProxy,
 		"--env", agentrt.SkipPermissionsEnv+"="+skip,
 	)
-	if rec.SameAccount {
+	if rec.SameAccount && c.OAuthToken {
 		argv = append(argv, "--env", accountQuestionOff)
 	}
 	argv = append(argv,

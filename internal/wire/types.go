@@ -159,6 +159,10 @@ type WorkerResponse struct {
 	Phase  string `json:"phase"`
 }
 
+// PhaseQuestion is the phase in the answer to a send that waits for a
+// question in the running recipient's terminal.
+const PhaseQuestion = "running-question"
+
 // MsgSendRequest is the body of POST /msg/send. Wake asks the broker to
 // resume a recipient that is not running so a queued message goes out now;
 // it is honoured only for a caller that may resume the recipient.

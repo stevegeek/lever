@@ -50,7 +50,7 @@ version bump moves the block under the new version heading.
 
 - **A message no longer answers a question in an agent's terminal.** While Claude Code shows a question or a menu
   there, the text and its Enter took the choice that was marked, which could end the agent. Lever now looks at the
-  screen before each delivery. Messages from you, from agents of the instance and from the operators of
+  screen before each delivery, and types nothing over a question it recognises. Messages from you, from agents of the instance and from the operators of
   `chat.instances[].join.operators` wait in the queue and go out within 30 seconds of the answer. The chat page shows
   *question in its terminal*, and `lever doctor` has a new row, *agent questions*.
 - **An upgrade from subscription mode keeps the conversation.** Claude Code asked "This session belongs to another

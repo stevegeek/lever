@@ -93,7 +93,7 @@ func TestQuestionHoldsMessages(t *testing.T) {
 			}
 		}
 	}
-	if fmt.Sprint(got) != "[one two]" || f.b.queue.count("scratch") != 0 || f.b.questions.has("scratch") {
+	if fmt.Sprint(got) != "[one two]" || f.b.queue.count("scratch") != 0 || f.b.questions.state("scratch") != questionNone {
 		t.Fatalf("after the answer: %q, %d queued", got, f.b.queue.count("scratch"))
 	}
 }
@@ -140,7 +140,7 @@ func TestQuestionWithNoQueue(t *testing.T) {
 	f := queueBroker(t, "running", func(c *Config) { c.MessageQueue = MessageQueueConfig{} })
 	f.asking(t)
 	rec := postNote(t, f.b, `{"to":"scratch","body":"n"}`)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "a question waits") || f.b.questions.has("scratch") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "a question waits") || f.b.questions.state("scratch") != questionNone {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
@@ -162,14 +162,14 @@ func TestQuestionHoldsARoomPost(t *testing.T) {
 
 func TestCheckQuestionsWhenTheScreenCannotBeRead(t *testing.T) {
 	f := queueBroker(t, "running")
-	f.b.setQuestion("scratch", true)
+	f.b.setQuestion("scratch", questionOpen)
 	for _, c := range []struct {
 		err  error
 		kept bool
 	}{{errors.New("timed out"), true}, {fmt.Errorf("x: %w", jail.ErrNotRunning), false}} {
 		f.b.asksQuestion = func(context.Context, string) (bool, error) { return false, c.err }
 		f.b.checkQuestions(context.Background())
-		if f.b.questions.has("scratch") != c.kept {
+		if (f.b.questions.state("scratch") == questionOpen) != c.kept {
 			t.Fatalf("%v: kept %v", c.err, !c.kept)
 		}
 	}
@@ -204,4 +204,92 @@ func TestQuestionSkipsAContactsPost(t *testing.T) {
 	if st := f.stored(t, "room:club", ans.Message.ID); st["scratch"] != msgstore.StateSkipped || f.b.queue.count("scratch") != 0 {
 		t.Fatalf("states %v, %d queued", st, f.b.queue.count("scratch"))
 	}
+}
+
+// Posts sent after the answer go out behind
+// the ones the question held.
+func TestQuestionKeepsTheOrder(t *testing.T) {
+	f := roomBroker(t, "running")
+	answer := f.asking(t)
+	f.postAs(t, "op@x", "room:core", "@scratch one", "k1", false)
+	answer()
+	f.b.checkQuestions(context.Background())
+	if f.b.questions.state("scratch") != questionPast {
+		t.Fatal("the hold ended with a message still queued")
+	}
+	f.postAs(t, "op@x", "room:core", "@scratch two", "k2", false)
+	if n := f.b.queue.count("scratch"); n != 2 {
+		t.Fatalf("%d queued", n)
+	}
+	f.b.queuePass(context.Background())
+	var got []string
+	for _, m := range f.sentTo("scratch")[1:] {
+		got = append(got, m.Body[strings.LastIndex(m.Body, " ")+1:])
+	}
+	if fmt.Sprint(got) != "[one two]" || f.b.questions.state("scratch") != questionNone {
+		t.Fatalf("sent %q, state %v", got, f.b.questions.state("scratch"))
+	}
+	f.postAs(t, "op@x", "room:core", "@scratch three", "k3", false)
+	if n := len(f.sentTo("scratch")); n != 4 || f.b.queue.count("scratch") != 0 {
+		t.Fatalf("after the hold: %d sends, %d queued", n, f.b.queue.count("scratch"))
+	}
+}
+
+// Two posts already in memory: the second goes to the queue behind the
+// first, though the question was answered in between.
+func TestQuestionKeepsTheOrderInMemory(t *testing.T) {
+	f := roomBroker(t, "running")
+	answer := f.asking(t)
+	release, err := f.b.paneLock(context.Background(), "scratch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, text := range []string{"@scratch one", "@scratch two"} {
+		postChat(t, f.b, "op@x", f.b.roomID("room:core"), text, fmt.Sprint("k", i), false)
+	}
+	rt := f.b.runtime
+	f.b.runtime = &answeringRT{WorkerRuntime: rt, answer: answer}
+	release()
+	settle(f.b)
+	if got := f.queued(t, "scratch"); len(got) != 2 || got[0].Body != "@scratch one" {
+		t.Fatalf("queued %+v", got)
+	}
+}
+
+// answeringRT has the question answered right after each refused paste.
+type answeringRT struct {
+	WorkerRuntime
+	answer func()
+}
+
+func (r *answeringRT) Message(ctx context.Context, o agentrt.MsgOpts) error {
+	err := r.WorkerRuntime.Message(ctx, o)
+	r.answer()
+	return err
+}
+
+// A full queue: the sending agent is told its post did not arrive.
+func TestQuestionWithAFullQueueTellsTheSender(t *testing.T) {
+	f := queueBroker(t, "suspended", func(c *Config) { c.MessageQueue.MaxMessages = 1 })
+	resp, _ := f.send(t, "manager", `{"to":"scratch","body":"first"}`)
+	mustOK(t, resp, "fills the queue")
+	f.setPhase("scratch", "running")
+	rt := f.b.runtime
+	f.b.runtime = &scratchAsks{rt}
+	resp, _ = f.send(t, "manager", `{"to":"scratch","body":"second"}`)
+	mustOK(t, resp, "second")
+	settle(f.b)
+	f.b.queueJobs.Wait()
+	if !strings.Contains(f.audit.String(), "its message queue could not take it") {
+		t.Fatalf("no notice:\n%s", f.audit)
+	}
+}
+
+type scratchAsks struct{ WorkerRuntime }
+
+func (r *scratchAsks) Message(ctx context.Context, o agentrt.MsgOpts) error {
+	if o.To == "agent:scratch" {
+		return agentrt.ErrQuestion
+	}
+	return r.WorkerRuntime.Message(ctx, o)
 }

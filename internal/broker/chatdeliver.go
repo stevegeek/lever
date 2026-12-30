@@ -266,8 +266,13 @@ func (b *Broker) drainWeb(slug string) {
 		}
 		// stillDeliverable runs again once the pane lock is held: a member
 		// can be removed while the post waits for a typed write.
-		err := b.finishSend(b.background(), d.e, func() string { return b.stillDeliverable(d) },
-			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: d.p.interrupt, Project: b.instanceProject})
+		var err error
+		if b.queue != nil && b.questionHolds(slug, d.p.tier) {
+			err = b.heldSend(d.e) // behind the posts before it
+		} else {
+			err = b.finishSend(b.background(), d.e, func() string { return b.stillDeliverable(d) },
+				agentrt.MsgOpts{To: "agent:" + slug, Interrupt: d.p.interrupt, Project: b.instanceProject})
+		}
 		if errors.Is(err, errPaneWait) {
 			// The broker stopped while the post waited for the pane: not sent.
 			return
@@ -281,12 +286,13 @@ func (b *Broker) drainWeb(slug string) {
 		if errors.Is(err, agentrt.ErrQuestion) && b.queue != nil {
 			// Nothing was pasted. The queue has it until the question in the
 			// agent's terminal is answered.
+			why := ""
 			if d.p.tier == rooms.TierContact {
 				b.endState(d.p, to, msgstore.StateSkipped, "a question waits in its terminal")
-			} else {
-				b.queueRoom(d.p, to, d.cn, slug, phaseQuestion)
+			} else if st, _ := b.queueRoom(d.p, to, d.cn, slug, phaseQuestion); st == msgstore.StateFailed {
+				why = "a question waits in its terminal, and its message queue could not take it"
 			}
-			b.noticeDone(d.notice, slug, "")
+			b.noticeDone(d.notice, slug, why)
 			continue
 		}
 		if err != nil {

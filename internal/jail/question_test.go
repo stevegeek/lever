@@ -12,13 +12,14 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 )
 
-// The screens in testdata/screens: whether each shows a question. All but
-// account, account-plain, working and nobox were captured from Claude Code
-// 2.1.354; the account question's words are from a report of it.
+// The screens in testdata/screens: whether each shows a question. ask, ask-last,
+// bypass, idle, model, perm, slash, trust and typed were captured from Claude Code
+// 2.1.354; the account question's words are from a report of it, and the rest are made up.
 var questionScreens = map[string]bool{
 	"trust": true, "bypass": true, "model": true, "ask": true, "ask-last": true, "perm": true,
 	"account": true, "account-plain": true,
 	"idle": false, "typed": false, "slash": false, "working": false, "nobox": false,
+	"newbox": false, "newbox-idle": false, "narrow": false, "lone": true, "last": true,
 }
 
 // screenTmux is a shell function in tmux's place that shows the file SCREEN.

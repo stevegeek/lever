@@ -237,7 +237,10 @@ func (b *Broker) announceHostBack(ctx context.Context, t hostTarget) {
 	if !ok {
 		return
 	}
-	if refusal, _, _ := b.notRunningCheck(ctx, "lever", slug, true); refusal != "" {
+	if refusal, _, phase := b.notRunningCheck(ctx, "lever", slug, true); refusal != "" {
+		if phase == phaseQuestion {
+			b.hostWatch.unsent(t.name) // it runs: tried again at the next check
+		}
 		b.audit("msg", cn, "deny", "service host "+t.name+" back: not sent: "+refusal)
 		return
 	}

@@ -1,35 +1,32 @@
 package brokerctl
 
 import (
-	"slices"
-
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// Files is remote.files as the broker enforces it. A login with files: false
-// never receives files, and the ledger directory is "" when the state
-// directory is inside the tree, where an agent could write a record.
-func Files(app *config.App, st state.State) broker.FilesConfig {
-	if !app.FilesOn() {
-		return broker.FilesConfig{}
+// Files is remote.files as the broker enforces it: for this instance's
+// agents, or on a hub for its operators' messages only. Which login may use
+// files is the proxy's to say.
+func Files(app *config.App) broker.FilesConfig {
+	var c broker.FilesConfig
+	if app.FilesOn() {
+		c = broker.FilesConfig{Enabled: true, MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
+			NoShares: !app.FilesSharesOn()}
 	}
-	c := broker.FilesConfig{Enabled: true, Tree: app.Tree, Workspaces: app.AgentWorkspaces(),
-		MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
-		NoShares: !app.FilesSharesOn()}
-	for _, u := range app.Remote.AllowedUsers {
-		if u.EffectiveTier() == config.TierOperator && u.FilesAllowed() {
-			c.Operators = append(c.Operators, u.Login)
-		}
+	if !app.IsHub() {
+		c.Tree, c.Workspaces = app.Tree, app.AgentWorkspaces()
 	}
-	if !StateInsideTree(app, st) {
-		c.LedgerDir = st.FilesLedger()
-	}
-	for _, u := range app.Remote.AllowedUsers {
-		if u.EffectiveTier() == config.TierContact && u.FilesAllowed() {
-			c.Contacts = append(c.Contacts, broker.FileContactEntry{Login: u.Login, Agents: slices.Clone(u.Agents)})
-		}
+	return c
+}
+
+// stagedFiles is Files with the private copies in the state directory, on the
+// disk, unless an agent can see that directory.
+func stagedFiles(app *config.App, st state.State) broker.FilesConfig {
+	c := Files(app)
+	if app.IsHub() || !StateInsideTree(app, st) {
+		c.Stage = st.Dir
 	}
 	return c
 }

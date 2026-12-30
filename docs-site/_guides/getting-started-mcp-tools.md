@@ -133,7 +133,7 @@ ambient allowlist. See the [config reference](/reference/config/) for every key 
 
 Every agent also has lever's own MCP server, `lever-capability`, whose tools need no capability token: `request`
 and `delegate` (mint capabilities), the directive tools, `message_verify {ref}`, `chat_rooms`,
-`chat_send {room, text}`, `chat_history`, `contact_files` and `share_file`. See [tools](/tools/#levers-own-agent-tools).
+`chat_send {room, text, files}` and `chat_history`. See [tools](/tools/#levers-own-agent-tools).
 
 See also [tools](/tools/), the section for the first-party broker tools lever ships:
 [the github tool](/github-tool/), which pushes agent branches without a GitHub credential in the

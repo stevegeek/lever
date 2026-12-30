@@ -116,6 +116,10 @@ type Client struct {
 	tr   *http.Transport
 	hc   *http.Client
 	now  func() time.Time
+	// files calls the file routes: over tr like hc, with a time that goes by
+	// the file's size (file.go). slots bounds them.
+	files *http.Client
+	slots chan struct{}
 
 	mu       sync.Mutex
 	breaches uint64
@@ -218,6 +222,7 @@ func NewCentral(rawURL string, server identity.Pin, self *identity.Identity) (*C
 	// A central server holds at most 4 connections for an instance
 	// (chatserver.DefaultQuota.Conns): more would be closed at once.
 	c.tr.MaxConnsPerHost = centralConns
+	c.slots = make(chan struct{}, centralConns/2)
 	c.tr.MaxIdleConns, c.tr.MaxIdleConnsPerHost = centralConns, centralConns
 	return c, nil
 }
@@ -241,17 +246,16 @@ func newClient(base string, tr *http.Transport) *Client {
 	tr.ResponseHeaderTimeout = 30 * time.Second
 	tr.MaxResponseHeaderBytes = maxHeaderBytes
 	tr.ForceAttemptHTTP2 = false
+	// How long PutFile waits for the server to ask for the bytes.
+	tr.ExpectContinueTimeout = 10 * time.Second
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
-		base: base,
-		tr:   tr,
-		hc: &http.Client{
-			Transport: tr,
-			Timeout:   callTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-		now: time.Now,
+		base:  base,
+		tr:    tr,
+		hc:    &http.Client{Transport: tr, Timeout: callTimeout, CheckRedirect: noRedirect},
+		files: &http.Client{Transport: tr, CheckRedirect: noRedirect},
+		slots: make(chan struct{}, maxConns/2),
+		now:   time.Now,
 	}
 }
 
@@ -608,12 +612,9 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any, che
 // *Error; an answer over the cap or not JSON is a breach. The caller checks
 // the body and then calls ok.
 func (c *Client) roundTrip(ctx context.Context, method, path string, in []byte) ([]byte, error) {
-	c.mu.Lock()
-	if now := c.now(); now.Before(c.until) {
-		c.mu.Unlock()
-		return nil, fmt.Errorf("%w until %s", ErrBackoff, c.until.Format(time.RFC3339))
+	if err := c.waiting(); err != nil {
+		return nil, err
 	}
-	c.mu.Unlock()
 	var body io.Reader
 	if in != nil {
 		if len(in) > chatserver.MaxBody {
@@ -634,6 +635,21 @@ func (c *Client) roundTrip(ctx context.Context, method, path string, in []byte) 
 		return nil, fmt.Errorf("chatclient: %w", err)
 	}
 	defer resp.Body.Close()
+	return c.answer(resp)
+}
+
+// waiting is ErrBackoff while the client backs off.
+func (c *Client) waiting() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.now().Before(c.until) {
+		return fmt.Errorf("%w until %s", ErrBackoff, c.until.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// answer is the body of a 200 JSON answer, or the refusal or the breach.
+func (c *Client) answer(resp *http.Response) ([]byte, error) {
 	if resp.ContentLength > chatserver.MaxResponse {
 		return nil, c.breach(fmt.Errorf("%w: an answer of %d bytes", ErrBreach, resp.ContentLength))
 	}

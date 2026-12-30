@@ -170,7 +170,7 @@ func TestRemoteChatSend(t *testing.T) {
 	if err != nil || !created || !reflect.DeepEqual(sent, want) {
 		t.Fatalf("send: %+v %v %v", sent, created, err)
 	}
-	if got[0] != (broker.ChatSendRequest{Login: "c@x", Room: chatRoomCore, Text: "hello", Key: "k1", WholeRoom: true}) {
+	if !reflect.DeepEqual(got[0], broker.ChatSendRequest{Login: "c@x", Room: chatRoomCore, Text: "hello", Key: "k1", WholeRoom: true}) {
 		t.Fatalf("request %+v", got[0])
 	}
 	if sent, created, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "hello", Key: "replay"}); err != nil || created || !sent.Replay {

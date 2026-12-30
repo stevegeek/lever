@@ -50,8 +50,9 @@ func jsonSize(text string) int {
 // hourBudget counts each key's uses and bytes over the last hour, in
 // memory. A restart forgets it.
 type hourBudget struct {
-	mu   sync.Mutex
-	uses map[string][]budgetUse
+	mu     sync.Mutex
+	uses   map[string][]budgetUse
+	window time.Duration // an hour when 0
 }
 
 type budgetUse struct {
@@ -115,7 +116,7 @@ func withinBudget(uses, bytes, maxUses, maxBytes int) bool {
 func (h *hourBudget) pruneLocked(key string, now time.Time) []budgetUse {
 	list := h.uses[key]
 	i := 0
-	for i < len(list) && now.Sub(list[i].t) >= time.Hour {
+	for i < len(list) && now.Sub(list[i].t) >= cmpDuration(h.window, time.Hour) {
 		i++
 	}
 	if i == len(list) {

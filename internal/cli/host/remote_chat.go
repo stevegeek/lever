@@ -18,6 +18,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/ids"
@@ -225,7 +226,22 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 			out.States[name] = st
 		}
 	}
+	for i, f := range m.Files {
+		pf, ok := pageFile(f)
+		if !ok || pf.N != i || i >= msgstore.MaxFiles {
+			return remoteproxy.ChatMessage{}, false // the routes name a file by its place
+		}
+		out.Files = append(out.Files, pf)
+	}
+	out.PreviewsOff = m.PreviewsOff
 	return out, true
+}
+
+// pageFile is a message's file as the page sees it; false for one whose name
+// or kind is not lever's.
+func pageFile(f broker.ChatFile) (remoteproxy.ChatFile, bool) {
+	ok := chatfiles.SanitizeName(f.Name) == f.Name && f.Kind == chatfiles.Kind(f.Name) && f.Size > 0
+	return remoteproxy.ChatFile{N: f.N, Name: f.Name, Size: f.Size, Kind: f.Kind, Preview: f.Preview}, ok
 }
 
 // maxPageNames bounds a list of names in one message or room.
@@ -413,7 +429,7 @@ func (c *chatClient) History(ctx context.Context, login, room string, before uin
 func (c *chatClient) Send(ctx context.Context, login, room string, post remoteproxy.ChatPost) (remoteproxy.ChatSent, bool, error) {
 	var ans broker.ChatSendResponse
 	status, err := c.do(ctx, http.MethodPost, broker.PathOperatorChatSend,
-		broker.ChatSendRequest{Login: login, Room: room, Text: post.Text, Key: post.Key, WholeRoom: post.WholeRoom},
+		broker.ChatSendRequest{Login: login, Room: room, Text: post.Text, Key: post.Key, WholeRoom: post.WholeRoom, Files: post.Files},
 		chatSmallMax, &ans, http.StatusCreated, http.StatusOK)
 	if err != nil {
 		return remoteproxy.ChatSent{}, false, err
@@ -435,6 +451,64 @@ func (c *chatClient) MarkRead(ctx context.Context, login, room, id string) error
 	_, err := c.do(ctx, http.MethodPost, broker.PathOperatorChatRead,
 		broker.ChatReadRequest{Login: login, Room: room, ID: id}, 0, nil, http.StatusNoContent, http.StatusOK)
 	return err
+}
+
+func filesPath(q url.Values) string { return broker.PathOperatorChatFiles + "?" + q.Encode() }
+
+// Upload streams body to the broker, which keeps it for login's next post.
+func (c *chatClient) Upload(ctx context.Context, login, room, name string, body io.ReadCloser) (remoteproxy.ChatUpload, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+filesPath(url.Values{"login": {login}, "room": {room}, "name": {name}}), body)
+	if err != nil {
+		body.Close()
+		return remoteproxy.ChatUpload{}, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return remoteproxy.ChatUpload{}, fmt.Errorf("broker chat: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return remoteproxy.ChatUpload{}, chatRefusal(resp)
+	}
+	var up broker.ChatUpload
+	if err := json.NewDecoder(io.LimitReader(resp.Body, chatSmallMax)).Decode(&up); err != nil {
+		return remoteproxy.ChatUpload{}, fmt.Errorf("broker chat: %w", err)
+	}
+	return remoteproxy.ChatUpload{ID: up.ID, Name: up.Name, Size: up.Size}, nil
+}
+
+func (c *chatClient) DropUpload(ctx context.Context, login, room, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, filesPath(url.Values{"login": {login}, "room": {room}, "id": {id}}), nil, 0, nil, http.StatusNoContent)
+	return err
+}
+
+// File is file n of a message login may read, as the broker checked it.
+func (c *chatClient) File(ctx context.Context, login, room, message string, n int, view bool) (remoteproxy.ChatFile, io.ReadCloser, error) {
+	q := url.Values{"login": {login}, "room": {room}, "message": {message}, "n": {strconv.Itoa(n)}}
+	if view {
+		q.Set("view", "1")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+filesPath(q), nil)
+	if err != nil {
+		return remoteproxy.ChatFile{}, nil, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return remoteproxy.ChatFile{}, nil, fmt.Errorf("broker chat: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return remoteproxy.ChatFile{}, nil, chatRefusal(resp)
+	}
+	var f broker.ChatFile
+	err = json.Unmarshal([]byte(resp.Header.Get(broker.ChatFileHeader)), &f)
+	pf, ok := pageFile(f)
+	if err != nil || !ok || f.N != n || resp.ContentLength != f.Size {
+		resp.Body.Close()
+		return remoteproxy.ChatFile{}, nil, errors.New("broker chat: the answer is not the file")
+	}
+	return pf, resp.Body, nil
 }
 
 // Events holds the broker's ndjson stream. Each line is one event or a

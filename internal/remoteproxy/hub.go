@@ -9,8 +9,8 @@ import (
 // A hub's page (config hub:, lever hub serve): the chat page and the rooms
 // of the hub's operators, with no agent. Config.Hub switches the page on
 // without a manager; the route table then holds no row that names, lists,
-// starts, wakes or reaches an agent, nor files or voice (hubRow), so those
-// paths are a 404 whatever else the Config sets.
+// starts, wakes or reaches an agent, nor voice (hubRow), so those paths are
+// a 404 whatever else the Config sets.
 
 // isHub reports a hub's page (Config.Hub).
 func (g *gate) isHub() bool { return g.cfg.Hub != "" }
@@ -19,12 +19,12 @@ func (g *gate) isHub() bool { return g.cfg.Hub != "" }
 func (c Config) pageOn() bool { return c.ChatAgent != "" || c.Hub != "" }
 
 // hubRow reports whether a hub keeps the row: the page and its assets, the
-// manifest, the agent list (always empty), the events, the rooms rows, and
-// push with its service worker (each a 404 unless Config.Push is set).
+// manifest, the agent list (always empty), the events, the rooms rows, the
+// files of messages, and push with its service worker (each a 404 unless Config.Push is set).
 // Any other action, and any row whose pattern names an agent, is dropped.
 func hubRow(r route) bool {
 	switch r.act {
-	case ActPage, ActChat, ActRoomEdit, ActPush:
+	case ActPage, ActChat, ActRoomEdit, ActPush, ActFiles:
 	default:
 		return false
 	}

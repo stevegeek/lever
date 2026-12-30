@@ -489,11 +489,23 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		return
 	}
 	for _, q := range to {
-		if queues {
-			b.deliverRemoteOperator(ctx, fr, inst, from.Name, m, q)
+		deliver := func(ctx context.Context) {
+			if queues {
+				b.deliverRemoteOperator(ctx, fr, inst, from.Name, m, q)
+				return
+			}
+			b.deliverForeign(ctx, fr.key, fr.id, inst, from, operator, m, q)
+		}
+		if len(m.Files) == 0 {
+			deliver(ctx)
 			continue
 		}
-		b.deliverForeign(ctx, fr.key, fr.id, inst, from, operator, m, q)
+		// Files take their time: the feed goes on without waiting.
+		b.webQueue.jobs.Add(1)
+		go func() {
+			defer b.webQueue.jobs.Done()
+			deliver(b.background())
+		}()
 	}
 }
 
@@ -540,7 +552,7 @@ func (b *Broker) deliverRemoteOperator(ctx context.Context, fr feedRoom, inst, l
 	post := sentledger.Post{MsgID: m.ID, Room: b.roomName(fr.key), RoomID: fr.id}
 	_, err := b.enqueue(b.background(), queuedSend{caller: kind, to: to.String(), recipientCN: cn, slug: slug,
 		kind: kind, phase: phase, body: m.Text, waker: waker, wake: waker != "",
-		room: &queuedRoom{Room: fr.key, MsgID: m.ID, Seq: m.Seq, From: kind, Tier: rooms.TierOperator, Marker: marker, Post: post, Time: m.Time}})
+		room: &queuedRoom{Room: fr.key, MsgID: m.ID, Seq: m.Seq, From: kind, Tier: rooms.TierOperator, Marker: marker, Post: post, Time: m.Time, Files: m.Files}})
 	if err != nil {
 		b.audit("chat", "lever", "error", "room "+b.roomName(fr.key)+": queue "+m.ID+" to "+to.Name+": "+err.Error(), "delivery", msgstore.StateFailed)
 		b.setState(fr.id, m.ID, rooms.Party{}, to, msgstore.StateFailed)

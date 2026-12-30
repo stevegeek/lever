@@ -9,6 +9,7 @@ test('the prefix is what stands before /lever/ in the page\'s own path', () => {
   assert.deepEqual(pageAt('/lever/embed/terminal/w1'), { prefix: '', page: 'embed/terminal', agent: 'w1' });
   assert.deepEqual(pageAt('/s/a/lever/own/terminal/w1'), { prefix: '/s/a', page: 'own/terminal', agent: 'w1' });
   assert.deepEqual(pageAt('/s/a/lever/embed/panel/w1'), { prefix: '/s/a', page: 'embed/panel', agent: 'w1' });
+  assert.deepEqual(pageAt('/s/a/lever/file/r1/m1/7'), { prefix: '/s/a', page: 'file', agent: '', file: 'r1/m1/7' });
   assert.deepEqual(pageAt('/lever/x/lever/chat'), { prefix: '/lever/x', page: 'chat', agent: '' }, 'the last /lever/ is the page\'s');
   assert.deepEqual(pageAt('/..a/lever/chat'), { prefix: '/..a', page: 'chat', agent: '' });
 });
@@ -20,7 +21,7 @@ const BAD = ['//evil.test/lever/chat', '///evil.test/lever/chat', '/s//evil.test
   '/./lever/chat', '/../lever/chat', '/s/../lever/chat', '/.//evil.test/lever/chat', '/%2e%2e/lever/chat', '/s/%2E/lever/chat',
   '/s/a b/lever/chat', '/s/\t/lever/chat', '/s/@evil.test/lever/chat', '/s:80/lever/chat', '/s/é/lever/chat', '/a?b/lever/chat', '/a#b/lever/chat',
   'https://evil.test/lever/chat', 'evil.test/lever/chat', 's/lever/chat', '/lever/chat\n',
-  '/lever/chat/', '/lever/chatx', '/s/xlever/chat', '/lever/terminal/', '/lever/embed/w1', '/lever/embed/chat/w1', '/lever/terminal/a/b', '/lever/go/w1/chat', '/', ''];
+  '/lever/chat/', '/lever/chatx', '/s/xlever/chat', '/lever/terminal/', '/lever/embed/w1', '/lever/embed/chat/w1', '/lever/terminal/a/b', '/lever/go/w1/chat', '/lever/file/r1/m1', '/lever/file/r1/m1/8', '/', ''];
 
 test('a crafted address has no prefix, and no request is built from it', () => {
   for (const p of BAD) assert.equal(pageAt(p), null, JSON.stringify(p));

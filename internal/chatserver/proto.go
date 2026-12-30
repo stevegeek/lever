@@ -11,7 +11,7 @@ import (
 // Protocol is the version of the protocol. The client sends it on every
 // call in ProtocolHeader, and the server refuses a call with another value
 // or none (HTTP 426, WordProtocol); hello carries it back.
-const Protocol = 2
+const Protocol = 3
 
 // ProtocolHeader carries the caller's protocol version on every call.
 const ProtocolHeader = "X-Lever-Protocol"
@@ -25,9 +25,9 @@ func VersionText(server, caller int) string {
 
 // Limits of the protocol, on both sides.
 const (
-	// MaxBody bounds a request body.
+	// MaxBody bounds a request body, but not a file's (msgstore.MaxFile).
 	MaxBody = 256 << 10
-	// MaxResponse bounds a response body. The client refuses a larger one;
+	// MaxResponse bounds a response body, but not a file's. The client refuses a larger one;
 	// the server trims a page of history to fit it.
 	MaxResponse = 1 << 20
 	// MaxPage is the most messages one page of history holds.
@@ -58,6 +58,9 @@ const (
 	WordFull            = "full"            // 507: the instance's store holds its rooms or its bytes, or a guest's share of an owner's store is full: waiting an hour does not help, only rotation or the owner's deletion frees it
 	WordProtocol        = "protocol"        // 426: the call carries another protocol version, or none
 	WordDeleted         = "deleted"         // 410: the room's record is a tombstone
+	WordNoFile          = "no-file"         // 409: a post names a file its instance has not put in the room, or with another size
+	WordGone            = "gone"            // 410: the file of a message the caller may read is kept no longer
+	WordBusy            = "busy"            // 429: the instance has its file transfers under way
 )
 
 // Hello is the answer to GET /v1/hello.

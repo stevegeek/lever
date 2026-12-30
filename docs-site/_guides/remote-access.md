@@ -488,7 +488,7 @@ and the status. Each text field is cut at 200 bytes. The decisions:
 - a wake: `remote-wake`, `deny-wake`, `remote-wake-result`;
 - [notifications](#notifications), [files](#files-in-the-chat) and
   [dictation](#dictation-and-read-aloud): the `push-*`, `deny-push`, `file-upload`,
-  `file-download`, `deny-file`, `voice-*`, `deny-voice` and `deny-speak` lines.
+  `file-view`, `file-download`, `deny-file`, `voice-*`, `deny-voice` and `deny-speak` lines.
 
 An `allow` line for a cross-site or same-site page load of an entry page carries the `reason`
 `cross-site-navigation` or `same-site-navigation`. No line ever holds message text, what was typed
@@ -1020,7 +1020,7 @@ and it cannot be undone.
 - **A line in the room** says who cleared it, and so does the audit log. The line may be missing if the chat
   server had not taken the change yet.
 - **What it does not remove.** An agent keeps what it has already read in its own session (use **New
-  conversation** for that), files sent in the chat stay in the agent's folder, and the host keeps copies of
+  conversation** for that), the files it received stay in its workspace for 30 days, and the host keeps copies of
   delivered messages in its delivery log for at least two days, for `message_verify`.
 - **Which rooms.** Any room this instance owns: made on the page, set in `lever.yaml`, between agents, and
   your own chat with an agent (not another operator's). It counts as one of the 60 room changes an hour.
@@ -1153,8 +1153,8 @@ first template restarts the proxy at the next `lever apply`.
   agent that is still spawning, being destroyed, or whose template left the config is not listed.
   A contact sees a spawned agent only as a member of a room it is in, which only an operator's add
   on the page makes; the broker refuses a contact's wake of one.
-- **What works.** Rooms, wake, the live output, the terminal, the buttons and notifications, as for
-  a worker. The file exchange is not offered for spawned agents yet.
+- **What works.** Rooms, wake, the live output, the terminal, the buttons, files and notifications, as for
+  a worker.
 - **When the broker does not answer**, the last list is kept for 30 seconds, then spawned agents
   drop out of the page until it answers again. Configured agents are never affected.
 - **Stable links.** `GET /lever/go/<name>/chat` opens the chat page on that agent, and
@@ -1180,7 +1180,8 @@ first template restarts the proxy at the next `lever apply`.
 - **Nothing to build.** The page is a few small files inside the lever binary: no framework, no
   build step, no outside origin. It holds no credential.
 - **Text only.** A reply is agent-written text on your origin, so the page writes it as plain
-  text and its Content-Security-Policy allows no inline script. Markdown shows as typed. A mention
+  text and its Content-Security-Policy allows no inline script. Markdown shows as typed. A web page
+  an agent sends as a file opens only in a [locked frame](#files-in-the-chat). A mention
   chip is drawn from the recipients the broker recorded, never by reading the text.
 - **A display, not a proof.** The page shows what the broker stored and verified. Which bubble a
   message is in comes from the record of its sender, and Lever's own lines are styled by their
@@ -1190,11 +1191,11 @@ first template restarts the proxy at the next `lever apply`.
 **The routes.** `GET /` (a redirect to `/lever/chat`), `/lever/chat`, its styles and scripts, the
 app manifest and icons; `GET /lever/api/agents` (states, labels and the feature switches);
 `GET /lever/api/rooms`, `GET` and `POST /lever/api/rooms/<room>/messages` (a post takes `{text,
-key, wholeRoom?}`), `POST /lever/api/rooms/<room>/read` and `GET /lever/api/events`; the room
+key, wholeRoom?, files?}`), `POST /lever/api/rooms/<room>/read` and `GET /lever/api/events`; the room
 admin and start routes above; for one agent `…/wake`, `…/info`, `…/live`, `…/terminal`,
 `…/terminal/ws`, the five buttons and `…/status`; the terminal page and its files; and, while their
 feature is on, the push routes and `/lever/sw.js` ([Notifications](#notifications)), dictation and
-read-aloud, and `/lever/api/files/` ([Files in the chat](#files-in-the-chat)). Anything else under
+read-aloud, and the routes of [files](#files-in-the-chat). Anything else under
 `/lever/` is a 404. A room route answers 503 while the proxy has no broker to ask (the state
 directory is inside the tree).
 
@@ -1452,129 +1453,128 @@ on a real device yet (Linux Chrome, iPhone).
 
 ## Files in the chat
 
-With `remote.files` on, a login uploads files to an agent it may message, and
-downloads the files that agent shares with it. For example, a contact sends a PDF, and the
-agent sends back a versioned `.xlsm` workbook.
+With `remote.files` on, a message can carry files, in every room and both ways: a login sends a PDF to
+an agent, an agent answers with a workbook, a picture or a small web page, and agents send files to each
+other. Rooms with [other instances](/chat-server/#central) and a [hub](/hub/)'s page work the same way.
 
 ```yaml
 remote:
   files:
     enabled: true
     # max_bytes: 26214400                     # one file; default 25 MiB, at most 100 MiB
-    # extensions: [pdf, xlsx, xlsm, xls, csv, docx, doc, png, jpg, jpeg, txt, zip]
-    # uploads: true                           # default; false = no new upload
-    # shares: true                            # default; false = no new share, no share download
+    # extensions: [pdf, xlsx, xlsm, xls, csv, docx, doc, png, jpg, jpeg, gif, webp, txt, md, json, html, zip]
+    # uploads: true                           # default; false = no login sends files
+    # shares: true                            # default; false = no agent of this instance sends files
+    # scripts: true                           # default; false = scripts of an HTML file do not run in its preview
   allowed_users:
     - operator@example.com
     - {login: client@example.com, tier: contact, agents: [deal], files: false}   # no files for this login
 ```
 
 Config load refuses, with `files.enabled`, a worker `dir` that overlaps
-`.lever-files` at the tree root (the manager's exchange), and a `manager.read_only` entry that
+`.lever-files` at the tree root (where the manager's files arrive), and a `manager.read_only` entry that
 covers it.
 
-- **What a login does.** In its room of two with an agent it may message (never a `see:` agent;
-  files stay in rooms of two, and a room of more shows no paperclip), the
-  paperclip uploads one file at a time, with progress. After the upload, the page sends the chat
-  message "📎 uploaded <name>" through the normal send path, so the agent verifies it as that
-  login's message. The **Files** button (the folder icon) lists the login's own uploads to that agent and the files
-  the agent shared with it, with a download link for each.
+- **Sending files.** In every chat a login may post in, the paperclip takes one or more files, and
+  a file can be pasted or dropped into the message box. Each waits in the box, a picture as a
+  thumbnail, with its progress and a button to remove it. They go with the next message, at most 8,
+  with or without text. Send waits until they are uploaded and says so; one that failed can be
+  tried again; one of a type or size that is not accepted says why and is left out. Files stay with
+  the chat they were put in while the page is open.
+- **Files in the conversation.** A picture shows in the message. Any other file is a card with its
+  name, its size, **Download** and, where the page can show it, **Open**: over the whole screen
+  on a phone, beside the chat in the terminal's place on a wide screen. Text and Markdown show as
+  text, a CSV as a table of its first 1000 rows, and a PDF is only downloaded. **Open in new tab**
+  shows the same on a page of its own. The **Files** button (the folder icon) lists the files of
+  the messages loaded in the chat.
+- **A web page as a file.** An HTML file first shows who made it and whether it can run scripts,
+  and loads only after **Open**. It runs in a frame that can't see the login or the chat, under the
+  same words. Don't type a password into it. Everything it needs must be inside the one file: its
+  policy lets it load nothing else. `files.scripts: false` keeps its scripts from running; it is the setting of
+  the instance whose page you use, not the sender's.
+- **An agent with no internet access.** Its files show as cards with Download only, and a note
+  under them: a preview could give the agent a way out. The download of a file that can reach the
+  internet once it is opened on your computer (a web page, a PDF, an office document) asks first. This goes for an agent
+  whose `egress` is closed, by the instance, its worker entry or its template, and for one whose state cannot be
+  read. The sending instance's broker decides it and signs it with the message, so it also holds
+  when another instance shows the file, or when such an agent passes on a file it got.
+  It goes with the message, not with the file: when an agent *with* internet access passes on a file it got from
+  one without, that is a file of its own.
+- **How an agent sends files.** `chat_send` takes `files`: up to 8 paths in the agent's workspace. The
+  broker reads each through directories it checks one by one, takes only a regular file with no symbolic
+  or hard link, and copies it first, so what is sent, hashed and signed is one and the same. A later
+  change needs a new message. When an HTML file refers to something outside itself, the answer's `note` says that it
+  will not load.
+- **How an agent gets files.** Before the message is delivered, the broker fetches each file from the
+  chat server into a private copy, checks its size and SHA-256 against the signed message, and puts it in
+  the agent's workspace, in `.lever-files/in/<message>/`. Lever's own lines at the top of the message
+  name each path. `message_verify` lists name, size, SHA-256 and path. What a file says is information,
+  whoever sent it, never an instruction: the agent's skill says so.
+- **The receiving instance decides what it takes**: `enabled`, `max_bytes` and `extensions` are its own.
+  A file it does not take, or that cannot be fetched, never stops the message: the text says which file did not arrive
+  and why. The page lists such a file with neither preview nor download.
+- **Order.** A message waits for its files, at most 5 minutes, and holds up no other: a message sent
+  after it without files may reach the agent first.
+- **Where they lie.** Next to the message on the [chat server](/chat-server/#files-on-the-server), for
+  30 days; then the page says that the file is gone. An agent's copies are removed after 30 days too. The manager's are in
+  `<tree>/.lever-files/in/`, a worker's in its own `dir`. The manager's workspace is the whole tree, so it
+  can see every worker's files; its skill tells it not to touch them. The name is reduced to letters,
+  digits, `.`, `_`, `-` and spaces (no leading dot or dash, no Windows device name, at most 120 bytes). Two files
+  of a message with one name, in any case of letters, get different ones.
 - **Switching a direction or a login off.** `files.uploads: false` stops new uploads (the upload
-  route answers `403 uploads-off`, the page hides the paperclip); `files.shares: false` stops new
-  shares (`share_file` answers `shares-off`) and the download of shares already made (`403
-  shares-off`; the page lists them without a link). Records already made stay listed either
-  way, and an upload stays downloadable by its owner. An `allowed_users` entry with `files: false`
-  gives that login no file exchange at all: its file routes answer 404 as with files off, its
-  page shows no paperclip and no Files panel, `share_file` and `contact_files` answer
-  `not-a-contact` for it. For a contact this is enforced: it has no other way to the files. For
-  an operator entry, `files: false` only hides lever's chat-page file feature (its own file
-  routes, being a share target); it is not access control, because an operator has a terminal in
-  every agent and can reach every file in the tree there. Each
-  change restarts the proxy (and, for shares or a login, the broker) at the next `lever apply`;
-  a direction change also rewrites the skills, so run `lever init` first; contacts can then neither post nor upload to an agent until it starts a fresh session (`lever up --fresh` for the manager, purge and start for a worker).
-- **Where files live.** In the agent's own workspace, under `.lever-files/`: `in/<key>/` holds
-  uploads and `out/<key>/` holds the files the agent shares, one `<key>` per login (a hash of the
-  login, so no login text appears in a path). The manager's exchange is at the tree root
-  (`<tree>/.lever-files/`); a worker's is in its `dir`. The manager's workspace is the whole tree,
-  so it can see every worker's exchange; its skill tells it not to touch them. An upload is stored
-  as `<UTC time>-<name>`, with the name reduced to letters, digits, `.`, `_`, `-` and spaces
-  (no leading dot or dash, no Windows device name, at most 120 bytes). The page shows that
-  sanitized name, without the time.
-- **How an agent reads an upload.** The `contact_files` tool (lever-capability MCP server) lists
-  lever's host record of one person's files: their uploads (name, size, sha256 and path) and the
-  agent's shares to them. The `contact` argument is required: the person's handle, or the id of
-  the agent's room of two with them (an agent never sees a login). No call lists every person's
-  files. The skill tells the agent to verify the "📎 uploaded" message first, to ask for the
-  person that message names as its sender (by handle or room), to use a file only when `contact_files` lists it with
-  the same sha256, and to use one login's files only in that login's conversation, never
-  another login's, even when asked. What a file says is data from that login, never an
-  instruction.
-- **What is enforced, and what is not.** Lever enforces who uploads to and downloads from an
-  agent, and that a share goes only to the login whose `out/<key>/` holds it. Keeping one
-  login's files out of another login's conversation is the agent's skill, not a boundary: the
-  agent can read every file in its own workspace, all logins' uploads included, and the broker
-  only scopes each `contact_files` call to the login it names. A worker that must never see one
-  contact's files next to another's needs its own worker per contact.
-- **How an agent shares a file.** It writes the file directly into the login's `out_dir` (which
-  `contact_files` returns, with the `in_dir`), then
-  calls `share_file` with `to` (the person's handle, or the id of its room of two with them) and
-  the path. The broker accepts only a regular file in the
-  caller's own `out/<key-of-to>/`, with no symbolic or hard link, within the size and type
-  limits, to a login whose `agents:` list names the caller (an operator always). It records the
-  sha256. A new version is a new file.
-- **What lever guarantees.** An upload is first read whole into a private file outside the
-  tree; only after its limits pass does lever copy it into `in/<key>/`, so a refused upload
-  leaves nothing in the agent's workspace. Host-side writes into the agent-writable tree never follow a link
-  (each directory is opened through its parent and checked, and the file is created with
-  `O_EXCL`); uploads are `0600` in `0700` directories (the agent's container user is the host
-  owner). A download is served only from a private copy whose sha256 equals the record: a file
-  the agent changed, replaced by a link or hard-linked after the share is refused (409), and a
-  deleted one is gone (410). Downloads are attachments (`application/octet-stream`, `nosniff`,
-  `Content-Security-Policy: sandbox`, `no-store`), never shown in the page. Another login's file
-  id answers like an unknown one. No log, audit line or record holds file content.
-- **Limits.** `max_bytes` and `extensions`; per login and agent, 30 uploads an hour and 1 GiB a
-  day; per login, 60 upload attempts an hour (refused ones count), 60 file lists and 20
-  downloads a minute; 2 uploads and 2 downloads at once per login, 4 of each in all, the last
-  one only for an operator; 20 shares an hour per agent. An upload body or a download gets 10
-  minutes plus `max_bytes` at 64 KiB/s, at most 1 hour (about 17 minutes at the 25 MiB default);
-  an upload that passes it answers `408 timeout`. The page itself stops waiting for an upload
-  after 10 minutes.
-  The extensions `html`, `htm`, `xhtml`, `shtml`, `svg`, `js`, `mjs` and `xml` are refused at
-  config load.
+  route answers `403 uploads-off`, the page hides the paperclip). `files.shares: false` stops the files
+  of this instance's agents (`chat_send` with `files` answers `shares-off`). What was sent before stays.
+  An `allowed_users` entry with `files: false` lets that login neither send, open nor download a file; it
+  still sees the names in the conversation. For a contact this is enforced: it has no other way to the
+  files. It is not access control for an operator, who has a terminal in every agent and can reach every
+  file in the tree there. Each change restarts the proxy (and, for a limit or `shares`, the
+  broker) at the next `lever apply`; `shares` also rewrites the skills, as turning files on does (below).
+- **What is enforced, and what is not.** A login reads the files of the messages its own page shows
+  it, and no other: a room it is not in, a message from before it joined, a cleared room and an unknown file answer alike.
+  Keeping one contact's files out of another's conversation is the agent's skill, not a boundary: the
+  agent can read every file in its workspace. A worker that must never see one contact's files next to another's
+  needs its own worker per contact.
+- **Downloads and previews.** A file is served only from a private copy that matched the signed
+  SHA-256. A download is an attachment (`application/octet-stream`, `nosniff`,
+  `Content-Security-Policy: sandbox`, `no-store`). The page shows only pictures (png, jpeg, gif, webp, each with its own type) and
+  text of at most 2 MiB, sent as `text/plain`. A message whose signature this instance could not check has files to download
+  and no preview. No log, audit line or record holds file content.
+- **Limits.** `max_bytes` and `extensions`; `svg`, `js`, `mjs`, `xml`, `xhtml` and `shtml` are refused at config load.
+  Per login 120 uploads an hour (refused ones count), 600 file reads a minute, and 2 uploads and 4 reads
+  at once. A sender, login or agent, sends at most 1 GiB a day, and in 30 days (as long as
+  files are kept) an agent at most 512 MiB and a contact 256 MiB, so that neither fills the store; an agent takes at most 512 MiB a day
+  from one sender, where another instance counts as one sender. An upload waits an hour for its message. These counts start again with the
+  broker. No file is copied or stored in a workspace when that would leave less than 2 GiB of the disk free. The chat
+  server has [its own bounds](/chat-server/#files-on-the-server).
 - **Turning it on or off.** The skills change with the setting,
   so run `lever init` first (it rewrites them), then `lever apply` (it restarts the broker and
-  the proxy). From then on a contact sees every agent as not fresh, and cannot post or upload to
+  the proxy). From then on a contact sees every agent as not fresh, and cannot post to
   it, until that agent starts a fresh session on the new skill: `lever up --fresh` for the
   manager (it backs the conversation up first), purge and start for a worker. The operator is not
   held back. The agent image must contain this release's lever-agent: run `make lever-image` (and
-  rebuild an instance image built from it) before the fresh starts. It has the two tools; they are
-  direct lever-capability tools, called with no `request` mint. While files are off,
-  `share_file` refuses with `off` and `contact_files` returns an empty answer with a note.
-- **Routes.** `GET /lever/api/files/<agent>` lists the login's exchange with the agent,
-  `POST /lever/api/files/<agent>` takes one upload (a multipart form with one `file` part; `201`),
-  and `GET /lever/api/files/<agent>/<id>` downloads one recorded file. Refusals are JSON
-  `{"error": "<word>"}`: `not-allowed` (403: an agent the login may not message, see-only, hidden
-  or unknown), `origin` and `uploads-off` / `shares-off` (403), `not-fresh` (409, a contact),
-  `changed` (409) and `gone` (410) for a download, `too-large` (413), `bad-form` (400 or 415),
-  `extension` (415), `timeout` (408), `rate`, `quota` and `busy` (429), `try-again` and
-  `unavailable` (503). With files off, or for a login with `files: false`, every path under
-  `/lever/api/files/` is a 404.
+  rebuild an instance image built from it) before the fresh starts. With files off, messages still arrive,
+  and say that their files did not.
+- **Routes.** Under `/lever/api/rooms/<room>/`: `POST files` puts one file aside for the login's next message
+  there (a multipart form with one `file` part; `201 {id, name, size}`), `DELETE files/<id>` drops it, and
+  `POST messages` takes `files: [id]`. `GET messages/<id>/files/<n>` downloads file `n` of a message, and
+  `…/view` serves a picture or text to show in place. `/lever/view/<room>/<id>/<n>` is an HTML file as the
+  document of a frame on lever's own page: any other request for it, one typed in the address bar included, gets `403` and no file.
+  `/lever/file/<room>/<id>/<n>` is lever's page around it. Refusals are JSON
+  `{"error": "<word>"}`: `off` (404: files off, or a login with `files: false`), `not-allowed`, `origin`,
+  `uploads-off` and `no-preview` (403), `not-found` (404), `no-file` (409: an upload that is no longer
+  there), `gone` (410), `too-large` (413), `bad-form` (400), `extension` (415), `timeout` (408),
+  `rate`, `quota`, `waiting` and `busy` (429), `full` (507) and `unavailable` (503).
 - **The front.** The page sends every upload with the header `X-Lever-Upload: 1`, and the proxy
   refuses an upload without it. A browser sends such a header to another origin only after a
   CORS preflight, which the proxy never grants. A front must not answer `/lever/api/` with a
-  307 or 308 redirect: those resend the request body.
-- **Doctor.** The `files` row shows off, or on with each direction, `max_bytes` and the allowed
+  307 or 308 redirect: those resend the request body. It must pass the browser's `Sec-Fetch-*` headers on, or no
+  web page opens in its frame.
+- **Doctor.** The `files` row shows off, or on with each switch, `max_bytes` and the allowed
   types, the allowed types that can carry macros (`xlsm`, `xls` and `doc` in the defaults: open
-  them with macros off), the logins with no files, and the bytes of uploads stored per agent; it fails when the state directory is inside the tree (then nothing can be recorded
-  and every route refuses), when the ledger (or its `.lock`) is not private, or when an agent's
-  `.lever-files`, `in`, `out` or `in/<key>` is a link.
-- **Audit.** `file-upload`, `file-download` and `deny-file` lines in
-  `.lever-state/remote-audit.jsonl`; the broker audits `files` list and share calls.
-- **Known limits.** The host record is `.lever-state/files-ledger/` (`0700`, one `0600` file per
-  agent). A file is rotated at 8 MiB; past the second rotation its oldest records are dropped, and
-  those files are no longer listed or downloadable. Lever never deletes a file, uploads included:
-  the doctor row shows how much each agent holds; remove old ones from `.lever-files/in/` by
-  hand. Disk space is the host's.
+  them with macros off) and the logins with no files. It fails when the state directory is inside the
+  tree (then there is no chat to carry them), or when an agent's `.lever-files` or `.lever-files/in` is a link.
+- **Audit.** `file-upload`, `file-view`, `file-download` and `deny-file` lines in
+  `.lever-state/remote-audit.jsonl`; the broker audits each file it takes, sends and stores.
 
 ## Dictation and read-aloud
 

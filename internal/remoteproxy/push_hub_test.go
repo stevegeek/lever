@@ -58,7 +58,7 @@ func TestHubPushRoutes(t *testing.T) {
 			return http.StatusNotFound
 		}
 		for path, code := range map[string]int{chatSWPath: want(200), pushKeyPath: want(200),
-			"/lever/api/agents/w1/info": 404, "/lever/api/files/w1": 404, "/lever/api/templates": 404} {
+			"/lever/api/agents/w1/info": 404, "/lever/api/templates": 404} {
 			if rw := chatDo(h, chatOp, "GET", path); rw.Code != code {
 				t.Errorf("push %v: GET %s: %d, want %d", on, path, rw.Code, code)
 			}

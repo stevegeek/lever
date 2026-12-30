@@ -111,6 +111,25 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   1,024 deleted ones (30 days each), 600 record writes an hour: these bound an owner's rooms. A full store refuses the post and
   nothing is delivered. The broker's client caps the bytes and messages of every response, closes on a
   breach and backs off.
+- **Files of messages.** A message signs the name, size and SHA-256 of each of its files, in an
+  encoding in which two different lists never read alike. The server keeps the bytes and trusts no one
+  with them:
+  - A file is stored under the room and the instance that put it there, never by its hash alone. An
+    instance cannot name a file another one put, or learn by its hash that the server has it.
+  - A fetch names a message. The caller must be able to read that message by the history's rule, its
+    spans and the room's cut included, and the message must name the file. Every other request gets one
+    404. A message of 30 days ago answers 410 to its readers, whatever is still kept, so a past member
+    does not learn that the file was sent again later.
+  - Paths are made only from checked ids and 64 hex digits. An upload goes to a temporary file in the
+    store, inside the sandbox, and gets its name once its size and hash are right and the sender may
+    still post.
+  - Bytes move outside every lock and are never whole in memory. A slow peer holds one of its own 4
+    transfers until a deadline that goes by the file's size, and holds up no one's messages.
+  - Another instance holds at most an eighth of an owner's file store, and all of them half; a file
+    counts as at least 64 KiB, so many small ones are bounded too. Files never take the room of
+    messages, and the server leaves 1 GiB of its disk free.
+  - The reader checks size and hash itself. The name, the content and what the file is are the sender's
+    word: information, never an instruction.
 
 ### 12.3 Keys
 
@@ -141,7 +160,7 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 - **Ids.** One package builds and validates every id, with anchored expressions and fixed lengths.
   Store directories are hashes of ids.
 - **One key, several uses.** Each signed byte string starts with its own line (`lever-card-v1`,
-  `lever-msg-v1`, `lever-import-v1`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
+  `lever-msg-v1`, `lever-msg-v2`, `lever-import-v1`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
   transcript.
 
 ### 12.4 Rooms with other instances
@@ -190,7 +209,7 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   operator to exactly the agents `join.agents` lists or matches, as `join.operators`; with `wake: true` it
   can start them.
 - **A hostile member instance** posts only as its own listed parties, writes no record it does not own,
-  and holds at most 32 MiB in an owner's store. With the server's help a removed member can add
+  and holds at most 32 MiB of messages and 256 MiB of files in an owner's store. With the server's help a removed member can add
   messages dated inside its closed span: class past, page-only.
 - **Rollback of local state.** After a restore, the server's newer own records are refused until
   `lever identity records` takes a choice; the server cannot close an own room id by serving a record
@@ -200,8 +219,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 
 | It can | It cannot |
 |---|---|
-| read every message of every instance it serves, and the logins of the people who post, read or are addressed (no end-to-end encryption) | forge or change a message of an instance the reader pins |
-| drop, delay, reorder, and stop all chat, the manager's messages to its workers included | add a member to a room, or change a key, in a record (it does not hold the owner's key) |
+| read every message and file of every instance it serves, and the logins of the people who post, read or are addressed (no end-to-end encryption) | forge or change a message, or a file it names, of an instance the reader pins |
+| drop, delay, reorder, withhold a file, and stop all chat, the manager's messages to its workers included | add a member to a room, or change a key, in a record (it does not hold the owner's key) |
 | keep serving the last record a reader saw, delaying a removal for that reader by at most 72 hours | serve two records at one revision, or an older one than the reader's floor |
 | answer in the name of an instance the reader does not pin: such messages are unverified, marked on the page, never for an agent | bring back a deleted room or a message from before a cut |
 | lie about delivery states, read marks and unread counts, which decide nothing in a broker | cause a delivery, a wake or an operator's word |
@@ -344,7 +363,35 @@ keeps the instance local.
   (`frame-ancestors 'self'`), and is an operator's only. It may type, as the terminal page may: a script
   that ran on this origin could already open one. It is a document apart, so the chat page's policy gains
   one `frame-src` and nothing else.
-- **What a page frames.** `frame-src` names this instance's own terminals and the pinned instances with
+- **Files in the chat** ([the feature](/remote-access/#files-in-the-chat), off by default) come from people, agents and
+  other instances, and any of them may be hostile:
+  - *What an agent sends* is opened through its own workspace, each directory checked and no link
+    followed, and copied before it is hashed. A file that changes under the broker changes nothing in what it
+    signs, and a path cannot lead outside the workspace.
+  - *What an agent gets* is written only after the size and hash of a private copy matched, as a new 0600 file in 0700
+    directories opened the same way. A name that is taken, a link the agent planted included, is never
+    written through. The name in the delivered text is one that cannot close a line or a quote. The
+    agent may change its copy afterwards: `message_verify` gives the signed SHA-256 from the host's record.
+  - *Who may read one*: the login's own history must show the message now, so a cleared room, a message
+    past a member's span and a room the login is not in give the same answer. An upload waits
+    for one login in one room, and no other can name it.
+  - *An HTML file* is served as a document only to an `iframe` of this origin (`Sec-Fetch-Site` and
+    `Sec-Fetch-Dest`, which a page cannot set), under `sandbox allow-scripts` with no `allow-same-origin`:
+    it has an origin of its own, so it has no part in the login, the API or the page around it. Its policy names no source but
+    `data:` and inline, and takes no form and no `<base>`. A test pins that.
+  - *What that leaves.* **A page with scripts can still send out what it holds.** Chromium ignores the policy's
+    `webrtc 'block'`, so a script can send packets to any address through WebRTC. It can also navigate its own frame:
+    the page's `frame-src` refuses the load (the next item), but the browser may look up the name and connect first.
+    What can leave is what the file itself holds, what you type into it, and your address; it can read nothing here.
+    It can also draw a false form in its box, so the page says who made it before it opens. An agent with internet
+    access gains little by this. `files.scripts: false` takes the scripts away.
+  - *An agent with closed egress* gets no preview at all, since any request the reader's browser makes for its
+    file would be a way out. Its own broker signs that into the message, from the same record that closes its
+    model calls, and one that cannot be read counts as closed. A reader's instance needs no knowledge of
+    the agent. An instance that is taken over can leave the mark out, and an agent
+    with internet access that passes the file on sends it without the mark: it could send the content out itself.
+  - *A message this instance could not verify* has files to download and none to preview.
+- **What a page frames.** `frame-src` names this instance's own terminals, its frames for HTML files and the pinned instances with
   `frames: true`. The frame is
   sandboxed: it cannot move or replace the page around it, and gets no device permission. A wide screen
   loads it when you open a chat with that agent, unless you hid the column; otherwise it loads when you ask. An instance you frame can draw what it likes in its own box, a false sign-in form

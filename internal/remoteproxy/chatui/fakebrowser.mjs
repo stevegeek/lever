@@ -44,6 +44,14 @@ class FakeNode {
     this.children = [];
     this.append(...nodes);
   }
+  replaceWith(n) {
+    n.parentNode = this.parentNode;
+    this.parentNode.children = this.parentNode.children.map((x) => (x === this ? n : x));
+    this.parentNode = null;
+  }
+  cloneNode() {
+    return new FakeNode(this.tag);
+  }
   addEventListener(type, f) {
     (this.listeners[type] ||= []).push(f);
   }
@@ -146,7 +154,7 @@ export function sseStream() {
 // {down: true} for a network fault.
 let loads = 0;
 export async function load(hub, opts = {}) {
-  const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { 'lever-chat-format': '2', ...opts.store }, log: [], pointerFine: true, uploadNotes: [] };
+  const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { 'lever-chat-format': '2', ...opts.store }, log: [], pointerFine: true, progress: [] };
   const doc = new FakeNode('#document');
   doc.getElementById = (id) => (env.els[id] ||= Object.assign(new FakeNode(id), { root: true }));
   doc.createElement = (tag) => new FakeNode(tag);
@@ -165,10 +173,12 @@ export async function load(hub, opts = {}) {
   doc.title = '';
   doc.body = Object.assign(new FakeNode('body'), { root: true });
   // The state chat.html starts in.
-  for (const id of ['older', 'error', 'retry', 'discard', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
+  for (const id of ['older', 'error', 'retry', 'discard', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload', 'pending',
     'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'rooms-title', 'direct-title', 'newmenu', 'avatar', 'about', 'showme', 'tabs', 'termaway', 'termaway-open', 'showmembers', 'membernote', 'contactnote', 'chathost', 'memberline', 'roomnote', 'roombar',
     'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom', 'live', 'liveterm', 'livenote', 'livemsg', 'infonote', 'infomsg', 'infoterm',
     ...['live', 'info'].flatMap((w) => ['start', 'suspend', 'restart', 'stop', 'new-conversation'].map((v) => `${w}-${v}`))]) doc.getElementById(id).hidden = true;
+  // The download sign the page copies.
+  doc.getElementById('fileget').append(new FakeNode('svg'));
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
   globalThis.document = doc;
@@ -456,6 +466,7 @@ export async function load(hub, opts = {}) {
   };
   globalThis.localStorage = { getItem: local((k) => env.local[k] ?? null), setItem: local((k, v) => (env.local[k] = String(v))), removeItem: local((k) => delete env.local[k]) };
   FakeNode.focused = null;
+  Object.defineProperty(doc, 'activeElement', { configurable: true, get: () => FakeNode.focused, set: (n) => (FakeNode.focused = n) });
   env.focused = () => FakeNode.focused;
   globalThis.sessionStorage = { getItem: (k) => env.store[k] ?? null, setItem: (k, v) => (env.store[k] = String(v)), removeItem: (k) => delete env.store[k],
     get length() { return Object.keys(env.store).length; }, key: (i) => Object.keys(env.store)[i] ?? null };
@@ -517,8 +528,8 @@ export async function load(hub, opts = {}) {
       arrayBuffer: async () => new TextEncoder().encode(text).buffer,
     };
   };
-  // Files: the hub's answer may carry progress percentages; #upload's text
-  // after each lands in env.uploadNotes.
+  // Files: the hub's answer may carry progress percentages; the value of the
+  // first waiting file's bar after each lands in env.progress.
   globalThis.FormData = class {
     constructor() {
       this.entries = [];
@@ -546,6 +557,10 @@ export async function load(hub, opts = {}) {
     emit(t) {
       for (const f of this.listeners[t] || []) f({});
     }
+    abort() {
+      this.gone = true;
+      this.emit('abort');
+    }
     async send(form) {
       const body = { form: form.entries.map(([field, v, name]) => ({ field, name, size: v.size })) };
       env.calls.push({ method: this.method, path: this.path, body, headers: this.headers });
@@ -553,19 +568,27 @@ export async function load(hub, opts = {}) {
       const r = await hub(this.method, this.path, body);
       for (const p of r.progress || []) {
         for (const f of this.upload.listeners.progress || []) f({ lengthComputable: true, loaded: p, total: 100 });
-        env.uploadNotes.push(env.els.upload ? env.els.upload.textContent : '');
+        env.progress.push(env.bar());
       }
+      if (this.gone) return undefined;
       if (r.down) return this.emit('error');
       this.status = r.status;
       this.responseText = typeof r.body === 'string' ? r.body : JSON.stringify(r.body);
       this.emit('load');
     }
   };
-  env.pick = async (file) => {
-    env.els.file.files = [file];
+  env.pick = async (...files) => {
+    env.els.file.files = files;
     env.els.file.dispatch('change');
     await tick(5);
   };
+  const find = (n, ok) => (ok(n) ? n : n.children.map((c) => find(c, ok)).find(Boolean));
+  env.find = (n, className) => find(n, (x) => x.className.split(' ').includes(className));
+  env.bar = () => find(env.els.pending, (n) => n.tag === 'progress')?.value;
+  // waiting: each file in the message box, "class: text"; its remove button is
+  // the last child.
+  env.waiting = () => env.els.pending.children.map((li) => `${li.className}: ${li.children[0].children.filter((c) => c.className !== 'fic').map((c) => c.children.map((x) => x.textContent).join(' | ') || c.textContent).join(' ').trim()}`);
+  env.unattach = (i) => env.els.pending.children[i].children[1].dispatch('click');
   let intervalIds = 0;
   globalThis.setInterval = (f, ms) => {
     env.intervals.push({ f, ms, id: ++intervalIds });

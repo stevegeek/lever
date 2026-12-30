@@ -730,7 +730,8 @@ func (s *Server) getRecord(w http.ResponseWriter, r *http.Request) {
 // pins and the stored record as the floor, name only instances the server
 // serves with an open span, start no span of another instance outside the
 // clock's skew, end no span in the future, and fit the bounds of 3.2. A
-// tombstone drops the room's rows; a raised cut drops the rows before it.
+// tombstone drops the room's rows and files; a raised cut drops the rows
+// before it and the files only they named.
 func (s *Server) putRecord(w http.ResponseWriter, r *http.Request) {
 	who, _, ok := s.tenantOf(w, r)
 	if !ok {
@@ -834,6 +835,7 @@ func (s *Server) putRecord(w http.ResponseWriter, r *http.Request) {
 		// next raised cut or the next start removes them.
 		slog.Error("chat server: drop a room's rows", "room", id, "err", err)
 	}
+	s.sweepRoom(t, id)
 	writeJSON(w, PutAnswer{Rev: rec.Rev})
 }
 

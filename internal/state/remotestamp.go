@@ -42,8 +42,7 @@ type RemoteIdentity struct {
 	// Push is the VAPID subject while remote.push is on; omitted when off so
 	// the stamp is unchanged.
 	Push string `json:",omitempty"`
-	// Files: the limits and every agent's workspace the
-	// proxy writes uploads into. Omitted when off.
+	// Files: the limits and switches of the file routes. Omitted when off.
 	Files *FilesIdentity `json:",omitempty"`
 	// Voice: the tool's socket the proxy posts clips to
 	// and the route's limits. Omitted when off.
@@ -73,10 +72,9 @@ type VoiceIdentity struct {
 type FilesIdentity struct {
 	MaxBytes   int64
 	Extensions []string
-	Workspaces []string // "name=dir", config order, manager first
 	// Set only when not the default, so the stamp is unchanged without them.
 	NoUploads bool     `json:",omitempty"`
-	NoShares  bool     `json:",omitempty"`
+	NoScripts bool     `json:",omitempty"`
 	Excluded  []string `json:",omitempty"`
 }
 

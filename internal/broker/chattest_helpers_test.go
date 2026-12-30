@@ -1,8 +1,10 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,6 +38,48 @@ type fakeChat struct {
 	postCheck func(m msgstore.Message) error
 	// markFail, when set, answers every mark.
 	markFail error
+	// files is what PutFile stored, by room and hash; getFile, when set,
+	// answers GetFile instead.
+	files   map[string][]byte
+	puts    int
+	getFile func(ctx context.Context, room, sha, message string) (io.ReadCloser, int64, error)
+}
+
+func (f *fakeChat) PutFile(_ context.Context, room, sha string, size int64, r io.Reader) error {
+	leave, err := f.enter()
+	if err != nil {
+		return err
+	}
+	defer leave()
+	if err := f.err(); err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.files == nil {
+		f.files = map[string][]byte{}
+	}
+	f.puts++
+	f.files[room+sha] = raw
+	return nil
+}
+
+func (f *fakeChat) GetFile(ctx context.Context, room, sha, message string) (io.ReadCloser, int64, error) {
+	f.mu.Lock()
+	raw, ok := f.files[room+sha]
+	get := f.getFile
+	f.mu.Unlock()
+	if get != nil {
+		return get(ctx, room, sha, message)
+	}
+	if !ok {
+		return nil, 0, &chatclient.Error{Status: 404, Word: chatserver.WordNotFound}
+	}
+	return io.NopCloser(bytes.NewReader(raw)), int64(len(raw)), nil
 }
 
 func newFakeChat(t *testing.T) *fakeChat {

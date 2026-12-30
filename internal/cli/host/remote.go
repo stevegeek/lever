@@ -165,7 +165,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		ManagerLine:     remoteManagerLine(app, st),
 		AgentInfo:       remoteAgentInfo(app, st),
 		Push:            push,
-		Files:           remoteFiles(app, st),
+		Files:           remoteFiles(app),
 		Voice:           remoteVoiceConfig(app),
 		// Page rooms and starting an agent (remote_roomadmin.go).
 		RoomAdmin: remoteRoomAdmin(remoteAdmin(app, st)),
@@ -353,19 +353,13 @@ func remoteSpawnedRecord(app *config.App, st state.State) func(ctx context.Conte
 	}
 }
 
-// remoteFiles is remote.files, or nil when off. The ledger stays off when the
-// state directory is inside the tree, where an agent could write a record.
-func remoteFiles(app *config.App, st state.State) *remoteproxy.FilesConfig {
+// remoteFiles is remote.files, or nil when off.
+func remoteFiles(app *config.App) *remoteproxy.FilesConfig {
 	if !app.FilesOn() {
 		return nil
 	}
-	c := &remoteproxy.FilesConfig{Tree: app.Tree, Workspaces: app.AgentWorkspaces(),
-		MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
-		NoUploads: !app.FilesUploadsOn(), NoShares: !app.FilesSharesOn(), Excluded: app.FilesExcludedLogins()}
-	if !brokerctl.StateInsideTree(app, st) {
-		c.LedgerDir = st.FilesLedger()
-	}
-	return c
+	return &remoteproxy.FilesConfig{MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
+		NoUploads: !app.FilesUploadsOn(), NoScripts: !app.FilesScriptsOn(), Excluded: app.FilesExcludedLogins()}
 }
 
 func remoteLabels(app *config.App) func() map[string]string {

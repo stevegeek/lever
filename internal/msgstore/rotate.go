@@ -92,10 +92,21 @@ func (s *Store) rotate(room, d string, rs *roomState) error {
 	if err := replaceFile(filepath.Join(d, rotatedFile), out.Bytes()); err != nil {
 		return err
 	}
+	s.rotated[room] = true
 	if err := os.Remove(filepath.Join(d, logFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%s: %w", label, err)
 	}
 	return nil
+}
+
+// Rotated reports whether room was rotated since it was last asked, so
+// messages, and the files only they named, may be gone.
+func (s *Store) Rotated(room string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.rotated[room]
+	delete(s.rotated, room)
+	return was
 }
 
 // poster is who a row's bytes count to at rotation: the instance of its

@@ -28,7 +28,7 @@
 //                    failed, members, agent, view, side, sideTerminal}, plus
 //                    the viewer's login and tier) or null. view is the tab
 //                    shown, 'chat' or 'terminal'; side: the members panel
-//                    holds the right-hand column; sideTerminal: that
+//                    or an open file holds the right-hand column; sideTerminal: that
 //                    column is the agent's web terminal. Sent when a room
 //                    opens or closes, AGAIN ON EVERY LIST READ (so its
 //                    members and states stay current), and on
@@ -54,7 +54,6 @@
 
 import { pageAt, under } from './base.js';
 import {
-  UPLOAD_MS,
   VOICE_MIN_SAMPLES,
   VOICE_RATE,
   clockText,
@@ -70,12 +69,14 @@ import {
   transcriptOf,
   voiceErrorText,
   voiceRequestMs,
-  downloadPath,
-  fileCheck,
-  fileList,
+  FILES_MAX,
+  PAGE_WARNING,
+  canReachOut,
+  PREVIEWS_OFF,
+  filePagePath,
+  filesOf,
   sizeText,
-  uploadErrorText,
-  uploadNote,
+  when,
   LIST_MS,
   THINKING_MS,
   thinkingShown,
@@ -101,6 +102,8 @@ import {
   AGENT_NAME,
   ROOM_ID,
   api,
+  POST_FILES_MS,
+  noFileText,
   postJSON,
   shown,
   hashRoom,
@@ -166,6 +169,8 @@ import {
 } from './chatcore.js';
 import { showFrame } from './farview.js';
 import { columnWidth } from './sidecol.js';
+import { waitingFiles } from './attach.js';
+import { downloadLink, drawParts, fileCard, picture, showFile } from './fileview.js';
 
 const PAGE = 50; // messages per history request
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
@@ -280,10 +285,24 @@ const el = {
   attach: $('attach'),
   file: $('file'),
   upload: $('upload'),
+  box: $('box'),
+  pending: $('pending'),
+  filesaid: $('filesaid'),
   files: $('files'),
   filespanel: $('filespanel'),
   filelist: $('filelist'),
   filesnote: $('filesnote'),
+  fileview: $('fileview'),
+  filename: $('filename'),
+  filesub: $('filesub'),
+  filetab: $('filetab'),
+  fileget: $('fileget'),
+  fileclose: $('fileclose'),
+  filebody: $('filebody'),
+  filewarn: $('filewarn'),
+  warntext: $('warntext'),
+  warnget: $('warnget'),
+  warncancel: $('warncancel'),
   mic: $('mic'),
   voice: $('voice'),
   readvoice: $('readvoice'),
@@ -317,7 +336,7 @@ let current = ''; // the id of the open room ('' = none)
 let menuOpen = false; // the More menu of the chat's actions (a phone's top bar)
 // The open room: {id, room, agent, unsent, view, sent}; null for
 // none. room is the list's row, renewed by every list read; agent is the
-// agent of a room of two the login is in ('' otherwise: files, voice, wake
+// agent of a room of two the login is in ('' otherwise: voice, wake
 // and the thinking dots are for those only). A request answers only the
 // room it was made for.
 let chat = null;
@@ -325,9 +344,9 @@ const lastMarked = new Map(); // room id → message id marked read
 
 const messages = new Map();
 let generation = 0; // counts restarts of the message list
-// chat.unsent: {text, key, at} for a send under way or without an answer
+// chat.unsent: {text, files, key, at} for a send under way or without an answer
 // that it was stored, written before the post and kept per login and room
-// in sessionStorage. The same text reuses the key, so the broker stores it
+// in sessionStorage. The same text and files reuse the key, so the broker stores it
 // once however late the retry. Only the answer to the same key clears the
 // draft. The record (not the draft) ends when the room shows the login's
 // own message with that text, newer than the record, or after UNSENT_MS:
@@ -353,12 +372,12 @@ let sheetOpen = false; // the members sheet of a narrower screen, for the open r
 let panelMode = ''; // how the members panel shows now: 'side', 'sheet' or ''
 let memberOpen = ''; // the member whose actions show
 let membersDrawn = ''; // what the member list was last built from
-// outbox: room id → the room's one send that is not settled: {c, text, key,
-// at, login, reused, whole, phase, plan, trying, timer, apart, next, lead}.
+// outbox: room id → the room's one send that is not settled: {c, text, files,
+// key, at, login, reused, whole, phase, plan, trying, timer, apart, next, lead}.
 // phase is 'sending', 'waiting' (the connection was lost; plan says when it
 // goes again) or 'failed' (given up on; Retry). trying: an attempt was lost.
 // apart: the box holds another text, so the line quotes this one; next: that
-// text, to go after it. A room takes no other send until this one settles,
+// text, to go after it (null: nothing does). A room takes no other send until this one settles,
 // so messages stay in order.
 const outbox = new Map();
 const busy = (c) => !!c && outbox.has(c.id) && outbox.get(c.id).phase !== 'failed';
@@ -366,9 +385,30 @@ const busy = (c) => !!c && outbox.has(c.id) && outbox.get(c.id).phase !== 'faile
 // timer}: 'waiting', 'failed' or 'signin'.
 let link = null;
 let lastPoll = Date.now();
-let uploading = false; // a file upload is under way
+// The files in the message box, by room (attach.js). One of a message under way,
+// or of one the box no longer holds, stays with it.
+const box = waitingFiles({
+  list: el.pending,
+  after: el.attach,
+  locked: (room, id) => {
+    const job = outbox.get(room);
+    return !!job && !!id && (job.phase !== 'failed' || job.apart) && job.files.some((f) => f.id === id);
+  },
+  changed: (room) => {
+    if (chat && chat.id === room) syncSend();
+  },
+  edited: (room) => boxEdited(room),
+  say: (text) => setText(el.filesaid, text),
+});
 let filesOpen = false; // the Files panel is open
-let filesSeq = 0; // counts Files panel reads and closes
+let filesDrawn = ''; // what its list was last built from
+// blocks: message id → its files as drawn, kept over a render: a picture
+// built again would load again.
+const blocks = new Map();
+let openFile = null; // {from}: the file shown, and the button that opened it
+let warnFrom = null; // the download button the warning is about
+let fileMode = ''; // how it shows: 'side' (a column), 'sheet' (over the page) or ''
+const fileWidth = columnWidth(el.fileview, $('filegrip'));
 const waking = new Set(); // the agents sends are waking
 // thinking: {room, seq, saw} from a stored send until THINKING_MS pass, or
 // until the agent, having reported working (saw), reports anything else.
@@ -411,29 +451,6 @@ function stored(key) {
   } catch {
     return null; // storage is off
   }
-}
-
-// localLink is p, a /lever/ path, as a link target on this origin, or ''. The browser's URL
-// parser decides (it drops tabs, newlines and dot segments a string check
-// would miss), and the parsed URL is returned whole so nothing reparses it:
-// "/.//evil.test" has the path "//evil.test", another host if read again.
-function localLink(p) {
-  if (typeof p !== 'string' || !p.startsWith('/')) return '';
-  try {
-    const u = new URL(under(p), location.origin);
-    return u.origin === location.origin && !u.pathname.startsWith('//') ? u.href : '';
-  } catch {
-    return '';
-  }
-}
-
-function when(m) {
-  const t = Date.parse(typeof m.time === 'string' ? m.time : '');
-  if (Number.isNaN(t)) return '';
-  const d = new Date(t);
-  const sameDay = d.toDateString() === new Date().toDateString();
-  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return sameDay ? hm : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hm}`;
 }
 
 function nearBottom() {
@@ -480,7 +497,7 @@ function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
   const detail = r ? { id: r.id, name: r.name, shape: r.shape, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, canClear: r.canClear, contacts: r.contacts,
-    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, view, side: panelMode === 'side', sideTerminal: !!sideTerminal(),
+    pending: r.pending, failed: r.failed, members: r.members.map((m) => ({ ...m })), agent: chat.agent, view, side: panelMode === 'side' || fileMode === 'side', sideTerminal: !!sideTerminal(),
     login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
@@ -603,27 +620,7 @@ function messageBody(m) {
     setText(body, parts[0].text);
     return body;
   }
-  for (const p of parts) {
-    if (p.kind === 'text') {
-      body.append(document.createTextNode(p.text));
-      continue;
-    }
-    if (p.kind === 'link') {
-      // The address itself is not the link's href: a click, a middle click
-      // and "open in a new tab" all reach the "leaving Lever" dialog first.
-      const a = document.createElement('a');
-      a.className = 'extlink';
-      a.setAttribute('href', '#');
-      a.setAttribute('data-ext', p.text);
-      setText(a, p.text);
-      body.append(a);
-      continue;
-    }
-    const n = document.createElement(p.kind === 'block' ? 'pre' : p.kind === 'code' ? 'code' : 'span');
-    n.className = p.kind;
-    setText(n, p.text);
-    body.append(n);
-  }
+  drawParts(body, parts, true);
   if (mark) body.append(span('tomark', mark));
   return body;
 }
@@ -636,6 +633,8 @@ function shownHere(m) {
 function render(toBottom) {
   if (toBottom) pinned = true;
   const frag = document.createDocumentFragment();
+  const focused = document.activeElement;
+  const inList = !!focused && el.list.contains(focused);
   speakButtons.clear();
   let count = 0;
   const now = Date.now();
@@ -668,7 +667,9 @@ function render(toBottom) {
     }
     const at = when(m);
     if (at) meta.append(document.createTextNode(` ${at}`));
-    row.append(meta, messageBody(m));
+    const files = filesOf(m).length ? [fileBlock(m)] : [];
+    const text = messageText(m) || !files.length || m.to.length ? [messageBody(m)] : [];
+    row.append(meta, ...(kind === 'mine' ? [...files, ...text] : [...text, ...files]));
     if (kind === 'remote') {
       // This instance's own config says whether it counts the person as its
       // operator here (tier). An unverified row is never an operator's,
@@ -680,7 +681,7 @@ function render(toBottom) {
       if (unverified) row.append(span('mark unverified', unverified));
     }
     // An imported row is not read aloud: it is history, not a reply.
-    if (kind === 'agent' && !imported && readAloudOn()) row.append(speakButton(m));
+    if (kind === 'agent' && !imported && messageText(m) && readAloudOn()) row.append(speakButton(m));
     if (imported) {
       const mark = document.createElement('div');
       mark.className = 'mark imported';
@@ -705,6 +706,9 @@ function render(toBottom) {
   dotsNode = dotsShown ? dotsRow() : null;
   if (dotsNode) frag.append(dotsNode);
   el.list.replaceChildren(frag);
+  // A file's button is the same one, moved: it keeps the focus.
+  if (inList && focused.isConnected) focused.focus({ preventScroll: true });
+  if (filesOpen) drawFiles();
   syncHidden();
   showNotice(count ? '' : toMeOnly ? 'No message here names you.' : el.hiddennote.hidden ? 'No messages yet.' : '');
   stickToEnd();
@@ -847,7 +851,7 @@ function syncMembers() {
   setText(el.membercount, r ? String(r.members.length) : '');
   el.showmembers.setAttribute('aria-label', r ? `Members, ${r.members.length}` : 'Members');
   if (!r) sheetOpen = false;
-  const want = !r ? '' : widest.matches ? (sideOpen ? 'side' : '') : sheetOpen ? 'sheet' : '';
+  const want = !r ? '' : widest.matches ? (sideOpen && fileMode !== 'side' ? 'side' : '') : sheetOpen ? 'sheet' : '';
   if (r) renderMembers(r);
   if (want !== panelMode) {
     panelMode = want;
@@ -1058,11 +1062,11 @@ function sideTerminal() {
 
 function syncSide() {
   const s = view === 'chat' && widest.matches ? sideTerminal() : null;
-  const on = !!s && sideTerm;
+  const on = !!s && sideTerm && fileMode !== 'side';
   el.showterm.hidden = !s;
   expanded(el.showterm, on);
   setText(el.showtermLabel, on ? 'Hide terminal' : 'Show terminal');
-  el.termstrip.hidden = !s || on;
+  el.termstrip.hidden = !s || on || fileMode === 'side';
   // The live output's column may have changed the width since.
   if (on && el.termside.hidden) sideWidth.fit();
   el.termside.hidden = !on;
@@ -1086,6 +1090,7 @@ function syncSide() {
 }
 
 function showSide(on) {
+  if (on) closeFile(false);
   sideTerm = on;
   keep(SIDE_KEY, on ? '1' : '0');
   syncSide();
@@ -1098,6 +1103,7 @@ function setView(v) {
   syncView();
   if (was === view) return;
   if (view === 'terminal') {
+    closeFile(false);
     stopReading();
     cancelDictation();
     closeSettings(false);
@@ -1218,6 +1224,7 @@ function claimStorage() {
     clearChatStorage();
     for (const job of outbox.values()) clearTimeout(job.timer);
     outbox.clear();
+    box.clear();
   }
   if (prev !== roster.login) store(LOGIN_KEY, roster.login);
 }
@@ -1274,12 +1281,16 @@ function loadUnsent(c) {
       store(unsentKey(c.id), null);
       return;
     }
-    c.unsent = { text: v.text, key: v.key, at: v.at, asked: Number.isFinite(v.asked) ? v.asked : v.at, ...(v.held === 'retry' || v.held === 'failed' ? { held: v.held } : {}) };
+    c.unsent = { text: v.text, files: sentFiles(v.files), key: v.key, at: v.at, asked: Number.isFinite(v.asked) ? v.asked : v.at, ...(v.held === 'retry' || v.held === 'failed' ? { held: v.held } : {}) };
     liveUnsent(c);
   } catch {
     store(unsentKey(c.id), null); // not a record
   }
 }
+
+// sentFiles reads a record's files: {id, name, size} each.
+const sentFiles = (v) => (Array.isArray(v) ? v : []).filter((f) => f && typeof f.id === 'string' && f.id && typeof f.name === 'string')
+  .map(({ id, name, size }) => ({ id, name, size: Number.isInteger(size) ? size : 0 }));
 
 // liveUnsent is c's unsent record, ended first when it is past UNSENT_MS
 // (HELD_MS for a held one), or dated ahead of the clock.
@@ -1290,11 +1301,12 @@ function liveUnsent(c) {
 }
 
 // seenUnsent ends c's record when items hold the login's own message with
-// its text, stored after the record was written.
+// its text and files, stored after the record was written.
 function seenUnsent(c, items) {
   const u = c.unsent;
   if (!u) return;
-  const seen = items.some((m) => classify(m) === 'mine' && m.text === u.text && Date.parse(m.time) > u.at);
+  const names = (l) => JSON.stringify(l.map((f) => f.name));
+  const seen = items.some((m) => classify(m) === 'mine' && m.text === u.text && names(filesOf(m)) === names(u.files || []) && Date.parse(m.time) > u.at);
   if (!seen) return;
   // A send under way is settled by its own answer. One given up on ends
   // here and is not posted: the text may have come from another tab or device,
@@ -1302,8 +1314,9 @@ function seenUnsent(c, items) {
   const job = outbox.get(c.id);
   if (job && job.phase !== 'failed') return;
   dropUnsent(c);
-  if (!job) return;
   outbox.delete(c.id);
+  box.sent(c.id, u.files || []);
+  if (!job) return;
   if (!job.apart) setBox(c, leftover(boxText(c), job.text));
   syncSend();
   syncConn();
@@ -1612,25 +1625,23 @@ function syncToHint() {
 }
 
 function syncSend() {
-  el.send.disabled = busy(chat) || uploading || !chat || !chat.view || !chat.view.input;
+  const why = chat ? box.block(chat.id) : '';
+  // Only refused files, and no text: nothing would go.
+  const nothing = !!chat && box.any(chat.id) && !box.ready(chat.id).length && !el.text.value.trim();
+  el.send.disabled = busy(chat) || !!why || nothing || !chat || !chat.view || !chat.view.input;
+  // Written only when it changes: a screen reader reads it out.
+  if (el.upload.textContent !== why) shown(el.upload, why);
+  if (chat) box.sync(chat.id);
   syncAttach();
 }
 
-function showUpload(text) {
-  shown(el.upload, text);
-}
+const canAttach = () => !!(roster && roster.files && roster.files.uploads && chat && chat.view && chat.view.input);
 
-function showFilesNote(text) {
-  shown(el.filesnote, text);
-}
-
-// Files and voice are for rooms of two only.
 function syncAttach() {
-  const a = chat ? agentRow(chat.agent) : null;
-  const on = !!(roster && roster.files && chat && chat.agent && !(a && a.noFiles));
+  const on = !!(roster && roster.files && chat);
   el.attach.hidden = !on || !roster.files.uploads;
   el.files.hidden = !on;
-  el.attach.disabled = uploading || busy(chat) || !chat || !chat.view || !chat.view.input;
+  el.attach.disabled = !canAttach();
   if (!on && filesOpen) closeFiles();
   syncMic();
   syncReadVoice();
@@ -1960,6 +1971,10 @@ function sendTranscript(text) {
   // text: sent with the dictation added, it would be a second message.
   if (liveUnsent(chat)) {
     showError('The dictation is in the message box, after a message that was not stored: look at the conversation, then press Send.');
+    return;
+  }
+  if (box.block(chat.id)) {
+    showError('The dictation is in the message box; it was not sent, as a file is not uploaded.');
     return;
   }
   if (!chat.view || !chat.view.input) {
@@ -2338,10 +2353,6 @@ function expanded(button, open) {
   button.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
-function filesShown(open) {
-  expanded(el.files, open);
-}
-
 // The settings button shows while any of its options applies to this chat.
 function syncSettings() {
   el.autosendrow.hidden = !micOffered();
@@ -2411,140 +2422,123 @@ function inView(button) {
 
 function closeFiles() {
   filesOpen = false;
-  filesSeq++;
+  filesDrawn = '';
   el.filespanel.hidden = true;
-  filesShown(false);
+  expanded(el.files, false);
   el.filelist.replaceChildren();
-  showFilesNote('');
 }
 
-// XMLHttpRequest, not fetch: only it reports upload progress.
-function sendFile(name, file, progress) {
-  return new Promise((resolve) => {
-    const xhr = new XMLHttpRequest();
-    const done = (status, text) => {
-      let body = text;
-      try {
-        body = JSON.parse(text);
-      } catch {
-        // not JSON: keep the text
-      }
-      resolve({ ok: status >= 200 && status < 300, status, body });
-    };
-    xhr.open('POST', under(`/lever/api/files/${encodeURIComponent(name)}`));
-    xhr.timeout = UPLOAD_MS;
-    xhr.setRequestHeader('Accept', 'application/json');
-    // The proxy refuses an upload without it: a custom header needs a CORS
-    // preflight across origins, so a resend elsewhere cannot carry it.
-    xhr.setRequestHeader('X-Lever-Upload', '1');
-    xhr.upload.addEventListener('progress', (ev) => {
-      if (ev.lengthComputable && ev.total > 0) progress(Math.floor((ev.loaded * 100) / ev.total));
-    });
-    xhr.addEventListener('load', () => done(xhr.status, xhr.responseText));
-    xhr.addEventListener('error', () => done(0, 'cannot reach the server'));
-    xhr.addEventListener('timeout', () => done(0, 'no answer in time'));
-    const form = new FormData();
-    form.append('file', file, file.name);
-    xhr.send(form);
+// drawFiles lists the files of the messages loaded here, the newest first.
+function drawFiles() {
+  const withFiles = sortedMessages(messages).filter((m) => classify(m) !== 'hidden' && filesOf(m).length).reverse();
+  const count = withFiles.length;
+  shown(el.filesnote, olderMore ? `${count ? 'Files' : 'No files'} in the messages loaded here. Earlier messages may hold more.` : count ? '' : 'No files yet.');
+  const drawn = JSON.stringify(withFiles.map((m) => [m.id, filesOf(m), m.previewsOff]));
+  if (drawn === filesDrawn) return;
+  filesDrawn = drawn;
+  const room = chat.id;
+  el.filelist.replaceChildren(...withFiles.flatMap((m) => filesOf(m).map((f) => {
+    const li = document.createElement('li');
+    li.append(span('meta', `${fromName(m, roster)} · ${when(m)}`), card(room, m, f));
+    return li;
+  })));
+}
+
+function card(room, m, f) {
+  return fileCard(room, m, f, {
+    icon: el.fileget.children[0],
+    none: noFileText(m, f, roster && roster.files),
+    show: f.open ? (from) => viewFile(room, m, f, from) : null,
+    save: m.previewsOff && canReachOut(f) ? (from) => warnFile(room, m, f, from) : null,
   });
 }
 
-// The note goes through deliver, so the agent verifies it as this login's
-// message.
-async function upload(file) {
-  const c = chat;
-  const cfg = roster && roster.files;
-  if (!file || !c || !c.agent || el.attach.hidden || !cfg || uploading || busy(c)) return;
-  const why = fileCheck(file, cfg);
-  if (why) {
-    showError(why);
-    return;
+// fileBlock is a message's files: pictures shown, others as cards.
+function fileBlock(m) {
+  const drawn = JSON.stringify([filesOf(m), m.previewsOff, filesOf(m).map((f) => noFileText(m, f, roster && roster.files))]);
+  const held = blocks.get(m.id);
+  if (held && held.drawn === drawn) return held.node;
+  const node = document.createElement('div');
+  node.className = 'mfiles';
+  const room = chat.id;
+  for (const f of filesOf(m)) {
+    if (f.kind !== 'image' || !f.open) {
+      node.append(card(room, m, f));
+      continue;
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'shot';
+    b.setAttribute('aria-label', `Open picture ${f.name}`);
+    const img = picture(room, m, f, true);
+    // Gone or unreadable: the card still names it.
+    img.addEventListener('error', () => b.replaceWith(card(room, m, f)));
+    b.append(img);
+    b.addEventListener('click', () => viewFile(room, m, f, b));
+    node.append(b);
   }
-  const shown = oneLine(file.name, 120);
-  uploading = true;
-  syncSend();
-  showError('');
-  showUpload(`Uploading ${shown}… 0%`);
-  const res = await sendFile(c.agent, file, (pct) => showUpload(`Uploading ${shown}… ${pct}%`));
-  uploading = false;
-  showUpload('');
-  syncSend();
-  const here = () => !!chat && chat.id === c.id;
-  if (res.status !== 201 || !res.body || typeof res.body !== 'object' || typeof res.body.name !== 'string') {
-    if (here()) showError(`Not uploaded: ${uploadErrorText(res.status, res.body)}`);
-    return;
-  }
-  const name = oneLine(res.body.name, 120);
-  if (filesOpen && here()) void loadFiles();
-  if (c.unsent || outbox.has(c.id)) {
-    // A message not yet stored holds the unsent record and its key: the
-    // note would replace it, and a press of Send would then post that
-    // message under a new key, perhaps a second time.
-    if (here()) showError(`Uploaded ${name}. No chat message was sent about it while your last message is not stored: tell ${c.agent} yourself.`);
-    return;
-  }
-  const job = newJob(c, uploadNote(name));
-  outbox.set(c.id, job);
-  syncSend();
-  syncAttach();
-  const out = await deliver(job);
-  if (outbox.get(c.id) === job) outbox.delete(c.id);
-  syncSend();
-  syncAttach();
-  if (!out.blocked && storedNow(out.res)) {
-    dropUnsent(c);
-    const m = sentMessage(out.res);
-    if (chat === c && m && mergeMessages(messages, [m])) render(true);
-    refreshSoon();
-  } else {
-    // The note is not tried again: the person tells the agent instead. The
-    // unsent record was the note's (upload starts only without one).
-    dropUnsent(c);
-    if (here()) showError(`Uploaded ${name}, but the chat message was not sent: ${out.blocked || reason(out.res)}. Tell ${c.agent} yourself.`);
-  }
+  if (m.previewsOff) node.append(span('filesoff', PREVIEWS_OFF));
+  blocks.set(m.id, { drawn, node });
+  return node;
 }
 
-async function loadFiles() {
-  const c = chat;
-  if (!c || !c.agent || !filesOpen) return;
-  const seq = ++filesSeq;
-  const res = await api(`/lever/api/files/${encodeURIComponent(c.agent)}`);
-  if (seq !== filesSeq || chat !== c) return;
-  const list = res.ok ? fileList(res.body) : null;
-  if (!list) {
-    showFilesNote(`The files cannot be read: ${errorText(res.status, res.body)}.`);
-    return;
-  }
-  showFilesNote(list.length ? '' : 'No files yet.');
-  el.filelist.replaceChildren(...list.map((f) => fileRow(c.agent, f)));
+// viewFile shows file f of message m over the page, or beside the chat on a
+// wide screen; from is the button that opened it.
+function viewFile(room, m, f, from) {
+  openFile = { from };
+  setText(el.filename, f.name);
+  const sub = (more) => setText(el.filesub, [fromName(m, roster), more, sizeText(f.size), when(m)].filter(Boolean).join(' · '));
+  sub('');
+  el.filetab.setAttribute('href', under(filePagePath(room, m, f.n)));
+  downloadLink(el.fileget, room, m, f);
+  void showFile(el.filebody, { room, m, f, roster, links: true, rows: sub, ready: () => el.fileclose.focus() });
+  syncFile();
+  el.fileclose.focus();
 }
 
-// The download link is built here, to lever's own route, never taken from
-// the answer.
-function fileRow(agent, f) {
-  const li = document.createElement('li');
-  li.className = `file ${f.direction}`;
-  const a = document.createElement('a');
-  // Shares off: a share stays listed, but its download is refused.
-  const off = f.direction === 'received' && roster && roster.files && !roster.files.shares;
-  const href = off ? '' : localLink(downloadPath(agent, f.id));
-  if (href) {
-    a.setAttribute('href', href);
-    // Bare: the server's Content-Disposition names the file.
-    a.setAttribute('download', '');
+// syncFile puts the open file where the screen has room for it. One <dialog>
+// serves both, as for the members: only the one over the page is modal.
+function syncFile() {
+  const want = !openFile ? '' : widest.matches ? 'side' : 'sheet';
+  if (want === fileMode) return;
+  fileMode = want;
+  if (el.fileview.open) el.fileview.close();
+  syncMembers();
+  syncSide();
+  if (want === 'side') {
+    el.fileview.open = true;
+    fileWidth.fit();
   }
-  setText(a, f.name);
-  const meta = `${sizeText(f.size)} · ${when({ time: f.at })}${off ? ' · downloads of shared files are off' : ''}`;
-  li.append(span('who', f.direction === 'received' ? `From ${agent}` : 'You sent'), a, span('meta', meta));
-  return li;
+  if (want === 'sheet') el.fileview.showModal();
+  emitRoom();
 }
 
+function closeFile(refocus) {
+  if (!openFile) return;
+  const { from } = openFile;
+  openFile = null;
+  el.filebody.replaceChildren();
+  syncFile();
+  if (refocus) (from.isConnected ? from : inView(el.files)).focus();
+}
+
+// warnFile asks before the download of a file whose preview is off and that
+// can reach the web: no policy of lever's goes with it.
+function warnFile(room, m, f, from) {
+  setText(el.warntext, PAGE_WARNING);
+  downloadLink(el.warnget, room, m, f);
+  warnFrom = from;
+  el.filewarn.showModal();
+  el.warncancel.focus();
+  return true;
+}
 
 function resetHistory() {
   stopReading();
   speakButtons.clear();
   el.readhint.hidden = true;
   messages.clear();
+  blocks.clear();
   generation++;
   olderMore = false;
   emptyMore = false;
@@ -2596,6 +2590,7 @@ function openRoom(id) {
   el.label.hidden = !label;
   resetHistory();
   closeFiles();
+  closeFile(false);
   setFilter(false);
   showError('');
   chat = { id: r.id, room: r, agent, unsent: null, view: null, sent: '' };
@@ -2604,6 +2599,8 @@ function openRoom(id) {
   el.readonly.hidden = r.canPost;
   loadUnsent(chat);
   loadDraft();
+  box.show(r.id);
+  if (chat.unsent) box.restore(r.id, chat.unsent.files || []);
   resumeHeld(chat);
   applyView();
   syncAttach();
@@ -2665,7 +2662,8 @@ function closeChat() {
   setFilter(false);
   resetHistory();
   closeFiles();
-  showUpload('');
+  closeFile(false);
+  box.show('');
   showError('');
   showNote('');
   el.readonly.hidden = true;
@@ -2730,7 +2728,7 @@ function openStream() {
 // changes, so a screen reader hears each state once.
 function syncConn() {
   const job = chat && outbox.get(chat.id);
-  const held = job && job.phase === 'failed' ? { failed: true, lead: job.lead, text: job.apart ? job.text : '' } : job && job.trying ? { waiting: true } : null;
+  const held = job && job.phase === 'failed' ? { failed: true, lead: job.lead, text: job.apart ? job.text || job.files.map((f) => f.name).join(', ') : '' } : job && job.trying ? { waiting: true } : null;
   const v = connectionText(held, link ? link.state : '');
   if (el.conn.textContent !== v.text) setText(el.conn, v.text);
   el.retry.hidden = !v.retry;
@@ -2791,7 +2789,6 @@ function poll() {
   if (document.visibilityState !== 'visible' || (link && link.state === 'waiting')) return;
   void reloadList();
   refreshSoon();
-  if (filesOpen) void loadFiles();
   if (!stream || stream.readyState === EventSource.CLOSED) openStream();
 }
 
@@ -2803,8 +2800,8 @@ function newKey() {
 
 // whole: the person confirmed "send to the whole room" after the server
 // refused a first name that is no member.
-function post({ c, text, key, whole }) {
-  return postJSON(`${roomPath(c.id)}/messages`, whole ? { text, key, wholeRoom: true } : { text, key });
+function post({ c, text, files, key, whole }) {
+  return postJSON(`${roomPath(c.id)}/messages`, { text, key, ...(files.length ? { files: files.map((f) => f.id) } : {}), ...(whole ? { wholeRoom: true } : {}) }, files.length ? POST_FILES_MS : undefined);
 }
 
 // unclear: no answer, or a fault in between. The broker may have stored the
@@ -2844,17 +2841,25 @@ function errorWord(res) {
   return res && res.body && typeof res.body === 'object' && typeof res.body.error === 'string' ? res.body.error : '';
 }
 
-// newJob is a send of text in room c. The same text as the room's unsent
+// sameSend: a, a job or a record, is a send of this text and these files. A
+// file uploaded again has another id and is the same file: the message then
+// keeps its key, and the server compares the content.
+const sameSend = (a, text, files) => {
+  const names = (l) => JSON.stringify(l.map((f) => [f.name, f.size]));
+  return a.text === text && names(a.files || []) === names(files);
+};
+
+// newJob is a send of text and files in room c. The same as the room's unsent
 // record goes under its key; reused: an earlier attempt may be stored under it.
 // asked is when a person last pressed Send or Retry for it.
-function newJob(c, text, asked = Date.now()) {
+function newJob(c, text, files, asked = Date.now()) {
   const old = liveUnsent(c);
-  const same = !!old && old.text === text;
-  return { c, text, key: same ? old.key : newKey(), at: same ? old.at : Date.now(), asked, login: roster.login, reused: same,
-    whole: false, phase: 'sending', plan: null, trying: false, timer: 0, apart: false, next: '', lead: '' };
+  const same = !!old && sameSend(old, text, files);
+  return { c, text, files, key: same ? old.key : newKey(), at: same ? old.at : Date.now(), asked, login: roster.login, reused: same,
+    whole: false, phase: 'sending', plan: null, trying: false, timer: 0, apart: false, next: null, lead: '' };
 }
 
-const keepJob = (job, held) => setUnsent(job.c, { text: job.text, key: job.key, at: job.at, asked: job.asked, ...(held ? { held } : {}) });
+const keepJob = (job, held) => setUnsent(job.c, { text: job.text, ...(job.files.length ? { files: job.files } : {}), key: job.key, at: job.at, asked: job.asked, ...(held ? { held } : {}) });
 
 // stale: a person asked for this send too long ago (the machine slept, say)
 // for it to still go by itself.
@@ -2881,9 +2886,9 @@ function setBox(c, text) {
 function send(asked = Date.now()) {
   const c = chat;
   const text = el.text.value.trim();
-  // Not during an upload: its chat note goes through deliver too, and two
-  // sends at once would share the one unsent record.
-  if (busy(c) || uploading || !text || !c) return;
+  if (!c || busy(c) || box.block(c.id)) return;
+  const files = box.ready(c.id);
+  if (!text && !files.length) return;
   const length = messageLength(text);
   if (length > MAX_MESSAGE) {
     showError(`The message is ${length} characters; the limit is ${MAX_MESSAGE}.`);
@@ -2892,13 +2897,13 @@ function send(asked = Date.now()) {
   openWant = null;
   closeComplete();
   const held = outbox.get(c.id);
-  if (held && (held.apart || held.text === text)) {
-    held.next = held.text === text ? '' : text;
+  if (held && (held.apart || sameSend(held, text, files))) {
+    held.next = sameSend(held, text, files) ? null : text;
     held.asked = asked;
     void run(held, true);
     return;
   }
-  const job = newJob(c, text, asked);
+  const job = newJob(c, text, files, asked);
   outbox.set(c.id, job);
   void run(job, true);
 }
@@ -2918,7 +2923,7 @@ function arm(job, ms) {
 function giveUp(job, lead) {
   setBox(job.c, leftover(boxText(job.c), job.text) || job.text);
   job.apart = boxText(job.c).trim() !== job.text;
-  Object.assign(job, { phase: 'failed', plan: null, next: '', lead });
+  Object.assign(job, { phase: 'failed', plan: null, next: null, lead });
   keepJob(job, 'failed');
 }
 
@@ -2927,7 +2932,7 @@ function giveUp(job, lead) {
 function resumeHeld(c) {
   const u = liveUnsent(c);
   if (!u || !u.held || outbox.has(c.id) || !c.room.canPost) return;
-  const job = { ...newJob(c, u.text, Number.isFinite(u.asked) ? u.asked : u.at), trying: true };
+  const job = { ...newJob(c, u.text, u.files || [], Number.isFinite(u.asked) ? u.asked : u.at), trying: true };
   outbox.set(c.id, job);
   if (u.held === 'failed' || stale(job)) {
     giveUp(job, u.held === 'failed' ? '' : STALE_NOTE);
@@ -3009,6 +3014,7 @@ async function run(job, byHand) {
     // sent: text typed while the send was under way stays.
     dropUnsent(c);
     setBox(c, leftover(boxText(c), text));
+    box.sent(c.id, job.files);
     c.sent = unresolvedNote(res.body);
     if (chat === c) applyView();
     startThinking(c);
@@ -3033,20 +3039,20 @@ async function run(job, byHand) {
     // attempt may be stored (a later press under it is stored at most once),
     // unless the broker says the key is taken. The draft stays in the box.
     if (!job.reused || errorWord(res) === 'key-reused') dropUnsent(c);
+    if (errorWord(res) === 'no-file') box.lapsed(c.id, job.files);
     say(`Not sent: ${reason(res)}`);
     listSoon();
   }
   if (!isOpen(c)) return;
   if (byHand) el.text.focus();
   // The message typed after a held one, and sent with it.
-  if (done && job.next && el.text.value.trim() === job.next) send(job.asked);
+  if (done && job.next !== null && el.text.value.trim() === job.next) send(job.asked);
 }
 
 // deliver returns {res}, {declined} when the person said no to the whole
 // room, {blocked} when nothing was posted, {stale} when it is too old to go
 // by itself, or {lost} (the answer that says
-// so) when the server was not reached; an upload's note reads a lost one's
-// res or blocked too, as it is not tried again.
+// so) when the server was not reached.
 async function deliver(job) {
   const { c, text } = job;
   if (stale(job)) return TOO_OLD;
@@ -3089,7 +3095,9 @@ async function deliver(job) {
     job.whole = true;
     res = await post(job);
   }
-  if (connectionState(res) !== 'lost') return { res };
+  // busy: an earlier attempt at this message, whose answer was lost, still
+  // stores its files, or other files are on their way.
+  if (connectionState(res) !== 'lost' && errorWord(res) !== 'busy') return { res };
   // It may be stored all the same.
   job.reused = true;
   return { res, lost: res };
@@ -3156,7 +3164,7 @@ function loadDraft() {
 // canSendAgain: m is the reader's own message that waited too long for an
 // agent (expired), in a room the reader still posts in.
 function canSendAgain(m) {
-  return classify(m) === 'mine' && !!chat && chat.room.canPost && Object.values(m.states).includes('expired');
+  return classify(m) === 'mine' && !!messageText(m) && !!chat && chat.room.canPost && Object.values(m.states).includes('expired');
 }
 
 // sendAgainButton puts the message's text back in the message box, after
@@ -3172,6 +3180,7 @@ function sendAgainButton(m) {
     const text = messageText(m);
     const now = el.text.value.trimEnd();
     if (!now.includes(text)) el.text.value = now ? `${now}\n${text}` : text;
+    if (filesOf(m).length) showError('Only the text is back in the message box: attach its files again.');
     saveDraft();
     grow();
     el.text.focus();
@@ -3448,14 +3457,51 @@ el.form.addEventListener('submit', (ev) => {
 el.text.addEventListener('input', () => {
   grow();
   saveDraft();
-  // A message given up on that is edited in the box is the person's again.
-  const held = chat && outbox.get(chat.id);
-  if (held && held.phase === 'failed' && !held.apart && el.text.value.trim() !== held.text) {
-    outbox.delete(chat.id);
-    keepJob(held);
-    syncConn();
-  }
+  if (chat) boxEdited(chat.id);
+  syncSend();
   syncComplete();
+});
+// A message given up on that is edited in the box is the person's again: its
+// text (the open room's), or its files.
+function boxEdited(room) {
+  const held = outbox.get(room);
+  if (!held || held.phase !== 'failed' || held.apart) return;
+  if (!box.block(room) && sameSend(held, boxText(held.c).trim(), box.ready(room))) return;
+  outbox.delete(room);
+  keepJob(held);
+  syncConn();
+}
+// addFiles puts files in the open chat's message box.
+function addFiles(files) {
+  const over = box.add(chat.id, files, roster.files);
+  showError(over ? `A message takes ${FILES_MAX} files at most: ${over} left out.` : '');
+  typeHere(false);
+}
+// A picture in the clipboard is attached; text that comes with it is pasted.
+el.text.addEventListener('paste', (ev) => {
+  const files = ev.clipboardData ? [...ev.clipboardData.files] : [];
+  if (!files.length || !canAttach()) return;
+  if (!ev.clipboardData.getData('text/plain')) ev.preventDefault();
+  addFiles(files);
+});
+// A file dropped on the message box is attached. Dropped anywhere else it does
+// nothing: the browser would leave the page for it.
+const hasFiles = (ev) => !!ev.dataTransfer && [...ev.dataTransfer.types].includes('Files');
+const overBox = (ev) => canAttach() && el.box.contains(ev.target);
+document.addEventListener('dragover', (ev) => {
+  if (!hasFiles(ev)) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = overBox(ev) ? 'copy' : 'none';
+  el.box.classList.toggle('dropping', overBox(ev));
+});
+document.addEventListener('dragleave', (ev) => {
+  if (!ev.relatedTarget) el.box.classList.remove('dropping');
+});
+document.addEventListener('drop', (ev) => {
+  if (!hasFiles(ev)) return;
+  ev.preventDefault();
+  el.box.classList.remove('dropping');
+  if (overBox(ev)) addFiles([...ev.dataTransfer.files]);
 });
 el.retry.addEventListener('click', () => {
   if (link && link.state === 'failed') {
@@ -3476,6 +3522,7 @@ el.discard.addEventListener('click', () => {
   if (held && held.phase === 'failed' && held.apart) {
     outbox.delete(chat.id);
     dropUnsent(held.c);
+    box.drop(chat.id, held.files);
   }
   syncSend();
   syncConn();
@@ -3504,7 +3551,11 @@ el.showall.addEventListener('click', () => {
   el.text.focus();
 });
 el.showme.addEventListener('click', () => setFilter(!toMeOnly));
-el.showmembers.addEventListener('click', () => toggleMembers(panelMode === ''));
+el.showmembers.addEventListener('click', () => {
+  const show = panelMode === '';
+  closeFile(false); // it may hold the members' column
+  toggleMembers(show);
+});
 el.memberclose.addEventListener('click', () => {
   toggleMembers(false);
   el.showmembers.focus();
@@ -3524,12 +3575,13 @@ el.memberpanel.addEventListener('click', (ev) => {
 if (typeof widest.addEventListener === 'function') {
   widest.addEventListener('change', () => {
     sheetOpen = false;
+    syncFile();
     syncMembers();
     syncView();
     emitRoom();
   });
 }
-el.showterm.addEventListener('click', () => showSide(!sideTerm));
+el.showterm.addEventListener('click', () => showSide(!sideTerm || fileMode === 'side'));
 el.termsideHide.addEventListener('click', () => {
   showSide(false);
   el.showterm.focus();
@@ -3573,9 +3625,13 @@ el.ask.addEventListener('click', askManager);
 el.push.addEventListener('click', () => void togglePush());
 el.attach.addEventListener('click', () => {
   el.file.value = '';
+  // iOS turns a photo into a type named here.
+  el.file.accept = roster.files.extensions.map((e) => `.${e}`).join(',');
   el.file.click();
 });
-el.file.addEventListener('change', () => void upload(el.file.files && el.file.files[0]));
+el.file.addEventListener('change', () => {
+  if (canAttach() && el.file.files) addFiles([...el.file.files]);
+});
 el.mic.addEventListener('click', () => void toggleMic());
 el.readvoice.addEventListener('change', () => saveReadVoice(el.readvoice.value));
 el.settings.addEventListener('click', () => {
@@ -3595,8 +3651,20 @@ document.addEventListener('keydown', (ev) => {
   } else if (menuOpen) {
     ev.preventDefault();
     closeMenu(true);
+  } else if (fileMode === 'side') {
+    ev.preventDefault();
+    closeFile(true);
   }
 });
+el.fileclose.addEventListener('click', () => closeFile(true));
+// Escape closes the one over the page by itself. The close of one that went to
+// the column comes late, when it is open there.
+el.fileview.addEventListener('close', () => {
+  if (fileMode === 'sheet' && !el.fileview.open) closeFile(true);
+});
+el.warncancel.addEventListener('click', () => el.filewarn.close());
+el.warnget.addEventListener('click', () => el.filewarn.close());
+el.filewarn.addEventListener('close', () => warnFrom && warnFrom.focus());
 el.more.addEventListener('click', () => {
   if (menuOpen) closeMenu(true);
   else openMenu();
@@ -3658,8 +3726,8 @@ el.files.addEventListener('click', () => {
   }
   filesOpen = true;
   el.filespanel.hidden = false;
-  filesShown(true);
-  void loadFiles();
+  expanded(el.files, true);
+  drawFiles();
 });
 window.addEventListener('resize', grow);
 el.scroll.addEventListener('scroll', () => {
@@ -3751,7 +3819,7 @@ function askExternal(href) {
 // all reach the dialog; the link has no address of its own to open.
 // The links to another instance's page (outLink, #termaway, #termside) too.
 for (const type of ['click', 'auxclick']) {
-  for (const where of [el.list, el.members, el.termaway, el.termside]) {
+  for (const where of [el.list, el.members, el.termaway, el.termside, el.filebody]) {
     where.addEventListener(type, (e) => {
       const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
       if (!a) return;

@@ -66,10 +66,9 @@ func (b *Broker) JailHandler() http.Handler {
 	mux.Handle("POST "+wire.PathDirectivePreview, control(b.handleDirectivePreview))
 	mux.Handle("POST "+wire.PathMessageVerify, control(b.handleMessageVerify))
 	mux.Handle("POST "+wire.PathChatRooms, control(b.handleChatRooms))
-	mux.Handle("POST "+wire.PathChatSend, control(b.handleChatSend))
+	// A message may carry files, which are stored before it.
+	mux.Handle("POST "+wire.PathChatSend, b.bounded(http.HandlerFunc(b.handleChatSend), b.timeouts.Control+2*filePutTime))
 	mux.Handle("POST "+wire.PathChatHistory, control(b.handleChatHistory))
-	mux.Handle("POST "+wire.PathFilesList, control(b.handleFilesList))
-	mux.Handle("POST "+wire.PathFilesShare, control(b.handleFilesShare))
 	mux.Handle("POST "+wire.PathEnrol, control(b.handleEnrol))
 	mux.Handle("POST "+wire.PathRenew, control(b.handleRenew))
 	mux.Handle("POST "+wire.PathRequest, control(b.handleRequest))
@@ -187,6 +186,9 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorChatRead, b.handleOperatorChatRead)
 	mux.HandleFunc("GET "+PathOperatorChatEvents, b.handleOperatorChatEvents)
 	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
+	mux.HandleFunc("POST "+PathOperatorChatFiles, b.handleOperatorChatUpload)
+	mux.HandleFunc("DELETE "+PathOperatorChatFiles, b.handleOperatorChatUploadDrop)
+	mux.HandleFunc("GET "+PathOperatorChatFiles, b.handleOperatorChatFile)
 	// The web terminal (terminal.go): the ticket step, and the session upgraded.
 	mux.HandleFunc("POST "+PathOperatorAgentsTerminal, b.handleOperatorAgentsTerminal)
 	mux.HandleFunc("POST "+PathOperatorAgentsHistory, b.handleOperatorAgentsHistory)

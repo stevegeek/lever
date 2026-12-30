@@ -20,22 +20,31 @@ import (
 // A store that reaches Store refuses posts for good: nothing ages out of
 // it, and only its operator can make room. Every accepted write is charged,
 // a client's retry and a post that reuses an earlier key included.
+//
+// FilesStore bounds the files in the instance's rooms, whoever put them, and
+// FilesBytes the file bytes the instance puts in an hour. A file counts as
+// at least minCharge in both. They are apart from Store and Bytes: files
+// never take the room of messages.
 type Quota struct {
 	Posts int
 	Bytes int64
 	Rooms int
 	Store int64
 	Conns int
+
+	FilesStore int64
+	FilesBytes int64
 }
 
 // DefaultQuota is an instance's quota when its entry sets none. Rooms
 // counts live and retired rooms alike, so its default is MaxLiveRecords:
 // a broker keeps its live rooms and up to 256 retired ones.
-var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 512, Store: 256 << 20, Conns: 4}
+var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 512, Store: 256 << 20, Conns: 4,
+	FilesStore: 2 << 30, FilesBytes: 1 << 30}
 
 // Check refuses a quota with a value below one.
 func (q Quota) Check() error {
-	if q.Posts < 1 || q.Bytes < 1 || q.Rooms < 1 || q.Store < 1 || q.Conns < 1 {
+	if q.Posts < 1 || q.Bytes < 1 || q.Rooms < 1 || q.Store < 1 || q.Conns < 1 || q.FilesStore < 1 || q.FilesBytes < 1 {
 		return fmt.Errorf("chatserver: every quota must be at least 1")
 	}
 	return nil
@@ -54,6 +63,7 @@ type tenant struct {
 	quota    *Quota
 	recs     *recordSet // nil for a store that holds no records
 	guests   *guestBook
+	files    *fileStore
 	presence presence
 
 	// write is the lock of every room of the owner: a record write and a
@@ -64,6 +74,8 @@ type tenant struct {
 	buckets   hour      // posts and bytes, one bucket a minute, the last hour
 	recWrites hour      // record writes (in posts), the last hour
 	reads     hour      // reads of other owners' rooms (in posts), this minute counts
+	fileBytes hour      // file bytes put, the last hour
+	transfers int       // file transfers under way
 	bytes     int64     // the store's bytes, as last read plus those charged since
 	read      time.Time // when bytes were last read from disk
 }

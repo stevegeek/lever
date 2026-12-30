@@ -471,5 +471,11 @@ func chatQuota(q config.ChatServerQuota) chatserver.Quota {
 	if q.StoreMiB > 0 {
 		out.Store = int64(q.StoreMiB) << 20
 	}
+	if q.FilesStoreMiB > 0 {
+		out.FilesStore = int64(q.FilesStoreMiB) << 20
+	}
+	if q.FilesBytesMiB > 0 {
+		out.FilesBytes = int64(q.FilesBytesMiB) << 20
+	}
 	return out
 }

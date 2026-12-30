@@ -700,29 +700,3 @@ func id2key(f *recFixture, id string) string {
 	k, _ := f.b.roomKey(id, f.b.roomq().AllRooms())
 	return k
 }
-
-// Contacts and files after the id change: share_file names the person by
-// the new direct room's id; the id an alpha.6 room had names no one.
-func TestRecordRoomsFilesUseTheNewDirectID(t *testing.T) {
-	tree, dir := t.TempDir(), t.TempDir()
-	recs := newFakeRecs()
-	f := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(tree, dir), withRecordsOpt(filepath.Join(dir, "recs"), recs)), tree: tree, dir: dir}
-	stopRecords(t, f.b)
-	newID := f.b.roomID(rooms.DirectKey("scratch", "client@example.org"))
-	if newID != ids.Room(testID.ID(), ids.DirectSlot("scratch", "client@example.org")) {
-		t.Fatalf("direct room id %s", newID)
-	}
-	if got := f.b.directRoom("scratch", "client@example.org"); got != newID {
-		t.Fatalf("directRoom = %s", got)
-	}
-	if login, ok := f.b.filePerson("scratch", newID); !ok || login != "client@example.org" {
-		t.Fatalf("filePerson(new id) = %q %v", login, ok)
-	}
-	if _, ok := f.b.filePerson("scratch", ids.Room(testID.ID(), rooms.DirectKey("scratch", "client@example.org"))); ok {
-		t.Fatal("an alpha.6 room id still names the person")
-	}
-}
-
-func withRecordsOpt(dir string, recs *fakeRecs) verifyOpt {
-	return verifyOpt(withRecords(dir, recs, identity.RetiredKeys{}))
-}

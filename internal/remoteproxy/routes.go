@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"mime"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 // The route table. Every /lever/ route of the web side is one row here, with
@@ -33,7 +36,7 @@ const (
 	ActLifecycle Action = "lifecycle"   // start, suspend, restart, stop, new conversation
 	ActRoomEdit  Action = "rooms-admin" // make a room, add or remove a member, delete a room, clear its history
 	ActSpawn     Action = "spawn"       // the template list, start an agent
-	ActFiles     Action = "files"       // the file exchange
+	ActFiles     Action = "files"       // the files of messages: the broker decides
 	ActVoice     Action = "voice"       // dictation and read-aloud
 	ActPush      Action = "push"        // Web Push subscriptions
 	ActWake      Action = "wake"        // resume a sleeping worker
@@ -51,7 +54,7 @@ type actionRule struct {
 var actionRules = map[Action]actionRule{
 	ActPage:      {operator: true, contact: true},
 	ActChat:      {operator: true, contact: true},
-	ActFiles:     {operator: true, contact: true, listedAgent: true},
+	ActFiles:     {operator: true, contact: true},
 	ActVoice:     {operator: true, contact: true},
 	ActPush:      {operator: true, contact: true},
 	ActWake:      {operator: true, contact: true, listedAgent: true},
@@ -99,7 +102,7 @@ const (
 	// ruleJSON: POST or DELETE, sameOriginWrite, and a body, when there is
 	// one, of application/json within the row's maxBody (defaultWriteBody).
 	ruleJSON
-	// ruleUpload: the file upload (stage 1). POST and sameOriginWrite here;
+	// ruleUpload: a file for a message. POST and sameOriginWrite here;
 	// the handler checks its multipart body, its size and its own header.
 	ruleUpload
 	// ruleAudio: a dictation clip. POST and sameOriginWrite here; the
@@ -144,6 +147,8 @@ type call struct {
 	login string
 	// params are the wildcard values, by name without braces.
 	params map[string]string
+	// framed: a checked load of an HTML file into its frame (files.go).
+	framed bool
 }
 
 func (c *call) viewer(g *gate) viewer { return g.viewerFor(c.r.Context(), c.login) }
@@ -154,6 +159,8 @@ type pageAsset struct{ name, contentType string }
 // chatAssets are the page's embedded files by route.
 var chatAssets = map[string]pageAsset{
 	chatPagePath:                   {"chatui/chat.html", "text/html; charset=utf-8"},
+	"/lever/attach.js":             {"chatui/attach.js", "text/javascript; charset=utf-8"},
+	"/lever/fileview.js":           {"chatui/fileview.js", "text/javascript; charset=utf-8"},
 	"/lever/sidecol.js":            {"chatui/sidecol.js", "text/javascript; charset=utf-8"},
 	"/lever/chat.css":              {"chatui/chat.css", "text/css; charset=utf-8"},
 	"/lever/base.js":               {"chatui/base.js", "text/javascript; charset=utf-8"},
@@ -166,6 +173,12 @@ var chatAssets = map[string]pageAsset{
 	"/lever/icon-512.png":          {"chatui/icon-512.png", "image/png"},
 	"/lever/icon-maskable-512.png": {"chatui/icon-maskable-512.png", "image/png"},
 	"/lever/apple-touch-icon.png":  {"chatui/apple-touch-icon.png", "image/png"},
+}
+
+// filePageAssets are the own files of the page of one file
+// (chatui/file.html); the rest it loads is the chat page's.
+var filePageAssets = map[string]pageAsset{
+	"/lever/file.js": {"chatui/file.js", "text/javascript; charset=utf-8"},
 }
 
 // terminalDocument is the terminal page, served at terminalPrefix + agent.
@@ -190,7 +203,6 @@ var terminalAssets = map[string]pageAsset{
 func routeRows() []route {
 	asset := func(g *gate, c *call) { g.serveAsset(c.w, c.r, c.line, c.login) }
 	pushOn := func(g *gate, _ string) bool { return g.push != nil }
-	filesOn := func(g *gate, login string) bool { return g.filesOnFor(login) }
 	rows := []route{
 		{method: "GET", pattern: chatManifestPath, act: ActPage, serve: asset},
 		{method: "GET", pattern: chatSWPath, act: ActPage, on: pushOn, serve: asset},
@@ -259,10 +271,15 @@ func routeRows() []route {
 			g.serveLifecycleStatus(c.w, c.r, c.line, c.viewer(g), c.params["agent"], DecisionLifecycleStatus)
 		}},
 
-		// Files, voice, push: stage 1's, each behind its switch.
-		{method: "GET", pattern: "/lever/api/files/{agent}", act: ActFiles, on: filesOn, serve: files, denied: filesDenied},
-		{method: "POST", pattern: "/lever/api/files/{agent}", act: ActFiles, rule: ruleUpload, on: filesOn, serve: files, denied: filesDenied},
-		{method: "GET", pattern: "/lever/api/files/{agent}/{file}", act: ActFiles, on: filesOn, serve: files, denied: filesDenied},
+		// The files of messages. Each handler answers "off" itself.
+		{method: "POST", pattern: "/lever/api/rooms/{room}/files", act: ActFiles, rule: ruleUpload, serve: (*gate).serveUpload},
+		{method: "DELETE", pattern: "/lever/api/rooms/{room}/files/{file}", act: ActFiles, rule: ruleJSON, serve: (*gate).serveUploadDrop},
+		{method: "GET", pattern: "/lever/api/rooms/{room}/messages/{message}/files/{n}", act: ActFiles, serve: (*gate).serveDownload},
+		{method: "GET", pattern: "/lever/api/rooms/{room}/messages/{message}/files/{n}/view", act: ActFiles, serve: (*gate).serveView},
+		{method: "GET", pattern: fileFramePrefix + "{room}/{message}/{n}", act: ActFiles, serve: (*gate).serveFrame},
+		{method: "GET", pattern: "/lever/file/{room}/{message}/{n}", act: ActFiles, serve: (*gate).serveFilePage},
+
+		// Voice and push, each behind its switch.
 		{method: "POST", pattern: voicePath, act: ActVoice, rule: ruleAudio, on: func(g *gate, _ string) bool { return g.voice != nil },
 			serve: func(g *gate, c *call) { g.serveVoice(c.w, c.r, c.line, c.viewer(g)) }},
 		{method: "POST", pattern: speakPath, act: ActVoice, rule: ruleJSON, on: func(g *gate, _ string) bool { return g.speak != nil },
@@ -278,6 +295,9 @@ func routeRows() []route {
 	for p := range chatAssets {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
 	}
+	for p := range filePageAssets {
+		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
+	}
 	for p := range terminalAssets {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActTerminal, serve: asset})
 	}
@@ -288,14 +308,6 @@ func lifecycle(verb string) func(g *gate, c *call) {
 	return func(g *gate, c *call) {
 		g.serveLifecycle(c.w, c.r, c.line, c.viewer(g), c.params["agent"], verb)
 	}
-}
-
-func files(g *gate, c *call) {
-	g.serveFiles(c.w, c.r, c.line, c.viewer(g), c.params["agent"], c.params["file"])
-}
-
-func filesDenied(g *gate, c *call) {
-	g.refuseFile(c.w, c.r, c.line, http.StatusForbidden, "not-allowed")
 }
 
 func push(p string) func(g *gate, c *call) {
@@ -314,6 +326,9 @@ func newRouteTable(hub bool) *routeTable {
 	return &routeTable{rows: rows}
 }
 
+// uploadIDRE is the id of a file put aside.
+var uploadIDRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // segmentOK checks one wildcard value. Names are agent names; a room is
 // checked by its own package, so here it is only bounded to printable ASCII.
 func segmentOK(name, v string) bool {
@@ -321,7 +336,11 @@ func segmentOK(name, v string) bool {
 	case "agent", "name":
 		return agentNameRE.MatchString(v)
 	case "file":
-		return fileIDRE.MatchString(v)
+		return uploadIDRE.MatchString(v)
+	case "message":
+		return ids.ValidMessage(v)
+	case "n":
+		return len(v) == 1 && v[0] >= '0' && v[0] < '0'+msgstore.MaxFiles
 	case "room":
 		// The room's package checks the id; here it is bounded, and a
 		// character a URL or a log could read two ways is refused. The

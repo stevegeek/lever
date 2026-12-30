@@ -30,10 +30,6 @@ const (
 	PathChatSend = "/chat/send"
 	// PathChatHistory reads a page of one of an agent's rooms (chat_history).
 	PathChatHistory = "/chat/history"
-	// PathFilesList lists an agent's file exchange (remote.files).
-	PathFilesList = "/files/list"
-	// PathFilesShare records one file an agent shares with a login.
-	PathFilesShare = "/files/share"
 	// PathVersion answers the host lever's version and Jail ABI to any live
 	// agent, and nothing else.
 	PathVersion = "/version"

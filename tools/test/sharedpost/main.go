@@ -14,7 +14,10 @@
 //	          (the card the hub's chat.serve.instances entry names)
 //	-read     print the room's messages, one JSON object a line: id, from, to,
 //	          text, and with -verify-card whether the signature verifies
-//	          against that card's key (for the card's instance's messages)
+//	          against that card's key (for the card's instance's messages);
+//	          with files, each one's name, size, sha256 and no_preview
+//	-get-file print the file number -file-no of the message with this id in
+//	          -room, checked against its signed size and hash
 //	-record   print the record of -room the server serves this instance
 //	-rooms    print the rooms of -owner the server shows this instance, one
 //	          "<id> <rev> <hash>" a line
@@ -28,19 +31,24 @@
 //	          own. Prints "put <id> rev <n>"
 //	(default) post one message, as an agent chosen on the command line, signed
 //	          with the instance's key or with a stranger's; with no -to-agent it
-//	          is a whole-room post with no addressee
+//	          is a whole-room post with no addressee; with -files, it carries
+//	          these local files, and with -no-preview says not to show them
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -56,8 +64,10 @@ import (
 type opts struct {
 	stateDir, url, cardPath, room, from, toInst, toAgent, toUser, states, offer, signer, text, verifyCard string
 	cardOut, owner, name, agents, withCard, withKeyCard, withPeople, withAgents                           string
+	files, getFile                                                                                        string
+	fileNo                                                                                                int
 	rev                                                                                                   uint64
-	initID, read, record, rooms, putRoom, del                                                             bool
+	initID, read, record, rooms, putRoom, del, noPreview                                                  bool
 }
 
 func main() {
@@ -74,6 +84,10 @@ func main() {
 	flag.StringVar(&o.offer, "offer", "", "offer agent=state,... to -to-instance, as taking part in -room when it is given, and print the offers made to this instance")
 	flag.StringVar(&o.signer, "signer", "own", "own: the instance's key; stranger: a key that is not its")
 	flag.StringVar(&o.text, "text", "", "the text")
+	flag.StringVar(&o.files, "files", "", "local files to send with the post, comma separated")
+	flag.BoolVar(&o.noPreview, "no-preview", false, "with -files: sign that they are not to be shown in place")
+	flag.StringVar(&o.getFile, "get-file", "", "print a file of the message with this id in -room")
+	flag.IntVar(&o.fileNo, "file-no", 0, "with -get-file: which file, from 0")
 	flag.BoolVar(&o.initID, "init", false, "make the identity if needed and print its id and fingerprint")
 	flag.StringVar(&o.cardOut, "card-out", "", "with -init: write the instance's card to this file")
 	flag.BoolVar(&o.read, "read", false, "print the room's messages")
@@ -145,6 +159,8 @@ func run(o opts) error {
 		return offer(ctx, cl, o)
 	case o.read:
 		return read(ctx, cl, o)
+	case o.getFile != "":
+		return getFile(ctx, cl, o)
 	case o.record:
 		raw, err := cl.Record(ctx, o.room)
 		if err != nil {
@@ -224,9 +240,12 @@ func read(ctx context.Context, cl *chatclient.Client, o opts) error {
 	enc := json.NewEncoder(os.Stdout)
 	for _, m := range ms {
 		line := map[string]any{"id": m.ID, "from": m.From, "to": m.To, "text": m.Text}
+		if len(m.Files) > 0 {
+			line["files"] = m.Files
+		}
 		if inst, ok := ids.MessageInstance(m.ID); ok && check != nil && inst == check.ID {
 			line["verified"] = identity.VerifyMessage(check.PublicKey(), identity.MessageFields{
-				ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text,
+				ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text, Files: m.Files,
 			}, m.Sig)
 		}
 		if err := enc.Encode(line); err != nil {
@@ -234,6 +253,30 @@ func read(ctx context.Context, cl *chatclient.Client, o opts) error {
 		}
 	}
 	return nil
+}
+
+// getFile prints one file of a message. The reader ends with an error when
+// the bytes do not have the signed hash.
+func getFile(ctx context.Context, cl *chatclient.Client, o opts) error {
+	ms, _, err := cl.History(ctx, o.room, 0, 0, 0)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(ms, func(m msgstore.Message) bool { return m.ID == o.getFile })
+	if i < 0 || o.fileNo < 0 || o.fileNo >= len(ms[i].Files) {
+		return errors.New("no such file")
+	}
+	f := ms[i].Files[o.fileNo]
+	body, size, err := cl.GetFile(ctx, o.room, f.SHA256, o.getFile)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	if size != f.Size {
+		return fmt.Errorf("the server says %d bytes, the message %d", size, f.Size)
+	}
+	_, err = io.Copy(os.Stdout, body)
+	return err
 }
 
 // now is the current time in the signed form's precision.
@@ -357,7 +400,19 @@ func post(ctx context.Context, cl *chatclient.Client, own *identity.Identity, o 
 	if o.toUser != "" {
 		m.To = []string{"user:" + ids.Person(o.toInst, o.toUser)} // a person has no delivery state
 	}
-	m.Sig = sig.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+	for _, p := range names(o.files) {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(raw)
+		f := msgstore.File{Name: filepath.Base(p), Size: int64(len(raw)), SHA256: hex.EncodeToString(sum[:]), NoPreview: o.noPreview}
+		if err := cl.PutFile(ctx, o.room, f.SHA256, f.Size, bytes.NewReader(raw)); err != nil {
+			return err
+		}
+		m.Files = append(m.Files, f)
+	}
+	m.Sig = sig.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text, Files: m.Files})
 	seq, err := cl.Post(ctx, m)
 	if err != nil {
 		return err

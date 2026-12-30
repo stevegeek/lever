@@ -193,6 +193,7 @@ func hubRemoteConfig(app *config.App, st state.State, auditFn func(remoteproxy.A
 		ChatCentral:    remoteChatCentral(app),
 		Peers:          remotePeers(app),
 		RoomAdmin:      remoteRoomAdmin(remoteAdmin(app, st)),
+		Files:          remoteFiles(app),
 		Push:           push,
 		Hub:            app.Name,
 	}

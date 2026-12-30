@@ -20,6 +20,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
@@ -66,7 +67,7 @@ type Config struct {
 	Timeouts    TimeoutConfig
 	// AgentMessages is remote.agent_messages. Zero = off.
 	AgentMessages AgentMessagesConfig
-	// Files is remote.files: the file exchange of the chat page.
+	// Files is remote.files: the files of chat messages.
 	Files FilesConfig
 	// Usage is the token usage ledger. Zero Dir = off.
 	Usage UsageConfig
@@ -562,9 +563,17 @@ type Broker struct {
 	// the last hour (chathistory.go).
 	chatReads hourBudget
 
-	files      FilesConfig
-	fileLedger *fileRecord
-	filesRate  *rateWindow // list + share calls
+	// files is remote.files. fileSends counts each sender's bytes of files
+	// over a day and fileKept over the time they are kept, fileRecv each agent's from each sender; uploads are the
+	// page's files that wait for their post.
+	files       FilesConfig
+	fileSends   hourBudget
+	fileKept    hourBudget
+	fileRecv    hourBudget
+	uploads     uploads
+	places      messagePlaces
+	fileTurns   fileTurns
+	queuedFiles queuedFiles
 
 	version         string
 	configHash      string
@@ -644,6 +653,10 @@ func (b *Broker) Start() {
 		if b.chat != nil && b.chatID != nil && b.rooms != nil {
 			b.sweepJob.Add(1)
 			go b.sweepOldPending(time.Now())
+		}
+		if b.files.Tree != "" { // with files off too: those received before still go
+			b.recJob.Add(1)
+			go b.runFileSweep()
 		}
 		if b.recRooms != nil {
 			b.recJob.Add(1)
@@ -775,8 +788,8 @@ func New(c Config) *Broker {
 		agentWords:  agentStates{nudge: make(chan struct{}, 1)},
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
-		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
-		filesRate:  newRateWindow(filesCallLimit),
+		files:       c.Files.withDefaults(),
+		fileSends:   hourBudget{window: 24 * time.Hour}, fileRecv: hourBudget{window: 24 * time.Hour}, fileKept: hourBudget{window: chatfiles.Keep},
 		archiveDir: d.ArchiveDir, backupConversation: d.BackupConversation, dailyBackup: d.DailyBackup, removeConversations: d.RemoveConversations, conversationDir: d.ConversationDir, agentLoopEvery: time.Minute,
 		captureSem: make(chan struct{}, 1),
 		spawnRate:  newRateWindow(managerSpawnRateLimit), inheritedUnsettled: inherited,

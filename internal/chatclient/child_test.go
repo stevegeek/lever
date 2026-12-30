@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,6 +197,26 @@ func TestSandboxedChildWrites(t *testing.T) {
 	}
 	if sums, err := c.Summary(ctx, beta, []string{room}); err != nil || sums[room].Read != m.ID {
 		t.Fatalf("summary = %+v, %v", sums, err)
+	}
+	// A file is written, renamed and read inside the sandbox too.
+	data := noise(1 << 20)
+	if err := c.PutFile(ctx, room, shaOf(data), int64(len(data)), bytes.NewReader(data)); err != nil {
+		t.Fatalf("put file: %v; output:\n%s", err, out.String())
+	}
+	fm := message(2)
+	fm.Room, fm.From, fm.Time, fm.Tier, fm.Text, fm.States = room, alpha, now, "", "", nil
+	fm.Files = []msgstore.File{{Name: "data.bin", Size: int64(len(data)), SHA256: shaOf(data)}}
+	fm = signedBy(sup, fm)
+	if _, err := c.Post(ctx, fm); err != nil {
+		t.Fatalf("post a file: %v", err)
+	}
+	r, _, err := c.GetFile(ctx, room, shaOf(data), fm.ID)
+	if err != nil {
+		t.Fatalf("get file: %v; output:\n%s", err, out.String())
+	}
+	defer r.Close()
+	if got, err := io.ReadAll(r); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("the file read back: %d bytes, %v", len(got), err)
 	}
 	// What the store wrote is in the store, and nowhere else.
 	ents, err := os.ReadDir(store)

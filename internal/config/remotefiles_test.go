@@ -29,7 +29,9 @@ func TestRemoteFilesValidation(t *testing.T) {
 		"ext dot":          {func(a *App) { a.Remote.Files.Extensions = []string{".pdf"} }, "extensions"},
 		"ext upper":        {func(a *App) { a.Remote.Files.Extensions = []string{"PDF"} }, "extensions"},
 		"ext dup":          {func(a *App) { a.Remote.Files.Extensions = []string{"pdf", "pdf"} }, "twice"},
-		"ext html":         {func(a *App) { a.Remote.Files.Extensions = []string{"pdf", "html"} }, "active content"},
+		"ext html":         {func(a *App) { a.Remote.Files.Extensions = []string{"pdf", "html", "htm"} }, ""},
+		"ext xhtml":        {func(a *App) { a.Remote.Files.Extensions = []string{"xhtml"} }, "active content"},
+		"ext xml":          {func(a *App) { a.Remote.Files.Extensions = []string{"xml"} }, "active content"},
 		"ext svg":          {func(a *App) { a.Remote.Files.Extensions = []string{"svg"} }, "active content"},
 		"ext mjs":          {func(a *App) { a.Remote.Files.Extensions = []string{"mjs"} }, "active content"},
 		"read_only upper":  {func(a *App) { a.Remote.Files.Enabled = true; a.Manager.ReadOnly = []string{".LEVER-FILES"} }, "read_only"},
@@ -87,8 +89,8 @@ func TestDefaultFilesExtensionsHoldNoActiveContent(t *testing.T) {
 func TestFilesDirectionsAndLoginSwitch(t *testing.T) {
 	a := filesApp()
 	a.Remote.Files.Enabled = true
-	if !a.FilesUploadsOn() || !a.FilesSharesOn() || len(a.FilesExcludedLogins()) != 0 {
-		t.Fatal("defaults: both directions on, nobody excluded")
+	if !a.FilesUploadsOn() || !a.FilesSharesOn() || !a.FilesScriptsOn() || len(a.FilesExcludedLogins()) != 0 {
+		t.Fatal("defaults: both directions and scripts on, nobody excluded")
 	}
 	no, yes := false, true
 	a.Remote.Files.Uploads, a.Remote.Files.Shares = &no, &yes
@@ -96,8 +98,12 @@ func TestFilesDirectionsAndLoginSwitch(t *testing.T) {
 		t.Fatal("uploads off")
 	}
 	a.Remote.Files.Shares = &no
-	if a.FilesSharesOn() {
+	if a.FilesSharesOn() || !a.FilesScriptsOn() {
 		t.Fatal("shares off")
+	}
+	a.Remote.Files.Scripts = &no
+	if a.FilesScriptsOn() {
+		t.Fatal("scripts off")
 	}
 	a.Remote.AllowedUsers[1].Files = &no
 	a.Remote.AllowedUsers[0].Files = &yes

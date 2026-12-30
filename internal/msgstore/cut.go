@@ -15,8 +15,8 @@ import (
 )
 
 // The calls a chat server with room records needs: the
-// room's top number, one message by id, the rows before a raised cut
-// deleted, and the bytes each party's lines hold.
+// room's top number, one message by id, the files its messages name, the
+// rows before a raised cut deleted, and the bytes each party's lines hold.
 
 // Top is the highest sequence number room has handed out (0 for a room
 // with none). A number at or below it is never handed out again.
@@ -43,6 +43,34 @@ func (s *Store) Message(room, id string) (Message, bool, error) {
 		return Message{}, false, nil
 	}
 	return rs.msgs[i].clone(), true, nil
+}
+
+// NamedFile is one file a poster's messages name: the poster's instance and
+// the file's SHA-256.
+type NamedFile struct{ Poster, SHA256 string }
+
+// NamedFiles is every file the messages of room dated from cut on name,
+// each with the time of the newest message of that poster that names it.
+func (s *Store) NamedFiles(room string, cut time.Time) (map[NamedFile]time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, err := s.view(room)
+	if err != nil {
+		return nil, err
+	}
+	out := map[NamedFile]time.Time{}
+	for _, m := range rs.msgs {
+		if m.Time.Before(cut) {
+			continue
+		}
+		for _, f := range m.Files {
+			k := NamedFile{poster(m.From), f.SHA256}
+			if m.Time.After(out[k]) {
+				out[k] = m.Time
+			}
+		}
+	}
+	return out, nil
 }
 
 // topLine carries a room's top number in a log that may hold no msg line

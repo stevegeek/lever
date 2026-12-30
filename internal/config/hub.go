@@ -350,7 +350,7 @@ func (a *App) checkHubHostPaths(rawCard string, rawServe, rawPins []string) erro
 var hubAppKeys = []string{"Name", "Description", "Hub", "Chat", "Remote"}
 
 // hubRemoteKeys are the remote fields a hub may set.
-var hubRemoteKeys = []string{"Enabled", "Port", "BaseURL", "AllowedUsers", "IdentityHeader", "Bind", "Push"}
+var hubRemoteKeys = []string{"Enabled", "Port", "BaseURL", "AllowedUsers", "IdentityHeader", "Bind", "Push", "Files"}
 
 // validateHub is Validate for a hub, an allowlist: name, description, a
 // central chat server and remote access to the chat page. Any other field,
@@ -384,8 +384,8 @@ func (a *App) validateHub() error {
 		return fmt.Errorf("config: hub: remote.%s is not available on a hub", k)
 	}
 	for _, u := range r.AllowedUsers {
-		if u.EffectiveTier() != TierOperator || len(u.Agents) > 0 || len(u.See) > 0 || u.Files != nil || u.Voice != nil {
-			return fmt.Errorf("config: hub: allowed_users %q is a contact or names agents, files or voice; "+
+		if u.EffectiveTier() != TierOperator || len(u.Agents) > 0 || len(u.See) > 0 || u.Voice != nil {
+			return fmt.Errorf("config: hub: allowed_users %q is a contact or names agents or voice; "+
 				"a hub has no agents, so every entry is a login (with an optional handle)", u.Login)
 		}
 	}

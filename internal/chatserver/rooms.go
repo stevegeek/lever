@@ -244,7 +244,8 @@ func (s *Server) guestCount(rv roomView, who Caller, n int64) {
 // sender is an open party of the caller (or the owner's system party in a
 // room with no other open instance, 2.4), every addressee and recipient an
 // open party, the time inside the clock's skew and not before cut, the
-// signature the caller's pinned key's.
+// signature the caller's pinned key's, each file one the caller put in the
+// room.
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	who, ten, ok := s.tenantOf(w, r)
 	if !ok {
@@ -301,8 +302,8 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row is not dated ahead of the server's clock")
 			return
 		}
-		if m.Kind != "" || m.Tier != "" || m.Key != "" || len(m.To) != 0 || len(m.States) != 0 {
-			refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row has no kind, tier, key, addressees or states")
+		if m.Kind != "" || m.Tier != "" || m.Key != "" || len(m.To) != 0 || len(m.States) != 0 || len(m.Files) != 0 {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row has no kind, tier, key, addressees, states or files")
 			return
 		}
 		if !identity.VerifyImport(key, identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text}, m.Sig) {
@@ -372,9 +373,16 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !identity.VerifyMessage(key, identity.MessageFields{
-		ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text,
+		ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text, Files: m.Files,
 	}, m.Sig) {
 		refuse(w, http.StatusForbidden, WordForbidden, "the signature does not verify")
+		return
+	}
+	if err := msgstore.CheckBody(m.Text, m.Files); err != nil {
+		storeErr(w, "post", err)
+		return
+	}
+	if !s.filesHeld(w, rv, who, m.Files) {
 		return
 	}
 	s.storePost(w, rv, who, ten, m, size)
@@ -404,6 +412,7 @@ func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *
 		return
 	}
 	s.guestCount(rv, who, int64(size))
+	s.sweepRotated(rv)
 	s.noteWaiting(who, stored)
 	rel := rv.relative(stored)
 	if rel.Seq == 0 {
@@ -638,6 +647,7 @@ func (s *Server) mark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.guestCount(rv, who, int64(size))
+	s.sweepRotated(rv)
 	writeJSON(w, struct{}{})
 }
 

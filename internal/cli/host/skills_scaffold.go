@@ -410,5 +410,5 @@ func adoptSkills(app *config.App, stateDir state.State) ([]skillSyncResult, erro
 }
 
 func skillFiles(app *config.App) skills.Files {
-	return skills.Files{On: app.FilesOn(), NoUploads: app.FilesOn() && !app.FilesUploadsOn(), NoShares: app.FilesOn() && !app.FilesSharesOn()}
+	return skills.Files{On: app.FilesOn(), NoShares: app.FilesOn() && !app.FilesSharesOn()}
 }

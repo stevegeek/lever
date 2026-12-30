@@ -46,8 +46,8 @@ function hubWith(parts = {}) {
     post: (body) => sent(body.text),
     read: () => ({ status: 204, body: '' }),
     wake: () => ({ status: 202, body: { state: 'starting' } }),
-    upload: () => ({ status: 201, body: { id: 'f'.repeat(32), name: 'report.pdf', size: 3, sha256: '0'.repeat(64) }, progress: [50, 100] }),
-    files: () => ({ status: 200, body: { files: [] } }),
+    upload: (body) => ({ status: 201, body: { id: `up-${body.form[0].name}`, name: body.form[0].name, size: body.form[0].size }, progress: [50, 100] }),
+    view: () => ({ status: 200, body: 'a,b\n1,2\n' }),
     transcribe: () => ({ status: 200, body: { text: 'hello from the mic' } }),
     speak: (body) => ({ status: 200, audio: `audio:${body.text}` }),
     ...parts,
@@ -60,7 +60,8 @@ function hubWith(parts = {}) {
     if (path === '/lever/api/agents') return (last = h.agents());
     if (path === '/lever/api/rooms') return h.rooms ? h.rooms() : derive(last);
     if (path.startsWith('/lever/api/agents/') && path.endsWith('/wake')) return h.wake(path);
-    if (path.startsWith('/lever/api/files/')) return method === 'POST' ? h.upload(body, path) : h.files(path);
+    if (/\/rooms\/[^/]+\/files(\/|$)/.test(path)) return method === 'POST' ? h.upload(body, path) : { status: 204, body: '' };
+    if (/\/files\/\d\/view$/.test(path)) return h.view(path);
     if (path === '/lever/api/voice/transcribe') return h.transcribe(body, path);
     if (path === '/lever/api/voice/speak') return h.speak(body, path);
     if (method === 'POST' && path.endsWith('/read')) return h.read(body, path);
@@ -1676,7 +1677,17 @@ test('push: another login on a shared device does not take the subscription', as
   assert.equal(envC.els.push.textContent, 'Turn on notifications');
 });
 
-const withFiles = (agents) => () => roster(agents, { files: { maxBytes: 1000, extensions: ['pdf', 'xlsm'] } });
+const FILES = { maxBytes: 1000, extensions: ['pdf', 'xlsm', 'csv', 'png', 'html'], uploads: true, scripts: true };
+const withFiles = (agents, over = {}) => () => roster(agents, { files: { ...FILES, ...over } });
+const file = (name, size = 3, lastModified = 1) => ({ name, size, lastModified });
+const uploads = (env) => env.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/files'));
+const press = async (env) => {
+  env.els.composer.dispatch('submit');
+  await tick(10);
+};
+// posted answers a post with the stored message, its files among it.
+const posted = (names = []) => (body) => ({ status: 201, body: own({ id: 's1', text: body.text, time: new Date().toISOString(),
+  files: names.map((name, n) => ({ n, name, size: 3, kind: 'other', preview: false })) }) });
 
 test('files off: no paperclip and no Files button', async () => {
   const env = await loadChat(hubWith());
@@ -1684,134 +1695,323 @@ test('files off: no paperclip and no Files button', async () => {
   assert.equal(env.els.files.hidden, true);
 });
 
-test('files on: paperclip and Files in a room of two, none in a room of more', async () => {
+test('files on: paperclip and Files in every room', async () => {
   const agents = withFiles([BOSS(), A('w1')]);
   const env = await loadChat(hubWith({ agents, rooms: withCore(agents) }));
-  assert.equal(env.els.attach.hidden, false);
-  assert.equal(env.els.files.hidden, false);
-  await env.clickRoom('# core');
-  assert.equal(env.els.attach.hidden, true);
-  assert.equal(env.els.files.hidden, true);
+  for (const room of ['boss', '# core']) {
+    if (room !== 'boss') await env.clickRoom(room);
+    assert.equal(env.els.attach.hidden, false, room);
+    assert.equal(env.els.files.hidden, false, room);
+  }
 });
 
-test('upload: one file field, progress, then the chat note through the normal send', async () => {
-  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]) }));
+test('uploads off: no paperclip, the Files button stays', async () => {
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()], { uploads: false }) }));
+  assert.equal(env.els.attach.hidden, true);
+  assert.equal(env.els.files.hidden, false);
+});
+
+test('a file uploads at once and goes with the message by its id, text or none', async () => {
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), post: posted(['report.pdf']) }));
   env.els.attach.dispatch('click');
   assert.equal(env.els.file.clicks, 1);
-  await env.pick({ name: 'report.pdf', size: 3 });
-  await env.runTimers();
-  const up = env.calls.find((c) => c.method === 'POST' && c.path === '/lever/api/files/boss');
+  assert.equal(env.els.file.accept, '.pdf,.xlsm,.csv,.png,.html');
+  await env.pick(file('report.pdf'));
+  const [up] = uploads(env);
+  assert.equal(up.path, `/lever/api/rooms/${R.boss}/files`);
   assert.deepEqual(up.body.form, [{ field: 'file', name: 'report.pdf', size: 3 }]);
   assert.equal(up.headers['X-Lever-Upload'], '1');
-  assert.ok(env.uploadNotes.some((t) => /50%/.test(t)), env.uploadNotes.join(' | '));
-  const s = sends(env);
-  assert.equal(s.length, 1);
-  assert.equal(s[0].body.text, '📎 uploaded report.pdf');
-  assert.equal(env.els.upload.hidden, true);
-  assert.equal(env.els.error.hidden, true);
+  assert.deepEqual(env.progress, [50, 100]);
+  assert.deepEqual(env.waiting(), ['pfile: report.pdf | 3 B']);
+  assert.equal(sends(env).length, 0, 'nothing is sent by itself');
+  await press(env);
+  assert.deepEqual(sends(env)[0].body.files, ['up-report.pdf']);
+  assert.equal(sends(env)[0].body.text, '');
+  assert.equal(env.els.pending.hidden, true);
+  assert.match(said(env)[0], /^msg mine: You .*report\.pdf/);
 });
 
-test('a file over the limit or of another type is refused before any request', async () => {
+test('a message without files names none', async () => {
   const env = await loadChat(hubWith({ agents: withFiles([BOSS()]) }));
-  await env.pick({ name: 'big.pdf', size: 5000 });
-  assert.match(env.els.error.textContent, /limit/);
-  await env.pick({ name: 'run.exe', size: 1 });
-  assert.match(env.els.error.textContent, /not accepted/);
-  assert.equal(env.count('POST', '/lever/api/files/'), 0);
+  await type(env, 'hi');
+  await press(env);
+  assert.deepEqual(Object.keys(sends(env)[0].body).sort(), ['key', 'text']);
+});
+
+test('a refused file says why, is not uploaded, and holds nothing up', async () => {
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]) }));
+  await env.pick(file('big.pdf', 5000), file('run.exe'), file('empty.pdf', 0));
+  assert.deepEqual(env.waiting(), ['pfile bad: big.pdf | Too big: 5 KB, the limit is 1000 B', "pfile bad: run.exe | Can't send .exe files", 'pfile bad: empty.pdf | This file is empty']);
+  assert.equal(uploads(env).length, 0);
+  assert.equal(env.els.send.disabled, true, 'nothing would go');
+  await type(env, 'hi');
+  assert.equal(env.els.send.disabled, false);
+  await press(env);
+  assert.equal(sends(env)[0].body.files, undefined);
+  assert.equal(env.els.pending.hidden, true, 'they go with the message they were left out of');
+});
+
+test('an upload under way blocks Send and says so', async () => {
+  let done;
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), upload: () => new Promise((r) => (done = r)) }));
+  await env.pick(file('a.pdf'));
+  await type(env, 'hi');
+  assert.equal(env.els.send.disabled, true);
+  assert.match(env.els.upload.textContent, /when the file is uploaded/);
+  await press(env);
   assert.equal(sends(env).length, 0);
+  done({ status: 201, body: { id: 'x1', name: 'a.pdf', size: 3 } });
+  await tick(5);
+  assert.equal(env.els.send.disabled, false);
+  assert.equal(env.els.upload.hidden, true);
 });
 
-test('an upload refusal shows its words and posts nothing', async () => {
-  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), upload: () => ({ status: 413, body: { error: 'too-large' } }) }));
-  await env.pick({ name: 'a.pdf', size: 3 });
-  await env.runTimers();
-  assert.match(env.els.error.textContent, /^Not uploaded: .*too large/);
-  assert.equal(sends(env).length, 0);
-});
-
-test('uploaded, but the chat note was refused: says so', async () => {
-  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), post: () => ({ status: 403, body: 'forbidden' }) }));
-  await env.pick({ name: 'a.pdf', size: 3 });
-  await env.runTimers();
-  assert.match(env.els.error.textContent, /^Uploaded report\.pdf, but the chat message was not sent/);
-});
-
-test('an upload after a send that was not stored posts no note, and the resend keeps its key', async () => {
+test('a failed upload can be tried again or removed', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({
-    agents: withFiles([BOSS()]),
-    post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }),
-  }));
-  await type(env, 'hello');
-  env.els.composer.dispatch('submit');
-  await tick(10);
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), upload: () => (++n % 2 ? { status: 429, body: { error: 'busy' } } : { status: 201, body: { id: `x${n}`, name: 'a.pdf', size: 3 } }) }));
+  await env.pick(file('a.pdf'));
+  assert.match(env.waiting()[0], /^pfile bad: a\.pdf \| Other uploads are under way Try again$/);
+  assert.equal(env.els.send.disabled, true);
+  assert.match(env.els.upload.textContent, /did not upload/);
+  env.find(env.els.pending, 'pagain').dispatch('click');
+  await tick(5);
+  assert.deepEqual(env.waiting(), ['pfile: a.pdf | 3 B']);
+  await env.pick(file('b.pdf'));
+  env.unattach(1);
+  assert.equal(env.els.send.disabled, false);
+  env.unattach(0);
+  assert.equal(env.els.pending.hidden, true);
+  assert.equal(env.focused(), env.els.attach);
+  assert.equal(env.count('DELETE', `/lever/api/rooms/${R.boss}/files/x2`), 1, 'an uploaded one is dropped at the server');
+});
+
+test('at most two uploads at once and eight files; pasted pictures get names of their own', async () => {
+  const waiting = [];
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), upload: (body) => new Promise((r) => waiting.push(() => r({ status: 201, body: { id: body.form[0].name, name: body.form[0].name, size: 3 } }))) }));
+  await env.pick(...Array.from({ length: 10 }, (_, i) => file('image.png', 3, i)));
+  assert.equal(env.els.pending.children.length, 8);
+  assert.match(env.els.error.textContent, /8 files at most: 2 left out/);
+  assert.equal(uploads(env).length, 2);
+  while (waiting.length) {
+    waiting.shift()();
+    await tick(5);
+  }
+  assert.deepEqual(uploads(env).map((u) => u.body.form[0].name), ['image.png', ...[2, 3, 4, 5, 6, 7, 8].map((i) => `image-${i}.png`)]);
+  await env.pick(file('image.png', 3, 0));
+  assert.equal(env.els.pending.children.length, 8, 'the same file twice is one');
+});
+
+test('a paste attaches the picture and keeps the text that came with it', async () => {
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]) }));
+  let stopped = 0;
+  const paste = (files, text) => env.els.text.dispatch('paste', { clipboardData: { files, getData: () => text }, preventDefault: () => stopped++ });
+  paste([], 'only text');
+  paste([file('image.png')], 'cells');
+  assert.equal(stopped, 0);
+  paste([file('image.png', 4, 2)], '');
+  assert.equal(stopped, 1);
+  await tick(5);
+  assert.equal(env.els.pending.children.length, 2);
+});
+
+test('switching chats during an upload keeps the file with its own chat', async () => {
+  let done;
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS(), A('w1')]), upload: () => new Promise((r) => (done = r)) }));
+  await env.pick(file('a.pdf'));
+  await openRow(env, 'w1');
+  assert.equal(env.els.pending.hidden, true);
+  assert.equal(env.els.send.disabled, false);
+  done({ status: 201, body: { id: 'x1', name: 'a.pdf', size: 3 } });
+  await tick(5);
+  assert.equal(env.els.pending.hidden, true);
+  await openRow(env, 'boss');
+  assert.deepEqual(env.waiting(), ['pfile: a.pdf | 3 B']);
+});
+
+test('a send without an answer keeps its files and its key; a reload brings them back', async () => {
+  const hub = hubWith({ agents: withFiles([BOSS()]), post: () => ({ status: 500, body: 'boom' }) });
+  const env = await loadChat(hub);
+  await env.pick(file('a.pdf'));
+  await press(env);
   assert.match(env.els.error.textContent, /^Not stored/);
-  await env.pick({ name: 'report.pdf', size: 3 });
+  const again = await loadChat(hub, { store: env.store });
+  assert.deepEqual(again.waiting(), ['pfile: a.pdf | 3 B']);
+  await press(again);
+  assert.deepEqual(sends(again)[0].body, sends(env)[0].body);
+  // With another file it is another message.
+  await again.pick(file('b.pdf'));
+  await press(again);
+  assert.notEqual(sends(again)[1].body.key, sends(env)[0].body.key);
+  assert.deepEqual(sends(again)[1].body.files, ['up-a.pdf', 'up-b.pdf']);
+});
+
+test('files the server no longer holds upload again', async () => {
+  let n = 0;
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), post: (b) => (++n === 1 ? { status: 409, body: { error: 'no-file' } } : posted(['a.pdf'])(b)) }));
+  await env.pick(file('a.pdf'));
+  await press(env);
+  assert.match(env.els.error.textContent, /waited too long/);
+  assert.equal(uploads(env).length, 2);
+  await press(env);
+  assert.equal(sends(env).length, 2);
+  assert.equal(env.els.pending.hidden, true);
+});
+
+test('a message given up on keeps its files; Discard drops them', async (t) => {
+  const clk = clock(t);
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), post: () => ({ down: true }) }));
+  await env.pick(file('a.pdf'));
+  await press(env);
+  assert.equal(env.els.pending.children[0].children[1].hidden, true, 'a file on its way stays');
+  await type(env, 'something else');
+  for (let i = 0; i < 40 && env.els.conn.textContent === WAITING; i++) await nextTry(env, clk);
+  assert.match(env.els.conn.textContent, /Not sent: “a\.pdf”/);
+  env.els.discard.dispatch('click');
+  assert.equal(env.els.pending.hidden, true);
+  assert.equal(env.els.text.value, 'something else');
+});
+
+const FROM_BOSS = msg(1, { text: 'Here.', time: new Date().toISOString(), files: [
+  { n: 0, name: 'shot.png', size: 5, kind: 'image', preview: true }, { n: 1, name: 'sales.html', size: 900, kind: 'page', preview: true },
+  { n: 2, name: 'n.csv', size: 9, kind: 'csv', preview: true }, { n: 3, name: 'brief.pdf', size: 9, kind: 'pdf', preview: true }] });
+const shows = (messages) => () => ({ status: 200, body: { messages } });
+
+test('a message shows its pictures and cards, once built', async () => {
+  let text = 'Here.';
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), history: () => shows([{ ...FROM_BOSS, text }])() }));
+  const block = env.find(env.els.list, 'mfiles');
+  assert.equal(block.children.length, 4);
+  const [shot, page, , pdf] = block.children;
+  assert.equal(shot.children[0].attrs.src, `/lever/api/rooms/${R.boss}/messages/m001/files/0/view`);
+  assert.equal(env.find(page, 'dl').attrs.href, `/lever/api/rooms/${R.boss}/messages/m001/files/1`);
+  assert.equal(env.find(page, 'fbtn').attrs['aria-label'], 'Open sales.html');
+  assert.equal(env.find(pdf, 'fbtn'), undefined, 'a PDF is downloaded only');
+  text = 'Changed.';
+  env.streams[0].emit('update', { data: JSON.stringify({ room: R.boss }) });
   await env.runTimers();
-  assert.equal(sends(env).length, 1, 'no note while the message is unclear');
-  assert.match(env.els.error.textContent, /^Uploaded report\.pdf\. No chat message was sent about it/);
-  env.els.composer.dispatch('submit');
-  await tick(10);
-  const posts = sends(env);
-  assert.equal(posts.length, 2);
-  assert.equal(posts[1].body.text, 'hello');
-  assert.equal(posts[0].body.key, posts[1].body.key, 'the resend must reuse the key');
+  assert.match(env.rows()[0], /Changed/);
+  assert.equal(env.find(env.els.list, 'mfiles'), block, 'a new render moves it: a picture is not loaded again');
+  shot.children[0].dispatch('error');
+  assert.equal(block.children[0].className, 'fcard', 'a picture that is gone becomes a card');
 });
 
-test('files panel: names are text, links only to lever\'s download route', async () => {
-  const evil = '<img src=x onerror=alert(1)>.pdf';
-  const id = 'e'.repeat(32);
-  const env = await loadChat(hubWith({
-    agents: withFiles([BOSS()]),
-    files: () => ({ status: 200, body: { files: [
-      { id, name: evil, size: 2048, at: '2026-10-07T10:00:00Z', direction: 'received' },
-      { id: '../../api/v1/x', name: 'bad', size: 1, direction: 'sent' },
-    ] } }),
-  }));
-  env.els.files.dispatch('click');
-  await tick(5);
-  assert.equal(env.els.filespanel.hidden, false);
-  const rows = env.els.filelist.children;
-  assert.equal(rows.length, 1);
-  const a = rows[0].children.find((c) => c.tag === 'a');
-  assert.equal(a.textContent, evil);
-  assert.equal(a.attrs.href, `https://mac.ts.net/lever/api/files/boss/${id}`);
-  assert.equal(a.attrs.download, '');
-  assert.match(rows[0].textContent, /From boss/);
-  assert.match(rows[0].textContent, /2 KB/);
+test('files uploaded again after a lost answer go under the same key', async () => {
+  const answers = [{ status: 500, body: 'boom' }, { status: 409, body: { error: 'no-file' } }, posted(['a.pdf'])];
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), post: (b) => { const a = answers.shift(); return typeof a === 'function' ? a(b) : a; } }));
+  await env.pick(file('a.pdf'));
+  for (let i = 0; i < 3; i++) await press(env);
+  assert.equal(uploads(env).length, 2);
+  assert.equal(new Set(sends(env).map((s) => s.body.key)).size, 1, 'the first may have been stored');
+  assert.equal(sends(env).length, 3);
+  assert.equal(env.els.pending.hidden, true);
 });
 
-test('files panel closes and clears when the chat changes', async () => {
-  const env = await loadChat(hubWith({ agents: withFiles([BOSS(), A('w1')]),
-    files: () => ({ status: 200, body: { files: [{ id: 'e'.repeat(32), name: 'a.pdf', size: 1, direction: 'sent' }] } }) }));
-  env.els.files.dispatch('click');
-  await tick(5);
-  assert.equal(env.els.files.attrs['aria-expanded'], 'true', 'the icon button says the panel is open');
-  assert.equal(env.els.files.children.length, 0, 'no label text is written over the icon');
-  env.els.back.dispatch('click');
-  assert.equal(env.els.filespanel.hidden, true);
-  assert.equal(env.els.filelist.children.length, 0);
-  assert.equal(env.els.files.attrs['aria-expanded'], 'false');
+test('busy: the same message is still being stored, and is sent again under its key', async (t) => {
+  const clk = clock(t);
+  let n = 0;
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), post: (b) => (++n === 1 ? { status: 429, body: { error: 'busy' } } : posted(['a.pdf'])(b)) }));
+  await env.pick(file('a.pdf'));
+  await press(env);
+  for (let i = 0; i < 5 && sends(env).length < 2; i++) await nextTry(env, clk);
+  assert.equal(sends(env).length, 2);
+  assert.equal(sends(env)[0].body.key, sends(env)[1].body.key);
+  assert.equal(uploads(env).length, 1);
 });
 
-test('the Files button toggles the panel and its expanded state', async () => {
-  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), files: () => ({ status: 200, body: { files: [] } }) }));
-  env.els.files.dispatch('click');
+test('a file the server would refuse says why, and has no links', async () => {
+  const day = 86400000;
+  for (const [over, m, why] of [
+    [{}, { time: new Date(Date.now() - 31 * day).toISOString() }, /No longer kept/],
+    [{ extensions: ['png'] }, {}, /This type is not taken here/],
+    [{ maxBytes: 4 }, {}, /Too big for here/],
+  ]) {
+    const env = await loadChat(hubWith({ agents: withFiles([BOSS()], over), history: shows([{ ...FROM_BOSS, ...m }]) }));
+    const page = env.find(env.els.list, 'mfiles').children[1];
+    assert.match(page.textContent, why);
+    assert.equal(env.find(page, 'dl'), undefined);
+    assert.equal(env.find(page, 'fbtn'), undefined);
+  }
+});
+
+test('previews off: no Open, one note, and a page asks before its download', async () => {
+  const off = { ...FROM_BOSS, previewsOff: true };
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), history: shows([off]) }));
+  const block = env.find(env.els.list, 'mfiles');
+  assert.equal(env.find(block, 'fbtn'), undefined);
+  assert.equal(env.find(block, 'shot'), undefined);
+  assert.equal(block.textContent.split('Previews are off for this agent').length, 2);
+  let stopped = 0;
+  const [pic, page] = block.children;
+  env.find(pic, 'dl').dispatch('click', { preventDefault: () => stopped++ });
+  assert.equal(stopped, 0);
+  env.find(page, 'dl').dispatch('click', { preventDefault: () => stopped++ });
+  assert.equal(stopped, 1);
+  assert.equal(env.els.filewarn.open, true);
+  assert.match(env.els.warntext.textContent, /can reach the internet/);
+  assert.equal(env.els.warnget.attrs.href, env.find(page, 'dl').attrs.href);
+});
+
+test('previews off: a file that can call out asks before its download too', async () => {
+  const files = ['n.csv', 'brief.pdf', 'old.xlsm'].map((name, n) => ({ n, name, size: 9, kind: ['csv', 'pdf', 'other'][n], preview: false }));
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), history: shows([{ ...FROM_BOSS, files, previewsOff: true }]) }));
+  const asked = env.find(env.els.list, 'mfiles').children.slice(0, 3).map((c) => {
+    let stopped = false;
+    env.find(c, 'dl').dispatch('click', { preventDefault: () => (stopped = true) });
+    return stopped;
+  });
+  assert.deepEqual(asked, [false, true, true]);
+});
+
+test('a page opens in a locked frame, only after its notice', async () => {
+  for (const scripts of [true, false]) {
+    const env = await loadChat(hubWith({ agents: withFiles([BOSS()], { scripts }), history: shows([FROM_BOSS]) }));
+    const b = env.find(env.find(env.els.list, 'mfiles').children[1], 'fbtn');
+    b.dispatch('click');
+    assert.equal(env.els.fileview.open, true);
+    assert.equal(env.focused(), env.els.fileclose);
+    const view = env.els.filebody.children[0];
+    assert.equal(/can run scripts/.test(view.textContent), scripts);
+    assert.match(view.textContent, /made by boss.*It can't see your login or this chat\. Don't type passwords into it\./);
+    assert.equal(view.children.some((n) => n.tag === 'iframe'), false);
+    env.find(view, 'fbtn').dispatch('click');
+    const frame = view.children[1];
+    assert.equal(frame.attrs.sandbox, scripts ? 'allow-scripts' : '');
+    assert.equal(frame.attrs.src, `/lever/view/${R.boss}/m001/1`);
+    assert.match(view.children[0].textContent, /made by boss/);
+    env.els.fileclose.dispatch('click');
+    assert.equal(env.els.fileview.open, false);
+    assert.equal(env.els.filebody.children.length, 0);
+    assert.equal(env.focused(), b);
+  }
+});
+
+test('a table opens with its rows; a file that is gone says so', async () => {
+  let view = { status: 200, body: 'a,b\n1,2\n3,4\n' };
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), history: shows([FROM_BOSS]), view: () => view }));
+  const b = env.find(env.find(env.els.list, 'mfiles').children[2], 'fbtn');
+  b.dispatch('click');
   await tick(5);
+  assert.match(env.els.filesub.textContent, /^boss · 3 rows · 9 B · ./);
+  assert.equal(env.els.filebody.textContent, 'ab1234');
+  assert.equal(env.els.filetab.attrs.href, `/lever/file/${R.boss}/m001/2#1`);
+  view = { status: 410, body: { error: 'gone' } };
+  b.dispatch('click');
+  await tick(5);
+  assert.match(env.els.filebody.textContent, /gone/);
+});
+
+test('the Files button lists the files of the loaded messages', async () => {
+  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]), history: shows([FROM_BOSS, msg(2)]) }));
+  env.els.files.dispatch('click');
   assert.equal(env.els.filespanel.hidden, false);
   assert.equal(env.els.files.attrs['aria-expanded'], 'true');
+  assert.equal(env.els.filelist.children.length, 4);
+  assert.match(env.els.filelist.children[1].textContent, /^boss · .*sales\.html/);
+  assert.equal(env.count('GET', '/lever/api/files'), 0);
   env.els.files.dispatch('click');
   assert.equal(env.els.filespanel.hidden, true);
-  assert.equal(env.els.files.attrs['aria-expanded'], 'false');
-  assert.equal(env.els.files.textContent, '', 'the button keeps its icon, not a text label');
-});
-
-test('the chat note names the file as the server stored it', async () => {
-  const env = await loadChat(hubWith({ agents: withFiles([BOSS()]),
-    upload: () => ({ status: 201, body: { id: 'f'.repeat(32), name: '_bashrc.pdf', size: 3, sha256: '0'.repeat(64) } }) }));
-  await env.pick({ name: '.bashrc.pdf', size: 3 });
-  await env.runTimers();
-  assert.equal(sends(env)[0].body.text, '📎 uploaded _bashrc.pdf');
+  assert.equal(env.els.filelist.children.length, 0);
+  assert.equal(env.els.files.textContent, '', 'the button keeps its icon');
 });
 
 test('push and files together: both buttons work', async () => {
@@ -1823,10 +2023,8 @@ test('push and files together: both buttons work', async () => {
   env.els.push.dispatch('click');
   await tick(20);
   assert.equal(env.els.push.textContent, 'Turn off notifications');
-  await env.pick({ name: 'a.pdf', size: 3 });
-  await env.runTimers();
-  assert.equal(env.count('POST', '/lever/api/files/boss'), 1);
-  assert.equal(sends(env).length, 1);
+  await env.pick(file('a.pdf'));
+  assert.equal(uploads(env).length, 1);
 });
 
 test('push: under Trusted Types the worker URL comes from the lever-sw policy', async () => {
@@ -1848,28 +2046,6 @@ test('push: under Trusted Types the worker URL comes from the lever-sw policy', 
   await tick(20);
   assert.equal(env.push.registerCalls.length, 2);
   assert.equal(env.tt.refused, 0);
-});
-
-test('uploads off: no paperclip, the Files panel stays', async () => {
-  const env = await loadChat(hubWith({ agents: () => roster([BOSS()], { files: { maxBytes: 1000, extensions: ['pdf'], uploads: false, shares: true } }) }));
-  assert.equal(env.els.attach.hidden, true);
-  assert.equal(env.els.files.hidden, false);
-});
-
-test('shares off: a share is listed without a link, an upload keeps its link', async () => {
-  const env = await loadChat(hubWith({
-    agents: () => roster([BOSS()], { files: { maxBytes: 1000, extensions: ['pdf'], uploads: true, shares: false } }),
-    files: () => ({ status: 200, body: { files: [
-      { id: 'e'.repeat(32), name: 'v3.xlsm', size: 10, direction: 'received' },
-      { id: 'f'.repeat(32), name: 'mine.pdf', size: 10, direction: 'sent' },
-    ] } }),
-  }));
-  env.els.files.dispatch('click');
-  await tick(5);
-  const [share, mine] = env.els.filelist.children;
-  assert.equal(share.children.find((c) => c.tag === 'a').attrs.href, undefined);
-  assert.match(share.textContent, /downloads of shared files are off/);
-  assert.equal(mine.children.find((c) => c.tag === 'a').attrs.href, `https://mac.ts.net/lever/api/files/boss/${'f'.repeat(32)}`);
 });
 
 const withVoice = (agents, voice = { maxSeconds: 300 }) => () => roster(agents, { voice });
@@ -4687,11 +4863,9 @@ test('reconnect: a hidden page asks nothing until it shows again; after a sleep 
 
 test('under a front\'s path prefix every request, stream and link stays under it', async () => {
   const AT = '/s/one';
-  const id = 'e'.repeat(32);
   const inner = hubWith({
     agents: () => ({ ...withFiles([BOSS(), A('w1')])(), body: { ...withFiles([BOSS(), A('w1')])().body, readAloud: true, speech: SPEECH } }),
-    history: () => ({ status: 200, body: { messages: [msg(1, { text: 'Hello there.' })] } }),
-    files: () => ({ status: 200, body: { files: [{ id, name: 'a.pdf', size: 1, at: '2026-10-07T10:00:00Z', direction: 'received' }] } }),
+    history: () => ({ status: 200, body: { messages: [{ ...FROM_BOSS, text: 'Hello there.' }] } }),
   });
   const outside = [];
   const hub = (method, path, body) => {
@@ -4705,12 +4879,20 @@ test('under a front\'s path prefix every request, stream and link stays under it
   assert.deepEqual(env.streams.map((s) => s.url), [`${AT}/lever/api/events`]);
   env.els.files.dispatch('click');
   await tick(5);
-  assert.equal(env.els.filelist.children[0].children.find((c) => c.tag === 'a').attrs.href, `https://mac.ts.net${AT}/lever/api/files/boss/${id}`);
-  await env.pick({ name: 'report.pdf', size: 3 });
+  const block = env.find(env.els.list, 'mfiles');
+  const file1 = `${AT}/lever/api/rooms/${R.boss}/messages/m001/files`;
+  assert.equal(block.children[0].children[0].attrs.src, `${file1}/0/view`);
+  assert.equal(env.find(env.els.filelist, 'dl').attrs.href, `${file1}/0`);
+  env.find(block, 'fbtn').dispatch('click');
+  env.find(env.els.filebody, 'fbtn').dispatch('click');
+  assert.equal(env.els.filebody.children[0].children[1].attrs.src, `${AT}/lever/view/${R.boss}/m001/1`);
+  assert.equal(env.els.filetab.attrs.href, `${AT}/lever/file/${R.boss}/m001/1#1`);
+  await env.pick(file('report.pdf'));
+  await press(env);
   await env.runTimers();
   speaker(env).dispatch('click');
   await tick(10);
-  for (const p of ['files/boss', `rooms/${R.boss}/messages`, 'voice/speak']) assert.equal(env.count('POST', `${AT}/lever/api/${p}`), 1, p);
+  for (const p of [`rooms/${R.boss}/files`, `rooms/${R.boss}/messages`, 'voice/speak']) assert.equal(env.count('POST', `${AT}/lever/api/${p}`), 1, p);
   assert.deepEqual(outside, []);
   // The policy cannot name the worker under a prefix: no button, no worker.
   assert.equal(env.els.push.hidden, true);

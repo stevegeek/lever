@@ -233,7 +233,7 @@ func pageOf(n int) string {
 // TestBreaches: each kind of bad answer is a breach: counted, the
 // connection dropped, and calls refused while the client backs off.
 func TestBreaches(t *testing.T) {
-	huge := `{"protocol":2,"caller":"` + inst + `","pad":"` + strings.Repeat("a", chatserver.MaxResponse) + `"}`
+	huge := `{"protocol":3,"caller":"` + inst + `","pad":"` + strings.Repeat("a", chatserver.MaxResponse) + `"}`
 	cases := []struct {
 		name string
 		body string
@@ -254,7 +254,7 @@ func TestBreaches(t *testing.T) {
 			func(c *Client) error { _, err := c.Summary(context.Background(), alpha, []string{rm}); return err }},
 		{"an unread count out of bounds", `{"rooms":{"` + rm + `":{"unread":100}}}`,
 			func(c *Client) error { _, err := c.Summary(context.Background(), alpha, []string{rm}); return err }},
-		{"a bad card", `{"protocol":2,"caller":"` + inst + `","card":{"v":1}}`,
+		{"a bad card", `{"protocol":3,"caller":"` + inst + `","card":{"v":1}}`,
 			func(c *Client) error { _, err := c.Hello(context.Background()); return err }},
 		{"a post with no number", `{"seq":0}`, func(c *Client) error { _, err := c.Post(context.Background(), message(1)); return err }},
 		{"an empty page with more", `{"messages":[],"more":true}`,
@@ -268,7 +268,7 @@ func TestBreaches(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(t)
-			f.answer(`{"protocol":2,"caller":"` + inst + `"}`)
+			f.answer(`{"protocol":3,"caller":"` + inst + `"}`)
 			c := newPlain(f.sock)
 			t.Cleanup(c.Close)
 			clk := &clock{t: t0}
@@ -283,7 +283,7 @@ func TestBreaches(t *testing.T) {
 			if st := c.Stats(); st.Breaches != 1 {
 				t.Fatalf("breaches = %d", st.Breaches)
 			}
-			f.answer(`{"protocol":2,"caller":"` + inst + `"}`)
+			f.answer(`{"protocol":3,"caller":"` + inst + `"}`)
 			if _, err := c.Hello(context.Background()); !errors.Is(err, ErrBackoff) {
 				t.Fatalf("during the back-off = %v", err)
 			}
@@ -374,25 +374,25 @@ func TestVersion(t *testing.T) {
 	c := newPlain(f.sock)
 	t.Cleanup(c.Close)
 	words := "run the chat server on a hub of this version, and upgrade every instance of that hub together"
-	f.answer(`{"protocol":3,"caller":"` + inst + `"}`)
-	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 3 and the caller 2: "+words) {
+	f.answer(`{"protocol":4,"caller":"` + inst + `"}`)
+	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 4 and the caller 3: "+words) {
 		t.Fatalf("newer server = %v", err)
 	}
 	f.answer(`{"protocol":1,"caller":"` + inst + `"}`)
-	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 1 and the caller 2: "+words) {
+	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 1 and the caller 3: "+words) {
 		t.Fatalf("older server = %v", err)
 	}
 	// A server that refuses this caller's version (426) is ErrVersion with
 	// the server's words.
 	f.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(chatserver.ProtocolHeader) != "2" {
+		if r.Header.Get(chatserver.ProtocolHeader) != "3" {
 			t.Errorf("the call carries protocol %q", r.Header.Get(chatserver.ProtocolHeader))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUpgradeRequired)
-		_, _ = w.Write([]byte(`{"error":"protocol","detail":"` + chatserver.VersionText(3, 2) + `"}`))
+		_, _ = w.Write([]byte(`{"error":"protocol","detail":"` + chatserver.VersionText(4, 3) + `"}`))
 	}))
-	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 3 and the caller 2: "+words) {
+	if _, err := c.Hello(context.Background()); !errors.Is(err, ErrVersion) || !strings.Contains(err.Error(), "speaks protocol 4 and the caller 3: "+words) {
 		t.Fatalf("426 = %v", err)
 	}
 }

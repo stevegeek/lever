@@ -357,6 +357,9 @@ remote:
   live and retired rooms and 1,024 deleted ones (each removed 30 days after its deletion), and writes
   at most 600 records an hour. Reads in other owners' rooms are bounded to 3,000 a minute per
   instance.
+- **Quotas of files**, apart from those of messages ([files](#files-on-the-server)):
+  `files_store_mib` (2,048: the files in the instance's rooms, whoever sent them) and
+  `files_bytes_mib` (1,024 an hour: the files the instance sends, in anyone's rooms).
 
 The hub itself is an instance too: its operators make rooms on its page with agents of the instances
 it serves, and its broker is a client of its own server over the socket.
@@ -384,6 +387,38 @@ together; other rooms are read from disk when asked for. Past the bound, the ins
 take the most loses its least recently used one. The process sets a Go memory limit of 48 MiB, to stay
 under 64 MiB while it reads full rooms; `GOMEMLIMIT` in the hub's environment sets another.
 
+### Files on the server
+
+A message can name up to 8 files: each one's name, size and SHA-256, all covered by the message's
+signature. The bytes are kept by the chat server, local or central, in the store of the room's owner
+and apart from the room's log (`files/<room>/<instance>.<sha256>` in that store). An instance puts the
+bytes in the room first and then posts the message that names them.
+
+- **Who may put a file**: an instance that may post in the room, checked when the bytes start and
+  again when they end. The server keeps the bytes only when they have the size and the SHA-256 they
+  were announced with. A message that names a file its instance has not put in that room is refused
+  (409 `no-file`).
+- **Who may fetch one**: an instance that may read a message that names it, by the same rule as the
+  history. Every other request gets the same 404, so nobody learns from an answer whether a room, a
+  message or a file exists. An instance that left a room can still fetch the files of the messages it
+  can still read.
+- **How long**: 30 days after the message; then the answer is 410 `gone`. A file sent again in a later
+  message is kept for that message's 30 days. A file no message names goes an hour after it was put.
+  When a message goes (the room is cleared or deleted, or its log is full), so do the files only it
+  named.
+- **How large**: a file is at most 100 MiB. The files in one owner's rooms take at most
+  `files_store_mib` (2 GiB). Other instances hold at most an eighth of that each, and half of it all
+  together. Each instance puts at most `files_bytes_mib` (1 GiB) an hour. A file counts as at least
+  64 KiB in each of these. Past the hour's bytes the server answers 429 `quota`; past a store's bound
+  507 `full`. A local server, and a hub's own rooms, have the 2 GiB bound and no hourly one.
+- **Files never push out messages**: they do not count against `store_mib` or `bytes_mib`. The server
+  takes no file that would leave less than 1 GiB free on its disk (507 `full`).
+- **At once**: an instance has at most 4 file transfers under way (429 `busy` past that), and each must
+  end within a minute and the time its bytes take at 128 KiB a second.
+
+A reader checks the size and the SHA-256 of what it fetches against the signed message, so a server
+cannot give it other bytes. The server can read every file, as it can every message.
+
 ### On an instance that uses it
 
 ```yaml
@@ -406,7 +441,7 @@ key. The server accepts a client only if its key is pinned; the instance accepts
 its key is the pinned server card's. There is no certificate authority and no trust in host names.
 The handshake must finish in 10 s, and each address (an IPv4 address or an IPv6 /64) may hold at most
 8 handshakes that have not proved a key yet. Every call carries the protocol version; a server and a
-client of another version refuse each other on every call with "chat: this server speaks protocol 2
+client of another version refuse each other on every call with "chat: this server speaks protocol 3
 and the caller N: run the chat server on a hub of this version, and upgrade every instance of that
 hub together".
 
@@ -418,9 +453,9 @@ instead.
 
 The hub that runs the server, its host and anyone with its server key:
 
-- **Read** every message of every room of every instance it serves, and the logins of the people who
+- **Read** every message and every file of every room of every instance it serves, and the logins of the people who
   post, read or are addressed. There is no end-to-end encryption.
-- **Drop, delay or reorder** messages, and **stop all chat** for an instance, the manager's messages
+- **Drop, delay or reorder** messages, withhold files, and **stop all chat** for an instance, the manager's messages
   to its workers included. Chat fails closed.
 - **Withhold a change**: keep serving the last record a reader saw. A removal can be delayed this way
   for that reader for at most 72 hours, since an owner signs its rooms with other instances again
@@ -430,7 +465,7 @@ The hub that runs the server, its host and anyone with its server key:
   carry no signature. Nothing in a broker decides a delivery, a permission or a wake by them.
 - **Learn** when an instance is online.
 
-It **cannot** forge or change a message of an instance a reader pins, add a member to a room or change
+It **cannot** forge or change a message, or a file it names, of an instance a reader pins, add a member to a room or change
 a key in a record, serve two records at one revision, bring back a deleted room, or cause a delivery.
 It **can** answer in the name of an instance a reader does not pin: such messages are unverified,
 shown to people with a mark and never given to an agent.
@@ -726,7 +761,7 @@ start on it. **The operator moves the old state away and starts again**, and the
   (`chat.serve.instances`). **Upgrade every instance and the hub together**: the protocol changed.
 - **Rooms with other instances** are made again on their owner's page, and each instance that takes
   part gives the owner's pin a `join` block.
-- **What stays**: the instance's identity and key, contact files (kept by login, not by room), push
+- **What stays**: the instance's identity and key, push
   subscriptions (a push carries the new room id), the sent ledger and the operator record. Read marks
   were in the old store: unread counts start at zero. The chat page clears what it kept in the browser
   (open room, drafts, unsent messages) once.

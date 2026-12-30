@@ -14,7 +14,9 @@
 # agent route exists; a room made through the page is a record the hub signs
 # (0600 on disk) and the server serves the member, listing the member's
 # agent; a person's post is read back on the page and by the member, signed
-# by the hub's key; a message that waits for a member that is away runs
+# by the hub's key; files go both ways between the page and the member with
+# the same bytes, are viewed on the page unless the member closed that, and a
+# refused type is refused at the upload; a message that waits for a member that is away runs
 # its wake command, once in min_interval; the member's post shows on the hub's page, verified; an
 # unlisted agent of the member and a forged signature are refused by the
 # server; in a room with agents of two instances a plain @agent reaches the
@@ -152,6 +154,8 @@ remote:
   enabled: true
   base_url: https://$SERVE_HOST
   port: $RP
+  files:
+    enabled: true
   allowed_users:
     - alice@example.com
     - { login: bob@example.com, handle: bob }
@@ -242,7 +246,7 @@ checkx "a comma-joined login: 403" '[ "$(code "alice@example.com,bob@example.com
 checkx "another Host: 403" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Host: evil.example.com" -H "Tailscale-User-Login: alice@example.com" "http://127.0.0.1:$RP/lever/api/agents")" = 403 ]'
 ag=$(H alice@example.com GET /lever/api/agents); show "$ag"
 checkx "the agent list is empty, the login an operator" '[ "$(printf "%s" "$ag" | jf "len(d[\"agents\"]) == 0 and d.get(\"tier\") == \"operator\"")" = True ]'
-for p in /lever/api/agents/x/info /lever/api/agents/x/live /lever/api/files/x /lever/api/templates /lever/terminal/x /lever/go/x/chat; do
+for p in /lever/api/agents/x/info /lever/api/agents/x/live /lever/api/templates /lever/terminal/x /lever/go/x/chat; do
 	checkx "no agent route: GET $p is 404" '[ "$(code alice@example.com GET "$p")" = 404 ]'
 done
 checkx "no agent route: POST wake is 404" '[ "$(code alice@example.com POST /lever/api/agents/x/wake -H "Content-Type: application/json" -d "{}")" = 404 ]'
@@ -377,6 +381,56 @@ M3="hub-e2e-forged-$$"
 out=$(sp -room "$RID" -from-agent planner -signer stranger -text "$M3"); show "$out"
 checkx "a post signed with another key is refused by the server" '[[ "$out" == *"does not verify"* ]]'
 checkx "neither shows on the page" '! hasmsg "$RID" "\"$M2\" in m.get(\"text\", \"\") or \"$M3\" in m.get(\"text\", \"\")"'
+
+say "files, from the page to the member and back"
+mkdir -p "$WORK/files"
+printf '\211PNG\r\n\032\nhub-e2e' > "$WORK/files/shot.png"
+printf 'a,b\n1,2\n' > "$WORK/files/data.csv"
+printf '<!doctype html><title>t</title><p>hub-e2e page' > "$WORK/files/page.html"
+printf '<svg xmlns="http://www.w3.org/2000/svg"/>' > "$WORK/files/x.svg"
+# fup <file>: alice uploads it for a message in RID; the answer and the status.
+fup() { H alice@example.com POST "/lever/api/rooms/$RID/files" -H "Sec-Fetch-Site: same-origin" -H "X-Lever-Upload: 1" -F "file=@$1" -w '\n%{http_code}'; }
+out=$(fup "$WORK/files/x.svg"); c=${out##*$'\n'}; show "$out"
+checkx "an upload of a type that is never taken is refused" '[ "$c" = 415 ] && [[ "$out" == *extension* ]]'
+out=$(fup "$WORK/files/shot.png"); c=${out##*$'\n'}; show "$out"
+UP=$(printf '%s\n' "$out" | head -1 | jf 'd.get("id", "")')
+checkx "an image is taken (201)" '[ "$c" = 201 ] && [ -n "$UP" ]'
+F1="hub-e2e-files-$$"
+out=$(J alice@example.com POST "/lever/api/rooms/$RID/messages" "{\"text\": \"$F1\", \"key\": \"k-f1\", \"files\": [\"$UP\"]}"); c=${out##*$'\n'}; show "$out"
+checkx "the message that carries it is accepted" '[ "$c" = 201 ]'
+out=$(J bob@example.com POST "/lever/api/rooms/$RID/messages" "{\"text\": \"x\", \"key\": \"k-f2\", \"files\": [\"$UP\"]}"); show "$out"
+checkx "another login cannot send that upload" '[[ "$out" == *no-file* ]]'
+# fileid <text>: the id of the room's message with text, as the member reads it.
+fileid() { sp -read -room "$RID" | python3 -c 'import json, sys
+for line in sys.stdin:
+    try:
+        m = json.loads(line)
+    except ValueError:
+        continue
+    if sys.argv[1] in m.get("text", ""):
+        print(m["id"])
+        break' "$1"; }
+sp -get-file "$(fileid "$F1")" -room "$RID" > "$WORK/files/got.png"
+checkx "the member reads the message, signed by the hub's key, and gets the same bytes" 'memread "$F1" && cmp "$WORK/files/shot.png" "$WORK/files/got.png"'
+F2="hub-e2e-answer-$$"; F3="hub-e2e-closed-$$"
+out=$(sp -room "$RID" -from-agent planner -text "$F2" -files "$WORK/files/data.csv,$WORK/files/page.html"); show "$out"
+out=$(sp -room "$RID" -from-agent planner -text "$F3" -files "$WORK/files/page.html" -no-preview); show "$out"
+chk_files() { hasmsg "$RID" "\"$F2\" in m.get(\"text\", \"\") and [(f[\"name\"], f[\"kind\"], f[\"preview\"]) for f in m.get(\"files\", [])] == [(\"data.csv\", \"csv\", True), (\"page.html\", \"page\", True)]"; }
+checkx "the page lists the member's CSV and page, with previews" 'waitfor 30 chk_files'
+chk_closed() { hasmsg "$RID" "\"$F3\" in m.get(\"text\", \"\") and m.get(\"previewsOff\") and [f[\"preview\"] for f in m.get(\"files\", [])] == [False]"; }
+checkx "and the closed member's page without one" 'waitfor 30 chk_closed'
+A2=$(fileid "$F2"); A3=$(fileid "$F3")
+fget() { H alice@example.com GET "$1" -H "Sec-Fetch-Site: same-origin" "${@:2}"; }
+fcode() { fget "$@" -o /dev/null -w '%{http_code}'; }
+frame=(-H "Sec-Fetch-Mode: navigate" -H "Sec-Fetch-Dest: iframe")
+fget "/lever/api/rooms/$RID/messages/$A2/files/0" > "$WORK/files/got.csv"
+checkx "alice downloads the CSV, byte for byte" 'cmp "$WORK/files/data.csv" "$WORK/files/got.csv"'
+checkx "and views it" '[ "$(fcode "/lever/api/rooms/$RID/messages/$A2/files/0/view")" = 200 ]'
+fget "/lever/view/$RID/$A2/1" "${frame[@]}" -D "$WORK/files/head" > "$WORK/files/got.html"
+checkx "the page's document loads in the frame, sandboxed" 'cmp "$WORK/files/page.html" "$WORK/files/got.html" && grep -qi "^content-security-policy: .*sandbox" "$WORK/files/head"'
+checkx "and in no tab of its own (403)" '[ "$(fcode "/lever/view/$RID/$A2/1" -H "Sec-Fetch-Mode: navigate" -H "Sec-Fetch-Dest: document")" = 403 ]'
+checkx "the closed member's file downloads, and has no view and no frame" \
+	'[ "$(fcode "/lever/api/rooms/$RID/messages/$A3/files/0")" = 200 ] && [ "$(fcode "/lever/api/rooms/$RID/messages/$A3/files/0/view")" = 403 ] && [ "$(fcode "/lever/view/$RID/$A3/0" "${frame[@]}")" = 403 ]'
 
 say "a room the member owns, with the hub's login: shown on the hub's page"
 out=$(sp -put-room -agents planner -with-card "$WORK/pins/hub.card.json" -with-people alice@example.com); show "$out"

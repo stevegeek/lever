@@ -310,8 +310,8 @@ and tokens can never name another agent.
   a page that says to run `lever attach NAME` on the host. Every agent has a stable link,
   `https://<host>/lever/go/<name>/chat` or `.../terminal`; because names are never reused, a link
   always means the same agent, and after its destroy it says when and names its conversation backup
-  (see [Remote access](/remote-access/#spawned-agents-and-stable-links)). Contacts never see
-  spawned agents, and the chat's file exchange is not offered for them yet.
+  (see [Remote access](/remote-access/#spawned-agents-and-stable-links)). A contact sees
+  a spawned agent only in a room an operator put it in.
 - **Idle agents and backups.** Once a minute the broker looks at each spawned agent. One that has
   waited at its prompt longer than its template's `idle_suspend` is suspended (its conversation
   is kept; resume it, or wake it from the web page). Operator logins with notifications on get a
@@ -1013,14 +1013,13 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `directives.log` | the operator-directive audit log (issued, delivered, consumed, revoked, and each denial) | lever — past 1 MiB it is renamed to `directives.log.1`, replacing the previous `.1` |
 | `sent-ledger/` | the text of every message lever sent to an agent, one file per recipient and kind; `message_verify` reads it | lever — each file past 1 MiB moves to `<file>.1` |
 | `chat-verified.jsonl` | which messages an agent has already verified (one use each) | lever — past 4 MiB it moves to `.1`, and only once the old `.1` is 48 h stale |
-| `chat/store/` | the local [chat server](/chat-server/)'s store: every room's record and messages, with delivery states and read marks, one directory per room | lever — each room keeps its newest 4 to 8 MiB: past 4 MiB `log.jsonl` moves to `log.jsonl.1`, and older messages are dropped |
+| `chat/store/` | the local [chat server](/chat-server/)'s store: every room's record and messages, with delivery states and read marks, one directory per room, and the files of its messages | lever — each room keeps its newest 4 to 8 MiB: past 4 MiB `log.jsonl` moves to `log.jsonl.1`, and older messages are dropped; [files](/chat-server/#files-on-the-server) go after 30 days |
 | `chat/format`, `chat/chat.log`, `chat/child.json` | the chat state's format (`2`), the chat server child's log and its last state; on a hub with [wake commands](/hub/#waking-an-instance-that-sleeps) also `chat/wakes.json`, the last run of each | lever |
 | `chat.sock`, `chat.sock.lock` | the local chat server's socket (0600) and the lock the broker holds while it runs; the broker is its only client | lever |
 | `chat-records/own/`, `chat-records/joined/` | the signed records of this instance's rooms (the truth; the server holds a copy) and the last verified record of each room of another owner it reads | lever — at most 512 own rooms live and retired together (at most 256 retired); own deleted rooms kept 30 days, others' 7 days |
 | `chat-records/offers.json` | the agents each pinned instance offered last, and when (names, labels and states) | lever — an instance no longer pinned is dropped |
 | `chat-operator-seen.json` | the ids of other instances' messages counted as an operator's, so none is delivered twice | lever — each kept 20 minutes |
 | `identity/` | the instance's identity: `identity.json` (its UUID and private key, 0600), its `lock`, `retired.json` (its retired public keys) and `pins.json` (the keys its config pinned for other instances); on a hub with `chat.serve`, `server/` (the chat server's key) | lever — changed only by the broker and `lever identity` |
-| `files-ledger/` | every chat upload and share with its sha256, one file per agent (only with `remote.files`) | lever — each file past 8 MiB moves to `<file>.1`; a file shared in a dropped generation can no longer be downloaded |
 | `sessions.jsonl` | each agent's last fresh session start | lever — past 1 MiB it moves to `.1` |
 | `runtime/agents.json` (lock `runtime/agents.lock`) | the record of every worker and spawned agent: image, workspace, mounts, limits, model, auth mode, desired state, next start mode, and last reported activity. No secret. Phases are not stored: lever computes them from the record and `podman ps` | lever — one entry per agent; a file that does not parse stops the agent runtime and is never replaced |
 | `runtime/instructions/<name>.md` | each worker's and spawned agent's standing instructions, written when its record is created | lever — removed with the record |
@@ -1029,8 +1028,8 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `voice-models/` | the Whisper and speech models `lever voice fetch` downloaded when no whisper or tts tool names its own `-models` (point the tool's `-models` here); never audio, a transcript or read-aloud text | **you** — lever never removes a model; delete one you no longer use |
 
 The files lever bounds keep **one** previous generation: the current file plus its `.1`, so at most
-about 2 MiB each (8 MiB for `chat-verified.jsonl` and a room in `chat/store/`, 16 MiB for a
-`files-ledger/` file), and older lines are gone. That is enough for
+about 2 MiB each (8 MiB for `chat-verified.jsonl` and a room in `chat/store/`), and older lines
+are gone. That is enough for
 what lever reads them for (a message verifies for 24 hours), but it is not retention. Leave these
 files to lever: do not point `logrotate` at them, since the broker reads both generations by name.
 
@@ -2154,7 +2153,7 @@ lever tree snapshot -q; lever tree lock -- sh -c 'restic backup "$LEVER_TREE_BAC
 | `msg send` refused "chat is unavailable"; web chat 503 | chat is off: the state directory is inside the tree, moved or copied, the chat server child is down (on a kernel with Landlock, also when its sandbox or self-test fails), or a central server is down or unreachable | `lever doctor` (`chat`, `chat server`, `chat server child`, `chat sandbox` rows) and the `no chat:` line in `broker.log`; after a move `lever identity keep`, for a copy `lever identity new`; for a central server see [a central chat server that is down](#a-central-chat-server-that-is-down) |
 | `lever up`, `apply`, `reload` or `hub serve` refuses: ".lever-state holds chat state of an earlier 2.0 pre-release ..." | the state directory holds a chat store with no format file, or a `rooms/` directory, from an earlier pre-release | move what the line names away, as it says, and run again: the rooms start empty ([upgrading the chat state](#upgrading-the-chat-state-from-an-earlier-pre-release)) |
 | `lever up` or `apply` fails: "config: ... was removed (line N): ..." | `lever.yaml` sets a key of an earlier pre-release's shared rooms, hub joins or standalone chat server | do what the line says: make the room on its owner's page and give the other instances `chat.instances[].join`; run the central server on a hub with `chat.serve` |
-| Every call to the chat server fails: "chat: this server speaks protocol 2 and the caller N: ..." | the hub and an instance run different versions of lever | upgrade the hub and every instance it serves together |
+| Every call to the chat server fails: "chat: this server speaks protocol 3 and the caller N: ..." | the hub and an instance run different versions of lever | upgrade the hub and every instance it serves together |
 | `lever doctor` `chat` row: an owner's "key is not known yet"; no room of it joined | the pin of that instance has a fingerprint and no card, and no record of it that lists this instance was read yet | give the pin a `card:` (`lever identity card` on that instance), or have that instance make a room with this one |
 | `lever doctor` `chat` row: rooms of an owner refused (`stale`, `rule 4`, ...) | the owner has not signed the room for 72 hours, or its key is not the one pinned here (it rotated its key, or the server is not honest) | for a key: compare `lever identity show` on that instance with `chat.instances` by another channel, and pin the new fingerprint only if its operator confirms it |
 | `lever doctor` `chat rooms` row: "the chat server holds ... room record(s) newer than or other than this state directory's" | the state directory was restored or copied apart from its chat store | restore both from the same backup, or choose with `lever identity records` ([records after a restore](/chat-server/#records-after-a-restore)) |
@@ -2304,7 +2303,7 @@ Inside `.lever-state/`:
   makes a new id.
 - **Records and data:** `agents.json` (spawned agents' registry), `runtime/agents.json` and
   `runtime/instructions/`, `chat/` (the store and its format file), `chat-records/`, `chat-operator-seen.json`, `chat-verified.jsonl`,
-  `sent-ledger/`, `files-ledger/`, `usage-ledger/`, `message-queue/`, `sessions.jsonl`,
+  `sent-ledger/`, `usage-ledger/`, `message-queue/`, `sessions.jsonl`,
   `worker-sessions/`, `skills*.json`, `directives.json`, `daily-reset.json`, `push/` (the page's
   notification subscriptions), `remote-audit.jsonl` and `voice-models/`.
 - **Archives and conversation backups:** `agent-archives/` (every destroyed agent's workspace and
@@ -2915,9 +2914,8 @@ recreate above is the tested path.
   start for a worker. Push touches no agent: `lever apply` restarts the
   proxy with it.
 - **More tools in every instance.** After an image rebuild, every instance's
-  `lever-capability` server lists `contacts`, `chat_send`, `contact_files` and `share_file`. (In
-  2.0 `chat_rooms` and `chat_history` replace `contacts`, and `chat_send` takes a room.)
-  While files are off, `share_file` refuses with `off` and `contact_files` returns an empty
-  answer with a note.
+  `lever-capability` server lists `contacts` and `chat_send`. (In
+  2.0 `chat_rooms` and `chat_history` replace `contacts`, and `chat_send` takes a room and
+  [files](/remote-access/#files-in-the-chat).)
 - **Three new doctor rows:** `agent messages`, `files` and `push`. Each says `off` until you turn
   its feature on.

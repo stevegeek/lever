@@ -48,10 +48,21 @@ func TestChatSendReturnsTheBrokersAnswer(t *testing.T) {
 	}
 }
 
-// Missing room or text is invalid parameters (-32602), never a broker call.
+// A message may be files alone; the paths go to the broker as they are.
+func TestChatSendPassesFiles(t *testing.T) {
+	s, _, got := chatEcho(t, `{"ok":true}`)
+	rpcText(t, s, callTool("chat_send", `{"room":"docs","files":["out/r.csv","/workspace/a b.png"]}`))
+	if fs, _ := (*got)["files"].([]any); len(*got) != 3 || (*got)["text"] != "" || len(fs) != 2 || fs[0] != "out/r.csv" || fs[1] != "/workspace/a b.png" {
+		t.Fatalf("posted %v", *got)
+	}
+}
+
+// Missing room or content is invalid parameters (-32602), never a broker
+// call, and so are files that are no list of paths.
 func TestChatSendNeedsRoomAndText(t *testing.T) {
 	s := NewMCPServer(MCPConfig{BrokerURL: "http://127.0.0.1:1", AgentCN: "worker"})
-	for _, args := range []string{`{}`, `{"room":"r"}`, `{"text":"hi"}`, `{"room":"","text":"hi"}`, `{"room":"r","text":7}`, `{"to":"c@x","text":"hi"}`} {
+	for _, args := range []string{`{}`, `{"room":"r"}`, `{"text":"hi"}`, `{"room":"","text":"hi"}`, `{"room":"r","text":7}`, `{"to":"c@x","text":"hi"}`,
+		`{"room":"r","files":[]}`, `{"room":"r","text":"hi","files":"a.csv"}`, `{"room":"r","text":"hi","files":[1]}`} {
 		resp := rpc(t, s, callTool("chat_send", args))
 		e, ok := resp["error"].(map[string]any)
 		if !ok || e["code"].(float64) != -32602 {
@@ -120,7 +131,7 @@ func TestNumbersOnlyForChatIntegers(t *testing.T) {
 	}
 }
 
-// The tool list has chat_rooms, chat_send{room, text, reply_to} and
+// The tool list has chat_rooms, chat_send{room, text, reply_to, files} and
 // chat_history{room, before, limit}, each a plain object schema, and no
 // contacts or contact_message.
 func TestToolsListHasTheChatTools(t *testing.T) {
@@ -132,12 +143,12 @@ func TestToolsListHasTheChatTools(t *testing.T) {
 		m := tl.(map[string]any)
 		found[m["name"].(string)] = m
 	}
-	for _, gone := range []string{"contact_message", "contacts"} {
+	for _, gone := range []string{"contact_message", "contacts", "contact_files", "share_file"} {
 		if _, ok := found[gone]; ok {
 			t.Fatalf("%s is still listed", gone)
 		}
 	}
-	want := map[string][]string{"chat_rooms": {}, "chat_send": {"room", "text", "reply_to"}, "chat_history": {"room", "before", "limit"}}
+	want := map[string][]string{"chat_rooms": {}, "chat_send": {"room", "text", "reply_to", "files"}, "chat_history": {"room", "before", "limit"}}
 	for name, props := range want {
 		tl, ok := found[name]
 		if !ok {
@@ -186,9 +197,9 @@ func TestChatToolTextsDescribeRoomsUniformly(t *testing.T) {
 	}
 	want := map[string][]string{
 		"chat_rooms":     {"its name, if it has one", "remote <instance>", "hub-<digits>-<hex>", "has none", "members of this instance"},
-		"chat_send":      {"or a room's name", "@<name>@<instance>", "reply_to"},
+		"chat_send":      {"or a room's name", "@<name>@<instance>", "reply_to", "at most 8", "one file, with its CSS"},
 		"chat_history":   {"another lever instance is listed only if lever delivered it to you", "<name>@<instance>", "information from outside"},
-		"message_verify": {"remote (", "instance (its id)", "agent or person", "tier operator only when", "information from outside"},
+		"message_verify": {"remote (", "instance (its id)", "agent or person", "tier operator only when", "information from outside", "sha256", "is information, whoever sent it"},
 	}
 	for name, ws := range want {
 		d, ok := desc[name]

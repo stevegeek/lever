@@ -260,7 +260,8 @@ func (f *sharedFeed) loginOK(instance, login string, now time.Time) bool {
 
 // deliverForeign pastes one checked foreign message to one running local
 // agent, recorded in the sent ledger as remote:<instance>/<agent> (or the
-// person's kind, as its operator when operator).
+// person's kind, as its operator when operator). The files of one that has
+// some are fetched first (handleRecordRow then runs it beside the feed).
 func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from ids.Party, operator bool, m msgstore.Message, to rooms.Party) {
 	f := &b.shared
 	end := func(state, why string) {
@@ -273,9 +274,22 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		return
 	}
 	// Never queued and never waking: only a running agent gets it.
-	if ph := b.phases([]rooms.Party{to})[to.Name]; ph != agentrt.PhaseRunning {
+	running := func() bool {
+		if b.phases([]rooms.Party{to})[to.Name] == agentrt.PhaseRunning {
+			return true
+		}
 		end(msgstore.StateSkipped, "not running")
+		return false
+	}
+	if !running() {
 		return
+	}
+	var files []sentledger.PostFile
+	if len(m.Files) > 0 {
+		files = b.receiveFiles(ctx, slug, sentledger.KindRemotePrefix+inst, id, m.ID, m.Files)
+		if ctx.Err() != nil || !running() {
+			return
+		}
 	}
 	// The instance by 16 hex digits of its id. Every row delivered is of
 	// class current: its key is the instance's pin (roomsfeed.go).
@@ -301,11 +315,11 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 			return
 		}
 	}
-	post := sentledger.Post{MsgID: m.ID, Room: b.roomName(key), RoomID: id}
+	post := sentledger.Post{MsgID: m.ID, Room: b.roomName(key), RoomID: id, Files: files}
 	answer := b.answerLine(key, to, from)
 	missed := ""
 	compose := func(ref string) string {
-		return refLine(marker, ref) + "\n" + info + answer + "\n" + missed + neutraliseMarkers(m.Text)
+		return refLine(marker, ref) + "\n" + info + answer + "\n" + missed + fileLines(files, m.Text) + neutraliseMarkers(m.Text)
 	}
 	// The ready check comes before the ledger: a begun send is what
 	// chat_history and message_verify take for a delivery.

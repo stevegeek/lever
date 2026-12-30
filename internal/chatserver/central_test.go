@@ -90,7 +90,7 @@ func (f *centralFixture) dial(t *testing.T, id *identity.Identity, conf *tls.Con
 // connection the server refused or closed.
 func hello(c net.Conn) (Hello, int, error) {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(c, "GET /v1/hello HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 2\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "GET /v1/hello HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 3\r\n\r\n"); err != nil {
 		return Hello{}, 0, err
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
@@ -235,7 +235,7 @@ func TestCentralTenants(t *testing.T) {
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(c, "GET "+postPath(ids.Room(a.ID(), "room:plans"))+" HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 2\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "GET "+postPath(ids.Room(a.ID(), "room:plans"))+" HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 3\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
@@ -332,7 +332,7 @@ func TestCentralQuota(t *testing.T) {
 // connections; one more is closed, and a closed one frees its place.
 func TestCentralConnectionQuota(t *testing.T) {
 	srvID, a := newIdentity(t), newIdentity(t)
-	f := startCentral(t, srvID, map[string]Quota{a.ID(): {Posts: 1, Bytes: 1, Rooms: 1, Store: 1, Conns: 1}}, a.Pin())
+	f := startCentral(t, srvID, map[string]Quota{a.ID(): {Posts: 1, Bytes: 1, Rooms: 1, Store: 1, Conns: 1, FilesStore: 1, FilesBytes: 1}}, a.Pin())
 	first, err := f.dial(t, a, nil, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-beta.1] - 2026-12-30
+
 ### Upgrade
 
 - **Upgrade a hub and every instance it serves together**: the chat protocol is now 3, and a server and a client of
@@ -15,7 +17,9 @@ version bump moves the block under the new version heading.
 - **An instance upgraded from 1.x: convert its chat history now.** With Lever stopped, run `lever-upgrade-1x
   convert-chat` once in the instance's directory. It writes the messages imported from 1.x as ordinary ones and keeps
   a copy of what it changed. The next version no longer shows imported messages and has no upgrade tool.
-- **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 42.
+- **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 42, from 41 in
+  2.0.0-alpha.12. Then restart each instance (`lever stop && lever up`) and each hub's service. From an earlier
+  version, follow the Upgrade list of each version between first.
 - **`share_file` and `contact_files` are gone.** Agents send files with `chat_send` and read them with
   `message_verify`, so run `lever init` for the new skills. Files that were shared before are no longer listed on
   the chat page; they stay in each agent's `.lever-files/`.
@@ -52,9 +56,10 @@ version bump moves the block under the new version heading.
 
 - **A message no longer answers a question in an agent's terminal.** While Claude Code shows a question or a menu
   there, the text and its Enter took the choice that was marked, which could end the agent. Lever now looks at the
-  screen before each delivery, and types nothing over a question it recognises. Messages from you, from agents of the instance and from the operators of
-  `chat.instances[].join.operators` wait in the queue and go out within 30 seconds of the answer. The chat page shows
-  *question in its terminal*, and `lever doctor` has a new row, *agent questions*.
+  screen before each delivery, and types nothing over a question it recognises. Messages from you, from agents of
+  the instance and from the operators of `chat.instances[].join.operators` wait in the queue and go out within 30
+  seconds of the answer. The chat page shows *question in its terminal*, and `lever doctor` has a new row, *agent
+  questions*.
 - The message box no longer draws a second, square outline over the line above it.
 - After Lever restarted a few times within a minute, an open chat page could take up to 30 seconds to show new
   messages by itself again. It now takes a few seconds after each restart.

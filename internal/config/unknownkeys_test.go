@@ -29,11 +29,6 @@ func TestUnknownAgentKeysAreRefused(t *testing.T) {
 	}
 	// A merged map whose keys are all known loads.
 	loadTemplates(t, "x-base: &b\n  idle_suspend: 2h\n"+templateBase+strings.Replace(sessionTmpl, "    prefix: s\n", "    prefix: s\n    <<: *b\n", 1))
-	// lever-upgrade-1x reads a 1.x config as 1.x did.
-	p := writeConfig(t, templateBase+sessionTmpl+"    egres: closed\n")
-	if _, err := loadNoHostChecks(p, true); err != nil {
-		t.Errorf("a 1.x load: %v", err)
-	}
 }
 
 var yamlBlockRE = regexp.MustCompile("(?s)```ya?ml\n(.*?)```")

@@ -213,7 +213,7 @@ func (rs *roomSet) syncRecord(w ownWrite, id string, keep func(*identity.Record)
 	default:
 		what = "update"
 	}
-	w.KeepLocal, w.Page, w.ImportCut = false, false, time.Time{}
+	w.KeepLocal, w.Page = false, false
 	r, b, err := rs.records.signOwn(w, next)
 	if err != nil {
 		return nil, nil, "", nil, err
@@ -243,7 +243,7 @@ func (rs *roomSet) ownRecords(t identity.Trust) (map[string]*identity.Record, []
 // reconcileArgs is what reconcile needs besides the room set.
 type reconcileArgs struct {
 	// Write is the identity, trust and time of every write; its Server,
-	// KeepLocal, ImportCut and Page are ignored (Server comes from below).
+	// KeepLocal and Page are ignored (Server comes from below).
 	Write ownWrite
 	// IsOperator names this instance's operators now.
 	IsOperator func(login string) bool
@@ -301,7 +301,7 @@ func (rs *roomSet) reconcile(a reconcileArgs) ([]roomFailure, error) {
 	}
 	for _, c := range changes {
 		w := a.Write
-		w.Server, w.KeepLocal, w.ImportCut, w.Page = serverRec{}, false, time.Time{}, false
+		w.Server, w.KeepLocal, w.Page = serverRec{}, false, false
 		if a.Server != nil {
 			w.Server = a.Server(c.ID)
 		}

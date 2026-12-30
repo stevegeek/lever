@@ -153,11 +153,6 @@ The everyday surface: `lever up` (bring up and attach), `lever apply` (headless)
 container, `lever-manager agent|msg|watch` dispatches and steers workers through the broker. Every
 command and flag is in the [CLI reference](docs-site/_reference/cli.md).
 
-## Upgrading from 1.x
-
-Lever 2.0 refuses to bring up a 1.x install. The separate `lever-upgrade-1x` tool carries it over;
-see [upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md).
-
 ## Requirements
 
 - A jail backend: [Lima](https://lima-vm.io) ≥ 2.0.0 (macOS or Linux), or
@@ -185,7 +180,6 @@ see [upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md).
 - [A hub](docs-site/_guides/hub.md): the central chat server and a chat page with no jail.
 - [Contacts in rooms](docs-site/_guides/contacts-in-rooms.md), letting chat-only logins into rooms.
 - [Operator directives](docs-site/_guides/operator-directives.md), authenticated directives to running agents.
-- [Upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md), moving a 1.x install to 2.0 with `lever-upgrade-1x`.
 
 ## Licence
 

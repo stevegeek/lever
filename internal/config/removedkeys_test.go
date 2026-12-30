@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -12,7 +11,7 @@ func TestRemovedKeysFailTheLoad(t *testing.T) {
 	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"
 	for _, tc := range []struct{ body, want string }{
 		{"scion:\n  version: abc123\n", "the scion: block was removed in lever 2.0"},
-		{"scion: {}\n", "lever-upgrade-1x"},
+		{"scion: {}\n", "with 2.0.0-beta.1 first"},
 		{"ssh:\n  enabled: true\n  deny_ports: [5432]\n", "ssh was removed in lever 2.0"},
 		{"ssh: {}\n", "ssh was removed in lever 2.0"},
 	} {
@@ -23,17 +22,10 @@ func TestRemovedKeysFailTheLoad(t *testing.T) {
 	if _, err := LoadNoHostChecks(writeConfig(t, base)); err != nil {
 		t.Fatalf("a config without them: %v", err)
 	}
-	// lever-upgrade-1x reads a 1.x config with its block.
-	if _, err := loadNoHostChecks(writeConfig(t, base+"scion:\n  version: abc123\n"), true); err != nil {
-		t.Fatalf("a 1.x config for the upgrade: %v", err)
-	}
-	if _, err := loadNoHostChecks(writeConfig(t, base+"ssh: {}\n"), true); err == nil {
-		t.Fatal("ssh: let through for the upgrade")
-	}
 }
 
 // The keys that put the subscription token into a container fail the load,
-// for lever-upgrade-1x too, and the answer names the file to move.
+// and the answer names the file to move.
 func TestTokenInContainerKeysFailTheLoad(t *testing.T) {
 	const (
 		head   = "name: x\nbackend: orbstack\ntree: ./tree\n" // 3 lines
@@ -51,18 +43,16 @@ func TestTokenInContainerKeysFailTheLoad(t *testing.T) {
 		{"manager: {}\nworkers:\n  - {name: a, dir: a}\n  - {name: b, dir: b, llm_auth: subscription}\n", "workers[1].llm_auth was removed (line 7)", sub},
 		{"manager: {}\ntemplates:\n  - name: s\n    llm_auth: api-key\n", "templates[0].llm_auth was removed (line 7)", apiKey},
 	} {
-		for _, lever1x := range []bool{false, true} {
-			_, err := loadNoHostChecks(writeConfig(t, head+tc.body), lever1x)
-			if err == nil || !strings.Contains(err.Error(), tc.key) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "\n") {
-				t.Errorf("%q (1.x %v): err %v, want %q and %q", tc.body, lever1x, err, tc.key, tc.want)
-			}
+		_, err := LoadNoHostChecks(writeConfig(t, head+tc.body))
+		if err == nil || !strings.Contains(err.Error(), tc.key) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%q: err %v, want %q and %q", tc.body, err, tc.key, tc.want)
 		}
 	}
 }
 
 // The shared-room keys of an earlier 2.0 pre-release fail the load of an
 // instance and of a hub, each in one line that names the key, its line and
-// what replaces it. lever-upgrade-1x refuses them too.
+// what replaces it.
 func TestRemovedChatKeysFailTheLoad(t *testing.T) {
 	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n" // 4 lines
 	const (
@@ -79,11 +69,9 @@ func TestRemovedChatKeysFailTheLoad(t *testing.T) {
 		{"chat:\n  server:\n    admin_socket: /run/x.sock\n", socket},
 		{"chat:\n  server: {url: \"https://x\", admin_socket: /x}\n", "chat.server.admin_socket was removed (line 6)"},
 	} {
-		for _, lever1x := range []bool{false, true} {
-			_, err := loadNoHostChecks(writeConfig(t, base+tc.body), lever1x)
-			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "\n") {
-				t.Errorf("%q (1.x %v): err %v, want %q", tc.body, lever1x, err, tc.want)
-			}
+		_, err := LoadNoHostChecks(writeConfig(t, base+tc.body))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%q: err %v, want %q", tc.body, err, tc.want)
 		}
 	}
 	// chat.server: local has no keys to remove.
@@ -112,30 +100,6 @@ func TestRemovedChatKeysFailTheLoad(t *testing.T) {
 	}
 }
 
-// 1.x needs `landing: chat` while push is on, so lever-upgrade-1x reads a
-// config that has it; lever itself still refuses it.
-func TestLever1xLandingLoadsForTheUpgrade(t *testing.T) {
-	remote := "  landing: chat # opens on the chat page\n  push: {enabled: true, subject: \"mailto:a@example.com\"}\n"
-	body := remoteOn + remote
-	if !strings.Contains(body, "remote:") {
-		t.Fatal("no remote block in the test config")
-	}
-	app, err := loadNoHostChecks(writeConfig(t, body), true)
-	if err != nil {
-		t.Fatalf("for the upgrade: %v", err)
-	}
-	if !app.Remote.Push.Enabled {
-		t.Fatal("the keys after landing were lost")
-	}
-	rejectNoHost(t, body, "remote.landing was removed")
-	// An unknown key is refused for the upgrade too, by its own line.
-	bad := writeConfig(t, remoteOn+"  landing: chat\n  nonsense: 1\n")
-	want := fmt.Sprintf("line %d", strings.Count(remoteOn, "\n")+2)
-	if _, err := loadNoHostChecks(bad, true); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("an unknown key: %v, want %s", err, want)
-	}
-}
-
 // Forms of the document a scan by key name misses (an alias as
 // a key, two merge keys) still fail the load, and the decoders refuse the
 // removed blocks on their own, so no form sets a removed field.
@@ -149,7 +113,7 @@ func TestRemovedKeysRefusedInEveryForm(t *testing.T) {
 		// A merge of its own mapping: the scan ends; the result does not matter.
 		{"x: &m {<<: *m}\nchat:\n  server: local\n", ""},
 	} {
-		_, err := loadNoHostChecks(writeConfig(t, base+tc.body), false)
+		_, err := LoadNoHostChecks(writeConfig(t, base+tc.body))
 		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%q: err %v, want %q", tc.body, err, tc.want)
 		}

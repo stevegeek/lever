@@ -12,25 +12,17 @@ import (
 )
 
 // legacyName is Lever 1.x's engine. Lever 2.0 holds none of it, and its
-// agent user is lever: the name may appear only where the upgrade from 1.x
-// lives.
+// agent user is lever: the name may appear only in the files below.
 var legacyName = regexp.MustCompile(`(?i)scion`)
 
 // legacyNameFiles are the files and directories (a trailing "/") the name
 // may appear in.
 var legacyNameFiles = []string{
-	// The upgrade tool and everything that still reads 1.x.
-	"cmd/lever-upgrade-1x/",
-	"internal/upgrade1x/",
-	// The 1.x detection: the refusal of a 1.x config block, and its test.
+	// The refusal of a 1.x config block, and its test.
 	"internal/config/removedkeys.go",
 	"internal/config/removedkeys_test.go",
-	// The stack e2e's upgrade section brings a 1.x install up, upgrades it
-	// and checks that nothing of it is left.
-	"tools/test/lima-stack-e2e.sh",
-	// The changelog, the upgrade guide and this test.
+	// The changelog and this test.
 	"CHANGELOG.md",
-	"docs-site/_guides/upgrade-from-1x.md",
 	"tools/test/legacy_names_test.go",
 	// The licence attribution of code derived from it.
 	"NOTICE",
@@ -43,7 +35,7 @@ var legacyNameMaintainer = []string{
 	"RIGOR.md",
 }
 
-func TestNoLegacyNameOutsideTheUpgrade(t *testing.T) {
+func TestNoLegacyName(t *testing.T) {
 	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		t.Skip("not a git checkout")

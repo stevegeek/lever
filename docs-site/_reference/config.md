@@ -191,7 +191,7 @@ keys merge in.
 
 ### Removed keys
 
-A config that sets `ssh:`, or Lever 1.x's engine block, fails to load, naming the line. Delete the block (a 1.x install is carried over first: see [upgrading from 1.x](/upgrade-from-1x/)).
+A config that sets `ssh:`, or Lever 1.x's engine block, fails to load, naming the line. Delete the block.
 
 ### `manager`
 

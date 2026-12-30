@@ -170,7 +170,7 @@ func LoadHubAware(path string) (*App, error) {
 	if hub {
 		return loadHub(path, b, fi)
 	}
-	app, err := loadInstance(path, b, false)
+	app, err := loadInstance(path, b)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func readConfigOnce(path string) ([]byte, os.FileInfo, error) {
 // material, template, image or credential steps of loadInstance apply, nor
 // CheckHost.
 func loadHub(path string, b []byte, fi os.FileInfo) (*App, error) {
-	if err := refuseRemovedKeys(b, false); err != nil {
+	if err := refuseRemovedKeys(b); err != nil {
 		return nil, err
 	}
 	if err := checkHubTopKeys(b); err != nil {

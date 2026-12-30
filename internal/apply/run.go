@@ -657,17 +657,6 @@ func ManagerTask(app *config.App) (string, error) {
 // managed block of the manager's CLAUDE.md.
 func (r *run) managerInstructions() (string, error) { return managerInstructionsOf(r.app) }
 
-// ManagerSpecFor is the manager's container shape from the config, with its
-// instructions read as a start reads them. jp is the tree's mount point in
-// the guest.
-func ManagerSpecFor(app *config.App, jp string) (ManagerSpec, error) {
-	instructions, err := managerInstructionsOf(app)
-	if err != nil {
-		return ManagerSpec{}, err
-	}
-	return managerSpec(app, jp, instructions), nil
-}
-
 func managerInstructionsOf(app *config.App) (string, error) {
 	p := app.ManagerInstructionsPath()
 	if p == "" {

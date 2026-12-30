@@ -197,21 +197,6 @@ func CheckStandingRooms(c rooms.Config, joins map[string]JoinPolicy) error {
 	return err
 }
 
-// StandingRooms is the standing set of config c for the instance self,
-// with no spawned agent and no remote/ room: the importer's (upgrade1x)
-// answer to whether a direct room exists and a login's tier, with no rooms
-// table. A hub has no standing rooms: nil.
-func StandingRooms(self string, c rooms.Config) (*rooms.StandingSet, error) {
-	if c.NoManager {
-		return nil, nil
-	}
-	sc, err := standingConfig(self, c, nil)
-	if err != nil {
-		return nil, err
-	}
-	return rooms.Standing(sc, nil)
-}
-
 // newRecordRooms builds the rooms of a broker with records: the config
 // policy, and the standing set over the registry. Any error
 // leaves the broker with no rooms (fail closed).

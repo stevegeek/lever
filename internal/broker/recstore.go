@@ -263,10 +263,6 @@ type ownWrite struct {
 	// file or differs from it at its rev. It is the operator's choice:
 	// only lever identity records --keep-local sets it.
 	KeepLocal bool
-	// ImportCut, when set, is the cut of an id's first record: the 1.x
-	// importer's oldest imported row. Otherwise a first record's cut is
-	// now. It is refused when the server holds the id.
-	ImportCut time.Time
 	// Page says r is a room made on the page. A page room always has a
 	// name and a standing room never has one: reconcile tells them apart
 	// by it, so signOwn refuses a write that breaks the rule. A tombstone
@@ -286,7 +282,7 @@ type ownWrite struct {
 // A server record newer than the local file, or another one at its rev,
 // is refused with a *serverAheadError unless w.KeepLocal. With no local
 // file the server's record must be known; the rev goes above it and cut is
-// set to now (or w.ImportCut), whatever r says: a tombstone forgotten here
+// set to now, whatever r says: a tombstone forgotten here
 // cannot bring old rows back, and a server that hides its record cannot
 // move cut back. The result passes identity.VerifyRoom with the local
 // record as its floor, so rev rises and cut never moves back.
@@ -330,12 +326,6 @@ func (s *roomRecords) signOwn(w ownWrite, r identity.Record) (*identity.Record, 
 		}
 		base = srv.Rev
 		r.Cut = now
-		if !w.ImportCut.IsZero() {
-			if srv.Rev > 0 || w.ImportCut.After(now) {
-				return nil, nil, fmt.Errorf("chat records: %s: an import cut on an id the server holds, or in the future", r.ID)
-			}
-			r.Cut = signedNow(w.ImportCut)
-		}
 		if n, err := s.countFiles(); err != nil {
 			return nil, nil, err
 		} else if n >= maxOwnRecords {

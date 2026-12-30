@@ -20,7 +20,7 @@ import (
 )
 
 // chatStateFixture is an instance with its identity, the format file, and
-// one imported direct room: its record and two rows in the local store.
+// one direct room: its record and two rows in the local store.
 type chatStateFixture struct {
 	app  *config.App
 	st   state.State
@@ -48,27 +48,46 @@ func newChatStateFixture(t *testing.T) chatStateFixture {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	imp, err := broker.ImportDirectRecord(st.ChatRecords(), id, identity.RetiredKeys{}, false, "w1", "op@example.com", now.Add(-time.Hour), now)
+	since := now.Add(-time.Hour)
+	span := identity.Span{Since: since}
+	room := ids.Room(id.ID(), ids.DirectSlot("w1", "op@example.com"))
+	raw, err := id.SignRoom(identity.Record{V: identity.RecordVersion, ID: room, Rev: 1, Time: since, Cut: since, Members: []identity.Member{{
+		Instance: id.ID(), Span: span,
+		Keys:   []identity.KeySpan{{Key: id.PublicKey(), Span: span}},
+		Agents: []identity.PartySpan{{Name: "w1", Span: span}},
+		People: []identity.PartySpan{{Name: "op@example.com", Span: span}},
+	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := chatStateFixture{app: app, st: st, id: id, room: imp.ID}
+	own := filepath.Join(st.ChatRecords(), "own")
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(own, room+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := chatStateFixture{app: app, st: st, id: id, room: room}
 	for i := range 2 {
-		f.post(t, imp.ID, fmt.Sprint(i), now.Add(-time.Hour+time.Duration(i)*time.Minute))
+		f.post(t, room, since.Add(time.Duration(i)*time.Minute))
 	}
 	return f
 }
 
-// post writes an imported row of op@example.com into room.
-func (f chatStateFixture) post(t *testing.T, room, source string, at time.Time) {
+// post writes a message of op@example.com into room.
+func (f chatStateFixture) post(t *testing.T, room string, at time.Time) {
 	t.Helper()
 	store, err := msgstore.Open(f.st.ChatStore())
 	if err != nil {
 		t.Fatal(err)
 	}
 	from := ids.Party{Kind: ids.KindUser, Instance: f.id.ID(), Name: "op@example.com"}.String()
-	m := msgstore.Message{ID: ids.ImportedMessage(f.id.ID(), room, source), Room: room, From: from, Text: "hi", Time: at, Imported: true}
-	m.Sig = f.id.SignImport(identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text})
+	id, err := ids.NewMessage(f.id.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := msgstore.Message{ID: id, Room: room, From: from, Kind: msgstore.KindMsg, Text: "hi", Time: at}
+	m.Sig = f.id.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Time: m.Time, Text: m.Text})
 	if _, err := store.Post(m); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +176,7 @@ func TestDoctorChatRowsPass(t *testing.T) {
 	if !rooms.ok || rooms.fix != "" || !strings.Contains(rooms.detail, "1 live, 0 retired") || !strings.Contains(rooms.detail, "1 not on the chat server yet") {
 		t.Fatalf("chat rooms: %+v", rooms)
 	}
-	if !msgs.ok || msgs.fix != "" || !strings.Contains(msgs.detail, "0 current, 2 past (2 imported), 0 unverified, 0 dropped") {
+	if !msgs.ok || msgs.fix != "" || !strings.Contains(msgs.detail, "2 current, 0 past (0 imported), 0 unverified, 0 dropped") {
 		t.Fatalf("chat messages: %+v", msgs)
 	}
 	if !queue.ok || queue.fix != "" || queue.detail != "2 waiting (1 room posts, 1 notes)" {
@@ -238,7 +257,7 @@ func TestDoctorChatRowsFail(t *testing.T) {
 	})
 	t.Run("orphan rows", func(t *testing.T) {
 		f := newChatStateFixture(t)
-		f.post(t, ids.Room(f.id.ID(), "dm:w1/op@example.com"), "x", time.Now().UTC())
+		f.post(t, ids.Room(f.id.ID(), "dm:w1/op@example.com"), time.Now().UTC())
 		if _, r, _ := f.rows(); r.ok || !strings.Contains(r.detail, "1 room(s) in the chat store have rows and no record") {
 			t.Fatalf("%+v", r)
 		}

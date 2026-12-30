@@ -58,7 +58,6 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/wire` | Leaf package: agent⇄broker request/response types, route paths and bootstrap material. Imports no other lever package. |
 | `image/lever-claude` | Build context of the lever layer of the generic agent image (`lever.local/lever-claude:<arch>`). |
 | `image/lever-agent` | The agent image's base (`lever-agent-base:<arch>`): the agent user and Debian packages. |
-| `cmd/lever-upgrade-1x`, `internal/upgrade1x` | The separate tool that carries a Lever 1.x install over (`make lever-upgrade-1x`); nothing else imports it. |
 | `image/contract` | The agent-image contract check (`make image-contract IMAGE=...`) and its tests. |
 | `examples/` | Runnable instances used by docs and tests. |
 | `docs-site/` | Jekyll site for lever.diaconou.com (`_guides`, `_reference`). |
@@ -88,7 +87,6 @@ make install          # host `lever`, `lever-tool-github`, `lever-tool-whisper`,
 make lever-image      # cross-compile in-jail binaries + docker build the agent image (LEVER_IMAGE_ARCH, default: host Go arch)
 make lever-image-bins # cross-compile in-jail binaries into an instance's image build context only
 make image-contract   # check a built image (IMAGE=..., default lever.local/lever-claude:<arch>) against what lever needs
-make lever-upgrade-1x # the separate 1.x upgrade tool (LEVER_UPGRADE_1X_OUT); not installed by make install
 ```
 
 Never build a binary into the tree: `go build ./cmd/x` writes `./x` into the current directory.
@@ -107,7 +105,7 @@ go test ./...          # unit and acceptance-fixture tests
 make test-integration  # `-tags integration` tests; each skips unless its env/tooling is present
 make test-apikey-e2e   # live api-key /llm path with a fake upstream; needs OrbStack + podman
 make test-lima-e2e     # live lima backend gate; needs Lima >= 2.0
-make test-lima-stack-e2e # live whole stack (agent image, remote access, the upgrade from 1.x); needs Lima >= 2.0
+make test-lima-stack-e2e # live whole stack (agent image, remote access); needs Lima >= 2.0
 make test-lima-chaos-e2e # live lifecycle races and faults (kill broker, lever, guest mid-up); needs IMAGE_TAR or IMAGE_CACHE
 lever acceptance       # six-check live gate against a running instance
 ```

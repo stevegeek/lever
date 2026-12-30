@@ -770,19 +770,6 @@ returns or the page shows again. A machine that slept gets the full 3 minutes fr
   show their reason, and the draft stays. When a front asks for a new sign-in, the page says to
   reload it.
 
-### Imported history
-
-An instance upgraded from 1.x holds its old web chat as imported rows, written once by
-`lever-upgrade-1x import` (see [upgrading from 1.x](/upgrade-from-1x/)).
-
-- **Imported rows are marked** on the page ("imported from the old chat"). They are signed as
-  imports, never as messages, so they never verify as a delivery, never reach an agent, are never
-  returned by `chat_history`, never count as unread and never count toward an agent's limits.
-- `lever-upgrade-1x convert-chat` makes them ordinary messages, without the mark. Run it before
-  you upgrade past 2.0.0-beta.1: later versions show no imported rows.
-- Chat history from a pre-release build (`.lever-state/msgstore/`) is not read, moved or shown.
-  `lever up` names the directory in one line.
-
 ### What each login sees
 
 The broker builds the room list for each login; the page shows what it is given and nothing else.

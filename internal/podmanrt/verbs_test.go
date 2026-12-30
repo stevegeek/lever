@@ -673,9 +673,7 @@ func TestStartRefusals(t *testing.T) {
 func TestVerbsWaitForTheMigration(t *testing.T) {
 	r, g, _ := verbRuntime(t)
 	ctx := context.Background()
-	if err := r.Adopt(adoptRecord("old"), ""); err != nil {
-		t.Fatal(err)
-	}
+	putSuspended(t, r, "old")
 	if err := r.c.Store.Update(func(f *File) error { f.Migration = MigrationPending; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -693,9 +691,7 @@ func TestVerbsWaitForTheMigration(t *testing.T) {
 		t.Fatalf("calls %q", g.steps())
 	}
 	// The migration's own write is not held.
-	if err := r.Adopt(adoptRecord("other"), ""); err != nil {
-		t.Fatal(err)
-	}
+	putSuspended(t, r, "other")
 }
 
 // The gate is per agent: once a migration has read the hub, only the
@@ -711,9 +707,7 @@ func TestMigrationGateIsPerAgent(t *testing.T) {
 	if ok, err := r.AgentMigrated(""); err != nil || ok {
 		t.Fatalf("pending: a new agent migrated = %v, %v", ok, err)
 	}
-	if err := r.Adopt(adoptRecord("moved"), ""); err != nil {
-		t.Fatal(err)
-	}
+	putSuspended(t, r, "moved")
 	if err := r.BeginMigration([]string{"stuck", "moved", "old", "stuck"}); err != nil {
 		t.Fatal(err)
 	}
@@ -721,9 +715,7 @@ func TestMigrationGateIsPerAgent(t *testing.T) {
 	if err != nil || f.Migration != MigrationPartial || fmt.Sprint(f.Unmoved) != "[moved old stuck]" {
 		t.Fatalf("after begin: %+v, %v", f, err)
 	}
-	if err := r.Adopt(adoptRecord("old"), ""); err != nil {
-		t.Fatal(err)
-	}
+	putSuspended(t, r, "old")
 	// Adopted, but the hub record is not confirmed gone: still waiting.
 	if ok, err := r.AgentMigrated("old"); err != nil || ok {
 		t.Fatalf("AgentMigrated(old) after Adopt = %v, %v; want waiting", ok, err)
@@ -782,10 +774,14 @@ func TestMigrationGateIsPerAgent(t *testing.T) {
 	}
 }
 
-func adoptRecord(name string) Record {
+// putSuspended writes the record of a suspended agent name.
+func putSuspended(t *testing.T, r *Runtime, name string) {
+	t.Helper()
 	rec := testRecord(name)
-	rec.Desired, rec.NextStart, rec.StartID, rec.ID = DesiredSuspended, NextContinue, "", ""
-	return rec
+	rec.Desired, rec.NextStart, rec.StartID = DesiredSuspended, NextContinue, ""
+	if err := r.c.Store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestResumeModes(t *testing.T) {
@@ -1140,78 +1136,9 @@ func TestLocks(t *testing.T) {
 	}
 }
 
-func TestAdopt(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	rec := adoptRecord("old")
-	if err := r.Adopt(rec, "old instructions"); err != nil {
-		t.Fatal(err)
-	}
-	got := mustRecord(t, r, "old")
-	if !hexIDRE.MatchString(got.ID) || got.Desired != DesiredSuspended {
-		t.Fatalf("adopted = %+v", got)
-	}
-	if s, _ := r.readInstructions("old"); s != "old instructions" {
-		t.Fatalf("instructions = %q", s)
-	}
-	if err := r.Adopt(adoptRecord("old"), ""); !errors.Is(err, ErrExists) {
-		t.Fatalf("second Adopt = %v", err)
-	}
-	running := adoptRecord("new")
-	running.Desired = DesiredRunning
-	if err := r.Adopt(running, ""); err == nil {
-		t.Fatal("adopted a running record")
-	}
-	bad := adoptRecord("bad")
-	bad.Mounts = []Mount{{Source: "/home/lever/.lever/agents/proj/other/home", Target: "/x"}}
-	if err := r.Adopt(bad, ""); err == nil {
-		t.Fatal("adopted a record mounting another agent's home")
-	}
-	if len(g.calls) != 0 {
-		t.Fatal("Adopt reached the guest")
-	}
-}
-
-func TestAdoptRecord(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	rec, err := r.AdoptRecord(startOpts("w"), KindSpawned, DesiredStopped, NextFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec.Kind != KindSpawned || rec.Desired != DesiredStopped || rec.NextStart != NextFresh ||
-		rec.StartID != "" || !rec.StartedAt.IsZero() || rec.Image != "lever.local/agent:1" ||
-		rec.Env[agentrt.SkipPermissionsEnv] != "1" || rec.MemoryBytes != 2<<30 {
-		t.Fatalf("record = %+v", rec)
-	}
-	if _, ok, _ := r.Record("w"); ok {
-		t.Fatal("AdoptRecord wrote a record")
-	}
-	if err := r.Adopt(rec, "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got := mustRecord(t, r, "w"); got.ID != rec.ID || got.NextStart != NextFresh {
-		t.Fatalf("adopted = %+v", got)
-	}
-	if _, err := r.AdoptRecord(startOpts("x"), KindWorker, DesiredRunning, NextContinue); err == nil {
-		t.Fatal("a running adoption was accepted")
-	}
-	bad := startOpts("y")
-	bad.Image = "-x"
-	if _, err := r.AdoptRecord(bad, KindWorker, DesiredSuspended, NextContinue); err == nil {
-		t.Fatal("a bad image was accepted")
-	}
-	if _, err := r.AdoptRecord(startOpts("z"), KindWorker, DesiredSuspended, "later"); err == nil {
-		t.Fatal("a bad next start was accepted")
-	}
-	if len(g.calls) != 0 {
-		t.Fatal("AdoptRecord reached the guest")
-	}
-}
-
 func TestReportActivity(t *testing.T) {
 	r, _, _ := verbRuntime(t)
-	if err := r.Adopt(adoptRecord("w"), ""); err != nil {
-		t.Fatal(err)
-	}
+	putSuspended(t, r, "w")
 	at := listNow.Add(time.Minute)
 	if err := r.ReportActivity("w", agentrt.ActivityWorking, at); err != nil {
 		t.Fatal(err)
@@ -1337,9 +1264,7 @@ func TestResumeMountFailureRestoresRecord(t *testing.T) {
 func TestDeleteRefusesForeignContainer(t *testing.T) {
 	r, g, _ := verbRuntime(t)
 	ctx := context.Background()
-	if err := r.Adopt(adoptRecord("worker"), ""); err != nil {
-		t.Fatal(err)
-	}
+	putSuspended(t, r, "worker")
 	g.put("proj--worker", "running", map[string]string{"x": "y"})
 	if err := r.Delete(ctx, "worker", ""); !errors.Is(err, ErrNameTaken) {
 		t.Fatalf("Delete = %v", err)

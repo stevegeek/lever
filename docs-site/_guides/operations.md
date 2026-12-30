@@ -2168,7 +2168,6 @@ lever tree snapshot -q; lever tree lock -- sh -c 'restic backup "$LEVER_TREE_BAC
 
 | Symptom | Likely cause | Do |
 |---|---|---|
-| `lever up` or `apply` fails: "this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade guide)" | the VM or the state directory still holds a 1.x install | follow [upgrading from 1.x](/upgrade-from-1x/) |
 | Tool call denied `missing capability` | agent didn't mint/attach | the agent should follow its skill (`lever-operator` for the manager, `lever-agent` for a worker): mint via `lever-capability`, pass `_capability`; if the skill is missing, run `lever init` |
 | Denied *with* a token attached | not granted, expired, or revoked | `tail .lever-state/broker.log` — the deny line names the reason; fix grants in `lever.yaml`, then `lever reload` |
 | "unknown recipient" / new worker invisible | broker still running on the old config | `lever reload` |
@@ -2886,10 +2885,8 @@ driver).
 
 ### Upgrading from 1.x
 
-A 1.x install is not upgraded in place. `lever up` and `lever apply` on one stop with "this is a
-Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade guide)" and change nothing.
-The separate `lever-upgrade-1x` tool carries the install over: export with 1.x running, install
-2.0, import, then `lever up`. See [upgrading from 1.x](/upgrade-from-1x/).
+This version has no code for a 1.x install. Upgrade it to 2.0.0-beta.1 first, with the upgrade tool
+and the guide of that release, then to this one.
 
 ### Moving a Lima VM to Ubuntu 26.04
 

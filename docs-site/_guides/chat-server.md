@@ -93,9 +93,6 @@ falls in one of these classes, decided by each reader:
 **A system line** (a lifecycle line such as "worker started") is valid only from the room's owner,
 and only in a room with no other member instance. A room with other instances has no system lines.
 
-**Imported 1.x history** ([upgrading from 1.x](/upgrade-from-1x/)) is class past: shown on the page
-with the imported mark, never to an agent.
-
 ## Local
 
 ```yaml

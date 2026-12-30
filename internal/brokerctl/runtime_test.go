@@ -102,25 +102,14 @@ func TestManagerRecord(t *testing.T) {
 	if ok, fresh, err := read(); err != nil || ok || fresh {
 		t.Fatalf("no record: %v %v %v", ok, fresh, err)
 	}
-	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1"}
-	if err := pr.AdoptManager(o, podmanrt.DesiredStopped, podmanrt.NextFresh); err != nil {
-		t.Fatal(err)
-	}
+	mgr := suspendedRecord("assistant", podmanrt.KindManager)
+	mgr.Desired, mgr.NextStart = podmanrt.DesiredStopped, podmanrt.NextFresh
+	read = ManagerRecord(testPodmanRuntime(t, mgr), "assistant")
 	if ok, fresh, err := read(); err != nil || !ok || !fresh {
 		t.Fatalf("stopped manager: %v %v %v", ok, fresh, err)
 	}
 
-	pr = testPodmanRuntime(t)
-	if err := pr.BeginMigration([]string{"assistant"}); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := pr.AdoptRecord(adoptionOpts("assistant"), podmanrt.KindWorker, podmanrt.DesiredSuspended, podmanrt.NextContinue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pr.Adopt(rec, ""); err != nil {
-		t.Fatal(err)
-	}
+	pr = testPodmanRuntime(t, suspendedRecord("assistant", podmanrt.KindWorker))
 	if _, _, err := ManagerRecord(pr, "assistant")(); err == nil || !strings.Contains(err.Error(), "not the manager's") {
 		t.Fatalf("a worker's record under the manager's name: %v", err)
 	}
@@ -189,11 +178,7 @@ func TestDispatchConfigHasNoHubAgentHooks(t *testing.T) {
 // The broker's runtime and its purger never start, halt or delete the
 // manager's record: only the manager's own lifecycle does.
 func TestBrokerRuntimeRefusesTheManager(t *testing.T) {
-	pr := testPodmanRuntime(t)
-	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1"}
-	if err := pr.AdoptManager(o, podmanrt.DesiredStopped, podmanrt.NextFresh); err != nil {
-		t.Fatal(err)
-	}
+	pr := testPodmanRuntime(t, suspendedRecord("assistant", podmanrt.KindManager))
 	rt := BrokerRuntime(pr)
 	ctx := context.Background()
 	verbs := map[string]func(string) error{

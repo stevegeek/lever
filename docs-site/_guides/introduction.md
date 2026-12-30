@@ -69,4 +69,3 @@ capability broker for every message.
 - **[Security model](/security-model/)**, the threat model and exactly what the
   jail and broker do (and don't) guarantee.
 - **[Configuration reference](/reference/config/)**, every `lever.yaml` field.
-- **[Upgrading from 1.x](/upgrade-from-1x/)**, moving a 1.x install to 2.0.

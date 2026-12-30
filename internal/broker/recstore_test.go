@@ -391,27 +391,6 @@ func TestRecordStoreFirstCut(t *testing.T) {
 	if err != nil || !r.Cut.Equal(now) {
 		t.Fatalf("first record: %v cut %v", err, r.Cut)
 	}
-
-	// The importer's cut: before now, and only for an id the server lacks.
-	g := newSfx(t)
-	oldest := rcT0
-	imp := identity.Record{ID: want.ID, Members: []identity.Member{{
-		Instance: g.me.ID(), Span: identity.Span{Since: oldest},
-		Keys:   []identity.KeySpan{keySpan(g.me.PublicKey(), oldest, time.Time{})},
-		Agents: []identity.PartySpan{party("dev", oldest, time.Time{})},
-	}}}
-	imp.ID = g.direct().ID
-	w := g.write(now)
-	w.ImportCut = oldest
-	w.Server.Rev = 2
-	if _, _, err := g.recs.signOwn(w, imp); err == nil {
-		t.Error("an import cut on an id the server holds")
-	}
-	w.Server.Rev = 0
-	r, _, err = g.recs.signOwn(w, imp)
-	if err != nil || !r.Cut.Equal(oldest) {
-		t.Fatalf("import cut: %v", err)
-	}
 }
 
 // A standing write has no name and a page write has one; a tombstone

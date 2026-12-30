@@ -108,14 +108,8 @@ func Load(path string) (*App, error) {
 // LoadNoHostChecks is Load without CheckHost. It still refuses host paths in
 // the tree and still reads and verifies a central chat.server card: a
 // missing, unreadable or mismatched card file fails the load.
-func LoadNoHostChecks(path string) (*App, error) {
-	return loadNoHostChecks(path, false)
-}
-
-// loadNoHostChecks is LoadNoHostChecks; lever1x lets a Lever 1.x block
-// through (LoadLever1x).
 // A hub config is refused with ErrHubConfig (LoadHubAware loads one).
-func loadNoHostChecks(path string, lever1x bool) (*App, error) {
+func LoadNoHostChecks(path string) (*App, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -127,35 +121,27 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	if hub {
 		return nil, ErrHubConfig
 	}
-	return loadInstance(path, b, lever1x)
+	return loadInstance(path, b)
 }
 
 // loadInstance loads b, the config of an instance with a jail, read from
 // path.
-func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
-	if err := refuseRemovedKeys(b, lever1x); err != nil {
+func loadInstance(path string, b []byte) (*App, error) {
+	if err := refuseRemovedKeys(b); err != nil {
 		return nil, err
 	}
 	var app App
-	if lever1x {
-		var err error
-		if b, err = dropLever1xKeys(b); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", path, err)
-		}
-	}
 	if err := yaml.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if app.IsHub() {
 		return nil, ErrHubConfig
 	}
-	if !lever1x {
-		if err := refuseUnknownTopKeys(b); err != nil {
-			return nil, err
-		}
-		if err := refuseUnknownAgentKeys(b); err != nil {
-			return nil, err
-		}
+	if err := refuseUnknownTopKeys(b); err != nil {
+		return nil, err
+	}
+	if err := refuseUnknownAgentKeys(b); err != nil {
+		return nil, err
 	}
 	app.dir = filepath.Dir(path)
 	// The instance root holds the config and boot material and must not be

@@ -136,7 +136,9 @@ func runHub(ctx context.Context, cmd *cobra.Command, app *config.App, st state.S
 	if err != nil {
 		return err
 	}
-	handler := remoteproxy.NewHandler(hubRemoteConfig(app, st, auditFn, push))
+	cfg := hubRemoteConfig(app, st, auditFn, push)
+	cfg.Hooks = remoteHooks(app, cmd.ErrOrStderr())
+	handler := remoteproxy.NewHandler(cfg)
 	cmd.Printf("hub %q: chat page on %s (identity header %s), operator socket %s\n",
 		app.Name, app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader(), st.OperatorSock())
 	return brokerctl.ServeHub(ctx, app, st, cli.VersionString(), func(ctx context.Context) error {

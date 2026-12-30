@@ -164,6 +164,9 @@ type ChatRoom struct {
 	Failed  string `json:"failed,omitempty"`
 	// Starts: nothing from before it is shown (the room was made, or its history cleared).
 	Starts *time.Time `json:"starts,omitempty"`
+	// Notes: a chat hook reads the room (chatnotes.go), so the page asks for
+	// what it adds. Set here, never by the broker.
+	Notes bool `json:"notes,omitempty"`
 }
 
 // ChatPage is one page of a room, oldest first. Read and Unread are the
@@ -416,6 +419,8 @@ func (g *gate) serveRooms(c *call) {
 		if rm.Last != nil {
 			g.hideFiles(c.login, rm.Last)
 		}
+		hooks, _ := g.hooksOf(c.login, &rm)
+		rm.Notes = len(hooks) > 0
 		rm.Unread = min(max(rm.Unread, 0), msgstore.MaxUnread)
 		out = append(out, rm)
 		roomIDs = append(roomIDs, rm.ID)
@@ -435,24 +440,9 @@ func (g *gate) serveRoomHistory(c *call) {
 	if !ok {
 		return
 	}
-	q := c.r.URL.Query()
-	limit := 0
-	if s := q.Get("limit"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 || n > chatPageMax {
-			g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, "bad-query")
-			return
-		}
-		limit = n
-	}
-	var before uint64
-	if s := q.Get("before"); s != "" {
-		n, err := strconv.ParseUint(s, 10, 64)
-		if err != nil || n == 0 {
-			g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, "bad-query")
-			return
-		}
-		before = n
+	before, limit, ok := g.pageQuery(c)
+	if !ok {
+		return
 	}
 	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
 	defer cancel()

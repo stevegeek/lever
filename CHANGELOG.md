@@ -7,6 +7,13 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **Chat hooks** (`chat.hooks`, off by default): a service of your own can turn words in messages into links, such as a
+  ticket number into a link with the ticket's title. It reads only the rooms you name, over a Unix socket, and its links
+  go only to addresses you list. It works on an instance's page and on a hub's. `lever doctor` has a *chat hooks*
+  row. See the *Chat hooks* guide.
+
 ## [2.0.0-beta.1] - 2026-12-30
 
 ### Upgrade

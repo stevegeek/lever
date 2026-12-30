@@ -137,6 +137,9 @@ func (a *App) hostPaths() []hostPath {
 	for _, p := range a.Chat.Instances {
 		add(hostPath{key: "chat.instances[].card", path: p.Card, kind: hostPrivate})
 	}
+	for _, h := range a.Chat.Hooks {
+		add(hostPath{key: "chat.hooks[" + h.Name + "].socket", path: h.Socket, kind: hostPrivate})
+	}
 	for _, t := range a.Broker.Tools {
 		for _, p := range toolHostPaths(t) {
 			add(p)

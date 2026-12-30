@@ -428,6 +428,13 @@ keeps the instance local.
   hostile instance's rooms push to a login 10 times a day before the login opens them, and a login gets
   at most 6 message pushes a minute, so an instance whose rooms it opened can fill that but not hold another
   room's push back for good.
+- **Chat hooks** (`chat.hooks`, off by default). A service of the operator's reads the messages of the rooms
+  named for it, over a Unix socket that must be this user's or root's, in a directory nobody else can write to and outside
+  the tree. It gets no credential. A room is matched by its id, or by name when it is this instance's own, so another
+  owner cannot name a room into a hook; one with a contact needs `contacts: true`. The page is read as the login that asks, so
+  a hook shows nobody a message. Its answer can only link words a message already has, to addresses under `links`, with a line of
+  plain text; each note is checked on the host and again on the page, and the title is never markup. These links skip the "leaves
+  Lever" question, since the operator listed where they go. A message's text is still an agent's: the service must treat it as untrusted input.
 - **Rooms from the page.** Each change (make, add, remove, rename, delete) is one new revision of the
   room's record, written to a 0600 host file by a new file and a rename before it is put on the server.
   Names are unique, and `lever.yaml` wins a name. A page room's id is random, and a deleted room's

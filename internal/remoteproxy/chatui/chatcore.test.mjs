@@ -42,6 +42,10 @@ import {
   toHint,
   preview,
   presenceText,
+  mergeNotes,
+  noteParts,
+  notesAnswer,
+  notesPath,
   receipts,
   segments,
   stateSummary,
@@ -1261,4 +1265,37 @@ test('externalLink: no link to the API of the page itself, however it is written
     assert.equal(externalLink(`https://lever.test${p}`), null, p);
   }
   for (const u of ['https://lever.test/lever/chat', 'https://other.test/lever/api/x']) assert.ok(externalLink(u), u);
+});
+
+test('noteParts: a note is a link on whole words of plain text only', () => {
+  const N = (match, title = '') => ({ match, href: `https://work.example/t/${match}`, title });
+  const draw = (text, notes, to = []) => noteParts(segments(text, new Set(to)), notes).map((p) => (p.kind === 'text' ? p.text : `[${p.kind} ${p.text}]`)).join('');
+  assert.equal(draw('T12, (T12) and T12.', [N('T12')]), '[note T12], ([note T12]) and [note T12].');
+  assert.equal(draw('T123 aT12 T12a T12_ _T12 éT12 T12é \u{1D7D8}T12 T12\u{1D7D8}', [N('T12')]), 'T123 aT12 T12a T12_ _T12 éT12 T12é \u{1D7D8}T12 T12\u{1D7D8}');
+  assert.equal(draw('T12-3 and T12', [N('T12'), N('T12-3')]), '[note T12-3] and [note T12]');
+  assert.equal(draw('`T12` T12\n```\nT12\n```', [N('T12')]), '[code T12] [note T12][block T12]');
+  assert.equal(draw('https://x.example/T12 @t12 T12', [N('T12'), N('@t12')], ['t12']), '[link https://x.example/T12] [mention @t12] [note T12]');
+  assert.equal(draw('a <b>T12</b>', [N('T12')]), 'a <b>[note T12]</b>');
+  assert.deepEqual(noteParts([{ kind: 'text', text: 'see T12' }], [N('T12', 'Fix it')]), [{ kind: 'text', text: 'see ' },
+    { kind: 'note', text: 'T12', href: 'https://work.example/t/T12', title: 'Fix it' }]);
+  const parts = [{ kind: 'text', text: 'x' }];
+  assert.equal(noteParts(parts, undefined), parts);
+});
+
+test('notesAnswer and mergeNotes: only links to the web, and what changed', () => {
+  const ok = { match: 'T1', href: 'https://work.example/t/1', title: 'a\nb' };
+  const a = notesAnswer({ notes: { m1: [ok, { match: 'T2', href: 'javascript:alert(1)' }, { match: '', href: ok.href }, null], m2: 'x' }, next: 60 });
+  assert.equal(a.next, 60000);
+  assert.deepEqual([...a.notes.keys()], ['m1', 'm2']);
+  assert.equal(a.notes.get('m1').length, 1);
+  assert.ok(!a.notes.get('m1')[0].title.includes('\n'));
+  assert.deepEqual(a.notes.get('m2'), []);
+  assert.equal(notesAnswer(null), null);
+  assert.equal(notesAnswer({ notes: {}, next: 'x' }).next, 300000);
+  const held = new Map();
+  assert.equal(mergeNotes(held, a.notes), true);
+  assert.equal(mergeNotes(held, a.notes), false);
+  assert.equal(mergeNotes(held, new Map([['m1', []]])), true);
+  assert.equal(mergeNotes(held, new Map()), false);
+  assert.equal(notesPath('i.r1', 7, 50), '/lever/api/rooms/i.r1/notes?limit=50&before=7');
 });

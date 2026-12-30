@@ -165,6 +165,9 @@ func remoteIdentity(app *config.App) state.RemoteIdentity {
 		id.LabelsFile = app.Remote.LabelsFile
 		id.HubOrigins = app.Remote.HubOrigins
 		id.HubTyping = app.Remote.HubTyping
+		for _, h := range app.Chat.Hooks {
+			id.Hooks = append(id.Hooks, fmt.Sprintf("%#v", h))
+		}
 		for _, p := range app.PinnedInstances() {
 			if p.URL != "" {
 				id.Peers = append(id.Peers, fmt.Sprintf("%s %s %s frames=%v", p.Instance, p.Name, p.URL, p.Frames))

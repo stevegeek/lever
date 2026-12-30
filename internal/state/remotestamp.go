@@ -53,6 +53,8 @@ type RemoteIdentity struct {
 	// Peers: each pinned instance with a page address, its label, address and
 	// whether its pages are framed.
 	Peers []string `json:",omitempty"`
+	// Hooks: each chat.hooks entry.
+	Hooks []string `json:",omitempty"`
 }
 
 // VoiceIdentity is the part of remote.voice a running proxy captured. The

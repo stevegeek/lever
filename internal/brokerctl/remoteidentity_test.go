@@ -151,10 +151,31 @@ func TestRemoteIdentityMirrorsConfigRemote(t *testing.T) {
 			t.Errorf("state.RemoteIdentity.%s is %s, config.Remote.%s is %s", f.Name, g.Type, f.Name, f.Type)
 		}
 	}
-	// Name, Backend, Workers, Tree, Spawned (templates configured) and Peers.
-	const appExtras = 6
+	// Name, Backend, Workers, Tree, Spawned (templates configured), Peers and Hooks (chat.hooks).
+	const appExtras = 7
 	if got, want := identity.NumField(), remote.NumField()-len(notProxy)+appExtras; got != want {
-		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned + Peers)", got, want)
+		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned + Peers + Hooks)", got, want)
+	}
+}
+
+// Any change of a chat hook restarts the proxy, which read it at its start.
+func TestRemoteIdentityCoversChatHooks(t *testing.T) {
+	seen := map[string]bool{}
+	for _, h := range []config.ChatHook{
+		{Name: "a", Socket: "/s", Rooms: []string{"r"}, Links: []string{"https://a/"}},
+		{Name: "b", Socket: "/s", Rooms: []string{"r"}, Links: []string{"https://a/"}},
+		{Name: "a", Socket: "/t", Rooms: []string{"r"}, Links: []string{"https://a/"}},
+		{Name: "a", Socket: "/s", Rooms: []string{"r", "q"}, Links: []string{"https://a/"}},
+		{Name: "a", Socket: "/s", Rooms: []string{"r"}, Links: []string{"https://b/"}},
+		{Name: "a", Socket: "/s", Rooms: []string{"r"}, Links: []string{"https://a/"}, Contacts: true},
+	} {
+		app := &config.App{}
+		app.Remote.Enabled = true
+		app.Chat.Hooks = []config.ChatHook{h}
+		seen[RemoteConfigHash(app, state.State{})] = true
+	}
+	if len(seen) != 6 {
+		t.Fatalf("%d stamps of 6 configs", len(seen))
 	}
 }
 

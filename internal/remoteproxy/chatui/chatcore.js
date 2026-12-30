@@ -268,7 +268,7 @@ export function notesAnswer(body) {
   return { notes, next: Math.min(Math.max(Number.isFinite(s) ? s : 300, 5), 3600) * 1000 };
 }
 
-const sameNote = (a, b) => a.match === b.match && a.href === b.href && a.title === b.title;
+const sameNote = (a, b) => ['match', 'href', 'title'].every((k) => a[k] === b[k]);
 
 // mergeNotes takes the notes of an answer into held; true when one changed.
 export function mergeNotes(held, notes) {

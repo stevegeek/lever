@@ -55,8 +55,8 @@ var (
 // the running container, waits for claude's readiness until the caller's
 // deadline less readyReserve, and pastes in one exec.
 //
-// Errors: agentrt.ErrNotRunning, ErrNotReady and ErrNotDelivered mean
-// nothing was pasted. agentrt.ErrDeliveryUnknown means the text may be in
+// Errors: agentrt.ErrNotRunning, ErrNotReady (ErrQuestion included) and
+// ErrNotDelivered mean nothing was pasted. agentrt.ErrDeliveryUnknown means the text may be in
 // the prompt; it must never be retried. o.Project is the caller's project
 // key and is not used: the runtime serves Config.Project.
 func (r *Runtime) Message(ctx context.Context, o agentrt.MsgOpts) error {
@@ -101,6 +101,12 @@ func (r *Runtime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	}
 	probe := jail.AgentProbe{R: r.c.Runner}
 	if err := awaitReady(ctx, probe, id); err != nil {
+		if errors.Is(err, agentrt.ErrNotReady) {
+			// A question before claude's start hook has run: say so.
+			if asks, aerr := probe.AsksQuestion(ctx, id); aerr == nil && asks {
+				err = agentrt.ErrQuestion
+			}
+		}
 		return fmt.Errorf("podmanrt: message to %s: %w", name, err)
 	}
 	res, err := probe.DeliverPane(ctx, id, nextBufferName(), strings.NewReader(o.Body), o.Interrupt)
@@ -109,6 +115,8 @@ func (r *Runtime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 		if err == nil {
 			return nil
 		}
+	case jail.NotDeliveredQuestion:
+		return fmt.Errorf("podmanrt: message to %s: %w", name, agentrt.ErrQuestion)
 	case jail.NotDelivered:
 		return fmt.Errorf("podmanrt: message to %s: %w (%s)", name, agentrt.ErrNotDelivered, jail.ProbeErrorClass(err))
 	}

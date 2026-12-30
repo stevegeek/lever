@@ -278,6 +278,17 @@ func (b *Broker) drainWeb(slug string) {
 			b.noticeDone(d.notice, slug, refused.why)
 			continue
 		}
+		if errors.Is(err, agentrt.ErrQuestion) && b.queue != nil {
+			// Nothing was pasted. The queue has it until the question in the
+			// agent's terminal is answered.
+			if d.p.tier == rooms.TierContact {
+				b.endState(d.p, to, msgstore.StateSkipped, "a question waits in its terminal")
+			} else {
+				b.queueRoom(d.p, to, d.cn, slug, phaseQuestion)
+			}
+			b.noticeDone(d.notice, slug, "")
+			continue
+		}
 		if err != nil {
 			// The runtime's text can echo argv; audit redacts it.
 			b.audit("chat", d.cn, "error", "deliver "+d.p.msg.ID+": "+err.Error(), "delivery", msgstore.StateFailed)

@@ -1,0 +1,16 @@
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /workspace
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ /model
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ❯ /model                      Switch model (currently Opus 5.6)
+    /auto-mode-setup            Teach auto mode about your environment
+    /effort                     Set the model's effort level
+    /update-config              Change settings: hooks, permissions, environment variables
+    /code-review                Review the current diff or a PR for bugs
+    /loop                       Repeat a prompt or command on an interval (e.g. /loop 5m /foo)
+    /claude-api                 Build and debug apps that use the Claude API
+    /status                     Show version, account, model, MCP servers, and setup warnings

@@ -26,6 +26,8 @@ type AgentRecord struct {
 	Phase, Activity string
 	// ContainerDown: the record says running, the container is not live.
 	ContainerDown bool
+	// Question: a question waits for an answer in its terminal.
+	Question bool
 }
 
 type viewer struct {
@@ -108,6 +110,9 @@ func agentState(rec AgentRecord, found, recordsUnknown bool) (string, string) {
 	case "running":
 		if rec.ContainerDown {
 			return "error", ""
+		}
+		if rec.Question {
+			return "running", "question"
 		}
 		return "running", activityWord(rec.Activity)
 	case "resumed", "created", "provisioning", "cloning", "starting":

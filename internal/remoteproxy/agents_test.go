@@ -26,6 +26,7 @@ func TestAgentState(t *testing.T) {
 		{AgentRecord{Phase: "running", Activity: "thinking"}, true, false, "running", "working"},
 		{AgentRecord{Phase: "running", Activity: "working"}, true, false, "running", "working"},
 		{AgentRecord{Phase: "running", Activity: "waiting_for_input"}, true, false, "running", "waiting"},
+		{AgentRecord{Phase: "running", Activity: "idle", Question: true}, true, false, "running", "question"},
 		{AgentRecord{Phase: "running", Activity: "blocked"}, true, false, "running", "waiting"},
 		{AgentRecord{Phase: "running", Activity: "stalled"}, true, false, "running", "idle"},
 		{AgentRecord{Phase: "running", Activity: "completed"}, true, false, "running", "idle"},

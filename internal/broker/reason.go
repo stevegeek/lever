@@ -104,13 +104,10 @@ func refuse(w http.ResponseWriter, reason, msg string, code int) {
 }
 
 // refusePhase is refuse with the worker's phase named in PhaseHeader. phase
-// must be a known label (phaseOf's), never hub text. The one label that is not
-// a single token goes out as one.
+// must be a known label (phaseOf's), never hub text. A label that is not a
+// single token goes out as one.
 func refusePhase(w http.ResponseWriter, reason, phase, msg string, code int) {
-	if phase == phaseRunningContainerDown {
-		phase = PhaseRunningContainerDownToken
-	}
-	if phase != "" {
+	if phase = phaseToken(phase); phase != "" {
 		w.Header().Set(PhaseHeader, phase)
 	}
 	refuse(w, reason, msg, code)

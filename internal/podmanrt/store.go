@@ -127,6 +127,11 @@ type Record struct {
 	// subscription token in the container: it stays until that container is
 	// gone (oldtoken.go).
 	OldLLMAuth string `json:"llm_auth,omitempty"`
+	// SameAccount: the agent was in oldTokenMode, and the broker now pays
+	// with that subscription's token (Config.OAuthToken). Its conversation
+	// then carries on without Claude Code's question about the account
+	// (accountQuestionOff). Set once, by the upgrade alone (oldtoken.go).
+	SameAccount bool `json:"same_account,omitempty"`
 }
 
 // Run is a command run's own state.

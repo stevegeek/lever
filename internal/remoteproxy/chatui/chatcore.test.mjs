@@ -596,6 +596,7 @@ test('badges, titles, chips, drafts', () => {
   assert.equal(badgeText(undefined), '');
   assert.equal(badgeText('5'), '');
   assert.equal(chipText({ state: 'running', activity: 'waiting' }), 'waiting');
+  assert.equal(chipText({ state: 'running', activity: 'question' }), 'question in its terminal');
   assert.equal(chipText({ state: 'running' }), 'running');
   assert.equal(chipText({ state: 'running', activity: '<b>' }), 'running');
   assert.equal(chipText({ state: 'suspended' }), 'asleep');
@@ -1245,6 +1246,10 @@ test('presence: the counts, who is at work, and what became of the newest messag
   // All answered, nobody addressed, or nothing of the reader's: no line.
   assert.deepEqual(lines([mine({ boss: 'delivered' }), said({ fromKind: 'agent', from: 'boss' })]), []);
   assert.deepEqual(lines([mine({})]), []);
+  // A question in the agent's terminal holds the message.
+  const asks = (m) => (m.name === 'dev' ? 'question' : 'working');
+  assert.deepEqual(receipts([mine({ dev: 'queued' })], r, asks, NOW, 'op').lines, [{ state: 'asleep', text: 'dev gets it once the question in its terminal is answered' }]);
+  assert.ok(stateSummary(r, asks).includes('1 question in its terminal'));
   assert.deepEqual(lines([said({ fromKind: 'agent', from: 'boss' })]), []);
 });
 

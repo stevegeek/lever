@@ -16,6 +16,10 @@ version bump moves the block under the new version heading.
 - **`share_file` and `contact_files` are gone.** Agents send files with `chat_send` and read them with
   `message_verify`, so run `lever init` for the new skills. Files that were shared before are no longer listed on
   the chat page; they stay in each agent's `.lever-files/`.
+- **From alpha.11 or earlier with the subscription token** (`llm_auth: subscription`): use the token of the same Claude
+  account in `broker.oauth_token_file`. The agents' conversations then carry on without Claude Code's question about
+  the account. An agent that already asks it (it was upgraded to alpha.12) needs one answer in its terminal: choose
+  *Copy ... and continue*, then *Continue*. `lever doctor`'s *agent questions* row names it.
 - With `remote.files` on and no `files.extensions` set, `html`, `md`, `json`, `gif` and `webp` files are now accepted too.
 
 ### Added
@@ -44,6 +48,15 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **A message no longer answers a question in an agent's terminal.** While Claude Code shows a question or a menu
+  there, the text and its Enter took the choice that was marked, which could end the agent. Lever now looks at the
+  screen before each delivery. Messages from you, from agents of the instance and from the operators of
+  `chat.instances[].join.operators` wait in the queue and go out within 30 seconds of the answer. The chat page shows
+  *question in its terminal*, and `lever doctor` has a new row, *agent questions*.
+- **An upgrade from subscription mode keeps the conversation.** Claude Code asked "This session belongs to another
+  account" at the first start through the broker, and the first message made it exit. Agents that held the
+  subscription token now start without that question when the broker pays with `broker.oauth_token_file`. With
+  `broker.api_key_file` the account did change, and the question stays.
 - The message box no longer draws a second, square outline over the line above it.
 - An empty strip could stay between the message box and a phone's keyboard.
 - An agent whose instance has the same name is no longer called "boss on boss" there.
@@ -66,6 +79,9 @@ version bump moves the block under the new version heading.
   3. Rebuild the agent image, then run `lever stop && lever up`. Every agent keeps its conversation and starts
      through the broker. An agent that you do not restart keeps the old token in its environment until its
      next start.
+     Claude Code may ask *This session belongs to another account* at that start, for the manager and for each
+     worker. Answer it with `lever attach` before you send a message, which would choose *Exit*: take *Copy ... and
+     continue*, then *Continue*.
   4. Run `lever doctor`: its *model credential* row names agents that still run with the token inside.
   5. The agents could read the old token, so mint a new one with `claude setup-token`, and revoke the old one in
      your Claude account.

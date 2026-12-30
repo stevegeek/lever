@@ -204,6 +204,7 @@ func (b *Broker) deliver(ctx context.Context, slug string, o agentrt.MsgOpts) er
 func (b *Broker) paste(ctx context.Context, slug string, o agentrt.MsgOpts) error {
 	began := b.pastes.pasted(slug, b.now())
 	err := b.runtime.Message(ctx, o)
+	b.pasteAnswered(slug, err)
 	if began && err != nil && !errors.Is(err, agentrt.ErrDeliveryUnknown) {
 		// Nothing was pasted; an earlier delivery stays watched.
 		b.pastes.answered(slug)

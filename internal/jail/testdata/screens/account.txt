@@ -1,0 +1,10 @@
+────────────────────────────────────────────────────────────────────────────────
+ This session belongs to another account
+
+ Started as    another account
+ Using         API key (ANTHROPIC_AUTH_TOKEN)
+
+ ❯ Exit Claude Code
+   Copy to API key (ANTHROPIC_AUTH_TOKEN) and continue
+
+ enter to confirm · esc to cancel

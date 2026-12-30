@@ -865,6 +865,22 @@ refused: start it first.
   why); `lever worker list`, `lever agent
   list --json` and remote-verb `list --json` give each agent's `queued_messages`.
 
+#### A question in the agent's terminal
+
+Claude Code can wait for an answer in its terminal: a question at its start, one Claude asks, or a menu somebody
+left open. A message pasted there would answer it, since its Enter takes the choice that is marked. So lever looks
+at the agent's screen just before each delivery. Over a question it types nothing, and messages wait in the queue
+as for an agent that is not running, with the phase `running-question`. Lever looks again every 30 seconds and
+delivers once the question is gone.
+
+- `lever doctor`'s `agent questions` row looks at every running agent and names those with a question. The chat page
+  shows *question in its terminal* for an agent once a message has met one.
+- Answer it in the terminal: `lever attach [NAME]`, or the chat page's terminal.
+- A contact's post, and a message from an agent of another instance, never wait in the queue: such a message is
+  not delivered, and its state says so.
+- Lever recognises a question by its screen: no message box, and a `❯` mark on one line of a list. A question that
+  Claude Code draws in another way is not recognised.
+
 The queue lives in the state directory (`message-queue/<agent>/`, 0700, one 0600 file per
 message), outside the tree and every agent mount. With the state directory inside the tree there is
 no queue and a send to an agent that is not running is refused with 409, as before.

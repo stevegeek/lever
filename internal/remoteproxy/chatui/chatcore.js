@@ -1144,7 +1144,9 @@ export const WAKE_POLLS = 30;
 export const LIST_MS = 15000;
 
 const STATES = new Set(['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']);
-const ACTIVITIES = new Set(['working', 'waiting', 'idle']);
+// question: a question waits for an answer in the agent's terminal.
+const ACTIVITIES = new Set(['working', 'waiting', 'idle', 'question']);
+const QUESTION = 'question in its terminal';
 // The words the server gives for an agent of another instance.
 const FAR_STATES = new Set(['working', 'idle', 'asleep', 'stopped', 'unreachable']);
 const LABEL_MAX = 60;
@@ -1288,7 +1290,7 @@ const CHIP = {
 
 export function chipText(a) {
   const state = str(a && a.state);
-  if (state === 'running') return ACTIVITIES.has(str(a.activity)) ? a.activity : 'running';
+  if (state === 'running') return a.activity === 'question' ? QUESTION : ACTIVITIES.has(str(a.activity)) ? a.activity : 'running';
   return Object.hasOwn(CHIP, state) ? CHIP[state] : 'unknown';
 }
 
@@ -1301,7 +1303,7 @@ export function presence(m, activity) {
   if (m.kind === 'remote') return m.state;
   switch (m.state) {
     case 'running':
-      return activity === 'working' ? 'working' : activity ? 'idle' : 'running';
+      return activity === 'question' ? QUESTION : activity === 'working' ? 'working' : activity ? 'idle' : 'running';
     case 'suspended':
       return 'asleep';
     case 'stopped':
@@ -1340,7 +1342,7 @@ export function presenceText(m, now) {
   return at ? `unreachable, last seen ${at}` : 'unreachable';
 }
 
-const PRESENCE_ORDER = ['working', 'idle', 'running', 'asleep', 'stopped', 'unreachable'];
+const PRESENCE_ORDER = ['working', QUESTION, 'idle', 'running', 'asleep', 'stopped', 'unreachable'];
 
 // agentKey is how a message's states name a member agent.
 const agentKey = (m) => (m.kind === 'remote' ? fullHandle(m) : m.name);
@@ -1395,6 +1397,8 @@ export function receipts(ordered, room, activityOf, now, handle) {
     open = true;
     if (st === 'failed' || st === 'expired') {
       add('error', st, who, () => (st === 'failed' ? 'did not get it' : 'did not get it in time'));
+    } else if (st === 'queued' && p === QUESTION) {
+      add('asleep', 'question', who, (n) => `get${n === 1 ? 's' : ''} it once the question in ${n === 1 ? 'its' : 'their'} terminal is answered`);
     } else if (st === 'queued') {
       add('asleep', 'queued', who, (n) => `get${n === 1 ? 's' : ''} it on the next run`);
     } else if (p === 'unreachable' && st === 'pending') {

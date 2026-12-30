@@ -173,6 +173,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult {
 			return checkBackgroundSessions(ctx, b.MountDest(), networkCheckedAgents(app.Name, workerNames), listAgents, agentSession.BackgroundSessions)
 		},
+		func() checkResult {
+			return checkQuestions(ctx, b.MountDest(), append(networkCheckedAgents(app.Name, workerNames), liveSpawned(spawnedState)...), listAgents, agentSession.AsksQuestion)
+		},
 		func() checkResult { return checkGuestDNS(ctx, app.ClosedInternetEgress(), jr) },
 		func() checkResult {
 			return checkPodmanStorage(ctx, func(ctx context.Context) (jail.StoreHealth, error) { return jail.ReadStoreHealth(ctx, jr) })

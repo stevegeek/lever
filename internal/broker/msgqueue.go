@@ -1,7 +1,8 @@
 package broker
 
 // The message queue (broker.messaging.queue). A message to an agent that is
-// not running (suspended, stopped, or in any other phase but running) is kept
+// not running (suspended, stopped, or in any other phase but running), or
+// that has a question in its terminal (question.go), is kept
 // by the broker and sent when the agent next runs, instead of being refused.
 //
 // The queue is host-side only: one directory per recipient under the state
@@ -885,7 +886,7 @@ func (b *Broker) enqueue(ctx context.Context, s queuedSend) (queueAnswer, error)
 	}
 	b.audit("msg", s.caller, "allow", "queue->agent:"+s.slug+" (phase "+s.phase+")", "kind", s.kind, "queue_id", id, "waiting", n)
 	ans := queueAnswer{waiting: n, phase: s.phase}
-	if s.wake {
+	if s.wake && s.phase != phaseQuestion { // that one runs
 		waker := cmp.Or(s.waker, s.caller)
 		if why := b.wakeRefusal(ctx, waker, s.slug); why != "" {
 			b.audit("msg", s.caller, "deny", "wake agent:"+s.slug+": "+why)
@@ -1151,8 +1152,11 @@ func queuedMarker(kind string) string {
 // that it waited.
 func queuedLine(m queuedMsg) string {
 	was := "not running"
-	if m.Phase == agentrt.PhaseSuspended || m.Phase == agentrt.PhaseStopped {
+	switch m.Phase {
+	case agentrt.PhaseSuspended, agentrt.PhaseStopped:
 		was = m.Phase
+	case phaseQuestion:
+		was = "at a question in your terminal"
 	}
 	return queuedLinePrefix + m.QueuedAt.UTC().Format(time.RFC3339) + ", queued while you were " + was + "]"
 }
@@ -1436,7 +1440,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 	defer unlock()
 	defer b.queue.sendDone(m)
 	slug := m.Slug
-	if errors.Is(err, errNotRecorded) || errors.Is(err, errPaneWait) {
+	if errors.Is(err, errNotRecorded) || errors.Is(err, errPaneWait) || errors.Is(err, agentrt.ErrQuestion) {
 		// Nothing left: the message waits again. When its file cannot be
 		// renamed back, the next sweep tries again (notSent), and does not
 		// take it for an interrupted send.
@@ -1628,6 +1632,7 @@ func (b *Broker) queuePass(ctx context.Context) {
 	if b.queue == nil {
 		return
 	}
+	b.checkQuestions(ctx)
 	var slugs []string
 	for _, slug := range b.queue.recipients() {
 		unlock := b.queue.lock(slug)
@@ -1673,8 +1678,11 @@ func (b *Broker) queueRefusal(caller, refusal string, err error) (answer, audite
 
 // phaseToken is a phase label as one token for an answer.
 func phaseToken(phase string) string {
-	if phase == phaseRunningContainerDown {
+	switch phase {
+	case phaseRunningContainerDown:
 		return PhaseRunningContainerDownToken
+	case phaseQuestion:
+		return PhaseQuestionToken
 	}
 	return phase
 }

@@ -72,6 +72,7 @@ func HostRuntime(app *config.App, st state.State, jr proc.Runner, uid, instanceI
 		UID:             uid,
 		GuestHome:       home,
 		Broker:          brokerAddr(aliasV4, app.EffectiveJailPort()),
+		OAuthToken:      app.Broker.OAuthTokenFile != "",
 		LockDir:         st.RuntimeLocks(),
 		InstructionsDir: filepath.Dir(st.RuntimeInstructions("x")),
 	})

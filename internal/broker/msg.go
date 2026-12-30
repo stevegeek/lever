@@ -327,6 +327,7 @@ func (b *Broker) notRunningCheck(ctx context.Context, actor, slug string, toMana
 		b.audit("msg", actor, "error", "send->agent:"+slug+": phase: "+err.Error()+" (sending without the check)")
 		return "", "", ""
 	}
+	phase = b.messagePhase(slug, phase)
 	if phase == agentrt.PhaseRunning {
 		return "", "", phase
 	}
@@ -337,6 +338,8 @@ func (b *Broker) notRunningCheck(ctx context.Context, actor, slug string, toMana
 // running, with its reason and the phase.
 func notRunningText(actor, slug string, toManager bool, phase string) (refusal, reason, label string) {
 	switch {
+	case phase == phaseQuestion:
+		return "a question waits for an answer in the terminal of " + slug + ", which a message would give; answer it there", ReasonNotRunning, phase
 	case toManager && phase == "":
 		return "the manager has no record; the operator starts it with `lever up`", ReasonNoRecord, phase
 	case toManager:

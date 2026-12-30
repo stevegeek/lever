@@ -84,6 +84,10 @@ func hostMsgSend() *cobra.Command {
 				cmd.Printf("Sent to %s (ref %s).\n", to, resp.ID)
 				return nil
 			}
+			if resp.Phase == broker.PhaseQuestionToken {
+				cmd.Printf("Queued for %s, not delivered: a question waits for an answer in its terminal. %d message(s) wait for it; they go out once it is answered.\n", to, max(resp.Waiting, 0))
+				return nil
+			}
 			cmd.Printf("Queued for %s, not delivered: it is not running (phase %s). %d message(s) wait for it; they go out when it next runs (`lever msg list --to %s`).\n",
 				to, cmp.Or(safeToken(resp.Phase), "unknown"), max(resp.Waiting, 0), to)
 			if resp.Waking {

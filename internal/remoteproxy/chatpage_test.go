@@ -466,7 +466,8 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	// The files' scripts, counted the same way. attach.js: the one upload, to
 	// a room's own route. fileview.js: elements with text only, one frame with
 	// no origin of its own, the download's address, "#" on a web address
-	// (drawParts) and the address as written. file.js only reads.
+	// (drawParts), a chat hook's link, which the host checked and notesAnswer
+	// checks again, and the address as written. file.js only reads.
 	for name, counts := range map[string]map[string]int{
 		"attach.js": {
 			`new XMLHttpRequest\(`: 1, `\.\s*open\s*\(`: 1, "xhr\\.open\\('POST', under\\(`\\$\\{roomPath\\(f\\.room\\)\\}/files`\\)\\)": 1,
@@ -474,7 +475,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		},
 		"fileview.js": {
 			`createElement\(`: 1, `make\('iframe'`: 1, `'sandbox', scripts \? 'allow-scripts' : ''`: 1, `allow-same-origin`: 0,
-			`setAttribute\('href', `: 2, `setAttribute\('data-ext', p\.text\)`: 1, `setAttribute\('src'`: 1,
+			`setAttribute\('href', `: 3, `setAttribute\('href', p\.href\)`: 1, `setAttribute\('data-ext', p\.text\)`: 1, `setAttribute\('src'`: 1,
 			`XMLHttpRequest|\bfetch\(|new EventSource|WebSocket|dispatchEvent|postMessage`: 0,
 		},
 		"file.js": {

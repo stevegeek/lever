@@ -92,7 +92,7 @@ pass `--config PATH`).
    - **The chat history** is written into the local chat store, each row
      signed by the instance's identity and marked imported. An imported row
      shows on the chat page, never reaches an agent and never counts as
-     unread. Each room keeps its newest 2,000 rows.
+     unread, until step 5 makes it an ordinary message. Each room keeps its newest 2,000 rows.
      **What it leaves out:** only the web chat with the manager and with the
      config workers is exported. The web chat with a spawned agent (and with
      any other hub record) is not: `export` prints a `chat:` line naming those
@@ -109,6 +109,28 @@ pass `--config PATH`).
 
 4. **Delete the `scion:` block and `remote.landing` from `lever.yaml`** (2.0
    refuses both), then **run `lever up`.**
+
+5. **Convert the chat history**, once, before you upgrade past 2.0.0-beta.1:
+
+   ```sh
+   lever stop
+   lever-upgrade-1x convert-chat
+   lever up
+   ```
+
+   Later versions show no imported rows. This writes each one as an ordinary
+   message of the instance, with the same sender, time and text, and signs it
+   again. An instance that was upgraded with an earlier 2.0 needs it too.
+   - It first copies each room it changes to
+     `.lever-state/upgrade/chat-before-convert-*`. Delete that directory once
+     the history looks right: it holds chat text.
+   - The rows lose their *imported from the old chat* mark, and the agent of
+     the room can now read them with `chat_history`. A contact's rows stay
+     under the contact rules.
+   - If `lever identity rotate` ran after the import, the old key is gone and
+     the rows cannot be signed again. The command then says so and changes
+     nothing. After `rotate --forget` the rows were hidden already, and it
+     leaves them.
 
 Each step is done once. A run that stops anywhere is finished by running the
 same command again. Steps out of order are refused:

@@ -7,6 +7,10 @@
 //	lever-upgrade-1x import
 //	lever up
 //
+// An instance imported before runs it once more, with lever stopped:
+//
+//	lever-upgrade-1x convert-chat
+//
 // See docs-site/_guides/upgrade-from-1x.md and internal/upgrade1x.
 package main
 
@@ -56,6 +60,10 @@ commands:
            (<state>/upgrade/1x-bundle), then stop the 1.x instance
   import   with Lever 2.0 installed: move the agents, import the chat
            history, remove scion from the VM; then run ` + "`lever up`" + `
+  convert-chat
+           with Lever 2.0 installed and stopped: write the chat history an
+           import wrote as ordinary messages; Lever 2.0.0-beta.2 and later
+           show no other kind
   version  print this tool's version
 `
 
@@ -82,6 +90,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		lever = fs.String("lever", "lever", "the Lever 1.x binary that stops the instance")
 	case "import":
 		skipChat = fs.Bool("skip-chat", false, "go on without importing the chat history (it stays in the bundle)")
+	case "convert-chat":
 	case "version":
 		fmt.Fprintln(stdout, buildstamp.Describe(Version))
 		return nil
@@ -100,6 +109,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if cmd == "convert-chat" {
+		return convertChat(*cfgPath, stdout)
+	}
 	env, err := buildEnv(ctx, *cfgPath, stdout)
 	if err != nil {
 		return err
@@ -111,18 +123,40 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return upgrade1x.Import(ctx, env.Env, upgrade1x.ImportOpts{SkipChat: *skipChat})
 }
 
+// convertChat needs neither the VM nor a 1.x config.
+func convertChat(cfgPath string, out io.Writer) error {
+	cfgPath, err := configPath(cfgPath)
+	if err != nil {
+		return err
+	}
+	app, err := config.LoadNoHostChecks(cfgPath)
+	if err != nil {
+		return fmt.Errorf("loading %s: %w", cfgPath, err)
+	}
+	return upgrade1x.ConvertChat(&upgrade1x.Env{App: app, State: state.ForConfig(filepath.Dir(cfgPath)), Out: out})
+}
+
+// configPath is p, or lever.yaml in the working directory.
+func configPath(p string) (string, error) {
+	if p != "" {
+		return p, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(wd, config.CanonicalName), nil
+}
+
 type cmdEnv struct {
 	*upgrade1x.Env
 	ConfigPath string
 }
 
 func buildEnv(ctx context.Context, cfgPath string, out io.Writer) (cmdEnv, error) {
-	if cfgPath == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return cmdEnv{}, err
-		}
-		cfgPath = filepath.Join(wd, config.CanonicalName)
+	cfgPath, err := configPath(cfgPath)
+	if err != nil {
+		return cmdEnv{}, err
 	}
 	app, err := config.LoadLever1x(cfgPath)
 	if err != nil {

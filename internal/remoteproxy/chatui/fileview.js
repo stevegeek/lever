@@ -27,8 +27,8 @@ export function make(tag, className, text) {
 // drawParts writes the parts of a text (segments) into box: chips, code and
 // blocks as elements, an address as a link when links is true, the rest as
 // text. A note's link is one this instance's own config allows (chat.hooks),
-// so it opens at once, in a new tab.
-export function drawParts(box, parts, links) {
+// so it opens at once, in a new tab, or where says (the target of an address).
+export function drawParts(box, parts, links, where = () => '_blank') {
   for (const p of parts) {
     if (p.kind === 'text' || (p.kind === 'link' && !links)) {
       box.append(document.createTextNode(p.text));
@@ -46,7 +46,7 @@ export function drawParts(box, parts, links) {
     if (p.kind === 'note') {
       const a = make('a', 'notelink', p.text);
       a.setAttribute('href', p.href);
-      a.setAttribute('target', '_blank');
+      a.setAttribute('target', where(p.href));
       a.setAttribute('rel', 'noopener noreferrer');
       if (p.title) a.setAttribute('title', p.title);
       box.append(a);

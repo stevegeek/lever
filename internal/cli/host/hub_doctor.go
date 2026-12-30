@@ -55,6 +55,7 @@ func runHubDoctorChecks(ctx context.Context, app *config.App, configPath string,
 		func() checkResult { return checkFiles(app, st) },
 		func() checkResult { return checkPush(app, st) },
 		func() checkResult { return checkChatHooks(ctx, app) },
+		func() checkResult { return checkChatOrigins(app) },
 		func() checkResult { return checkChatServer(app, st) },
 		func() checkResult { return checkPeerAddresses(app) },
 		func() checkResult {

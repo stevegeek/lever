@@ -22,11 +22,13 @@ version bump moves the block under the new version heading.
   shows it for the agents of its instances.
 - **A notification for it**, on an operator's devices with notifications on: "<agent> is waiting for an answer in its
   terminal". It says nothing of the question. Agents of other instances give one too, in rooms you have opened.
-
 - **Chat hooks** (`chat.hooks`, off by default): a service of your own can turn words in messages into links, such as a
   ticket number into a link with the ticket's title. It reads only the rooms you name, over a Unix socket, and its links
   go only to addresses you list. It works on an instance's page and on a hub's. `lever doctor` has a *chat hooks*
   row. See the *Chat hooks* guide.
+- **The chat inside another page** (`remote.chat_origins`, off by default): a page of your own can show the chat in a
+  frame, whole or one agent's alone, to an operator. It is read only; `remote.chat_writing` lets you write there too.
+  Read *The chat inside another page* in the *Hub* guide first.
 
 ### Changed
 

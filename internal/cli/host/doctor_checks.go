@@ -386,6 +386,21 @@ func checkHubOrigins(app *config.App) checkResult {
 	return checkResult{name, true, detail, ""}
 }
 
+// checkChatOrigins lists the pages that may frame the chat
+// (remote.chat_origins), and says whether a person may write there. No row
+// when none is set.
+func checkChatOrigins(app *config.App) checkResult {
+	if !app.Remote.Enabled || len(app.Remote.ChatOrigins) == 0 {
+		return checkResult{}
+	}
+	origins := termsafe.Sanitize(strings.Join(app.Remote.ChatOrigins, ", "))
+	detail := "the chat, read only, may be shown on " + origins
+	if app.Remote.ChatWriting {
+		detail = "the chat, with writing (remote.chat_writing), may be shown on " + origins + ": whoever controls such a page could trick a person into writing there"
+	}
+	return checkResult{"chat frames", true, detail, ""}
+}
+
 // checkChatLive asks the running broker whether chat is on, and how many
 // messages read from the chat server failed acceptMessage, for each room
 // (plan 1.6). get reads broker.PathOperatorChatDropped; nil when no broker

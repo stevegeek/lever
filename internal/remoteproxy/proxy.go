@@ -13,7 +13,7 @@
 // authenticate a browser-borne cross-site request: the origin rules are
 // security, not CORS hygiene. The only cross-site requests admitted are
 // a top-level load of an entry page (entryNavigation) and, with
-// Config.HubOrigins, a frame's load of a framable page (embedNavigation).
+// Config.HubOrigins or Config.ChatOrigins, a frame's load of a framable page (embedNavigation).
 // An unconfigured ServeHost fails closed.
 //
 // Precondition: the listener must be reachable only by the authenticating
@@ -112,6 +112,11 @@ type Config struct {
 	// HubTyping lets a page of HubOrigins type in the framed terminal
 	// (remote.hub_typing); without it that terminal is watch only.
 	HubTyping bool
+	// ChatOrigins are the origins that may frame the chat for an operator
+	// (remote.chat_origins, embedchat.go). Empty: that page is a 404.
+	ChatOrigins []string
+	// ChatWriting shows the message box there (remote.chat_writing).
+	ChatWriting bool
 	// Hooks are the services that add links to messages (chat.hooks).
 	Hooks []ChatHook
 	// Workers is every configured worker name in config order.

@@ -50,6 +50,9 @@ type RemoteIdentity struct {
 	// HubOrigins: the pages that may frame this instance's watch-only pages.
 	HubOrigins []string `json:",omitempty"`
 	HubTyping  bool     `json:",omitempty"`
+	// ChatOrigins: the pages that may frame the chat; ChatWriting: and write.
+	ChatOrigins []string `json:",omitempty"`
+	ChatWriting bool     `json:",omitempty"`
 	// Peers: each pinned instance with a page address, its label, address and
 	// whether its pages are framed.
 	Peers []string `json:",omitempty"`

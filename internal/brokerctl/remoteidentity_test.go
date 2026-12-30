@@ -87,6 +87,12 @@ func TestRemoteConfigHashCoversFraming(t *testing.T) {
 	if RemoteConfigHash(typing, state.State{}) == hash([]string{"https://hub.example"}) {
 		t.Error("typing does not change the hash")
 	}
+	chat := &config.App{Name: "a", Remote: config.Remote{Enabled: true, BaseURL: "https://h.ts.net", ChatOrigins: []string{"https://work.example"}}}
+	read := RemoteConfigHash(chat, state.State{})
+	chat.Remote.ChatWriting = true
+	if read == hash(nil) || read == RemoteConfigHash(chat, state.State{}) {
+		t.Error("the chat's frames do not change the hash")
+	}
 	if hash(nil) != hash(nil, pin) {
 		t.Error("a pin with no address changes the hash")
 	}

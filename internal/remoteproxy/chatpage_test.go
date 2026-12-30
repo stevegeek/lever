@@ -413,7 +413,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// sender (agentHook, the keyboard's way to the info); data-ini, a
 		// writer's initials (at most two ASCII letters or digits); the tabs'
 		// fixed roles, states and ids; data-key, which the page only compares.
-		`setAttribute\(`:                      36, // + aria-pressed on the framed details; a peer link's href "#" and data-ext
+		`setAttribute\(`:                      38, // + a target for the dialog's link, a framed chat's new tab, aria-pressed on the framed details; a peer link's href "#" and data-ext
 		`setAttribute\('data-ext', address\)`: 1,  // outLink's address, from its three calls below
 		`outLink\(`:                           4,  // the function, and:
 		`outLink\('Open page', page, `:        1,  // chatcore.js peerPage, from config's url
@@ -429,7 +429,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\('tabindex', '0'\)`:                                          1,
 		`setAttribute\('data-agent', dmAgent\)`:                                    1,
 		`setAttribute\('aria-activedescendant', `:                                  1,
-		`setAttribute\('href', `:                                                   3, // the page of one file, "#" on a peer link, and the address the "leaves Lever" dialog names (a link the user follows; externalLink checked it)
+		`setAttribute\('href', `:                                                   4, // a framed chat's new tab (a page of lever's, or a peerLink), the page of one file, "#" on a peer link, and the address the "leaves Lever" dialog names (a link the user follows; externalLink checked it)
 		`setAttribute\('download', `:                                               0, // fileview.js's downloadLink
 		`dispatchEvent\(`:                                                          2,
 		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,

@@ -165,6 +165,8 @@ func remoteIdentity(app *config.App) state.RemoteIdentity {
 		id.LabelsFile = app.Remote.LabelsFile
 		id.HubOrigins = app.Remote.HubOrigins
 		id.HubTyping = app.Remote.HubTyping
+		id.ChatOrigins = app.Remote.ChatOrigins
+		id.ChatWriting = app.Remote.ChatWriting
 		for _, h := range app.Chat.Hooks {
 			id.Hooks = append(id.Hooks, fmt.Sprintf("%#v", h))
 		}

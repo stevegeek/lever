@@ -285,6 +285,23 @@ func TestCheckHubOrigins(t *testing.T) {
 	}
 }
 
+// The chat frames row: none without chat_origins, then the origins and
+// whether a person may write there.
+func TestCheckChatOrigins(t *testing.T) {
+	app := &config.App{Remote: config.Remote{Enabled: true}}
+	if r := checkChatOrigins(app); r.name != "" {
+		t.Fatalf("none: %+v", r)
+	}
+	app.Remote.ChatOrigins = []string{"https://work.example.com"}
+	if r := checkChatOrigins(app); !r.ok || !strings.Contains(r.detail, "read only") || !strings.Contains(r.detail, "https://work.example.com") {
+		t.Fatalf("one: %+v", r)
+	}
+	app.Remote.ChatWriting = true
+	if r := checkChatOrigins(app); !r.ok || strings.Contains(r.detail, "read only") {
+		t.Fatalf("writing: %+v", r)
+	}
+}
+
 // The wake commands row: none without a command, then each last run, and a
 // warning for one that failed (not one the hub's stop cut short).
 func TestCheckWakes(t *testing.T) {

@@ -122,6 +122,11 @@ body {
   #pane-list { flex: 0 0 19rem; }
   #back { display: none; }
 }
+/* The framed page of one chat: no list, and no way back to it. */
+body.one #pane-list, body.one #back { display: none; }
+@media (max-width: 719.98px) {
+  body.one:not(.chatting) #pane-chat { display: flex; }
+}
 /* The list's own colours: everything in it takes them by the same names. */
 #pane-list {
   --panel: var(--side);
@@ -415,6 +420,8 @@ main {
 .receipt .mdot { width: 10px; height: 10px; }
 .nowline { color: var(--warn); }
 /* An agent waits for an answer in its terminal. */
+.framedread { flex: none; margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 14px; text-align: center; }
+.framedread[hidden] { display: none; }
 .askbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: calc(100% - 32px); max-width: 764px; margin: 8px auto 0; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; background: var(--ask); }
 .askbar[hidden] { display: none; }
 .askbar > div { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
@@ -818,7 +825,7 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
   .conn { grid-column: 1; grid-row: 6; }
   #error { grid-column: 1; grid-row: 7; }
   .askbar { grid-column: 1; grid-row: 8; }
-  #composer { grid-column: 1; grid-row: 9; }
+  #composer, .framedread { grid-column: 1; grid-row: 9; }
   #termaway, #live.fill { grid-column: 1; grid-row: 5 / 10; }
   .memberpanel { position: static; grid-column: 2; grid-row: 1 / 10; width: 19rem; height: auto; max-height: none; min-height: 0; border-left: 1px solid var(--line); }
   #live.dock, .termside { position: relative; grid-column: 2; grid-row: 1 / 10; width: var(--livew, 28rem); border-left: 1px solid var(--line); }

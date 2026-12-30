@@ -112,12 +112,11 @@ func (g *gate) embedNavigation(r *http.Request) bool {
 		v := r.Header.Values(name)
 		return len(v) == 1 && slices.Contains(want, strings.ToLower(v[0]))
 	}
-	return len(g.cfg.HubOrigins) > 0 &&
+	return (len(g.cfg.HubOrigins) > 0 && embedPage(r.URL.Path) || g.chatFramesOn() && chatFramePage(r.URL.Path)) &&
 		(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 		len(r.Header.Values("Origin")) == 0 &&
 		one("Sec-Fetch-Site", "cross-site", "same-site") &&
-		one("Sec-Fetch-Mode", "navigate") && one("Sec-Fetch-Dest", "iframe") &&
-		embedPage(r.URL.Path)
+		one("Sec-Fetch-Mode", "navigate") && one("Sec-Fetch-Dest", "iframe")
 }
 
 // embedPage reports the path of a framable document. p is the decoded path.

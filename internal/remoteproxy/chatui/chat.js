@@ -146,6 +146,9 @@ import {
   stateSummary,
   askingIn,
   askingText,
+  chatWith,
+  inFrame,
+  ofSite,
   QUESTION,
   workingLine,
   errorText,
@@ -281,6 +284,8 @@ const el = {
   hiddennote: $('hiddennote'),
   notice: $('notice'),
   readonly: $('readonly'),
+  framedread: $('framedread'),
+  opentab: $('opentab'),
   list: $('list'),
   form: $('composer'),
   error: $('error'),
@@ -344,6 +349,18 @@ let listAgain = false; // something asked for one while it was
 let openWant = null;
 const OPEN_WANT_MS = 60000;
 const OPEN_WANT_READS = 3;
+// framed: the page in another site's frame (remote.chat_origins), {instance,
+// agent} of the one chat it shows, '' for every room; null for the chat page.
+const framed = (() => {
+  const at = pageAt(location.pathname);
+  return at && at.page === 'embed/chat' ? at : null;
+})();
+const onlyOne = !!framed && !!framed.agent;
+if (onlyOne) document.body.classList.add('one');
+const mayWrite = () => !framed || !!(roster && roster.frame.write);
+// target is where a link outside Lever opens.
+const target = (href) => (framed && roster && ofSite(href, roster.frame.sites) ? '_top' : '_blank');
+
 let current = ''; // the id of the open room ('' = none)
 let menuOpen = false; // the More menu of the chat's actions (a phone's top bar)
 // The open room: {id, room, agent, unsent, view, sent}; null for
@@ -639,7 +656,7 @@ function messageBody(m) {
     setText(body, parts[0].text);
     return body;
   }
-  drawParts(body, parts, true);
+  drawParts(body, parts, true, target);
   if (mark) body.append(span('tomark', mark));
   return body;
 }
@@ -758,7 +775,7 @@ function span(className, text) {
 // reaches too: Enter or Space opens it (agentpanel.js listens).
 function agentHook(node, agent) {
   node.setAttribute('data-agent', agent);
-  if (roster && roster.tier === 'operator') {
+  if (!framed && roster && roster.tier === 'operator') {
     node.setAttribute('role', 'button');
     node.setAttribute('tabindex', '0');
   }
@@ -995,7 +1012,7 @@ function memberItem(m, activity) {
 // when there is no such room here, on its own instance's page: for an
 // operator, when this instance pins that one with an address (peerLink).
 function memberActs(m) {
-  if (m.kind === 'user') return [];
+  if (m.kind === 'user' || framed) return [];
   const button = (text, f) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -1050,9 +1067,10 @@ function memberActs(m) {
 
 // tabsFor: Chat and Terminal, for an operator. The terminal of an agent here
 // is the live panel over the whole chat (agentpanel.js); another instance's
-// is on its own page (#termaway).
+// is on its own page (#termaway). A framed chat has none: a frame in a frame
+// would need that page's leave too.
 function tabsFor() {
-  if (!chat || !roster || roster.tier !== 'operator') return '';
+  if (framed || !chat || !roster || roster.tier !== 'operator') return '';
   const a = agentRow(chat.agent);
   if (a) return a.access === 'message' ? 'here' : '';
   return awayMember() ? 'away' : '';
@@ -1094,12 +1112,30 @@ function syncAsk(beside) {
     // Written only when it changes: it is read out.
     if (el.askbarTitle.textContent !== t.title) setText(el.askbarTitle, t.title);
     if (el.askbarText.textContent !== t.text) setText(el.askbarText, t.text);
-    el.askbarOpen.hidden = !tabsFor();
+    el.askbarOpen.hidden = framed ? !askedAt() : !tabsFor();
   }
   if (was !== el.askbar.hidden) stickToEnd();
 }
 
+// openTab opens a page of Lever's in a tab of its own, for a framed chat.
+function openTab(href) {
+  el.opentab.setAttribute('href', href);
+  el.opentab.click();
+}
+
+// askedAt is the page of the open chat's terminal, for a framed chat: ''
+// for none.
+function askedAt() {
+  if (chat.agent) return under(`/lever/go/${chat.agent}/terminal`);
+  const p = peerLink(awayMember(), roster);
+  return (p && p.terminal) || '';
+}
+
 function openAsked() {
+  if (framed) {
+    openTab(askedAt());
+    return;
+  }
   if (widest.matches && sideTerminal()) showSide(true);
   else setView('terminal');
 }
@@ -1234,7 +1270,7 @@ function syncWho() {
   const note = roster.tier === 'contact'
     ? `You are ${roster.handle || 'a contact'} (contact). You see the rooms you are in, and only their agents can hear you.` : '';
   shown(el.contactnote, note);
-  el.newmenu.hidden = roster.tier !== 'operator';
+  el.newmenu.hidden = !!framed || roster.tier !== 'operator';
   // The same in the room view, which a phone shows without the list.
   shown(el.contactroom, note);
 }
@@ -1541,7 +1577,7 @@ async function readList() {
   if (!l) return { error: errorText(a.status, a.body), status: a.status, seq, ...lostBy(a) };
   const rs = r.ok ? roomList(r.body) : null;
   if (!rs) return { error: errorText(r.status, r.body), status: r.status, seq, ...lostBy(r) };
-  return { roster: l, rooms: rs, seq };
+  return { roster: framed ? inFrame(l) : l, rooms: rs, seq };
 }
 
 const lostBy = (res) => ({ conn: connectionState(res), retryAfter: res.retryAfter });
@@ -1564,6 +1600,12 @@ function applyLists(l) {
   // The agent list first: the other scripts read the room against it.
   emitAgents();
   if (openWant && (++openWant.reads > OPEN_WANT_READS || Date.now() - openWant.at > OPEN_WANT_MS)) openWant = null;
+  // The one chat of a framed page is picked again at each read: a room that
+  // someone else joined since is no longer it.
+  if (onlyOne && (!chat || (chatWith(rooms, framed.instance, framed.agent, roster) || { id: '' }).id !== current)) {
+    closeChat();
+    return;
+  }
   if (current) {
     const r = roomById(current);
     if (!r) {
@@ -1574,7 +1616,7 @@ function applyLists(l) {
       const was = chat.room;
       chat.room = r;
       // A room that lets the login post now, or no longer, is opened again.
-      if (was.canPost !== r.canPost || twoAgent(r, roster) !== chat.agent) {
+      if (was.canPost !== r.canPost || chat.write !== mayWrite() || twoAgent(r, roster) !== chat.agent) {
         openRoom(r.id);
         return;
       }
@@ -1656,9 +1698,11 @@ function applyView() {
   } else {
     showState('', true);
   }
+  if (!mayWrite()) v = { ...v, input: false, note: '', ask: false, wake: false };
+  el.framedread.hidden = mayWrite() || !r.canPost;
   // While the page reconnects its states are unknown: a box that took a
   // message goes on taking text.
-  if (link && r.canPost && (!c.view || c.view.input)) v = { ...v, input: true, note: '' };
+  if (link && r.canPost && mayWrite() && (!c.view || c.view.input)) v = { ...v, input: true, note: '' };
   c.view = v;
   // A room renamed since it opened shows its new name.
   const title = roomTitle(r, roster);
@@ -2574,6 +2618,10 @@ function fileBlock(m) {
 // viewFile shows file f of message m over the page, or beside the chat on a
 // wide screen; from is the button that opened it.
 function viewFile(room, m, f, from) {
+  if (framed) {
+    openTab(under(filePagePath(room, m, f.n)));
+    return;
+  }
   openFile = { from };
   setText(el.filename, f.name);
   const sub = (more) => setText(el.filesub, [fromName(m, roster), more, sizeText(f.size), when(m)].filter(Boolean).join(' · '));
@@ -2666,7 +2714,7 @@ function openRoom(id) {
     memberOpen = '';
   }
   current = r.id;
-  store(OPEN_KEY, r.id);
+  if (!onlyOne) store(OPEN_KEY, r.id);
   document.body.classList.add('chatting');
   const title = roomTitle(r, roster);
   document.title = fullTitle(r);
@@ -2685,15 +2733,15 @@ function openRoom(id) {
   closeFile(false);
   setFilter(false);
   showError('');
-  chat = { id: r.id, room: r, agent, unsent: null, view: null, sent: '' };
+  chat = { id: r.id, room: r, agent, unsent: null, view: null, sent: '', write: mayWrite() };
   renderRooms();
-  el.form.hidden = !r.canPost;
+  el.form.hidden = !r.canPost || !mayWrite();
   el.readonly.hidden = r.canPost;
   loadUnsent(chat);
   loadDraft();
   box.show(r.id);
   if (chat.unsent) box.restore(r.id, chat.unsent.files || []);
-  resumeHeld(chat);
+  if (mayWrite()) resumeHeld(chat);
   applyView();
   syncAttach();
   grow();
@@ -2708,6 +2756,7 @@ function openRoom(id) {
 // keyboard up too; iOS does that only inside the tap's own event. Opened by
 // anything but a tap in the page (byTap false), a touch screen is left alone.
 function typeHere(byTap = true) {
+  if (!byTap && framed) return false; // the other site has the focus
   if (!byTap && !window.matchMedia('(pointer: fine)').matches) return false;
   if (!chat || view !== 'chat' || el.form.hidden || el.text.disabled) return false;
   el.text.focus();
@@ -2723,6 +2772,13 @@ function openAgentRoom(name) {
 }
 
 
+// openOne opens the one chat of a framed page, or says that there is none.
+function openOne() {
+  const r = chatWith(rooms, framed.instance, framed.agent, roster);
+  if (r) openRoom(r.id);
+  else showNotice(`There is no chat with ${framed.agent} here yet. It shows when there is one.`);
+}
+
 function closeChat() {
   openWant = null;
   cancelDictation();
@@ -2730,7 +2786,7 @@ function closeChat() {
   closeComplete();
   current = '';
   chat = null;
-  store(OPEN_KEY, null);
+  if (!onlyOne) store(OPEN_KEY, null);
   document.body.classList.remove('chatting');
   document.title = 'Chat';
   setText(el.room, 'Chat');
@@ -2760,9 +2816,11 @@ function closeChat() {
   showNote('');
   el.readonly.hidden = true;
   el.form.hidden = true;
+  el.framedread.hidden = true;
   syncAttach();
   syncConn();
-  showNotice('Choose a room from the list.');
+  if (onlyOne) openOne();
+  else showNotice('Choose a room from the list.');
   if (roster) renderRooms();
   emitRoom();
 }
@@ -3153,7 +3211,7 @@ async function deliver(job) {
   applyLists(l);
   if (roster.login !== job.login) return { blocked: 'the page is signed in as another login; reload it.' };
   const r = l.rooms.find((x) => x.id === c.id);
-  if (!r || !r.canPost) return { blocked: 'you can no longer post in this room.' };
+  if (!r || !r.canPost || !mayWrite()) return { blocked: 'you can no longer post in this room.' };
   // The room is no longer the one the page opened (its agent changed):
   // nothing is posted or woken for the old one.
   if (twoAgent(r) !== c.agent) return { blocked: 'the room changed; open it again.' };
@@ -3183,6 +3241,8 @@ async function deliver(job) {
   // nothing. On yes it goes to every agent of the room, under the same key.
   // The question quotes the server's refusal, never the page's reading.
   if (res.status === 400 && errorWord(res) === 'unknown_mention') {
+    // A browser may answer no by itself in another site's frame.
+    if (framed) return { blocked: 'it starts with a name that is not in this room. Name a member, or send it from the chat in Lever.' };
     if (!window.confirm(wholeRoomAsk(res.body))) return { declined: true };
     job.whole = true;
     res = await post(job);
@@ -3256,7 +3316,7 @@ function loadDraft() {
 // canSendAgain: m is the reader's own message that waited too long for an
 // agent (expired), in a room the reader still posts in.
 function canSendAgain(m) {
-  return classify(m) === 'mine' && !!messageText(m) && !!chat && chat.room.canPost && Object.values(m.states).includes('expired');
+  return classify(m) === 'mine' && !!messageText(m) && !!chat && chat.room.canPost && mayWrite() && Object.values(m.states).includes('expired');
 }
 
 // sendAgainButton puts the message's text back in the message box, after
@@ -3375,7 +3435,7 @@ function onWorkerMessage(ev) {
 }
 
 async function setupPush() {
-  if (!pushSupported()) return;
+  if (framed || !pushSupported()) return;
   navigator.serviceWorker.addEventListener('message', onWorkerMessage);
   const res = await api('/lever/api/push/key');
   const key = res.ok && res.body ? pushKeyBytes(res.body.key) : null;
@@ -3481,8 +3541,9 @@ async function start() {
   // The stream first, so a message stored while a history is read still
   // raises an event.
   openStream();
-  const hashedRoom = hashRoom(location.hash);
-  const hashedAgent = hashAgent(location.hash);
+  if (onlyOne) return; // applyLists opened it
+  const hashedRoom = framed ? '' : hashRoom(location.hash);
+  const hashedAgent = framed ? '' : hashAgent(location.hash);
   if (hashedRoom || hashedAgent) history.replaceState(null, '', under('/lever/chat'));
   const want = hashedRoom || stored(OPEN_KEY);
   if (hashedAgent && openAgentRoom(hashedAgent)) {
@@ -3896,6 +3957,8 @@ function askExternal(href) {
   // The dialog's Open is a plain link: the browser follows it on the click,
   // in a new tab with no opener, to the address the dialog names.
   ext.open.setAttribute('href', l.href);
+  ext.open.setAttribute('target', target(l.href));
+  setText(ext.open, target(l.href) === '_top' ? 'Open' : 'Open in a new tab');
   const notes = [];
   if (l.creds) notes.push('This address carries a user name or password.');
   if (l.idn) notes.push('Its name uses letters outside a to z; the address above is the plain form the browser opens, so look it over.');

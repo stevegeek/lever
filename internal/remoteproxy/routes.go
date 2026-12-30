@@ -30,6 +30,7 @@ type Action string
 const (
 	ActPage      Action = "page"        // the page, its assets, the manifest, the stable agent links
 	ActChat      Action = "chat"        // rooms, messages, read marks, events, the agent list: the broker decides
+	ActFrame     Action = "chat-frame"  // the chat page in another site's frame
 	ActLive      Action = "live"        // an agent's live output
 	ActInfo      Action = "info"        // an agent's info
 	ActTerminal  Action = "terminal"    // the web terminal: watch and type
@@ -58,6 +59,7 @@ var actionRules = map[Action]actionRule{
 	ActVoice:     {operator: true, contact: true},
 	ActPush:      {operator: true, contact: true},
 	ActWake:      {operator: true, contact: true, listedAgent: true},
+	ActFrame:     {operator: true},
 	ActLive:      {operator: true},
 	ActInfo:      {operator: true},
 	ActTerminal:  {operator: true},
@@ -293,6 +295,7 @@ func routeRows() []route {
 		rows = append(rows, route{method: "POST", pattern: "/lever/api/agents/{agent}/" + verb, act: ActLifecycle, rule: ruleJSON, serve: lifecycle(verb)})
 	}
 	rows = append(rows, embedRows()...)
+	rows = append(rows, chatFrameRows()...)
 	for p := range chatAssets {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
 	}
@@ -334,7 +337,9 @@ var uploadIDRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // checked by its own package, so here it is only bounded to printable ASCII.
 func segmentOK(name, v string) bool {
 	switch name {
-	case "agent", "name":
+	case "instance":
+		return ids.ValidInstance(v)
+	case "agent", "name", "member":
 		return agentNameRE.MatchString(v)
 	case "file":
 		return uploadIDRE.MatchString(v)

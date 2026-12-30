@@ -552,35 +552,45 @@ func (a *App) checkPeerURLs(key string, pins []PinnedInstance) error {
 }
 
 // MaxFramedInstances bounds the pins with frames, and MaxHubOrigins
-// remote.hub_origins: each is written into a page's policy.
+// remote.hub_origins and remote.chat_origins: each is written into a page's policy.
 const (
 	MaxFramedInstances = 16
 	MaxHubOrigins      = 4
 )
 
-// checkHubOrigins checks remote.hub_origins: each an https origin as a
-// pin's url is, once, and not this instance's own page.
+// checkHubOrigins checks remote.hub_origins and remote.chat_origins: each
+// an https origin as a pin's url is, once, and not this instance's own page.
 func (a *App) checkHubOrigins() error {
 	if a.Remote.HubTyping && len(a.Remote.HubOrigins) == 0 {
 		return fmt.Errorf("config: remote.hub_typing needs remote.hub_origins: the pages that may type in this instance's terminals")
 	}
-	if n := len(a.Remote.HubOrigins); n > MaxHubOrigins {
-		return fmt.Errorf("config: remote.hub_origins lists %d origins; at most %d", n, MaxHubOrigins)
+	if a.Remote.ChatWriting && len(a.Remote.ChatOrigins) == 0 {
+		return fmt.Errorf("config: remote.chat_writing needs remote.chat_origins: the pages the chat may be written in from")
+	}
+	if err := a.checkFramingOrigins("remote.hub_origins", a.Remote.HubOrigins); err != nil {
+		return err
+	}
+	return a.checkFramingOrigins("remote.chat_origins", a.Remote.ChatOrigins)
+}
+
+func (a *App) checkFramingOrigins(key string, origins []string) error {
+	if n := len(origins); n > MaxHubOrigins {
+		return fmt.Errorf("config: %s lists %d origins; at most %d", key, n, MaxHubOrigins)
 	}
 	own := ""
 	if u, err := url.Parse(a.Remote.BaseURL); err == nil {
 		own = strings.ToLower(u.Scheme + "://" + u.Host)
 	}
 	seen := map[string]bool{}
-	for _, o := range a.Remote.HubOrigins {
+	for _, o := range origins {
 		low := strings.ToLower(o)
 		switch {
 		case !PeerOrigin(o):
-			return fmt.Errorf("config: remote.hub_origins: %q must be https://<host>[:<port>] exactly: a host name (no wildcard, no IP v6 literal), no path (not even a final /)", o)
+			return fmt.Errorf("config: %s: %q must be https://<host>[:<port>] exactly: a host name (no wildcard, no IP v6 literal), no path (not even a final /)", key, o)
 		case low == own:
-			return fmt.Errorf("config: remote.hub_origins: %q is this instance's own remote.base_url; list the hub's", o)
+			return fmt.Errorf("config: %s: %q is this instance's own remote.base_url; list the other page's", key, o)
 		case seen[low]:
-			return fmt.Errorf("config: remote.hub_origins lists %q twice", o)
+			return fmt.Errorf("config: %s lists %q twice", key, o)
 		}
 		seen[low] = true
 	}

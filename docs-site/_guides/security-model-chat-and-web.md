@@ -342,7 +342,7 @@ keeps the instance local.
   a test fails on any outside URL in a page asset.
 - **Pages a hub may frame.** `remote.hub_origins` (off by default, at most 4 exact origins) adds two
   documents, `/lever/embed/terminal/<agent>` and `/lever/embed/panel/<agent>`, for operators only. They
-  alone name those origins in `frame-ancestors`; every other page but the next item's, a refusal of these
+  alone name those origins in `frame-ancestors`; every other page but those of the next items, a refusal of these
   two included, keeps `'none'`, and every other answer `X-Frame-Options: DENY`. The request check admits their load from another site only as a
   plain `GET` navigation into an `iframe`. A framing page can cover a frame and lead a click into it, so
   neither page can type or change anything: their links lead to this instance's own page in a new tab, and
@@ -359,6 +359,16 @@ keeps the instance local.
   makes it impossible: the first click after the focus arrives never takes the keyboard, the keyboard
   is given back when the focus leaves, and the page never takes it by itself. The audit log marks these
   sessions `hub-typing`.
+- **The chat in another page.** `remote.chat_origins` (off by default, at most 4 exact origins; a hub may set it)
+  adds `/lever/embed/chat` and `/lever/embed/chat/<instance>/<agent>`, for operators only. They name those
+  origins in `frame-ancestors`, and their load is checked as the terminal's is. They are the chat page with less in
+  it: no terminal, no control of rooms or agents, no upload, no notifications. The page around them cannot
+  read them and passes them nothing but the instance's id and the agent's name. In such a frame a tap can still mark a room read, and a link can
+  move the whole window to a listed origin.
+- **Writing in that frame.** `remote.chat_writing` (off by default) shows the message box there. It is a choice of
+  the page, not a limit on the login: a page that is taken over cannot send a message, but with writing on **it
+  could trick you into it**, by covering the frame or moving the focus while you type. With writing off the
+  page has no message box and sends nothing.
 - **The terminal beside a chat.** `/lever/own/terminal/<agent>` may be framed by this origin only
   (`frame-ancestors 'self'`), and is an operator's only. It may type, as the terminal page may: a script
   that ran on this origin could already open one. It is a document apart, so the chat page's policy gains

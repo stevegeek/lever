@@ -230,6 +230,44 @@ read the terminal or send a key to it themselves, but they could trick you into 
 when you think you are doing something else. A key in an agent's terminal can run anything in its
 container. Turn it on only if you trust the hub's host as much as the instance's own.
 
+### The chat inside another page
+
+A page of your own, such as a dashboard, can show the chat beside its own content. Name its address on the
+instance or the hub whose chat it shows:
+
+```yaml
+remote:
+  chat_origins: ["https://work.example.com"]   # the other page's address, exactly
+  # chat_writing: true                         # also write from there; read the risk below first
+```
+
+| Frame this address | It shows |
+|---|---|
+| `<base_url>/lever/embed/chat` | The list and the rooms |
+| `<base_url>/lever/embed/chat/<instance id>/<agent>` | Your chat with that agent alone, with no list |
+
+- `<instance id>` is the agent's instance (`lever identity show`). On a hub's page it may be any instance the hub
+  serves. Only a room of you two counts: a room anyone else reads never shows here. With no chat yet,
+  the frame says so and shows it when it comes.
+- The frame is for operators, with **your own login** at the chat, not the other page's. A contact is refused. The
+  other page gets no message out of it: it cannot read the frame.
+- It is the chat without notifications, dictation, files to send, terminals, and the controls for rooms and
+  agents. A file, and the terminal of an agent that waits for an answer, open in a new tab. For a terminal
+  beside the chat, let the other page frame it from the agent's own instance (`remote.hub_origins`).
+- A link to one of the `chat_origins` opens in the whole window, any other in a new tab.
+- The frame stays empty when your login does not reach it: see the notes on sign-in
+  [above](#an-agents-terminal-in-place). Give the other page an ordinary link to `<base_url>/lever/chat` too.
+- `lever doctor` has a *chat frames* row with the addresses.
+
+#### Writing from the other page
+
+By default you can only read in the frame. With `remote.chat_writing: true` the message box is there too.
+
+**The risk.** Whoever controls the other page decides what is drawn around and over the frame. They cannot read
+the chat or send a message themselves, but they could trick you into typing and pressing Send when you think you
+are doing something else, and an agent acts on what you send. Turn it on only if you trust that page's host as
+much as the chat's own.
+
 ### Waking an instance that sleeps
 
 An instance on a host that suspends gets no messages until something wakes that host. Give its entry a

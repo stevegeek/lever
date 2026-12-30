@@ -1,0 +1,173 @@
+// The chat in another site's frame, in Playwright's Chromium
+// (TestFramedChatInChromium runs it; test support only, not embedded): a
+// listed site shows it and another does not; it reads, and writes only where
+// that is on; one agent's chat alone has no list; what leaves the frame opens
+// where it should. The chat is lever's own page, served by the real gate with
+// its real policy; the other sites and the API are scripted here.
+//
+//   NODE_PATH=<dir holding playwright-core> node framed.browser.mjs <base URL> <chrome binary> <listed site> [screenshot dir]
+//
+// Prints one JSON report; exit 0 when every check passes.
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
+
+const [base, chrome, site, shots] = process.argv.slice(2);
+const checks = {};
+const check = (name, ok, detail) => {
+  checks[name] = { ok: !!ok, detail };
+};
+async function until(f, ms = 8000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await f().catch(() => false);
+    if (v || Date.now() > end) return v;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+const OWN = '11111111-2222-4333-8444-555555555555';
+const LAB = '22222222-2222-4222-8222-222222222222';
+const id = (n, inst = OWN) => `${inst}.r${String(n).padStart(32, '0')}`;
+const op = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
+let write = false;
+let far = true;
+let shared = false; // someone else is in the room with w3
+const agents = () => ({ login: 'op@x', handle: 'op', tier: 'operator', newConversation: true, terminal: true,
+  files: { uploads: true, maxBytes: 1000, extensions: ['txt'] },
+  agents: [{ name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'question' }],
+  peers: [{ instance: LAB, name: 'lab', url: 'https://lab.example', frames: true }],
+  frame: { sites: [site], write } });
+const rooms = () => ({ rooms: [
+  { id: id(1), name: 'direct', shape: 'direct', canPost: true, notes: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, op] },
+  { id: id(2), name: 'core', shape: 'group', source: 'config', canPost: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w2', state: 'running' }, op] },
+  ...(far ? [{ id: id(3, LAB), name: `hub-${'0'.repeat(16)}-${'0'.repeat(32)}`, shape: 'group', source: 'hub', shared: true, label: 'Lab', canPost: true, members: [op, ...(shared ? [{ kind: 'user', handle: 'ann', tier: 'operator', login: 'ann@x' }] : []), { kind: 'agent', name: 'w3', instance: LAB, instanceName: 'Lab' }] }] : [])] });
+const text = (room) => ({ [id(1)]: 'T12 and T13, from w1', [id(2)]: 'the core room', [id(3, LAB)]: 'far words' })[room];
+const posts = [];
+
+// The other sites are scripted, so the browser takes them for public ones: a
+// frame of this test's local address would be refused before its policy counts.
+const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--disable-features=LocalNetworkAccessChecks'] });
+const errors = [];
+async function open(path, outer = site, size = { width: 1200, height: 800 }) {
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: size });
+  await ctx.addInitScript(() => {
+    window.__violations = [];
+    document.addEventListener('securitypolicyviolation', (e) => window.__violations.push(`${e.effectiveDirective} ${e.blockedURI}`));
+  });
+  await ctx.route((url) => !url.href.startsWith(base), (route) => {
+    const u = new URL(route.request().url());
+    const body = u.pathname === '/board' ? `<!doctype html><title>Board</title><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style><iframe id="f" src="${base}${path}"></iframe>` : `<!doctype html><title>elsewhere</title>${u.href}`;
+    return route.fulfill({ status: 200, contentType: 'text/html', body });
+  });
+  await ctx.route(`${base}/lever/api/**`, (route) => {
+    const p = new URL(route.request().url()).pathname;
+    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (p === '/lever/api/agents') return json(agents());
+    if (p === '/lever/api/rooms') return json(rooms());
+    if (p === '/lever/api/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'retry: 60000\n\n' });
+    const m = /^\/lever\/api\/rooms\/([^/]+)\/(\w+)$/.exec(p);
+    if (m && m[2] === 'messages' && route.request().method() === 'POST') {
+      posts.push(JSON.parse(route.request().postData()).text);
+      return json({ message: { id: `p${posts.length}`, seq: 50 + posts.length, kind: 'msg', fromKind: 'user', from: 'op', mine: true, text: posts.at(-1), time: new Date().toISOString() } }, 201);
+    }
+    if (m && m[2] === 'messages') return json({ messages: [{ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'w1', text: text(m[1]), time: new Date().toISOString() }] });
+    if (m && m[2] === 'notes') return json({ notes: { m1: [{ match: 'T12', href: `${site}/t/12`, title: 'Pump' }, { match: 'T13', href: 'https://else.example/t/13', title: 'Valve' }] }, next: 60 });
+    if (m && m[2] === 'read') return route.fulfill({ status: 204, body: '' });
+    return json({ error: 'unexpected' }, 404);
+  });
+  const page = await ctx.newPage();
+  const failed = [];
+  page.on('requestfailed', (r) => failed.push(`${r.url()} ${r.failure().errorText}`));
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${outer}/board`);
+  const f = await (await page.waitForSelector('#f')).contentFrame();
+  return { ctx, page, f, failed };
+}
+const shown = (f, sel) => f.$eval(sel, (n) => n.getClientRects().length > 0);
+const clean = async (f) => (await f.evaluate(() => window.__violations)).length === 0;
+
+// A site that is not listed.
+{
+  const { ctx, f, failed } = await open('/lever/embed/chat', 'https://evil.example');
+  check('a site not listed is refused by the policy', await until(async () => failed.some((x) => x.includes('/lever/embed/chat') && x.includes('BLOCKED_BY_RESPONSE'))), failed);
+  check('and shows nothing', (await f.$('#app').catch(() => null)) === null);
+  await ctx.close();
+}
+
+// Every room, read only.
+{
+  const { ctx, page, f } = await open('/lever/embed/chat');
+  check('the list shows', await until(async () => (await f.$$('#rooms li, #direct li, #others li')).length === 3), await f.$$eval('li', (l) => l.map((x) => x.textContent)));
+  await f.click('#direct button >> nth=0');
+  check('a room opens', await until(async () => (await f.textContent('#list')).includes('from w1')));
+  const hidden = ['#composer', '#newmenu', '#tabs', '#termside', '#termstrip', '#showterm', '#live', '#about', '#push', '#settings'];
+  const seen = [];
+  for (const s of hidden) if (await shown(f, s)) seen.push(s);
+  check('nothing to write or act with', seen.length === 0, seen);
+  check('it says where to write', await shown(f, '#framedread'));
+  check('no agent is a control', (await f.$$('#list [role=button], #list button.agent')).length === 0);
+  check('the agent waits for an answer', await shown(f, '#askbar'));
+  const [term] = await Promise.all([ctx.waitForEvent('page'), f.click('#askbar-open')]);
+  check('its terminal opens in a tab', term.url().startsWith(`${base}/lever/`) && term.url().includes('terminal'), term.url());
+  await term.close();
+  await until(async () => (await f.$$('#list a.notelink')).length === 2);
+  check('links know their target', JSON.stringify(await f.$$eval('#list a.notelink', (as) => as.map((a) => a.target))) === '["_top","_blank"]');
+  check('no policy violation', await clean(f), await f.evaluate(() => window.__violations));
+  if (shots) await page.screenshot({ path: `${shots}/framed-all.png` });
+  await f.click('#list a.notelink >> nth=0');
+  check('a link to the site takes the window', await until(async () => page.url() === `${site}/t/12`), page.url());
+  await ctx.close();
+}
+
+// One agent, writing on.
+write = true;
+for (const [name, size] of [['wide', { width: 1200, height: 700 }], ['narrow', { width: 375, height: 650 }]]) {
+  const { ctx, page, f } = await open(`/lever/embed/chat/${OWN}/w1`, site, size);
+  check(`${name}: the agent's chat opens, not the group`, await until(async () => (await f.textContent('#list')).includes('from w1')));
+  check(`${name}: no list and no way to it`, !(await shown(f, '#pane-list')) && !(await shown(f, '#back')));
+  check(`${name}: no wider than its frame`, await f.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  check(`${name}: it takes no focus`, await f.evaluate(() => document.activeElement === document.body));
+  check(`${name}: no file to send`, (await shown(f, '#composer')) && !(await shown(f, '#attach')) && !(await shown(f, '#framedread')));
+  await f.fill('#text', `hello ${name}`);
+  await f.click('#send');
+  check(`${name}: a message goes`, await until(async () => posts.includes(`hello ${name}`)), posts);
+  check(`${name}: and shows, with the box empty`, await until(async () => (await f.textContent('#list')).includes(`hello ${name}`) && (await f.inputValue('#text')) === ''));
+  check(`${name}: nothing is kept as the open room`, await f.evaluate((r) => !Object.values(localStorage).includes(r), id(1)));
+  if (shots) await page.screenshot({ path: `${shots}/framed-one-${name}.png` });
+  check(`${name}: no policy violation`, await clean(f), await f.evaluate(() => window.__violations));
+  await ctx.close();
+}
+
+// An agent of another instance, and one with no chat yet.
+{
+  const a = await open(`/lever/embed/chat/${LAB}/w3`);
+  check("another instance's agent", await until(async () => (await a.f.textContent('#list')).includes('far words')));
+  await a.ctx.close();
+  far = false;
+  const { ctx, page, f } = await open(`/lever/embed/chat/${LAB}/w3`, site, { width: 375, height: 650 });
+  check('no chat says so', await until(async () => (await shown(f, '#notice')) && (await f.textContent('#notice')).includes('no chat with w3')), await f.textContent('#notice'));
+  check('and shows no box', !(await shown(f, '#composer')) && !(await shown(f, '#framedread')));
+  if (shots) await page.screenshot({ path: `${shots}/framed-none.png` });
+  far = true;
+  await f.evaluate(() => document.dispatchEvent(new CustomEvent('lever:reload')));
+  check('it shows when it comes', await until(async () => (await f.textContent('#list')).includes('far words')));
+  const reload = () => f.evaluate(() => document.dispatchEvent(new CustomEvent('lever:reload')));
+  write = false;
+  await reload();
+  check('writing turned off takes the box away', await until(async () => !(await shown(f, '#composer')) && (await shown(f, '#framedread'))));
+  write = true;
+  await reload();
+  check('and turned on brings it back', await until(async () => (await shown(f, '#composer')) && !(await shown(f, '#framedread'))));
+  shared = true;
+  await reload();
+  check('a room someone else joined is no longer it', await until(async () => (await f.textContent('#notice')).includes('no chat with w3') && !(await shown(f, '#composer')) && !(await f.textContent('#list')).includes('far words')));
+  await ctx.close();
+}
+check('no page error', errors.length === 0, errors);
+
+await browser.close();
+const ok = Object.values(checks).every((c) => c.ok);
+console.log(JSON.stringify({ ok, checks }, null, 1));
+process.exit(ok ? 0 : 1);

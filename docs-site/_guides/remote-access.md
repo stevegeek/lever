@@ -187,8 +187,8 @@ these hold:
 
 None of these pages changes anything on `GET`, and every answer to them forbids framing
 (`frame-ancestors 'none'` and `X-Frame-Options: DENY`); only the two pages of
-`remote.hub_origins` may be framed, by the origins it lists, and the terminal beside a chat, by this
-origin. The chat page marks no room read until the
+`remote.hub_origins` and the two of `remote.chat_origins` may be framed, by the origins each lists,
+and the terminal beside a chat, by this origin. The chat page marks no room read until the
 user taps or types on it, so a link that opens it clears no unread badge. Every other cross-site
 request stays refused: any `/lever/api/` route, every write, the terminal's socket, frames and
 subresources. When the proxy refuses a top-level page load, it answers a small HTML page with an

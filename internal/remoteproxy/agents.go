@@ -69,6 +69,8 @@ type agentsAnswer struct {
 	ChatServer string `json:"chatServer,omitempty"`
 	// Peers: the pinned instances with a page address (operator only).
 	Peers []Peer `json:"peers,omitempty"`
+	// Frame: the sites that may show the chat in a frame (operator only).
+	Frame *frameInfo `json:"frame,omitempty"`
 }
 
 // Peer is a pinned instance with the address of its own page: its id, this
@@ -354,6 +356,9 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	if v.tier == config.TierOperator {
 		ans.ChatServer = g.cfg.ChatCentral
 		ans.Peers = slices.Clone(g.cfg.Peers)
+		if g.chatFramesOn() {
+			ans.Frame = &frameInfo{Sites: slices.Clone(g.cfg.ChatOrigins), Write: g.cfg.ChatWriting}
+		}
 	}
 	ans.Voice = g.voiceInfoFor(v.login)
 	ans.ReadAloud = g.readAloudFor(v.login)

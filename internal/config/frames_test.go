@@ -52,6 +52,31 @@ func TestHubTyping(t *testing.T) {
 	}
 }
 
+// remote.chat_origins takes what hub_origins takes, on a hub too, and
+// chat_writing needs it.
+func TestChatOrigins(t *testing.T) {
+	c := serverCard(t, identity.KindServer)
+	load := func(rest string) (*App, error) {
+		return LoadNoHostChecks(hubConfig(t, c, "", "", "remote:\n  enabled: true\n  base_url: \"https://demo.example.com\"\n  allowed_users: [op@example.com]\n"+rest))
+	}
+	const origins = "  chat_origins: [\"https://work.example.com:8445\"]\n"
+	if app, err := load(origins); err != nil || fmt.Sprint(app.Remote.ChatOrigins) != "[https://work.example.com:8445]" || app.Remote.ChatWriting {
+		t.Fatalf("%v", err)
+	}
+	if app, err := load(origins + "  chat_writing: true\n"); err != nil || !app.Remote.ChatWriting {
+		t.Fatalf("writing: %v", err)
+	}
+	for rest, want := range map[string]string{
+		"  chat_writing: true\n":                           "needs remote.chat_origins",
+		"  chat_origins: [\"https://*.example.com\"]\n":    "remote.chat_origins: ",
+		"  chat_origins: [\"https://demo.example.com\"]\n": "own remote.base_url",
+	} {
+		if _, err := load(rest); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v (want %q)", rest, err, want)
+		}
+	}
+}
+
 // frames on a pin needs its url, and is bounded.
 func TestPinFrames(t *testing.T) {
 	c := serverCard(t, identity.KindServer)

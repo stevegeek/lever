@@ -795,7 +795,7 @@ In a room of two with an agent, the message box follows it:
 
 | State | You can send | The page says |
 |---|---|---|
-| running (working / waiting / idle) | yes | — |
+| running (working / waiting / idle / waiting for an answer / Claude login refused) | yes | — |
 | starting | yes | "starting – your message waits until it runs" |
 | asleep (suspended), a worker | yes | "asleep – your message wakes it" |
 | stopped, a worker, for an operator | yes | "asleep – your message wakes it" |

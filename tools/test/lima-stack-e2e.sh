@@ -2040,9 +2040,14 @@ checkx "a revoked token fails lever health" '[[ "$row" == refused*revoked* ]] &&
 doctor_run
 checkx "and lever doctor names it" '[[ "$(doctor_row "model credential")" == "✗ "*"the model API refuses the token in "* ]]'
 checkx "the row does not hold the token" '[[ "$row" != *"$OTOK"* ]]'
+# mact: the manager's activity as the operator's chat page has it.
+mact() { proxy "$OPERATOR" "http://127.0.0.1:$RP/lever/api/agents" | python3 -c 'import json, sys
+print([a.get("activity", "") for a in json.load(sys.stdin)["agents"] if a["role"] == "manager"][0])' 2>/dev/null; }
+checkx "the chat page says that the manager's login is refused" 'waitfor 20 "[ \"\$(mact)\" = refused ]"'
 (umask 077 && printf '%s' "$OTOK-new" > "$INST/oauth-token")
 row=$(crow)
 checkx "a new token clears it" '[[ "$row" == ok* ]]'
+checkx "on the chat page too" 'waitfor 20 "[ \"\$(mact)\" != refused ]"'
 rm -f "$WORK/revoked"
 (umask 077 && printf '%s' "$OTOK" > "$INST/oauth-token")
 echo "      | the first token again:$(mcall)"

@@ -44,6 +44,7 @@ type askWord int
 const (
 	askOpen    askWord = iota
 	askNone            // not so
+	askAway            // the manager does not run: a refusal stays as it was
 	askUnknown         // not known: nothing is said of it
 )
 
@@ -105,6 +106,8 @@ func (p *Push) questionPass(ctx context.Context, seen map[string]map[string]bool
 			switch a := agents[k]; a.word {
 			case askNone:
 				now[k] = false
+			case askAway:
+				now[k] = told
 			case askUnknown:
 				now[k] = told || !known
 			case askOpen:
@@ -155,7 +158,10 @@ func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]Agent
 			state := m.State
 			if m.Instance == "" {
 				rec, ok := recs[m.Name]
-				_, state = agentState(rec, ok, false)
+				var phase string
+				if phase, state = agentState(rec, ok, false); phase != "running" {
+					state = phase
+				}
 			}
 			unknown := m.Instance != "" && (state == "" || state == "unreachable")
 			for _, kind := range []string{pushKindQuestion, pushKindRefused} {
@@ -165,6 +171,10 @@ func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]Agent
 					a.word = askOpen
 				case unknown, state == pushKindRefused: // which hides a question
 					a.word = askUnknown
+				case kind == pushKindRefused && !slices.Contains([]string{"running", "working", "waiting", "idle", "question"}, cmp.Or(state, "running")):
+					// Its instance says so only while it runs, so a manager
+					// that starts again is not refused anew.
+					a.word = askAway
 				}
 				k := kind + "\x00" + m.Instance + "/" + m.Name
 				if had, ok := out[k]; !ok || cmp.Or(cmp.Compare(a.word, had.word), cmp.Compare(rank, had.rank), strings.Compare(r.ID, had.room)) < 0 {

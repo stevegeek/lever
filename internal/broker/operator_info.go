@@ -118,6 +118,9 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 			if st.Phase == agentrt.PhaseRunning && b.questions.state(name) == questionOpen {
 				info.Activity = "a question waits in its terminal"
 			}
+			if st.Phase == agentrt.PhaseRunning && b.showsRefusal(name) {
+				info.Activity = "the model API refuses the Claude login"
+			}
 			if st.ContainerDown {
 				info.State = PhaseRunningContainerDownToken
 			}

@@ -4628,6 +4628,33 @@ test('reconnect: a reload takes the send up under its key; one given up on waits
   assert.equal(hub.stored.length, 1);
 });
 
+test('reconnect: a message typed after one given up on stays whole, though it starts with the same words', async (t) => {
+  const clk = clock(t);
+  const hub = storingHub(() => false);
+  const store = hub.parts.post;
+  hub.parts.post = () => ({ down: true });
+  const giveUp = async (env) => {
+    for (let i = 0; i < 40 && !LOST.test(env.els.conn.textContent); i++) await nextTry(env, clk);
+  };
+  const env = await loadChat(hub);
+  await type(env, 'ok');
+  await submit(env);
+  await type(env, 'ok\nokay then');
+  await giveUp(env);
+  assert.equal(env.els.text.value, 'okay then');
+  env.els.retry.dispatch('click');
+  await tick(10);
+  await giveUp(env);
+  assert.equal(env.els.text.value, 'okay then', 'after a second failure');
+  const again = await loadChat(hub, { store: { ...env.store } });
+  assert.equal(again.els.text.value, 'okay then', 'after a reload');
+  hub.parts.post = store;
+  again.els.retry.dispatch('click');
+  await tick(10);
+  assert.deepEqual(hub.stored.map((m) => m.text), ['ok']);
+  assert.equal(again.els.text.value, 'okay then', 'once the first is stored');
+});
+
 test('reconnect: a failed message edited in the box is a new one', async (t) => {
   const clk = clock(t);
   let down = true;

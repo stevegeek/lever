@@ -143,7 +143,7 @@ func ValidateCloseReason(s string) (string, error) {
 			return s, nil
 		}
 	}
-	return "", fmt.Errorf("reason %q: want completed or not_planned", s)
+	return "", fmt.Errorf("reason %q: want completed or not_planned", checkLabel(s))
 }
 
 // ValidateIssueComment checks a comment the App will publish by the PR body
@@ -348,7 +348,7 @@ func (o *Ops) IssueComment(ctx context.Context, caller, repo, number, body strin
 func (o *Ops) IssueClose(ctx context.Context, caller, repo, number, reason, body string) (res IssueActResult, err error) {
 	bl, bh := textDigest(body)
 	defer func() {
-		o.audit(OpIssueClose, err, "caller", caller, "repo", repo, "number", number, "reason", reason,
+		o.audit(OpIssueClose, err, "caller", caller, "repo", repo, "number", number, "reason", checkLabel(reason),
 			"body_len", bl, "body_sha256", bh)
 	}()
 	if err := ValidateNumber(number); err != nil {

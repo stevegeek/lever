@@ -73,7 +73,13 @@ check('the dialog fits a phone', await page.evaluate(() => {
 if (shots) await page.screenshot({ path: `${shots}/hidden.png` });
 await page.click('#hiddencancel');
 check('Go back sends nothing and keeps the text', !(await asked()) && posts.length === 0 && (await page.inputValue('#text')) === DIRTY);
-await page.click('#send');
+await page.focus('#text');
+await page.keyboard.down('Enter');
+await until(asked);
+for (let i = 0; i < 3; i++) await page.keyboard.down('Enter');
+await page.keyboard.up('Enter');
+check('Enter held down sends nothing unread', posts.length === 0 && (await page.inputValue('#text')) === DIRTY, posts);
+if (!(await asked())) await page.click('#send');
 await until(asked);
 await page.click('#hiddensend');
 check('Remove and send sends the clean text, once', (await until(() => posts.length)) && posts.length === 1 && posts[0] === CLEAN, posts);

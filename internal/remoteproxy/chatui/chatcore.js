@@ -112,9 +112,10 @@ export function nextRetry(prev, began, now, wait = 0, random = Math.random()) {
 // HIDDEN is what the server refuses in a message (msgstore.CheckText): control
 // characters but a new line and a tab, and characters that show nothing. The
 // joiners stay: emoji and some scripts need them. LEAD is what a message may
-// not start with besides.
+// not start with besides; a browser newer than the server may know more of
+// these.
 const HIDDEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u3164\uffa0]/gu;
-const LEAD = /^(?:\s|[\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}])+/u;
+const LEAD = /^(?:\s|[\p{Cc}\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}])+/u;
 
 // hiddenParts splits a message at what cannot be sent: {parts, count, clean}.
 // parts are strings, and null for each hidden character; clean is the text

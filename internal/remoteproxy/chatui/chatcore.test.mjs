@@ -1222,6 +1222,10 @@ test('hiddenParts finds what the server refuses in a message, and nothing else',
     assert.equal(hiddenParts(`${c} y`).clean, 'y', c.codePointAt(0).toString(16));
   }
   assert.equal(hiddenParts('\u200b\u200b').clean, '');
+  // What is left can be sent as it is.
+  for (const s of ['\u0007\u0301x', '\u0085\u200dhi', '\u200b\u0007\ufe0fok', '\ufeffHello', ' \n\u2028a']) assert.equal(hiddenParts(hiddenParts(s).clean).count, 0, escape(s));
+  assert.equal(hiddenParts('\ufeffHello').count, 1);
+  assert.equal(hiddenParts('\u0007\ufe0f').clean, '');
 });
 
 test('leftover keeps what was typed after the sent text', () => {

@@ -2681,6 +2681,7 @@ function fullTitle(r) {
 }
 
 function openRoom(id) {
+  if (hid.d.open) hid.d.close();
   cancelDictation();
   const r = roomById(id);
   if (!r) {
@@ -2762,6 +2763,7 @@ function openOne() {
 }
 
 function closeChat() {
+  if (hid.d.open) hid.d.close();
   openWant = null;
   cancelDictation();
   closeMenu(false);
@@ -3021,9 +3023,9 @@ function send(asked = Date.now()) {
   if (!c || busy(c) || box.block(c.id)) return;
   const files = box.ready(c.id);
   if (!text && !files.length) return;
-  const found = hiddenParts(text);
+  const found = hiddenParts(el.text.value); // trim takes some of them
   if (found.count) {
-    askHidden(c, text, found);
+    askHidden(c, el.text.value, found);
     return;
   }
   const length = messageLength(text);
@@ -3059,7 +3061,7 @@ function askHidden(c, text, found) {
   hid.show.checked = false;
   drawHidden();
   if (!hid.d.open) hid.d.showModal();
-  hid.send.focus();
+  hid.cancel.focus(); // an Enter held down, or hit twice, sends nothing unread
 }
 
 function drawHidden() {
@@ -3076,8 +3078,10 @@ hid.cancel.addEventListener('click', () => hid.d.close());
 hid.send.addEventListener('click', () => {
   const { c, text, found } = hid.of;
   hid.d.close();
-  // A tap on a notification may have opened another room meanwhile.
-  if (chat !== c || el.text.value.trim() !== text) return;
+  if (chat !== c || el.text.value !== text) {
+    showError('Not sent: the message box changed. Press Send again.');
+    return;
+  }
   setBox(c, found.clean);
   send();
 });
@@ -3096,7 +3100,8 @@ function arm(job, ms) {
 // giveUp stops trying: Retry (or Send) sends the message again under its
 // key. What was typed besides it stays in the box; the line then quotes it.
 function giveUp(job, lead) {
-  setBox(job.c, leftover(boxText(job.c), job.text) || job.text);
+  // Once apart, the box is another message, which may start with the same words.
+  setBox(job.c, (job.apart ? boxText(job.c).trim() && boxText(job.c) : leftover(boxText(job.c), job.text)) || job.text);
   job.apart = boxText(job.c).trim() !== job.text;
   Object.assign(job, { phase: 'failed', plan: null, next: null, lead });
   keepJob(job, 'failed');
@@ -3110,6 +3115,7 @@ function resumeHeld(c) {
   const job = { ...newJob(c, u.text, u.files || [], Number.isFinite(u.asked) ? u.asked : u.at), trying: true };
   outbox.set(c.id, job);
   if (u.held === 'failed' || stale(job)) {
+    job.apart = u.held === 'failed' && boxText(c).trim() !== job.text;
     giveUp(job, u.held === 'failed' ? '' : STALE_NOTE);
     return;
   }
@@ -3188,7 +3194,7 @@ async function run(job, byHand) {
     // Stored. Only this answer clears the draft, and only the text that was
     // sent: text typed while the send was under way stays.
     dropUnsent(c);
-    setBox(c, leftover(boxText(c), text));
+    if (!job.apart || boxText(c).trim() === text) setBox(c, leftover(boxText(c), text));
     box.sent(c.id, job.files);
     c.sent = unresolvedNote(res.body);
     if (chat === c) applyView();

@@ -150,11 +150,8 @@ type queuedMsg struct {
 
 // queuedRoom is what a queued room post carries beside its text: the room's
 // id (ids.Room, the id its rows are stored under), the stored message's id
-// and number (0 in a file of an earlier version: no missed line),
-// the sender's local party string and tier, the envelope's first line, and
-// what the sent ledger records. A queue file whose room is not a room id was
-// written by an earlier 2.0 pre-release, which kept the room's local key
-// there: it is dropped at the first sweep (earlierQueued).
+// and number, the sender's local party string and tier, the envelope's first
+// line, and what the sent ledger records.
 type queuedRoom struct {
 	Room   string          `json:"room"`
 	MsgID  string          `json:"msg_id"`
@@ -1062,7 +1059,7 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 		}
 		return ""
 	}
-	if b.recRooms.clearedSince(m.Room.Room, m.postedAt()) {
+	if b.recRooms.clearedSince(m.Room.Room, m.Room.Time) {
 		return clearedWhy
 	}
 	if _, _, _, remote := sentledger.ParseRemotePersonKind(m.Room.From); remote {
@@ -1099,15 +1096,6 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 	return ""
 }
 
-// postedAt is the signed time of a queued room post, or for a file from
-// before it was kept, the time it was queued.
-func (m queuedMsg) postedAt() time.Time {
-	if m.Room == nil || m.Room.Time.IsZero() {
-		return m.QueuedAt
-	}
-	return m.Room.Time
-}
-
 // queuedRoomKey is the local key of the room id a queued room post holds:
 // a room this broker answers for now, or false.
 func (b *Broker) queuedRoomKey(id string) (string, bool) {
@@ -1115,26 +1103,6 @@ func (b *Broker) queuedRoomKey(id string) (string, bool) {
 		return "", false
 	}
 	return b.roomKey(id, b.roomq().AllRooms())
-}
-
-// earlierQueued reports whether m was queued by an earlier 2.0 pre-release:
-// a room post whose room is not a room id (it held the room's local key).
-func earlierQueued(m queuedMsg) bool {
-	return m.Room != nil && !ids.ValidRoom(m.Room.Room)
-}
-
-// dropEarlierQueued removes m, a message an earlier 2.0 pre-release queued
-// for one of its rooms, which this version does not have. The
-// audit line names the agent, the sender and the time it was queued, never
-// its text. No notice goes to the sender and no state to the chat server:
-// neither knows the room. The caller holds m's recipient's lock.
-func (b *Broker) dropEarlierQueued(m queuedMsg) {
-	if err := b.queue.remove(m); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		b.audit("msg", m.Sender, "error", "queue->agent:"+m.Slug+": removing "+m.ID+": "+err.Error())
-		return
-	}
-	b.audit("msg", m.Sender, "deny", "queue->agent:"+m.Slug+": dropped: queued by an earlier 2.0 pre-release for a room this version does not have",
-		"queue_id", m.ID, "queued_at", m.QueuedAt.UTC().Format(time.RFC3339))
 }
 
 // queuedMarker is the marker of a message of kind, as a live send of it has.
@@ -1181,7 +1149,7 @@ func (b *Broker) roomState(m queuedMsg, state string) {
 	if m.Room == nil || !ids.ValidRoom(m.Room.Room) || b.chatOn() != nil {
 		return
 	}
-	if b.recRooms.clearedSince(m.Room.Room, m.postedAt()) {
+	if b.recRooms.clearedSince(m.Room.Room, m.Room.Time) {
 		return // the message is gone, and its states with it
 	}
 	from, _ := parseLocal(m.Room.From)
@@ -1239,18 +1207,6 @@ func (b *Broker) sweepLocked(slug string) (keep []queuedMsg, held uint64, ok boo
 	if bad > 0 {
 		b.audit("msg", "lever", "error", fmt.Sprintf("queue of agent:%s: removed %d file(s) that are not queued messages", slug, bad))
 	}
-	// Messages an earlier 2.0 pre-release queued for its rooms go first,
-	// whatever else holds them: no room of theirs exists here.
-	keepCurrent := func(ms []queuedMsg) []queuedMsg {
-		return slices.DeleteFunc(ms, func(m queuedMsg) bool {
-			if !earlierQueued(m) || b.queue.sendUnderWay(m) {
-				return false
-			}
-			b.dropEarlierQueued(m)
-			return true
-		})
-	}
-	waiting, sending = keepCurrent(waiting), keepCurrent(sending)
 	now := b.now()
 	var left []string
 	for _, sk := range skipped {
@@ -1412,7 +1368,7 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 			p := m.Room.Post
 			p.Files = files
 			post = &p
-			if key, ok := b.queuedRoomKey(m.Room.Room); ok && m.Room.Seq != 0 {
+			if key, ok := b.queuedRoomKey(m.Room.Room); ok {
 				missed = b.missedLine(ctx, key, rooms.Agent(slug), m.Room.Seq)
 			}
 		}
@@ -1773,9 +1729,6 @@ type QueuedEntry struct {
 	QueuedAt      time.Time
 	// Room is the room id of a room post; "" for an operator note.
 	Room string
-	// Earlier: a room post an earlier 2.0 pre-release queued (its room is
-	// not a room id). The broker drops it at its first sweep.
-	Earlier bool
 }
 
 // QueueContents is what ReadQueue found.
@@ -1784,18 +1737,6 @@ type QueueContents struct {
 	// Unreadable counts the queue files and recipient directories that
 	// could not be read.
 	Unreadable int
-}
-
-// Earlier counts the entries an earlier 2.0 pre-release queued for its
-// rooms.
-func (c QueueContents) Earlier() int {
-	n := 0
-	for _, e := range c.Entries {
-		if e.Earlier {
-			n++
-		}
-	}
-	return n
 }
 
 // ReadQueue reads the queue in dir (state.MessageQueue) without changing
@@ -1829,7 +1770,7 @@ func ReadQueue(dir string) (QueueContents, error) {
 				out.Unreadable++
 				continue
 			}
-			q := QueuedEntry{Agent: m.Slug, Sender: m.Sender, QueuedAt: m.QueuedAt, Earlier: earlierQueued(m)}
+			q := QueuedEntry{Agent: m.Slug, Sender: m.Sender, QueuedAt: m.QueuedAt}
 			if m.Room != nil {
 				q.Room = m.Room.Room
 			}

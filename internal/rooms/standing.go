@@ -108,7 +108,7 @@ type StandingSet struct {
 // refuses these first. A nil Registry means no
 // spawned agents.
 //
-// The rooms, as the room table of alpha.6 made them:
+// The rooms:
 //   - direct/<agent>/<login>: every agent that exists and is not sealed,
 //     with every operator, and with each contact that lists it;
 //   - agents/<worker>: every agent but the manager, with the manager; a

@@ -165,7 +165,7 @@ func autostartWorker(ctx context.Context, app *config.App, st state.State, worke
 	}
 	var resp wire.WorkerResponse
 	err = operatorPost(ctx, sock, broker.PathOperatorWorkerStart, wire.WorkerStartRequest{Worker: worker}, &resp)
-	if ref, ok := operatorFailure(err, broker.PathOperatorWorkerStart); ok {
+	if ref, ok := operatorFailure(err); ok {
 		if ref.Reason != "" {
 			return fmt.Errorf("%w (reason %s)", ref, ref.Reason)
 		}

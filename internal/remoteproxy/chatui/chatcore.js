@@ -647,9 +647,7 @@ const time = (m) => {
   return Number.isNaN(t) ? 0 : t;
 };
 
-// By sequence number, as the server orders a room; a row without one (a
-// store's rows from before numbers, none in a new store) comes first, by
-// time; the id breaks a tie, so the order never depends on arrival.
+// By sequence number, as the server orders a room, then by time; the id breaks a tie, so the order never depends on arrival.
 export function sortedMessages(map) {
   return [...map.values()].sort((a, b) => a.seq - b.seq || time(a) - time(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

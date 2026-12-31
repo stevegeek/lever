@@ -542,7 +542,7 @@ func runRemoteVerb(cmd *cobra.Command, bf BackendFactory, templates []string, as
 	ctx, cancel := context.WithTimeout(cmd.Context(), remoteDeadline)
 	defer cancel()
 	brokerFail := func(err error, path string) error {
-		if ref, ok := operatorFailure(err, path); ok {
+		if ref, ok := operatorFailure(err); ok {
 			res.Phase = safeToken(ref.Phase)
 			reason := safeToken(ref.Reason)
 			return fail(errors.New(remoteRefusal(reason)), reason, agentExit(reason))

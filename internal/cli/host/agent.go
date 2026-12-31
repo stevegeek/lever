@@ -92,7 +92,7 @@ func agentRun(cmd *cobra.Command, verb, path string, body, out any, res *agentRe
 		return nil, fail(err, reasonNoOperatorSocket, exitOperatorSocketMissing)
 	}
 	err = operatorPost(cmd.Context(), sock, path, body, out)
-	if ref, ok := operatorFailure(err, path); ok {
+	if ref, ok := operatorFailure(err); ok {
 		res.Phase = ref.Phase
 		return nil, fail(ref, ref.Reason, agentExit(ref.Reason))
 	} else if err != nil {
@@ -257,7 +257,7 @@ func newAgentListCmd() *cobra.Command {
 			}
 			var resp broker.AgentListResponse
 			err = operatorGet(cmd.Context(), sock, path, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorAgentList); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, agentExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)
@@ -422,7 +422,7 @@ func newAgentGCCmd() *cobra.Command {
 			}
 			var resp broker.GCResponse
 			err = operatorPost(cmd.Context(), sock, broker.PathOperatorAgentGC, broker.GCRequest{OlderThan: int64(age / time.Second), DryRun: dryRun}, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorAgentGC); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, agentExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)

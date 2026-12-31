@@ -41,7 +41,7 @@ func newAgentArchivesCmd() *cobra.Command {
 			}
 			var resp broker.ArchiveListResponse
 			err = operatorGet(cmd.Context(), sock, broker.PathOperatorAgentArchives, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorAgentArchives); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, agentExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)

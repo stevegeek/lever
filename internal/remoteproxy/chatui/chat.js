@@ -194,11 +194,6 @@ const SPREAD_MS = 1000; // what many tabs that reconnect at once are spread over
 // typed never shows to the next.
 const OPEN_KEY = 'lever-chat-open'; // the id of the open room
 const LOGIN_KEY = 'lever-chat-login'; // the login the keys belong to
-// The format of the keys: a tab that holds another (a page of
-// an earlier version, whose room ids, drafts and unsent text name rooms
-// that are gone) has every key cleared first (claimFormat).
-const FORMAT_KEY = 'lever-chat-format';
-const STORAGE_FORMAT = '2';
 const who = () => encodeURIComponent(roster ? roster.login : '');
 const draftKey = (id) => `lever-chat-draft:${who()}:${id}`;
 const unsentKey = (id) => `lever-chat-unsent:${who()}:${id}`;
@@ -1266,26 +1261,16 @@ function syncWho() {
   shown(el.contactroom, note);
 }
 
-// clearChatStorage removes every lever-chat-* key of this tab but the
-// format's.
+// clearChatStorage removes every lever-chat-* key of this tab.
 function clearChatStorage() {
   try {
     const keys = [];
     for (let i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
-    for (const k of keys) if (typeof k === 'string' && k.startsWith('lever-chat-') && k !== FORMAT_KEY) sessionStorage.removeItem(k);
+    for (const k of keys) if (typeof k === 'string' && k.startsWith('lever-chat-')) sessionStorage.removeItem(k);
   } catch {
     // storage is off: nothing is kept to clear
   }
 }
-
-// claimFormat clears the tab's keys when they are of another format (or
-// of none: a page before the key), and records this one.
-function claimFormat() {
-  if (stored(FORMAT_KEY) === STORAGE_FORMAT) return;
-  clearChatStorage();
-  store(FORMAT_KEY, STORAGE_FORMAT);
-}
-claimFormat();
 
 // claimStorage clears every lever-chat-* key of this tab when they belong
 // to another login, and records this one.

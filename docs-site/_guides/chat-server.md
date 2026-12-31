@@ -127,8 +127,7 @@ There is no chat at all, and `msg send` between agents is refused ("chat is unav
 - the state directory is inside the tree;
 - the socket path is too long;
 - the state directory was moved or copied ([below](#a-moved-or-copied-state-directory));
-- the state directory holds chat state of an earlier pre-release
-  ([below](#upgrading-from-an-earlier-pre-release)).
+- the chat store is of another format ([below](#the-format-of-the-chat-state)).
 
 The broker log says why in a line that starts `no chat:`, and `lever doctor`'s `chat` row fails. A
 child in mode `require` whose sandbox fails to apply or fails its self-test
@@ -731,37 +730,13 @@ chat server changed (was X, now Y): history stays on the old server, and the roo
 one", and `lever doctor`'s `chat server` row shows the change for 7 days. There is no tool to move
 history.
 
-## Upgrading from an earlier pre-release
+## The format of the chat state
 
-This version keeps no chat state of an earlier 2.0 pre-release, and moves none of it: it refuses to
-start on it. **The operator moves the old state away and starts again**, and the rooms begin empty.
-
-- **Chat state.** A store with no format file, or one of another format, or a `rooms/` directory in
-  the state directory: `lever up`, `apply`, `reload` and `lever hub serve` refuse before anything
-  starts, with one line that names what to move and how many queued chat messages will be dropped:
-
-  ```
-  .lever-state holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read; 2 queued chat messages will be dropped: move both away (for example to chat.old and rooms.old) and run again
-  ```
-
-  `lever doctor`'s `chat state` row says the same, with the paths.
-- **Queued messages.** At the first start, a queued message for a room that no longer exists is
-  dropped, with an audit line (agent, sender and time, never the text); `lever doctor`'s `message
-  queue` row counts them. Queued notes with no room are kept.
-- **Config.** The keys of the earlier shared rooms, the earlier hub form and the standalone server's
-  admin socket are refused at load, each in one line with its replacement. The commands of the
-  standalone chat server are refused in one line that names their replacement. Both lists are in the
-  [changelog](https://github.com/stevegeek/lever/blob/main/CHANGELOG.md).
-- **A standalone chat server** is not read by this version: stop its service and remove its unit and
-  state. Run the server on a hub instead ([central](#central)), pin the hub's server card on every
-  instance (`lever identity card --server` writes it), and give each instance's card to the hub
-  (`chat.serve.instances`). **Upgrade every instance and the hub together**: the protocol changed.
-- **Rooms with other instances** are made again on their owner's page, and each instance that takes
-  part gives the owner's pin a `join` block.
-- **What stays**: the instance's identity and key, push
-  subscriptions (a push carries the new room id), the sent ledger and the operator record. Read marks
-  were in the old store: unread counts start at zero. The chat page clears what it kept in the browser
-  (open room, drafts, unsent messages) once.
+`.lever-state/chat/format` holds the format of the store, `2`. On a store of another format, or with
+no format file, `lever up`, `apply`, `reload` and `lever hub serve` refuse before anything starts,
+with one line that says so. Run the lever version that wrote it, or move `chat/` away and run again:
+the rooms then begin empty, and unread counts start at zero. `lever doctor`'s `chat state` row says
+the same.
 
 ## Doctor
 
@@ -772,10 +747,10 @@ start on it. **The operator moves the old state away and starts again**, and the
 | `chat server child` | up with its process and starts, or why it is down |
 | `chat keys` | the identity key, `retired.json`, `pins.json` and, on a hub with `chat.serve`, the server key: proved by size and mode only, each 0600 or tighter and yours; a rotation that did not finish |
 | `message store` | the store directory is yours and not writable by group or others |
-| `chat state` | the format of the chat state, or the refusal line of an earlier pre-release's state |
+| `chat state` | the format of the chat state, or the refusal line of a store of another format |
 | `chat rooms` | own rooms: live, retired, made on the page, deleted, not on the server yet; an own record that does not read, or a server ahead of the local records, fails; a warning at 80 percent of the retired cap |
 | `chat messages` | of the newest rows of each room: current, past, unverified and dropped |
-| `message queue` | what waits; messages an earlier pre-release queued; messages for a room this instance does not have |
+| `message queue` | what waits; messages for a room this instance does not have |
 | `chat` | whether the running broker has chat on, when the server last answered, messages that failed their checks by room, and per pinned owner the rooms listed, joined and shown, refusals by reason, the fetch budget and an owner whose key is not known yet |
 | `operator record` | `.lever-state/chat-operator-seen.json` is a regular 0600 file of yours |
 

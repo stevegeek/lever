@@ -61,7 +61,7 @@ func TestRecordRoomsRowsOfARoomThatLeftTheSet(t *testing.T) {
 	if _, _, ok := g.b.acceptRow(id, stored[0]); !ok {
 		t.Fatal("the room's own row no longer passes")
 	}
-	// An own id with no record (an alpha.6 id) has no row, and is read
+	// An own id with no record has no row, and is read
 	// without the server.
 	old := ids.Room(testID.ID(), rooms.DirectKey("scratch", opLogin))
 	row := signedRow(t, testID, old, worker, msgstore.KindMsg, "", time.Now().UTC())

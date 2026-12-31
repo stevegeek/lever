@@ -134,32 +134,13 @@ func TestCheckChatStateRow(t *testing.T) {
 	if r := checkChatState(app, st); r.ok || !strings.Contains(r.detail, `says format "7"`) {
 		t.Fatalf("other format: %+v", r)
 	}
-	// An earlier pre-release: the refusal's own line, with the count.
+	// A store with no format file.
 	app, st = messageStoreFixture(t, "op@example.com")
 	if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f := chatStateFixture{app: app, st: st}
-	f.queue(t, 1, "dm:w1/op@example.com")
-	r := checkChatState(app, st)
-	if r.ok || !strings.Contains(r.detail, "earlier 2.0 pre-release") || !strings.Contains(r.detail, "1 queued chat messages will be dropped") {
-		t.Fatalf("earlier: %+v", r)
-	}
-	// The fix names what is there: chat/ alone here.
-	if !strings.Contains(r.fix, st.ChatDir()) || strings.Contains(r.fix, st.RoomBook()) {
-		t.Fatalf("earlier store fix: %q", r.fix)
-	}
-	// A current store and a room book: only rooms/ is moved, never the
-	// current store.
-	app, st = messageStoreFixture(t, "op@example.com")
-	if err := st.WriteChatFormat(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if r := checkChatState(app, st); r.ok || r.fix != "move "+st.RoomBook()+" away, then lever up" {
-		t.Fatalf("rooms only: %+v", r)
+	if r := checkChatState(app, st); r.ok || !strings.Contains(r.detail, "chat/store has no format") || r.fix != "move "+st.ChatDir()+" away, then lever up" {
+		t.Fatalf("no format: %+v", r)
 	}
 	// Inside the tree: no row.
 	app.Tree = filepath.Dir(st.Dir)
@@ -269,13 +250,6 @@ func TestDoctorChatRowsFail(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 	})
-	t.Run("a queue entry of an earlier pre-release", func(t *testing.T) {
-		f := newChatStateFixture(t)
-		f.queue(t, 1, "dm:w1/op@example.com")
-		if _, _, r := f.rows(); !r.ok || !strings.Contains(r.detail, "1 queued by an earlier 2.0 pre-release") {
-			t.Fatalf("%+v", r)
-		}
-	})
 }
 
 // A central chat server keeps the rooms: no record rows, a plain line.
@@ -288,15 +262,15 @@ func TestDoctorChatRowsCentral(t *testing.T) {
 	}
 }
 
-// lever up, apply and reload refuse chat state of an earlier pre-release
+// lever up, apply and reload refuse chat state of another format
 // in their checks before anything starts, with the one line.
-func TestPreBringupChecksRefuseAnEarlierChatState(t *testing.T) {
+func TestPreBringupChecksRefuseAnotherChatFormat(t *testing.T) {
 	app, st := messageStoreFixture(t, "op@example.com")
-	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
+	if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	err := preBringupChecks(&cobra.Command{}, app, st)
-	if err == nil || !strings.HasPrefix(err.Error(), ".lever-state holds rooms/, the room book of an earlier 2.0 pre-release") {
+	if err == nil || !strings.HasPrefix(err.Error(), ".lever-state/chat/store has no format") {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := os.Lstat(st.ChatFormat()); err == nil {

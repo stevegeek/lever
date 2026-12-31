@@ -27,12 +27,10 @@ func newVersionCmd(c brokerCaller) *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), versionTimeout)
 			defer cancel()
 			var host wire.VersionResponse
-			err := c.Call(ctx, wire.PathVersion, nil, &host)
-			report, err := agent.VersionReport(cli.Version, host, err, os.Getenv(bootstrapEnv) != "")
-			if err != nil {
+			if err := c.Call(ctx, wire.PathVersion, nil, &host); err != nil {
 				return fmt.Errorf("ask the broker for the host version: %w", err)
 			}
-			cmd.Println(report)
+			cmd.Println(agent.VersionReport(cli.Version, host, os.Getenv(bootstrapEnv) != ""))
 			return nil
 		},
 	}

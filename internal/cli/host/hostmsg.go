@@ -130,7 +130,7 @@ func hostMsgList() *cobra.Command {
 			}
 			var resp broker.QueueListResponse
 			if err := operatorGet(cmd.Context(), sock, path, &resp); err != nil {
-				if ref, ok := operatorFailure(err, broker.PathOperatorMsgQueue); ok {
+				if ref, ok := operatorFailure(err); ok {
 					return fmt.Errorf("msg list: %w", ref)
 				}
 				return fmt.Errorf("msg list: %w", err)

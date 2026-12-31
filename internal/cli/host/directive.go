@@ -222,8 +222,8 @@ func newDirectiveSendCmd() *cobra.Command {
 			}
 			cmd.Printf("directive %v sent: delivered=%v\n", out.ID, out.Delivered)
 			if !out.Delivered {
-				// An older broker stores a directive whose notice failed and answers 200. The
-				// agent was not told: that is not a success.
+				// A broker with no agent runtime stores the directive and tells no
+				// agent: that is not a success.
 				return fmt.Errorf("directive %s is stored, but its notice did not reach the agent. Revoke it (`lever directive revoke %s`), bring the agent up (`lever up --no-attach`), then send again", out.ID, out.ID)
 			}
 			return nil

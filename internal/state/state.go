@@ -123,10 +123,6 @@ func (s State) ChatDir() string  { return filepath.Join(s.Dir, "chat") }
 // only by the broker.
 func (s State) ChatRecords() string { return filepath.Join(s.Dir, "chat-records") }
 
-// RoomBook is the room book's directory of an earlier 2.0 pre-release. No
-// code writes it any more: its presence is refused at start.
-func (s State) RoomBook() string { return filepath.Join(s.Dir, "rooms") }
-
 // ChatStore is the local chat server's message store (package msgstore):
 // the chat server child's working directory, the one place it may write.
 func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }

@@ -2037,9 +2037,8 @@ func lastChatSandbox(st state.State) string {
 	return ""
 }
 
-// checkChatState is the doctor row of the chat state format: chat state of an
-// earlier 2.0 pre-release, or a format file of another format, which lever
-// up refuses with the same line.
+// checkChatState is the doctor row of the chat state format: one this version
+// does not read is refused by lever up with the same line.
 func checkChatState(app *config.App, st state.State) checkResult {
 	const name = "chat state"
 	if !app.IsHub() {
@@ -2054,34 +2053,18 @@ func checkChatState(app *config.App, st state.State) checkResult {
 		}
 		return checkResult{name, false, err.Error(), fix}
 	}
-	if st.ReadChatState(true).Kind == state.ChatStateCurrent {
+	if st.ReadChatState().Kind == state.ChatStateCurrent {
 		return checkResult{name, true, "format " + state.ChatFormatVersion + " (" + stateRel(st, st.ChatFormat()) + ")", ""}
 	}
 	return checkResult{name, true, "no chat state yet", ""}
 }
 
-// chatStateFix is the fix column of a refused chat state: what to move away
-// is what the refusal found. Only rooms/ when the store is this version's
-// (moving chat/ would move a current store aside), else each of chat/ and
-// rooms/ that is there.
+// chatStateFix is the fix column of a refused chat state.
 func chatStateFix(st state.State) string {
-	cs := st.ReadChatState(true)
-	if cs.Kind == state.ChatStateOther && cs.Err != nil {
+	if cs := st.ReadChatState(); cs.Err != nil {
 		return "check " + filepath.Join(st.Dir, cs.Path) + ": a file or directory of yours, then lever up"
 	}
-	if st.ReadChatState(false).Kind == state.ChatStateCurrent {
-		return "move " + st.RoomBook() + " away, then lever up"
-	}
-	var move []string
-	for _, p := range []string{st.ChatDir(), st.RoomBook()} {
-		if _, err := os.Lstat(p); err == nil {
-			move = append(move, p)
-		}
-	}
-	if len(move) == 0 {
-		move = []string{st.ChatDir()}
-	}
-	return "move " + strings.Join(move, " and ") + " away, then lever up"
+	return "move " + st.ChatDir() + " away, then lever up"
 }
 
 // chatRecordsReport is the chat state of an instance on its local chat
@@ -2216,10 +2199,9 @@ func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResul
 	return checkResult{name, true, detail, ""}
 }
 
-// checkQueuedMessages is the doctor row of the persisted message queue
-// what waits, the room posts an earlier 2.0 pre-release
-// queued (dropped at the next start), and posts for a room this instance
-// does not have (dropped at delivery), which fail.
+// checkQueuedMessages is the doctor row of the persisted message queue: what
+// waits, and posts for a room this instance does not have (dropped at
+// delivery), which fail.
 func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecordsReport) checkResult {
 	const name = "message queue"
 	if inside, _, _ := stateInTree(app, st); inside {
@@ -2236,7 +2218,7 @@ func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecord
 			continue
 		}
 		posts++
-		if rep != nil && !e.Earlier && !rep.Known[e.Room] {
+		if rep != nil && !rep.Known[e.Room] {
 			unknown++
 			if first == "" {
 				first = fmt.Sprintf("to %s, queued %s", e.Agent, e.QueuedAt.UTC().Format(time.RFC3339))
@@ -2248,8 +2230,6 @@ func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecord
 	case unknown > 0:
 		return checkResult{name, false, fmt.Sprintf("%s; %d for a room this instance does not have (%s): they are dropped at delivery", detail, unknown, termsafe.Sanitize(first)),
 			"nothing to do: the broker drops them, with an audit line, when the agent next runs"}
-	case q.Earlier() > 0:
-		return warnResult(name, fmt.Sprintf("%s; %d queued by an earlier 2.0 pre-release for its rooms: the broker drops them at its next start, with an audit line each", detail, q.Earlier()), "")
 	case q.Unreadable > 0:
 		return warnResult(name, fmt.Sprintf("%s; %d file(s) could not be read", detail, q.Unreadable), "check "+st.MessageQueue())
 	}

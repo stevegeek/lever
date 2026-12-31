@@ -326,7 +326,7 @@ func TestChatHistoryRecordCreationAndSealed(t *testing.T) {
 	}
 }
 
-// fixedJoins is a room book's join times: room + " " + party -> time.
+// fixedJoins is a fixed set of join times: room + " " + party -> time.
 type fixedJoins map[string]time.Time
 
 func (j fixedJoins) joined(room string, p rooms.Party) (time.Time, bool) {

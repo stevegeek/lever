@@ -154,7 +154,7 @@ export function sseStream() {
 // {down: true} for a network fault.
 let loads = 0;
 export async function load(hub, opts = {}) {
-  const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { 'lever-chat-format': '2', ...opts.store }, log: [], pointerFine: true, progress: [] };
+  const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { ...opts.store }, log: [], pointerFine: true, progress: [] };
   const doc = new FakeNode('#document');
   doc.getElementById = (id) => (env.els[id] ||= Object.assign(new FakeNode(id), { root: true }));
   doc.createElement = (tag) => new FakeNode(tag);

@@ -123,7 +123,7 @@ func parseLocal(s string) (rooms.Party, bool) {
 // roomID is the chat server's id of the local room key: a standing key's
 // id is the new slot's (ids.DirectSlot, AgentsSlot, NamedSlot), a page or
 // retired key names its id (roomspage.go), and a room of another owner's
-// key holds its id, so no id equals one of alpha.6.
+// key holds its id.
 func (b *Broker) roomID(key string) string {
 	if b.recRooms != nil {
 		if id, ok := b.recRooms.keyID(key); ok {
@@ -641,8 +641,7 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 	if !ids.PostedUnder(prev.ID, sent.From, sent.Room, sent.Key) {
 		// The key is not signed, the id is: a server that puts this key on
 		// an older message with the same text would have the new one taken
-		// for stored. The page then sends under a new key. (A message an
-		// earlier version stored has no key in its id and is answered so.)
+		// for stored. The page then sends under a new key.
 		b.audit("chat", sender.String(), "error", "post: the server answered a reused key with a message that was not posted under it", "id", prev.ID)
 		return postResult{}, refusedReused
 	}

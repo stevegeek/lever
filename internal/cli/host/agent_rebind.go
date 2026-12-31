@@ -45,7 +45,7 @@ func newAgentRebindCmd() *cobra.Command {
 			}
 			var resp broker.RebindResponse
 			err = operatorPost(cmd.Context(), sock, broker.PathOperatorAgentRebind, broker.RebindRequest{Name: args[0]}, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorAgentRebind); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, agentExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)

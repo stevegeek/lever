@@ -34,9 +34,7 @@ package broker
 //  3. lever identity records (recverbs.go, cli/host/identity_records.go);
 //     doctor's rows over FailedRooms, RoomsOff and JoinedRooms read the
 //     dropped route.
-//  4. Upgrade: the refusal of an earlier pre-release's chat state, and
-//     the 1.x importer's records (recimport.go).
-//  5. A key rotation needs the identity lock, which the broker's process
+//  4. A key rotation needs the identity lock, which the broker's process
 //     holds for its whole life (brokerctl.startChat), so it never runs
 //     under a running broker: the trust built at start holds, and only a
 //     fingerprint pin's resolution adds to it (pins.go).

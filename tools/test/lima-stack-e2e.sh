@@ -10,8 +10,7 @@
 # up` applying a config change, a warm `lever up`, `lever up --wait` under a
 # held lock, `lever conversation new`, a killed manager coming back on its
 # conversation, `lever up --fresh`, `lever attach`, the subscription token on
-# the host, a record of an older lever that had it in the container,
-# nested virtualization (when the host has it), and doctor.
+# the host, nested virtualization (when the host has it), and doctor.
 # `make test-lima-e2e` covers the jail and the broker alone.
 #
 # Needs: Lima >= 2.0, Go, perl, python3. The agent image comes from IMAGE_TAR (a
@@ -2087,34 +2086,15 @@ checkx "a bad template file fails the up, naming the file ($rc)" '[ "$rc" != 0 ]
 checkx "the manager keeps running" 'mup'
 rm -f "$INST/templates.d/bad.yaml"
 kill "$FAKE_UP" 2>/dev/null
-# An older lever could put the token into the container, and said so in the
-# record. Such a record starts through the broker, its conversation kept, and
-# an env file the old lever left behind is removed.
-say "a record of an older lever's subscription mode starts through the broker"
+say "the manager starts again with no token in its container"
 sed -i.bak '/^  llm_upstream:/d' "$INST/lever.yaml"
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
-python3 - "$INST/.lever-state/runtime/agents.json" <<'PY'
-import json, os, sys
-p = sys.argv[1]
-f = json.load(open(p))
-for a in f["agents"]:
-    if a["kind"] != "command":
-        a["llm_auth"] = "subscription"
-        a["env"]["LEVER_LLM_AUTH"] = "subscription"
-fd = os.open(p + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as w:
-    json.dump(f, w)
-os.replace(p + ".new", p)
-PY
-G sh -c 'd=/run/user/$(id -u)/lever/env; mkdir -p "$d" && (umask 077 && echo CLAUDE_CODE_OAUTH_TOKEN=left-behind > "$d/worker.env")'
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-old.log" 2>&1); rc=$?
-tail -2 "$WORK/up-old.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up starts the manager from the old record ($rc)" '[ "$rc" = 0 ] && mup'
-checkx "the record holds the mode no more" '[ -z "$(mrec llm_auth)" ]'
-checkx "the left-behind env file is gone" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-again.log" 2>&1); rc=$?
+tail -2 "$WORK/up-again.log" | mask_secrets | sed 's/^/      | /'
+checkx "lever up starts the manager ($rc)" '[ "$rc" = 0 ] && mup'
 tlen=$(MG sh -c 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | wc -c' 2>/dev/null | tr -d ' ')
 checkx "the manager's environment holds no token (${tlen:-?} bytes)" '[ "$tlen" = 0 ]'
-checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-old.log" "$INST/.lever-state/runtime/agents.json"'
+checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-again.log" "$INST/.lever-state/runtime/agents.json"'
 
 # A template that builds its image from a recipe (T2041): the build runs in the
 # VM on the manager's image, the tag follows the recipe, an old agent keeps

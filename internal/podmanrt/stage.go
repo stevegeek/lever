@@ -104,10 +104,3 @@ func (r *Runtime) stageStart(ctx context.Context, rec Record, mode, task string)
 	}
 	return nil
 }
-
-// SweepEnvFiles removes every env file in the guest. The broker calls it
-// once at start: lever writes none now, but one an older lever left holds
-// the subscription token.
-func (r *Runtime) SweepEnvFiles(ctx context.Context) error {
-	return jail.SweepAgentEnv(ctx, r.c.Runner)
-}

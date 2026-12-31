@@ -13,14 +13,6 @@ egress ([§8](/security-model/compromise/)), one prompt-injected agent could rea
 operator's account beyond the jail. So Lever puts none there. There is no setting that does: every
 agent, the manager included, reaches the model through the broker.
 
-**What an older Lever left.** Earlier versions could pass a Claude subscription token to each
-container. A record made that way starts through the broker at its next start. A container
-made that way keeps the token in its environment until Lever removes it, so restart every agent after
-the upgrade. `lever doctor`'s *model credential* row names the agents that still run in one; the
-broker removes the ones that no longer run when it starts. The broker removes any leftover token file (`/run/user/<uid>/lever/env`) in the VM when
-it starts. If you ever ran an agent with the token inside, mint a new one and revoke the old one in your Claude
-account: a new token does not end the old one.
-
 **The mechanism.** A host-side capability broker holds the raw credential and never projects it
 into a container. Agents present their mTLS identity and exchange it for a short-TTL, CN-bound,
 typed Ed25519-signed capability token (`internal/cap/token`) scoped to what their policy allows.

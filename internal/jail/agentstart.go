@@ -33,10 +33,6 @@ const agentStartFile = "start.json"
 // and a task, JSON-escaped.
 const AgentStartMaxBytes = 4 << 20
 
-// agentEnvRoot is where an older lever staged env files holding the
-// subscription token.
-const agentEnvRoot = "$XDG_RUNTIME_DIR/lever/env"
-
 // agentStageTimeout bounds one staging or removal script; agentStageOutput
 // caps what it may print (a path at most).
 const (
@@ -45,10 +41,6 @@ const (
 )
 
 const stageAgentStartScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; umask 077; d="` + workerTicketRoot + `/$1"; mkdir -p "$d" && rm -f "$d/` + agentStartFile + `" && cat > "$d/` + agentStartFile + `"`
-
-// sweepAgentEnvScript removes the whole env directory and confirms it is
-// gone.
-const sweepAgentEnvScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; d="` + agentEnvRoot + `"; rm -rf -- "$d"; [ ! -e "$d" ] && [ ! -L "$d" ]`
 
 // AgentStartFile is the guest path of agent's staged start.json.
 func AgentStartFile(uid, agent string) string {
@@ -74,17 +66,6 @@ func StageAgentStart(ctx context.Context, r proc.Runner, agent string, payload [
 	defer cancel()
 	if _, err := runGuestBoundedStdin(ctx, r, bytes.NewReader(payload), "sh", "-c", stageAgentStartScript, "_", agent); err != nil {
 		return fmt.Errorf("staging agent start for %q in the jail: %w", agent, err)
-	}
-	return nil
-}
-
-// SweepAgentEnv deletes every env file an older lever left in the guest and
-// confirms none is left. The broker runs it once at start.
-func SweepAgentEnv(ctx context.Context, r proc.Runner) error {
-	ctx, cancel := agentStageCtx(ctx)
-	defer cancel()
-	if _, err := runGuestBounded(ctx, r, "sh", "-c", sweepAgentEnvScript); err != nil {
-		return fmt.Errorf("sweeping agent env files in the jail: %w", err)
 	}
 	return nil
 }

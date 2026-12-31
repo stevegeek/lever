@@ -55,10 +55,11 @@ const (
 
 // File is the whole records file, <state>/runtime/agents.json.
 type File struct {
-	Version   int      `json:"version"`
-	Agents    []Record `json:"agents"`
-	Migration ignored  `json:"migration,omitzero"`
-	Unmoved   ignored  `json:"unmoved,omitzero"`
+	Version int      `json:"version"`
+	Agents  []Record `json:"agents"`
+
+	Migration ignored `json:"migration,omitzero"`
+	Unmoved   ignored `json:"unmoved,omitzero"`
 }
 
 // ignored is a key only 2.0.0-beta.1 writes: it loads whatever it holds,
@@ -109,11 +110,8 @@ type Record struct {
 	// Command and Run are a command run's (KindCommand) only.
 	Command []string `json:"command,omitempty"`
 	Run     *Run     `json:"run,omitempty"`
-	// OldLLMAuth is the auth mode in a record from an older lever. It has no
-	// effect on a start. Load keeps only oldTokenMode, which put the
-	// subscription token in the container: it stays until that container is
-	// gone (oldtoken.go).
-	OldLLMAuth       string  `json:"llm_auth,omitempty"`
+
+	LLMAuth          ignored `json:"llm_auth,omitzero"`
 	HubDeletePending ignored `json:"hub_delete_pending,omitzero"`
 }
 
@@ -219,10 +217,7 @@ func (s *Store) Load() (File, error) {
 		return File{}, fmt.Errorf("podmanrt: parse agent records %s: data after the object", s.path)
 	}
 	for i := range f.Agents {
-		if f.Agents[i].OldLLMAuth != oldTokenMode {
-			f.Agents[i].OldLLMAuth = ""
-		}
-		delete(f.Agents[i].Env, llmAuthEnv)
+		delete(f.Agents[i].Env, "LEVER_LLM_AUTH") // ignored too
 	}
 	if err := f.check(); err != nil {
 		return File{}, fmt.Errorf("podmanrt: agent records %s: %w", s.path, err)

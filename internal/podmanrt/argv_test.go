@@ -58,7 +58,6 @@ func envFlags(skip string) []string {
 		"--env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin",
 		"--env", "LEVER_BOOTSTRAP=/run/lever/bootstrap.json",
 		"--env", "LEVER_START=/run/lever/start.json",
-		"--env", "LEVER_LLM_AUTH=api-key",
 		"--env", "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=" + skip,
 	}
 }

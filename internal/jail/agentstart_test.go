@@ -90,43 +90,6 @@ func TestAgentStartScriptsWithRealShell(t *testing.T) {
 	}
 }
 
-// The sweep at broker start removes every env file an earlier lever left, and an
-// absent directory is fine.
-func TestSweepAgentEnvScript(t *testing.T) {
-	r := proc.RealRunner{}
-	ctx := context.Background()
-	dir := t.TempDir()
-	env := map[string]string{"XDG_RUNTIME_DIR": dir}
-	envs := filepath.Join(dir, "lever", "env")
-	if err := os.MkdirAll(envs, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range []string{"a.env", "b.env"} {
-		if err := os.WriteFile(filepath.Join(envs, n), []byte("A=b\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for range 2 {
-		if _, err := r.Run(ctx, env, "sh", "-c", sweepAgentEnvScript); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(dir, "lever", "env")); !os.IsNotExist(err) {
-		t.Fatalf("env directory still there: %v", err)
-	}
-	if _, err := r.Run(ctx, map[string]string{"XDG_RUNTIME_DIR": ""}, "sh", "-c", sweepAgentEnvScript); err == nil {
-		t.Error("the sweep ran without XDG_RUNTIME_DIR")
-	}
-	fr := proc.NewFakeRunner()
-	fr.Script("timeout", proc.Result{})
-	if err := SweepAgentEnv(ctx, fr); err != nil {
-		t.Fatal(err)
-	}
-	if got := guestArgs(t, fr.Calls[0]); got[2] != sweepAgentEnvScript {
-		t.Fatalf("argv = %q", got)
-	}
-}
-
 func TestAgentPaths(t *testing.T) {
 	if got := AgentStartFile("501", "w"); got != "/run/user/501/lever/tickets/w/start.json" {
 		t.Error(got)

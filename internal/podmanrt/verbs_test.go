@@ -1222,19 +1222,6 @@ func TestBeta1RecordsFile(t *testing.T) {
 	}
 }
 
-// The broker's start-up sweep removes the whole env directory in one guest
-// call.
-func TestSweepEnvFiles(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	if err := r.SweepEnvFiles(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(g.calls) != 1 || g.calls[0].argv[0] != "sh" || !strings.Contains(g.calls[0].argv[2], `rm -rf -- "$d"`) ||
-		!strings.Contains(g.calls[0].argv[2], "lever/env") {
-		t.Fatalf("calls = %+v", g.calls)
-	}
-}
-
 // The host checks a start's task and a record's model with init's own
 // rules, so nothing it saves or stages is refused at every start.
 func TestStartChecksMatchInit(t *testing.T) {

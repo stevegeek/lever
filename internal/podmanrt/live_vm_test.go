@@ -23,7 +23,7 @@ import (
 
 // TestPodmanRuntimeLiveInRealGuest drives the podman runtime's verbs against
 // real rootless podman in a lever-provisioned guest: the jail's fixed
-// scripts, keep-id ownership, the env file, the post-start mount check
+// scripts, keep-id ownership, the post-start mount check
 // (guest perl and mountinfo) and every podman argv meet the real thing.
 //
 // The image is LEVER_PODMANRT_IMAGE (already in the guest, with sh and

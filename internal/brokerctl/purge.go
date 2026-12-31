@@ -6,7 +6,7 @@ import (
 )
 
 // AgentDeleter is the one teardown of a podman agent (*podmanrt.Runtime):
-// its container, home, start directory (the staged ticket), env file,
+// its container, home, start directory (the staged ticket),
 // record and instructions.
 type AgentDeleter interface {
 	Delete(ctx context.Context, agent, project string) error

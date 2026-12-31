@@ -41,6 +41,10 @@ func TestChatReconnectInChromium(t *testing.T) { runPageInChromium(t, "reconnect
 // on a phone's screen, with the keyboard up and without.
 func TestChatOnAPhoneInChromium(t *testing.T) { runPageInChromium(t, "phone.browser.mjs") }
 
+// TestAskingAgentInChromium runs chatui/asking.browser.mjs: an agent that
+// waits for an answer in its terminal, in the list, the header and the bar.
+func TestAskingAgentInChromium(t *testing.T) { runPageInChromium(t, "asking.browser.mjs") }
+
 // TestChatFilesInChromium runs chatui/files.browser.mjs: files put in the
 // message box, shown in the conversation and opened.
 func TestChatFilesInChromium(t *testing.T) { runPageInChromium(t, "files.browser.mjs") }

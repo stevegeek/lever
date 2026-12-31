@@ -11,16 +11,17 @@ import (
 // The words an instance may say of one of its agents. There is no other:
 // what an agent does, and any text of its own, never leaves its instance.
 const (
-	AgentWorking = "working" // a turn runs
-	AgentIdle    = "idle"    // running, at its prompt
-	AgentAsleep  = "asleep"  // suspended
-	AgentStopped = "stopped" // not running, for any other reason
+	AgentWorking  = "working"  // a turn runs
+	AgentIdle     = "idle"     // running, at its prompt
+	AgentQuestion = "question" // running, a question waits in its terminal
+	AgentAsleep   = "asleep"   // suspended
+	AgentStopped  = "stopped"  // not running, for any other reason
 )
 
 // ValidAgentState reports whether s is one of the words above.
 func ValidAgentState(s string) bool {
 	switch s {
-	case AgentWorking, AgentIdle, AgentAsleep, AgentStopped:
+	case AgentWorking, AgentIdle, AgentQuestion, AgentAsleep, AgentStopped:
 		return true
 	}
 	return false

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
@@ -292,4 +294,99 @@ func (r *scratchAsks) Message(ctx context.Context, o agentrt.MsgOpts) error {
 		return agentrt.ErrQuestion
 	}
 	return r.WorkerRuntime.Message(ctx, o)
+}
+
+// What claude reports makes the broker look at its screen, with no message
+// sent; the screen decides.
+func TestReportedQuestion(t *testing.T) {
+	for _, event := range []string{"notification", "question"} {
+		f := queueBroker(t, "running")
+		answer := f.asking(t)
+		f.b.questions.waits = []time.Duration{0, 0, 0}
+		report := func(ev string) {
+			t.Helper()
+			if rec := postStatus(t, f.b, `{"event":"`+ev+`"}`, "scratch"); rec.Code != http.StatusNoContent {
+				t.Fatalf("%s: %d", ev, rec.Code)
+			}
+			f.b.queueJobs.Wait()
+		}
+		report("prompt")
+		if st := f.b.questions.state("scratch"); st != questionNone {
+			t.Fatalf("after a prompt: %v", st)
+		}
+		report(event)
+		if st := f.b.questions.state("scratch"); st != questionOpen {
+			t.Fatalf("after %s with a question on the screen: %v", event, st)
+		}
+		report("tool") // another tool of the same turn
+		if st := f.b.questions.state("scratch"); st != questionOpen {
+			t.Fatalf("still on the screen: %v", st)
+		}
+		answer()
+		report("tool")
+		if st := f.b.questions.state("scratch"); st != questionNone {
+			t.Fatalf("after the answer: %v", st)
+		}
+		report(event)
+		if st := f.b.questions.state("scratch"); st != questionNone {
+			t.Fatalf("%s with no question on the screen: %v", event, st)
+		}
+	}
+}
+
+// The next question may not be drawn when the look after the last answer
+// comes.
+func TestNextQuestionDrawnLate(t *testing.T) {
+	f := queueBroker(t, "running")
+	f.b.questions.waits = []time.Duration{0, 0, 0}
+	f.b.setQuestion("scratch", questionOpen)
+	var looks atomic.Int32
+	f.b.asksQuestion = func(context.Context, string) (bool, error) { return looks.Add(1) == 3, nil }
+	f.b.lookForQuestion("scratch")
+	f.b.queueJobs.Wait()
+	if looks.Load() != 3 || f.b.questions.state("scratch") != questionOpen {
+		t.Fatalf("%d looks, state %v", looks.Load(), f.b.questions.state("scratch"))
+	}
+}
+
+// A broker that starts finds the questions of the agents that run.
+func TestFindQuestions(t *testing.T) {
+	for phase, want := range map[string]questionState{"running": questionOpen, "suspended": questionNone} {
+		f := queueBroker(t, phase)
+		f.asking(t)
+		f.b.findQuestions(context.Background())
+		if st := f.b.questions.state("scratch"); st != want {
+			t.Fatalf("%s: %v", phase, st)
+		}
+	}
+}
+
+// claude reports before it draws: a later look finds the question. Reports
+// during a look start no second one.
+func TestReportedQuestionDrawnLate(t *testing.T) {
+	f := queueBroker(t, "running")
+	f.b.questions.waits = []time.Duration{0, 0, 0}
+	var looks atomic.Int32
+	started, hold := make(chan struct{}), make(chan struct{})
+	f.b.asksQuestion = func(context.Context, string) (bool, error) {
+		n := looks.Add(1)
+		if n == 1 {
+			close(started)
+			<-hold
+			return false, errors.New("the container is slow")
+		}
+		return n == 3, nil
+	}
+	f.b.lookForQuestion("scratch")
+	<-started
+	f.b.lookForQuestion("scratch")
+	f.b.questions.mu.Lock()
+	again := f.b.questions.looking["scratch"]
+	f.b.questions.looking["scratch"] = false
+	f.b.questions.mu.Unlock()
+	close(hold)
+	f.b.queueJobs.Wait()
+	if !again || looks.Load() != 3 || f.b.questions.state("scratch") != questionOpen {
+		t.Fatalf("again %v, %d looks, state %v", again, looks.Load(), f.b.questions.state("scratch"))
+	}
 }

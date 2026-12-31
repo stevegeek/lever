@@ -296,8 +296,9 @@ remote:
     subject: mailto:you@example.com
 ```
 
-Restart the service after a change. A hub's page tells a login about messages in its rooms; there is
-no "waiting for you" notification, since a hub has no agents. Most rooms on a hub belong to another
+Restart the service after a change. A hub's page tells a login about messages in its rooms, and about an
+agent there that waits for an answer in its terminal. There is no "waiting for you" notification, since a hub has no
+agents of its own. Most rooms on a hub belong to another
 instance, and such a room notifies once before the login first opens it.
 
 A person who uses both the hub's page and an instance's page has a login on each, and each page notifies

@@ -41,6 +41,9 @@ import {
   pairPlace,
   toHint,
   preview,
+  askingIn,
+  askingText,
+  presence,
   presenceText,
   mergeNotes,
   noteParts,
@@ -600,7 +603,7 @@ test('badges, titles, chips, drafts', () => {
   assert.equal(badgeText(undefined), '');
   assert.equal(badgeText('5'), '');
   assert.equal(chipText({ state: 'running', activity: 'waiting' }), 'waiting');
-  assert.equal(chipText({ state: 'running', activity: 'question' }), 'question in its terminal');
+  assert.equal(chipText({ state: 'running', activity: 'question' }), 'waiting for an answer in its terminal');
   assert.equal(chipText({ state: 'running' }), 'running');
   assert.equal(chipText({ state: 'running', activity: '<b>' }), 'running');
   assert.equal(chipText({ state: 'suspended' }), 'asleep');
@@ -1232,6 +1235,8 @@ test('presence: the counts, who is at work, and what became of the newest messag
   assert.equal(workingLine(room({ members: [ME] }), act), '');
   assert.equal(presenceText(r.members[5], NOW), 'unreachable, last seen 6 min ago');
   assert.equal(presenceText({ state: 'unreachable', seen: '' }, NOW), 'unreachable');
+  assert.equal(presenceText({ state: 'question' }, NOW), 'waiting for an answer');
+  assert.equal(presence({ kind: 'remote', state: 'question' }, ''), 'waiting for an answer');
   assert.equal(presenceText({ state: '', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined: lab offers no agent with this name');
   assert.equal(presenceText({ state: 'idle', notJoined: 'not-joined', instanceName: 'lab' }, NOW), 'not joined: lab has not let it in');
   assert.equal(presenceText({ state: 'unreachable', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined when lab was last connected');
@@ -1253,7 +1258,11 @@ test('presence: the counts, who is at work, and what became of the newest messag
   // A question in the agent's terminal holds the message.
   const asks = (m) => (m.name === 'dev' ? 'question' : 'working');
   assert.deepEqual(receipts([mine({ dev: 'queued' })], r, asks, NOW, 'op').lines, [{ state: 'asleep', text: 'dev gets it once the question in its terminal is answered' }]);
-  assert.ok(stateSummary(r, asks).includes('1 question in its terminal'));
+  assert.ok(stateSummary(r, asks).includes('1 waiting for an answer'));
+  assert.deepEqual(askingIn(r, asks).map((m) => m.name), ['dev']);
+  assert.equal(askingText([{ name: 'dev' }]).title, 'dev is waiting for an answer');
+  assert.deepEqual(askingText([{ name: 'dev' }, { name: 'w1' }]), { title: 'dev and w1 are waiting for an answer', text: 'A question is open in their terminal. Messages wait until it is answered.' });
+  assert.equal(askingText([{ name: 'w2', kind: 'remote', instance: 'lab' }]).text, 'A question is open in its terminal. A message may not get there until it is answered.');
   assert.deepEqual(lines([said({ fromKind: 'agent', from: 'boss' })]), []);
 });
 

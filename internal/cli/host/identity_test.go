@@ -368,7 +368,7 @@ func TestIdentityVerbsRefuseWhileLocked(t *testing.T) {
 	}
 }
 
-// TestIdentityMovedWarning: `lever up` says why chat is off in a copied
+// TestIdentityMovedWarning: `lever start` says why chat is off in a copied
 // state directory, before and after the broker's first start there made it
 // an instance id of its own, and says nothing for the original or for a
 // directory with no identity.

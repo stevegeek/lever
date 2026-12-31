@@ -250,7 +250,7 @@ func contactSessionWarning(manager string, blocked []blockedContactAgent) string
 		if managerNoRecord {
 			create = ", or let this bring-up create it"
 		}
-		how = append(how, fmt.Sprintf("for the manager %s, run `lever up --fresh` (it backs the conversation up first; --keep-conversation does not help here, the kept conversation keeps the skill it started with)%s",
+		how = append(how, fmt.Sprintf("for the manager %s, run `lever start --fresh` (it backs the conversation up first; --keep-conversation does not help here, the kept conversation keeps the skill it started with)%s",
 			termsafe.Sanitize(manager), create))
 	}
 	if len(blocked) == 1 {

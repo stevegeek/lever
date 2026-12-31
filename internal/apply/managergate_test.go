@@ -103,8 +103,8 @@ func TestManagerGateContainerGoneIsADeath(t *testing.T) {
 	deps, r := gateDeps(p)
 	r.initPhase, r.initContainerStatus = "running", "Up 1 second"
 	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "up: manager") {
-		t.Fatalf("want an up-prefixed ErrAgentDied, got %v", err)
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "start: manager") {
+		t.Fatalf("want a start-prefixed ErrAgentDied, got %v", err)
 	}
 }
 
@@ -184,7 +184,7 @@ func TestHarnessWaitProgressShowsFreshHubReadings(t *testing.T) {
 			}
 		}
 	}
-	prog := StartProgress(context.Background(), deps, "up", "hello", "waiting")
+	prog := StartProgress(context.Background(), deps, "start", "hello", "waiting")
 	defer prog.Stop()
 	if err := WaitManagerLive(context.Background(), deps, "hello", "/lever", prog); err != nil {
 		t.Fatalf("want up, got %v", err)
@@ -306,12 +306,12 @@ func TestProgressPrintsAtTheIntervalWithStageAndElapsed(t *testing.T) {
 	ft := newFakeTicks()
 	sink := newLineSink()
 	d := Deps{Log: sink.logf, clock: ft.now, progressTicker: ft.ticker}
-	p := StartProgress(context.Background(), d, "up", "hello", "asking podman to resume the container")
+	p := StartProgress(context.Background(), d, "start", "hello", "asking podman to resume the container")
 	if got := time.Duration(ft.interval.Load()); got != 15*time.Second {
 		t.Fatalf("ticker interval = %s, want 15s", got)
 	}
 	ft.tick()
-	if l := <-sink.ch; !strings.Contains(l, `up: manager "hello" still starting — asking podman to resume the container`) ||
+	if l := <-sink.ch; !strings.Contains(l, `start: manager "hello" still starting — asking podman to resume the container`) ||
 		!strings.Contains(l, "no reading") || !strings.HasSuffix(l, "15s elapsed") {
 		t.Fatalf("first line = %q", l)
 	}

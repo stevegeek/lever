@@ -73,10 +73,10 @@ func TestNoPaneSignalHoldsTheLongWindow(t *testing.T) {
 }
 
 func attachGate(ctx context.Context, d Deps, name, project string) error {
-	return gateManagerLive(ctx, d, d.ManagerLiveRetry.or(defaultManagerLiveRetry), name, project, "up", nil, gateOpts{attach: true})
+	return gateManagerLive(ctx, d, d.ManagerLiveRetry.or(defaultManagerLiveRetry), name, project, "start", nil, gateOpts{attach: true})
 }
 
-// TestAttachGateEndsAtThePane: under an up that attaches next the gate ends
+// TestAttachGateEndsAtThePane: under a start that attaches next the gate ends
 // once the pane is alive, with no window and no second look.
 func TestAttachGateEndsAtThePane(t *testing.T) {
 	shortHarnessSettle(t, time.Minute)

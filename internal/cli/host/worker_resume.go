@@ -22,7 +22,7 @@ import (
 // Exit codes of the `lever worker` verbs that go through the broker (and
 // exitWorkerNotRunning, of `lever msg send`). A script branches on these, or
 // on the reason in --json, never on the text. 3 and 4 mean what they mean
-// for the manager in `lever up`. They are documented in
+// for the manager in `lever start`. They are documented in
 // docs-site/_reference/cli.md.
 const (
 	exitWorkerResumeFailed    = cli.ExitManagerResumeFailed // 3: did not start, resume or come live; the record is kept
@@ -106,7 +106,7 @@ func runWorkerVerb(cmd *cobra.Command, v workerVerb, name string, asJSON bool) e
 	// A spawned agent is the broker's to know: its name only has a
 	// template's shape here.
 	if _, spawned := app.TemplateOf(name); !spawned && !declaredWorker(app.Workers, name) {
-		return fail(fmt.Errorf("unknown worker %q (declared: %s); the manager is run with `lever up`", name, strings.Join(workerNamesOf(app), ", ")),
+		return fail(fmt.Errorf("unknown worker %q (declared: %s); the manager is run with `lever start`", name, strings.Join(workerNamesOf(app), ", ")),
 			broker.ReasonNotAWorker, exitWorkerRefused)
 	}
 	sock, err := operatorSocket(app, st)
@@ -162,7 +162,7 @@ func operatorSocket(app *config.App, st state.State) (string, error) {
 	}
 	sock := st.OperatorSock()
 	if _, err := os.Stat(sock); errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("%w; run `lever up`", errNoOperatorSocket)
+		return "", fmt.Errorf("%w; run `lever start`", errNoOperatorSocket)
 	}
 	return sock, nil
 }
@@ -177,7 +177,7 @@ func operatorFailure(err error) (*operatorRefusal, bool) {
 		return ref, true
 	case errors.As(err, &uerr):
 		return &operatorRefusal{Reason: reasonNoOperatorSocket,
-			Text: fmt.Sprintf("the broker did not answer on its operator socket (%v); it may be restarting under `lever up` or `lever reload`: try again, or run `lever up`", err)}, true
+			Text: fmt.Sprintf("the broker did not answer on its operator socket (%v); it may be restarting under `lever start` or `lever reload`: try again, or run `lever start`", err)}, true
 	}
 	return nil, false
 }

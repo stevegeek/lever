@@ -36,7 +36,7 @@ func TestCheckVMHostSwap(t *testing.T) {
 		{"read error", lim, "linux", lima.HostSwap{}, errors.New("permission denied"), true, "not checked (permission denied)", ""},
 		{"scoped", lim, "linux", scoped, nil, true, "qemu pid 42 has 0.0 GiB in host swap; cgroup /user.slice/x.scope, memory.swap.max=0", ""},
 		{"unscoped", lim, "linux", session, nil, false, "the host can swap the VM's memory out", "loginctl enable-linger"},
-		{"swapped out", lim, "linux", swapped, nil, false, "19.0 GiB in host swap", "`lever stop`, then `lever up`"},
+		{"swapped out", lim, "linux", swapped, nil, false, "19.0 GiB in host swap", "`lever stop`, then `lever start`"},
 		{"unscoped, host without swap", lim, "linux", session, nil, true, "(the host has no swap device)", ""},
 		{"opted in, low", opted, "linux", session, nil, true, "(host_swap: true)", ""},
 		{"opted in, swapped out", opted, "linux", swapped, nil, false, "stalls", "remove host_swap: true"},
@@ -203,7 +203,7 @@ func TestCheckGuestAsyncPF(t *testing.T) {
 		{"no sudo", config.BackendLima, asyncPFProbe{hung: -1}, nil, true, "only the run user's tasks", ""},
 		{"stuck", config.BackendLima, asyncPFProbe{root: true, hung: 3, stuck: []stuckPID{{101, "claude"}, {7, "sshd"}}}, nil, false,
 			"2 guest task(s) in D state in kvm_async_pf_task_wait_schedule, unchanged for 5 s: claude (101), sshd (7); the guest kernel logged 3", "limactl stop -f"},
-		{"many stuck", config.BackendLima, many, nil, false, "sh (5), and 2 more", "`lever up`"},
+		{"many stuck", config.BackendLima, many, nil, false, "sh (5), and 2 more", "`lever start`"},
 		{"recovered", config.BackendLima, asyncPFProbe{root: true, hung: 2}, nil, false, "no task is stuck now, but the guest kernel logged 2", "lever stop"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

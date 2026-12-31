@@ -16,12 +16,12 @@ import (
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-func newUpCmd(bf BackendFactory) *cobra.Command {
+func newStartCmd(bf BackendFactory) *cobra.Command {
 	var fresh, noAttach, detachOthers, noBackup, keepConv bool
 	var progressMode string
 	var lockWait time.Duration
 	c := &cobra.Command{
-		Use:   "up [CONFIG]",
+		Use:   "start [CONFIG]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Converge an application on its config, as apply does, and attach the manager",
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
@@ -32,15 +32,15 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			unlock, err := lockLifecycle(cmd.Context(), app, stateFor(path), "lever up", lockWait, lockNotice(cmd))
+			unlock, err := lockLifecycle(cmd.Context(), app, stateFor(path), "lever start", lockWait, lockNotice(cmd))
 			if err != nil {
 				return err
 			}
 			release := sync.OnceFunc(unlock)
 			defer release()
-			// The first line of every up, before the jail is touched: what runs, on which
+			// The first line of every start, before the jail is touched: what runs, on which
 			// backend. A VM boot can take a minute and is never silent.
-			run, pctx, err := startBringup(cmd, app, stateFor(path), "up", progressMode)
+			run, pctx, err := startBringup(cmd, app, stateFor(path), "start", progressMode)
 			if err != nil {
 				return err
 			}
@@ -75,7 +75,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			// first, and a failed backup keeps the record.
 			var saved *convbackup.Meta
 			conv := newConvOps(w, app, stateFor(path))
-			deps.BackupManagerConversation = upBackup(conv, fresh, noBackup, &saved)
+			deps.BackupManagerConversation = startBackup(conv, fresh, noBackup, &saved)
 			// The whole plan, as apply runs it: each step converges on the config as
 			// it is now, and skips only what its own check finds done.
 			if err := apply.Run(ctx, app, deps, apply.PlanOpts{Fresh: fresh, Attach: attachTTY}); err != nil {
@@ -84,7 +84,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 				}
 				return err
 			}
-			recordConverge(app, stateFor(path), "up", w.log)
+			recordConverge(app, stateFor(path), "start", w.log)
 			if keepConv {
 				rep.Group("conversation", 0)
 				step := rep.Start("restore conversation")
@@ -121,7 +121,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			attachErr := attachChild(attachArgs, os.Stdin, os.Stdout, os.Stderr)
 			if holder := managerLockHolder(app, stateFor(path)); holder != "" {
 				// Its stop ended the attach; the manager is down by design.
-				cmd.PrintErrf("lever: the attach ended because %s is changing the manager; `lever up` attaches again once it has finished.\n", holder)
+				cmd.PrintErrf("lever: the attach ended because %s is changing the manager; `lever start` attaches again once it has finished.\n", holder)
 				return attachErr
 			}
 			if err := apply.CheckManagerAfterDetach(cmd.Context(), deps, app.Name, project); err != nil {
@@ -140,10 +140,19 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 	return c
 }
 
-// upBackup is the conversation backup `lever up` hands start-manager before
-// a delete: only --fresh deletes, and --no-backup skips it. A plain up takes
+// newUpCmd is start under its old name: the same command, hidden from the help,
+// which first prints a deprecation warning on stderr.
+func newUpCmd(bf BackendFactory) *cobra.Command {
+	c := newStartCmd(bf)
+	c.Use = "up [CONFIG]"
+	c.Deprecated = "use `lever start`: it does the same, and a later release removes `lever up`"
+	return c
+}
+
+// startBackup is the conversation backup `lever start` hands start-manager before
+// a delete: only --fresh deletes, and --no-backup skips it. A plain start takes
 // none: a resume continues the conversation, and never discards it.
-func upBackup(conv convOps, fresh, noBackup bool, saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
+func startBackup(conv convOps, fresh, noBackup bool, saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
 	if !fresh || noBackup {
 		return nil
 	}

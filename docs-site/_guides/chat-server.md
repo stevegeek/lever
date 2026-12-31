@@ -232,7 +232,7 @@ past messages, and **no agent ever reads them**.
 
 `rotate`, `new` and `keep` take the identity's lock, which the broker holds for its whole life, so
 they refuse with "a broker is running: run `lever stop` first". Run them with the instance stopped,
-then `lever up`. A rotation that stopped midway leaves the current key listed in `retired.json`:
+then `lever start`. A rotation that stopped midway leaves the current key listed in `retired.json`:
 `lever doctor`'s `chat keys` row says so, and running it again finishes it.
 
 ### Pin history
@@ -725,7 +725,7 @@ shows.
 
 `chat.server` can be changed at any time, and `lever apply` restarts the broker. **No message is
 moved.** History stays on the server that held it. The broker writes the records of this instance's
-own rooms to the new server, so its rooms are there, empty. `lever up` and `lever apply` print "the
+own rooms to the new server, so its rooms are there, empty. `lever start` and `lever apply` print "the
 chat server changed (was X, now Y): history stays on the old server, and the rooms start empty on this
 one", and `lever doctor`'s `chat server` row shows the change for 7 days. There is no tool to move
 history.
@@ -733,7 +733,7 @@ history.
 ## The format of the chat state
 
 `.lever-state/chat/format` holds the format of the store, `2`. On a store of another format, or with
-no format file, `lever up`, `apply`, `reload` and `lever hub serve` refuse before anything starts,
+no format file, `lever start`, `apply`, `reload` and `lever hub serve` refuse before anything starts,
 with one line that says so. Run the lever version that wrote it, or move `chat/` away and run again:
 the rooms then begin empty, and unread counts start at zero. `lever doctor`'s `chat state` row says
 the same.

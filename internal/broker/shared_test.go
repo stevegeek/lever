@@ -230,7 +230,7 @@ func TestWorkerStart_sharedGuard(t *testing.T) {
 				if len(rt.started)+len(rt.resumed)+len(rt.staged) != 0 {
 					t.Fatal("nothing may be staged, started or resumed")
 				}
-				want := "lever up --fresh"
+				want := "lever start --fresh"
 				if errors.Is(tc.guard, ErrSharedCheckUnavailable) {
 					want = "retry"
 				}

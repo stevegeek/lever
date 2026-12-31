@@ -31,14 +31,14 @@ var resolveGuestHome = podmanrt.ResolveGuestHome
 const guestHomeResolveTimeout = 20 * time.Second
 
 // HostRuntime is the agent runtime every host process uses: the broker,
-// lever up, stop, doctor, attach and the conversation commands. It holds
+// lever start, stop, doctor, attach and the conversation commands. It holds
 // every agent's record, the manager's included: the records file and locks
 // in the state directory, the project from the tree's mount point, the
 // guest home read once from the guest, uid is the jail's run user.
 //
 // nil with ErrStateInTree when the state directory is inside the tree (or
 // cannot be placed: fail closed); nil with a nil error before the first
-// lever up (instanceID "": no agent has run yet).
+// lever start (instanceID "": no agent has run yet).
 //
 // aliasV4 is the host alias's IPv4 address as the guest resolved it at the
 // bring-up, the one the jail's egress chain allows and agents dial
@@ -107,7 +107,7 @@ func BrokerRuntime(pr *podmanrt.Runtime) broker.WorkerRuntime { return brokerRun
 // ErrManagerVerb refuses a worker verb on the manager's record: only the
 // manager's lifecycle (apply.EnsureManager, under the lifecycle lock)
 // starts, halts or deletes it.
-var ErrManagerVerb = errors.New("the manager is changed only through its own lifecycle (lever up, stop, conversation), never as a worker")
+var ErrManagerVerb = errors.New("the manager is changed only through its own lifecycle (lever start, stop, conversation), never as a worker")
 
 // refuseManager refuses agent when its record is the manager's. A record
 // that cannot be read refuses too.

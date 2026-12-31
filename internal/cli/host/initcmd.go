@@ -14,7 +14,7 @@ import (
 )
 
 // newInitCmd scaffolds the framework operator skills into the instance tree.
-// Idempotent and host-side only, so it works before the first `lever up`.
+// Idempotent and host-side only, so it works before the first `lever start`.
 func newInitCmd() *cobra.Command {
 	var force, check, adopt bool
 	cmd := &cobra.Command{
@@ -106,7 +106,7 @@ func newInitCmd() *cobra.Command {
 }
 
 // ensureTreeDir creates the tree (0755) when missing, since `lever init` runs
-// before the first `lever up`; only under an existing parent, since a missing
+// before the first `lever start`; only under an existing parent, since a missing
 // parent means a typo. A dangling symlink is refused: creating its target
 // would let a planted link choose where the scaffold lands. Mkdir does not
 // follow a final symlink, so a link planted after the Lstat fails with EEXIST.

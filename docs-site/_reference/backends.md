@@ -91,7 +91,7 @@ Under `egress: open`, lever reads the live `LIMADNS` chain at apply time (or, wh
 targets, the alias nameservers in `/run/systemd/resolve/resolv.conf`) and ACCEPTs exactly those
 targets ahead of the alias DROP, so the guest and every agent container resolve names through the host's own resolver (VPN and split-DNS
 included). Without that carve-out (lever < 0.22.2) an agent that called the model directly never resolved
-`api.anthropic.com` and every turn ended in `Request timed out` while `lever up` and `lever doctor`
+`api.anthropic.com` and every turn ended in `Request timed out` while `lever start` and `lever doctor`
 stayed green. Under `egress: closed` DNS stays dropped by design; agents dial the broker by IP.
 `lever doctor`'s `guest DNS` row resolves a public name from inside the guest so a DNS-dead jail
 is no longer indistinguishable from a healthy idle one. OrbStack is unaffected: its resolver path
@@ -105,7 +105,7 @@ create time only: an existing VM needs a recreate. Inside the guest, lever write
 (`/etc/udev/rules.d/65-lever-kvm.rules`, mode 0666). lever passes the device to the manager's
 `podman run` as a bind of the guest's `/dev/kvm` to itself (rootless podman turns a `--device`
 into the same bind mount), after checking that it is a character device reached through no
-symbolic link. It is applied at the manager's next start: `lever stop && lever up` gives an
+symbolic link. It is applied at the manager's next start: `lever stop && lever start` gives an
 existing manager the device or takes it away, on the same conversation. When the
 key is off, apply removes the rule and sets the device back to mode 0660. `lever doctor` has a *nested virt* row. The key is rejected on OrbStack and on darwin.
 With `nested_virt` the guest kernel defaults to Ubuntu's HWE kernel (`guest_kernel`), and every

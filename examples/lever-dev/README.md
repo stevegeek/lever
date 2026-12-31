@@ -92,7 +92,7 @@ tool creates it again on the next push.
 
 ## 8. Bring-up
 
-1. `cd ~/lever-dev && lever apply && lever up && lever doctor`
+1. `cd ~/lever-dev && lever apply && lever start && lever doctor`
 2. All rows must be green. The `nested virt` row must be green.
 
 ## 9. Chat page

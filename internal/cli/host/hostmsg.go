@@ -62,7 +62,7 @@ func hostMsgSend() *cobra.Command {
 			}
 			sock := st.OperatorSock()
 			if _, err := os.Stat(sock); errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("msg: %w; run `lever up` (or type into the session with `lever attach`)", errNoOperatorSocket)
+				return fmt.Errorf("msg: %w; run `lever start` (or type into the session with `lever attach`)", errNoOperatorSocket)
 			}
 			var resp wire.OperatorNoteResponse
 			err = operatorPost(cmd.Context(), sock, wire.PathOperatorNote,
@@ -70,7 +70,7 @@ func hostMsgSend() *cobra.Command {
 			if err != nil {
 				var uerr *url.Error
 				if errors.As(err, &uerr) {
-					return fmt.Errorf("msg: %w (%v); run `lever up` (or type into the session with `lever attach`)", errNoOperatorSocket, err)
+					return fmt.Errorf("msg: %w (%v); run `lever start` (or type into the session with `lever attach`)", errNoOperatorSocket, err)
 				}
 				// A recipient that is not running (or has no record) is its own
 				// exit code, so a host program can resume it and send again.

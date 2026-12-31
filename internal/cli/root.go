@@ -33,8 +33,8 @@ func VersionString() string { return buildstamp.Describe(Version) }
 // these cases apart reads the code, never the error text: the text can carry
 // words the jail chose, an exit code cannot.
 const (
-	// ExitManagerResumeFailed: `lever up` / `lever apply` could not resume
-	// the manager. The record and its conversation are kept; `lever up
+	// ExitManagerResumeFailed: `lever start` / `lever apply` could not resume
+	// the manager. The record and its conversation are kept; `lever start
 	// --fresh` is the way to discard them.
 	ExitManagerResumeFailed = 3
 	// ExitHubRefusedResume: the runtime refused the resume call (a phase that

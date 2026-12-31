@@ -151,7 +151,7 @@ func (g Guest) EnsureRuntimes(ctx context.Context, runUser string) error {
 	// loopback (the hub). The script's refusals name their fix on stderr.
 	if res, err := g.UserRun(ctx, "bash", "-lc", pastaDropInScript()); err != nil {
 		if res.Code == pastaExitLive || strings.Contains(res.Stderr, pastaLiveFix) {
-			return fmt.Errorf("stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever up`")
+			return fmt.Errorf("stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever start`")
 		}
 		return fmt.Errorf("stage the pasta drop-in: %w: %s", err, quoteStderr(res))
 	}

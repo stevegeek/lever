@@ -95,7 +95,7 @@ type Backend interface {
 	// verbs that must never create or configure the machine.
 	ResolveRunUser(ctx context.Context) error
 	JailRunner() proc.Runner            // command transport into the jail
-	AttachArgv(inner []string) []string // interactive TTY argv (lever up)
+	AttachArgv(inner []string) []string // interactive TTY argv (lever start)
 	LoadImage(ctx context.Context, imageRef string) error
 	// ImageLoaded reports whether the jail already holds imageRef at the same
 	// image ID as the host. Fail-open: false on any uncertainty, so a broken

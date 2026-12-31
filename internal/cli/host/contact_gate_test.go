@@ -165,7 +165,7 @@ func TestContactSessionWarningsNameTheAgentAndTheFix(t *testing.T) {
 	if n := strings.Count(out.String(), "\n"); n != 1 {
 		t.Fatalf("warnings %q: %d lines, want one summarised line", out.String(), n)
 	}
-	for _, want := range []string{"contacts cannot post to 2 agents", "scratch, hello (", "lever up --fresh", "a worker takes contact messages"} {
+	for _, want := range []string{"contacts cannot post to 2 agents", "scratch, hello (", "lever start --fresh", "a worker takes contact messages"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("warnings %q, want %q", out.String(), want)
 		}
@@ -225,7 +225,7 @@ func TestContactSessionWarningIsBounded(t *testing.T) {
 			t.Fatalf("line %q, want %q", line, want)
 		}
 	}
-	if strings.Contains(line, "w7") || strings.Contains(line, "lever up --fresh") {
+	if strings.Contains(line, "w7") || strings.Contains(line, "lever start --fresh") {
 		t.Fatalf("line %q lists past the bound or names a manager fix with no manager blocked", line)
 	}
 	if contactSessionWarning("hello", nil) != "" {

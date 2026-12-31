@@ -28,9 +28,11 @@ version bump moves the block under the new version heading.
 - **To go back to 2.0.0-beta.1, restore `.lever-state` from a copy** made before the upgrade: it refuses the agent
   records file this version writes.
 - **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 43. Then restart each
-  instance (`lever stop && lever up`).
+  instance (`lever stop && lever start`).
 - **Upgrade a hub no later than its instances.** A chat server of 2.0.0-beta.1 refuses the new state `question`, and then
   shows no state for the agents of the instance that sent it.
+- **`lever up` is now `lever start`.** `lever up` still works and prints a warning; a later release removes it. After
+  you install this version, change your boot units and scripts to `lever start`, with the same flags.
 
 ### Added
 
@@ -50,6 +52,7 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **`lever start`** is the new name of `lever up`, to go with `lever stop`.
 - Messages that waited for a question in the terminal go out as soon as the agent goes on, not only at the next look
   30 seconds later.
 - `lever-manager msg list` no longer marks Lever's own events as an agent's words.

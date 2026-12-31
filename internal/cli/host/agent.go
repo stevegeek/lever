@@ -575,7 +575,7 @@ func newAgentUpdateCmd() *cobra.Command {
 			"manager is moved at its next start. Use it after a template's image changes (a new Lever release, a\n" +
 			"toolchain update) for each long-lived agent: `lever worker suspend NAME`, then this, then\n" +
 			"`lever worker resume NAME`. Refused for a running agent (`not-suspended`) and when\n" +
-			"the image is not loaded in the VM (`image-not-loaded`: run `lever up`).",
+			"the image is not loaded in the VM (`image-not-loaded`: run `lever start`).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res := agentResult{Name: args[0]}
 			var resp broker.UpdateResponse

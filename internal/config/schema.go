@@ -278,7 +278,7 @@ type Worker struct {
 	// start` or `recycle` with no --task-file, and autostart). Boot material
 	// like instructions_file: at the instance root, outside the tree.
 	TaskFile string `yaml:"task_file" json:",omitempty"`
-	// Autostart has `lever up` and `lever apply` resume or start the worker
+	// Autostart has `lever start` and `lever apply` resume or start the worker
 	// once the manager is up. A failure warns; the bring-up still succeeds.
 	Autostart bool `yaml:"autostart" json:",omitempty"`
 	// Resources is not inherited from the manager and is create-time only.

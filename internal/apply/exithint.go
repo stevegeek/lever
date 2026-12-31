@@ -19,7 +19,7 @@ func ExitHint(code int) string {
 	case agent.ExitBadStart:
 		return "the start file was missing or invalid (a Lever fault; run `lever doctor`)"
 	case agent.ExitBoot:
-		return "enrolment or harness configuration failed (the broker is unreachable, or the ticket was spent); `lever up` stages a new ticket"
+		return "enrolment or harness configuration failed (the broker is unreachable, or the ticket was spent); `lever start` stages a new ticket"
 	case agent.ExitProvision:
 		return "Claude's first-run state could not be written (the home is not writable)"
 	case agent.ExitTmux:
@@ -56,7 +56,7 @@ func withExitHint(ctx context.Context, d Deps, err error, name string) error {
 }
 
 // noteExitBeforeResume logs the exit code of the manager's container, and
-// its fixed hint, before lever up resumes a manager that reads error, so the
+// its fixed hint, before lever start resumes a manager that reads error, so the
 // operator learns why it died, and says which start follows: fresh (the
 // record's next start is a new session) or on its conversation. A read that
 // fails, or a container podman does not list as exited (removed, say), logs

@@ -49,7 +49,7 @@ type PlanOpts struct {
 	// the VM-level acceptance gate that drives lever-agent directly in the VM.
 	// It starts no manager.
 	BrokerOnly bool
-	// Fresh carries `lever up --fresh` into the start-manager step: a present
+	// Fresh carries `lever start --fresh` into the start-manager step: a present
 	// manager record, whatever its phase, is deleted with its home (after the
 	// conversation backup) and the manager created anew.
 	Fresh bool

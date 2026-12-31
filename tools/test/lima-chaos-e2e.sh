@@ -8,14 +8,14 @@
 #     conversation new, worker resume, worker new-session): each pair ends
 #     with both done, or one done and one clean refusal (exit 6 naming the
 #     holder, or a worker verb's JSON refusal with a reason), and a plain
-#     `lever up` then converges;
+#     `lever start` then converges;
 #   - kills the host broker, lever itself or the guest (limactl stop -f)
-#     once a chosen step of `lever up` has started, and checks that the next
-#     `lever up` converges on the same manager record, keeping its
+#     once a chosen step of `lever start` has started, and checks that the next
+#     `lever start` converges on the same manager record, keeping its
 #     conversation;
 #   - faults the manager: its init killed, its container removed, its tmux
 #     server killed, lever killed during a reshape and during a --fresh, and
-#     the guest killed under it. A plain `lever up` converges each time, on
+#     the guest killed under it. A plain `lever start` converges each time, on
 #     the same conversation (a new one after --fresh), and the record agrees
 #     with podman ps;
 #   - faults the worker on Lever's podman runtime: its init killed, its
@@ -234,13 +234,13 @@ fits() {
 # holder_named <log>: lever's lock refusal, naming the command that holds it.
 holder_named() { grep -qE '`[^`]+` \(pid [0-9]+, since [0-9:]+ UTC\) is changing this instance.s manager; nothing was changed' "$1"; }
 
-# converged <what> <log> <id>: a plain up succeeded and left the manager
+# converged <what> <log> <id>: a plain start succeeded and left the manager
 # running on the same record, with its old transcript, and the lock free.
 converged() {
 	local what=$1 log=$2 id=$3 rc
 	upna "$log"; rc=$?
 	if [ "$rc" != 0 ]; then tail -6 "$log" | mask_secrets | sed 's/^/      | /'; fi
-	checkx "$what: the next up converges ($rc)" '[ "$rc" = 0 ]'
+	checkx "$what: the next start converges ($rc)" '[ "$rc" = 0 ]'
 	check "$what: the manager runs" running
 	checkx "$what: the same manager record ($(mgrid))" '[ "$(mgrid)" = "$id" ]'
 	checkx "$what: nothing was started fresh" '! grep -q "starting FRESH" "$log"'
@@ -256,7 +256,7 @@ slate=1
 limactl delete --force "$VM" >/dev/null 2>&1 && echo "deleted stale $VM"
 (cd "$INST" && "$LEVER" init >/dev/null 2>&1)
 
-say "lever up"
+say "lever start"
 upna "$WORK/up.log"; rc=$?
 tail -12 "$WORK/up.log" | mask_secrets | sed 's/^/      | /'
 checkx "the first up succeeds ($rc)" '[ "$rc" = 0 ]'
@@ -528,7 +528,7 @@ open(sys.argv[2], "w").close(); time.sleep(300)' "$lockfile" "$WORK/held" &
 		bad "the test's holder took the lifecycle lock (the held-lock checks did not run)"
 	else
 		t0=$(ticket); s0=$(started)
-		for c in "up --no-attach" "apply" "stop --keep-vm" "reload" "conversation new --force" "conversation backup"; do
+		for c in "start --no-attach" "apply" "stop --keep-vm" "reload" "conversation new --force" "conversation backup"; do
 			# shellcheck disable=SC2086 # c is a command and its flags
 			lv "$WORK/held-cmd.log" 120 $c; rc=$?
 			checkx "lever $c exits 6 ($rc)" '[ "$rc" = 6 ]'
@@ -544,7 +544,7 @@ fi
 # cmd <key>: the lever arguments of a race participant.
 cmd() {
 	case $1 in
-	up) echo "up --no-attach" ;;
+	up) echo "start --no-attach" ;;
 	apply) echo "apply" ;;
 	stop) echo "stop --keep-vm" ;;
 	conv) echo "conversation new --force" ;;
@@ -619,14 +619,14 @@ reap() {
 
 # step_started <log> <step>: lever's plain progress shows <step> begun.
 step_started() { grep -qE "\] $2 \.\.\.( |$)" "$1"; }
-# fault <kind> <step> <delay>: start a lever up that has work to do (after
+# fault <kind> <step> <delay>: start a lever start that has work to do (after
 # stop --keep-vm), and once <step> has begun and <delay> seconds passed,
-# kill <kind>; then the next up must converge.
+# kill <kind>; then the next start must converge.
 fault() {
 	local kind=$1 step=$2 delay=$3 log="$WORK/fault-$1-$2.log" pid rc reached=0 i killed
 	say "fault: kill the $kind once $step has begun (+${delay}s)"
 	lv "$WORK/fault-stop.log" 900 stop --keep-vm || { bad "$kind@$step: stop --keep-vm before the fault"; return; }
-	(cd "$INST" && exec timeout 1800 "$LEVER" up --no-attach > "$log" 2>&1) &
+	(cd "$INST" && exec timeout 1800 "$LEVER" start --no-attach > "$log" 2>&1) &
 	pid=$!
 	for i in $(seq 1 1800); do
 		if step_started "$log" "$step"; then reached=1; break; fi
@@ -636,15 +636,15 @@ fault() {
 	if [ "$reached" = 0 ]; then
 		kill "$pid" 2>/dev/null; reap "$pid" 60
 		tail -5 "$log" | mask_secrets | sed 's/^/      | /'
-		bad "$kind@$step: the up never reached $step (after ${i} looks)"
+		bad "$kind@$step: the start never reached $step (after ${i} looks)"
 		converged "$kind@$step" "$WORK/fault-$kind-$step.up.log" "$ID"
 		return
 	fi
 	sleep "$delay"
-	# A fault after the up ended tests nothing: that is a failure of the
+	# A fault after the start ended tests nothing: that is a failure of the
 	# scenario, not a pass.
 	if ! kill -0 "$pid" 2>/dev/null; then
-		bad "$kind@$step: the up ended before the fault (${delay}s after $step began); lower the delay"
+		bad "$kind@$step: the start ended before the fault (${delay}s after $step began); lower the delay"
 	else
 		killed=1
 		case $kind in
@@ -659,12 +659,12 @@ fault() {
 	converged "$kind@$step" "$WORK/fault-$kind-$step.up.log" "$ID"
 }
 
-# mfault <kind>: a fault under the running manager, then a plain up.
+# mfault <kind>: a fault under the running manager, then a plain start.
 #   init-killed      podman kill -s KILL of its container
 #   container-lost   podman rm -f of its container
 #   tmux-killed      tmux kill-server inside it: init exits 70
 #   guest-killed     limactl stop -f with the manager up
-#   lever-in-reshape lever up killed once start-manager has begun after a
+#   lever-in-reshape lever start killed once start-manager has begun after a
 #                    stop --keep-vm (the record written, the resume not done)
 mfault() {
 	local kind=$1 pid
@@ -677,7 +677,7 @@ mfault() {
 	guest-killed) timeout 300 limactl stop -f "$VM" >/dev/null 2>&1 || bad "$kind: limactl stop -f" ;;
 	lever-in-reshape)
 		lv "$WORK/mfault-stop.log" 900 stop --keep-vm || bad "$kind: stop --keep-vm"
-		(cd "$INST" && exec "$LEVER" up --no-attach > "$WORK/mfault-reshape.log" 2>&1) &
+		(cd "$INST" && exec "$LEVER" start --no-attach > "$WORK/mfault-reshape.log" 2>&1) &
 		pid=$!
 		for _ in $(seq 1 1800); do step_started "$WORK/mfault-reshape.log" start-manager && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
 		kill -9 "$pid" 2>/dev/null
@@ -699,17 +699,17 @@ mfault() {
 	# leaves claude on a new session, so converged cannot ask this).
 	checkx "$kind: claude continues the conversation (--continue)" 'waitfor 30 mcontinued'
 	if [ "$kind" = tmux-killed ]; then
-		checkx "$kind: lever up printed the tmux hint" 'grep -q "exited with code 70: the tmux server ended" "$WORK/mfault-$kind.up.log"'
+		checkx "$kind: lever start printed the tmux hint" 'grep -q "exited with code 70: the tmux server ended" "$WORK/mfault-$kind.up.log"'
 	fi
 }
 
-# fresh_killed: lever up --fresh killed between the delete and the create.
+# fresh_killed: lever start --fresh killed between the delete and the create.
 # Wherever the kill lands, no container runs without a record, and the next
-# plain up creates (or keeps) one manager on a new conversation.
+# plain start creates (or keeps) one manager on a new conversation.
 fresh_killed() {
 	local pid landed
-	say "manager fault: lever up --fresh killed between the delete and the create"
-	(cd "$INST" && exec "$LEVER" up --no-attach --fresh > "$WORK/fresh-killed.log" 2>&1) &
+	say "manager fault: lever start --fresh killed between the delete and the create"
+	(cd "$INST" && exec "$LEVER" start --no-attach --fresh > "$WORK/fresh-killed.log" 2>&1) &
 	pid=$!
 	for _ in $(seq 1 3000); do grep -q -- "--fresh — deleting manager" "$WORK/fresh-killed.log" 2>/dev/null && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
 	kill -9 "$pid" 2>/dev/null
@@ -721,7 +721,7 @@ fresh_killed() {
 	checkx "fresh-killed: no container without a record" '[ "$(mgrid)" != none ] || [ "$n" = 0 ]'
 	upna "$WORK/fresh-killed.up.log"; rc=$?
 	if [ "$rc" != 0 ]; then tail -6 "$WORK/fresh-killed.up.log" | mask_secrets | sed 's/^/      | /'; fi
-	checkx "fresh-killed: the next up converges ($rc)" '[ "$rc" = 0 ]'
+	checkx "fresh-killed: the next start converges ($rc)" '[ "$rc" = 0 ]'
 	check "fresh-killed: the manager runs" running
 	checkx "fresh-killed: it has a record ($(mgrid))" '[ "$(mgrid)" != none ]'
 	check "fresh-killed: claude runs" claude_soon
@@ -763,7 +763,7 @@ wfault() {
 	fi
 	converged "$kind" "$WORK/wfault-$kind.up.log" "$ID"
 	if [ "$kind" = guest-killed ]; then
-		checkx "$kind: after lever up the worker reads error ($(wphase))" '[ "$(wphase)" = error ]'
+		checkx "$kind: after lever start the worker reads error ($(wphase))" '[ "$(wphase)" = error ]'
 	fi
 	if [ "$kind" = broker-killed ]; then
 		ph=$(wphase)

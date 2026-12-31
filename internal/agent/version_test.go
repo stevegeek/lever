@@ -23,7 +23,7 @@ func TestBuildLine(t *testing.T) {
 func TestVersionReport(t *testing.T) {
 	local := buildstamp.Describe("1.2.3")
 	abi := jailabi.JailABI
-	fix := "rebuild the agent image, then lever up --fresh --keep-conversation"
+	fix := "rebuild the agent image, then lever start --fresh --keep-conversation"
 	for _, c := range []struct {
 		name   string
 		host   wire.VersionResponse

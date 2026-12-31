@@ -43,7 +43,7 @@ func TestVersionPrintsBothSides(t *testing.T) {
 		agent.BuildLine("lever-manager", cli.Version) + "\n",
 		fmt.Sprintf("host lever 0.0.1 (feedfacecafe), jail ABI %d\n", jailabi.JailABI+1),
 		"mismatch: image ",
-		": rebuild the agent image, then lever up --fresh --keep-conversation",
+		": rebuild the agent image, then lever start --fresh --keep-conversation",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output %q lacks %q", out, want)

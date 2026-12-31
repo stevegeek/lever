@@ -82,7 +82,7 @@ the old, and the error says so. The re-apply skip for a live closed instance (be
 **both** families to carry the closed catch-all DROP, so a half-applied closed posture is always
 rebuilt, never skipped.
 
-**Every bring-up verifies the chains; none assumes them.** On an `apply` or `up` of a jail that is
+**Every bring-up verifies the chains; none assumes them.** On an `apply` or `start` of a jail that is
 already provisioned (a root-owned provisioning stamp in the guest names the exact provisioning
 scripts and the current boot), lever reads both families' `LEVER_EGRESS` and `OUTPUT` listings in
 one guest call and compares them, rule for rule and in order, with the ruleset it would commit
@@ -94,7 +94,7 @@ stands in for the firewall. In the open posture the alias is resolved again for 
 the closed posture it is read from the live chains, as below. The host alias is resolved under the old chain; when that lookup fails and
 the live IPv4 chain is closed (the guest resolves over IPv4, and that DROP blocks DNS by design),
 the aliases are read back from the live rules, each from its own family, with a warning naming them. Under an open or absent chain a failed lookup fails the apply. The rules are not persisted
-in the guest: after a guest reboot there is no chain until the next `lever apply`/`up`, which applies
+in the guest: after a guest reboot there is no chain until the next `lever apply`/`start`, which applies
 egress before it starts any agent.
 
 What that verification can and cannot vouch for:
@@ -220,7 +220,7 @@ so a containment posture is never silently substituted.
   record refuses. So only the manager can reach the guest kernel's KVM ioctl surface. Before each
   start the runtime checks in the guest that `/dev/kvm` is a character device reached through no
   link, and refuses the start otherwise. The record follows the config, so the manager gains or
-  loses the device at its next start (`lever stop`, then `lever up`), on the same conversation. A
+  loses the device at its next start (`lever stop`, then `lever start`), on the same conversation. A
   worker has no device node and cannot make one in its user namespace. The guest kernel is the boundary
   between agents, so a KVM bug would let the manager break it; the VM boundary to the host still
   holds. Builds before this change used a podman drop-in that gave every container the device,
@@ -236,7 +236,7 @@ so a containment posture is never silently substituted.
 - **The jail VM survives host reboots, and also `lever stop`.** It is destroyed only by `lever
   destroy` (`limactl delete --force`); there is no
   reboot-triggered teardown. `lever stop` (`limactl stop`) merely powers the VM off — its disk is
-  preserved, and the next `lever up` resumes it. "Throwaway guest" therefore means per-`lever
+  preserved, and the next `lever start` resumes it. "Throwaway guest" therefore means per-`lever
   destroy`, not per-boot and not per-`lever stop` — a long-lived instance keeps the same guest state
   (and any in-guest compromise) across host restarts and stop/resume cycles until explicitly
   destroyed.
@@ -252,7 +252,7 @@ so a containment posture is never silently substituted.
   add a mount or port-forward the lever-rendered template (template.go) never asked for. This is a
   host-operator supply-chain concern (an attacker would need to already control the operator's
   `~/.lima/_config`, not just the guest), not a guest-exploitable path. The realized-config drift check
-  (`Lima.verifyRealizedConfig`, `internal/backend/lima/lima.go`) is the backstop: `lever up` fails
+  (`Lima.verifyRealizedConfig`, `internal/backend/lima/lima.go`) is the backstop: `lever start` fails
   closed if the VM's live merged config (mounts/port-forwards/containerd) doesn't match the template's
   intent, whether adopting a pre-existing VM or verifying a freshly created one.
 - **Open-posture IPv6 caveat.** The alias-scoped ACCEPT/DROP rules (§2.2) are only emitted for a

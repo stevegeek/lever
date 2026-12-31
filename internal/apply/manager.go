@@ -110,7 +110,7 @@ func (i ManagerIntent) String() string {
 // ManagerRequest is one call of EnsureManager.
 type ManagerRequest struct {
 	Intent ManagerIntent
-	// Subject prefixes the messages ("start-manager", "up").
+	// Subject prefixes the messages ("start-manager", "start").
 	Subject string
 	// What names the caller to a command the lifecycle lock turns away.
 	What string
@@ -355,17 +355,17 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 	case ManagerRestore:
 		switch {
 		case !o.present:
-			return managerPlan{}, errors.New("there is no manager record to restore into; run `lever up --no-attach` first")
+			return managerPlan{}, errors.New("there is no manager record to restore into; run `lever start --no-attach` first")
 		case o.phase == agentrt.PhaseRunning:
 			return managerPlan{suspend: true, verb: verbResume}, nil
 		case o.phase == agentrt.PhaseSuspended:
 			return managerPlan{verb: verbResume}, nil
 		}
-		return managerPlan{}, unknown("a restore needs it running or suspended (`lever up --no-attach` first)")
+		return managerPlan{}, unknown("a restore needs it running or suspended (`lever start --no-attach` first)")
 	case ManagerNewSession:
 		switch {
 		case !o.present:
-			return managerPlan{}, errors.New("there is no manager record; run `lever up` first")
+			return managerPlan{}, errors.New("there is no manager record; run `lever start` first")
 		case o.phase == agentrt.PhaseRunning:
 			if !q.Force && ManagerBusy(o.activity) {
 				return managerPlan{}, ErrManagerBusy
@@ -376,7 +376,7 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 		case o.phase == agentrt.PhaseSuspended:
 			return managerPlan{stop: true, verb: verbResumeTask}, nil
 		}
-		return managerPlan{}, unknown("a new conversation needs it running or suspended (`lever up` first)")
+		return managerPlan{}, unknown("a new conversation needs it running or suspended (`lever start` first)")
 	case ManagerPark:
 		// A stopped record runs nothing, and a suspend would turn its fresh
 		// next start into a continued one. Anything else is suspended
@@ -389,7 +389,7 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 	case ManagerReenrol:
 		switch {
 		case !o.present:
-			return managerPlan{}, errors.New("there is no manager record to bounce; run `lever up`")
+			return managerPlan{}, errors.New("there is no manager record to bounce; run `lever start`")
 		case o.phase == agentrt.PhaseRunning, o.phase == agentrt.PhaseError:
 			// Only a record meant to run (error: meant to run, its container
 			// not running) is bounced. Every one is halted first, so podman
@@ -398,9 +398,9 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 		case o.phase == agentrt.PhaseSuspended, o.phase == agentrt.PhaseStopped:
 			// Suspended or stopped on purpose (a stop, a new conversation, a
 			// restore): the heal never starts it.
-			return managerPlan{}, refused(fmt.Errorf("manager %q is %s, so the broker does not bounce it; `lever up` starts it", name, o.phase))
+			return managerPlan{}, refused(fmt.Errorf("manager %q is %s, so the broker does not bounce it; `lever start` starts it", name, o.phase))
 		}
-		return managerPlan{}, unknown("the broker does not bounce it; run `lever up`")
+		return managerPlan{}, unknown("the broker does not bounce it; run `lever start`")
 	}
 	return managerPlan{}, fmt.Errorf("%s: internal error: unknown manager intent %s", q.subject(), q.Intent)
 }
@@ -463,7 +463,7 @@ func (r *run) planObserved(ctx context.Context, jp string, q ManagerRequest) (ma
 		return wait.Ready()
 	})
 	if werr != nil {
-		return o, managerPlan{}, fmt.Errorf("%s: manager %q stayed in phase starting; nothing was changed. Run `lever doctor`, then `lever up` again: %w", r.subjectName(), r.app.Name, werr)
+		return o, managerPlan{}, fmt.Errorf("%s: manager %q stayed in phase starting; nothing was changed. Run `lever doctor`, then `lever start` again: %w", r.subjectName(), r.app.Name, werr)
 	}
 	p, err = planManager(q, r.app.Name, o)
 	if err == nil && p.waitStarting {
@@ -532,18 +532,18 @@ func (r *run) actUp(ctx context.Context, jp string, o managerObservation, p mana
 		return r.create(ctx, spec, task)
 	case verbDeleteCreate:
 		if err := r.backupBeforeDelete(ctx, jp, o); err != nil {
-			return fmt.Errorf("%s: --fresh: backing up manager %q's conversation failed, so the manager was NOT deleted (its record and conversation are kept): %w. Fix the cause and run `lever up --fresh` again, or run `lever up --fresh --no-backup` to discard the conversation without a backup", r.subjectName(), r.app.Name, err)
+			return fmt.Errorf("%s: --fresh: backing up manager %q's conversation failed, so the manager was NOT deleted (its record and conversation are kept): %w. Fix the cause and run `lever start --fresh` again, or run `lever start --fresh --no-backup` to discard the conversation without a backup", r.subjectName(), r.app.Name, err)
 		}
 		r.d.Log("%s: --fresh — deleting manager %q (phase %s) and its home, and starting FRESH (previous session discarded)", r.subjectName(), r.app.Name, agentrt.BoundedQuote(o.phase))
 		if err := sc.Delete(ctx, r.app.Name, jp); err != nil {
-			return fmt.Errorf("%s: --fresh: deleting manager %q failed, so nothing was created and no enrolment ticket was staged: %s. Run `lever up --fresh` again", r.subjectName(), r.app.Name, termsafe.Sanitize(err.Error()))
+			return fmt.Errorf("%s: --fresh: deleting manager %q failed, so nothing was created and no enrolment ticket was staged: %s. Run `lever start --fresh` again", r.subjectName(), r.app.Name, termsafe.Sanitize(err.Error()))
 		}
 		// What decides is the record, never the verb's answer: --fresh evicts a
 		// session the operator no longer trusts, so "discarded" must be true
 		// before a create follows.
 		exists, _, err := r.d.ManagerRecord()
 		if err != nil || exists {
-			return fmt.Errorf("%s: --fresh: the delete of manager %q reported no error, but lever could not confirm its record is gone; nothing was created. Run `lever up --fresh` again", r.subjectName(), r.app.Name)
+			return fmt.Errorf("%s: --fresh: the delete of manager %q reported no error, but lever could not confirm its record is gone; nothing was created. Run `lever start --fresh` again", r.subjectName(), r.app.Name)
 		}
 		return r.create(ctx, spec, task)
 	case verbResume, verbResumeTask:
@@ -727,7 +727,7 @@ func (r *run) confirmSuspended(ctx context.Context, jp string) error {
 func (r *run) swapConversation(ctx context.Context, jp string, q ManagerRequest) (res ManagerResult, err error) {
 	o, err := r.observe(ctx, jp)
 	if err != nil {
-		return res, fmt.Errorf("%w; bring the instance up first (`lever up --no-attach`)", err)
+		return res, fmt.Errorf("%w; bring the instance up first (`lever start --no-attach`)", err)
 	}
 	p, err := planManager(q, r.app.Name, o)
 	if err != nil {
@@ -757,7 +757,7 @@ func (r *run) swapConversation(ctx context.Context, jp string, q ManagerRequest)
 	}
 	swapped = true
 	if err := checkBeforeResume(r.app, r.subjectName()); err != nil {
-		return res, refused(fmt.Errorf("%w; the conversation is restored, but the manager stays suspended: fix that, then run `lever up`", err))
+		return res, refused(fmt.Errorf("%w; the conversation is restored, but the manager stays suspended: fix that, then run `lever start`", err))
 	}
 	res.Verb = p.verb.String()
 	if err := r.d.ManagerVerbs.Resume(ctx, r.app.Name, jp); err != nil {
@@ -784,7 +784,7 @@ func (r *run) resumeAfterFailure(ctx context.Context, jp string, cause error, ho
 		if errors.Is(rerr, podmanrt.ErrMountMismatch) {
 			return fmt.Errorf("%w; resuming the manager after that failed its mount check, and it stays suspended: %w", cause, refused(rerr))
 		}
-		return fmt.Errorf("%w; the manager is suspended and resuming it failed (%s): run `lever up`", cause, termsafe.Sanitize(rerr.Error()))
+		return fmt.Errorf("%w; the manager is suspended and resuming it failed (%s): run `lever start`", cause, termsafe.Sanitize(rerr.Error()))
 	}
 	if how != "" {
 		how = " " + how
@@ -835,7 +835,7 @@ func (r *run) newSession(ctx context.Context, jp string, q ManagerRequest) (res 
 			// It landed.
 		default:
 			stopped = true
-			return res, ended(fmt.Errorf("stopping the manager failed (%s), and lever cannot tell whether its session ended; it started nothing. Run `lever up`", termsafe.Sanitize(serr.Error())))
+			return res, ended(fmt.Errorf("stopping the manager failed (%s), and lever cannot tell whether its session ended; it started nothing. Run `lever start`", termsafe.Sanitize(serr.Error())))
 		}
 	}
 	stopped = true
@@ -947,7 +947,7 @@ func (r *run) reenrol(ctx context.Context, jp string, q ManagerRequest, release 
 		return res, again(err)
 	}
 	if err := checkBeforeResume(r.app, r.subjectName()); err != nil {
-		return res, refused(fmt.Errorf("%w; the manager stays halted: fix that, then run `lever up`", err))
+		return res, refused(fmt.Errorf("%w; the manager stays halted: fix that, then run `lever start`", err))
 	}
 	// The halt confirmed the old container gone.
 	if err := r.fenceFresh(p.verb); err != nil {

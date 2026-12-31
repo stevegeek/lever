@@ -83,7 +83,7 @@ var detachOtherClients = func(ctx context.Context, r proc.Runner, ref string) (i
 	return jail.AgentProbe{R: r}.DetachClients(ctx, ref)
 }
 
-// detachOthersFlagUsage is the --detach-others flag's help, on attach and up.
+// detachOthersFlagUsage is the --detach-others flag's help, on attach and start.
 const detachOthersFlagUsage = "first detach the other terminals attached to the agent (by default they stay attached); use it when a stale attach froze the view"
 
 // detachBeforeAttach detaches the tmux clients earlier attaches left on slug's
@@ -209,7 +209,7 @@ func newAttachCmd(bf BackendFactory) *cobra.Command {
 				return err
 			}
 			if err := b.ResolveRunUser(cmd.Context()); err != nil {
-				return fmt.Errorf("attach: %w (%v) — run `lever up` first", errJailNotUp, err)
+				return fmt.Errorf("attach: %w (%v) — run `lever start` first", errJailNotUp, err)
 			}
 			slug, err := attachTarget(app, argOrEmpty(args))
 			if err != nil {

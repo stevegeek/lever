@@ -214,7 +214,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 // for an agent already in error unless its record's newest event is an
 // ERROR logged since the agent's last start: that crash is logged already.
 // A crash after a resume that the broker missed while it restarted (a
-// lever up restarts it) is still logged. The phase and the container
+// lever start restarts it) is still logged. The phase and the container
 // status come from the record and podman, which no agent sets.
 func (b *Broker) logCrashes(agents []agentrt.Agent) {
 	if b.activity == nil || b.events == nil {

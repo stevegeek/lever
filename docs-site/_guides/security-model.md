@@ -71,9 +71,9 @@ egress ([§8](/security-model/compromise/)).
 workspace, mounts, limits, model and auth mode), and what it reported are kept on the host, in the
 state directory, outside every mount: `runtime/agents.json` and the event log
 `runtime/events.jsonl`, both 0600. An agent can write neither. A worker's record is fixed at create;
-the manager's follows the config at each `lever up` or `lever apply` start, and the broker never
+the manager's follows the config at each `lever start` or `lever apply` start, and the broker never
 writes its shape. A state directory inside the tree would let the manager rewrite them, so Lever
-then runs no agent at all: `lever up`, `lever apply` and the broker refuse to start the manager and
+then runs no agent at all: `lever start`, `lever apply` and the broker refuse to start the manager and
 say to keep `lever.yaml` outside the tree. That layout also has no operator socket, so the web chat reads every
 agent's state as unknown.
 

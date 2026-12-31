@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// progressFlagUsage documents --progress on apply and up.
+// progressFlagUsage documents --progress on apply and start.
 const progressFlagUsage = "progress output: auto (a live line on a terminal, else plain), tty, plain, json or quiet; default from LEVER_PROGRESS"
 
 type bringup struct {
@@ -182,7 +182,7 @@ func checkLastBringup(st state.State, now time.Time) checkResult {
 	sum, err := progress.ReadLast(st.LastBringup())
 	switch {
 	case errors.Is(err, progress.ErrNoRecord):
-		return checkResult{name, true, "none recorded yet (the next `lever apply` or `lever up` records one)", ""}
+		return checkResult{name, true, "none recorded yet (the next `lever apply` or `lever start` records one)", ""}
 	case err != nil:
 		return checkResult{name, true, "summary unreadable: " + err.Error(), ""}
 	}

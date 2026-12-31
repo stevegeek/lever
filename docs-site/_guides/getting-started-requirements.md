@@ -9,7 +9,7 @@ permalink: /getting-started/requirements/
 What a host needs to run a lever instance, how to size the jail for the agents you run, and a
 profile for small machines. The times and sizes below are typical values, not guarantees: they
 depend on the disk, the network and the agent image. `lever doctor`'s *last bring-up* row shows the
-total and the slowest steps of your own last `apply` or `up`, and `LEVER_TRACE=1` times every
+total and the slowest steps of your own last `apply` or `start`, and `LEVER_TRACE=1` times every
 command.
 
 ## Host requirements
@@ -83,8 +83,8 @@ open posture or with an image and packages already in place.
 | | Lima | OrbStack |
 |---|---|---|
 | First boot (new VM, packages, image load) | 10-15 minutes | somewhat less: no VM image to fetch |
-| `lever up` after `lever stop` (VM boot, manager resume) | 1.5-2 minutes | about 1 minute |
-| `lever up` with the manager running (check and attach) | 5-15 seconds | a few seconds |
+| `lever start` after `lever stop` (VM boot, manager resume) | 1.5-2 minutes | about 1 minute |
+| `lever start` with the manager running (check and attach) | 5-15 seconds | a few seconds |
 | A worker start | 10-30 seconds | 10-30 seconds |
 
 The VM boot is most of the difference: 20-40 seconds for Lima, a few seconds for OrbStack. A
@@ -121,7 +121,7 @@ the manager's limit, since its QEMU runs inside the manager's container. Limit t
 you can (`GOMEMLIMIT`, a build's parallelism), so that one build does not take the manager with
 it.
 
-A change to the limits reaches the manager at its next start: `lever stop && lever up` applies
+A change to the limits reaches the manager at its next start: `lever stop && lever start` applies
 it, on the same conversation.
 
 A guest panic that reads "Host injected async #PF in kernel mode", or guest tasks stuck in
@@ -129,7 +129,7 @@ A guest panic that reads "Host injected async #PF in kernel mode", or guest task
 limit inside the guest prevents that. Since 0.50.0 lever addresses it on its own: it starts the VM
 outside host swap on a Linux host and boots x86_64 guests with `no-kvmapf` (see [keeping the VM
 out of host swap](/operations/#keeping-the-vm-out-of-host-swap)). From 0.51.0 one `lever stop`,
-then `lever up`, applies `no-kvmapf` to a guest that does not have it yet: that bring-up reboots
+then `lever start`, applies `no-kvmapf` to a guest that does not have it yet: that bring-up reboots
 the guest once. Keep `manager.resources` set anyway on a nested-virt dev instance: it is what keeps
 a guest out-of-memory kill inside the manager's container.
 
@@ -165,7 +165,7 @@ What each part does:
 - **`resources`** caps each agent container (podman `--memory` and `--cpus`). A worker that hits
   its memory limit is killed alone and does not take the manager with it. With zram swap a
   container may also use up to its limit again in swap first (Lever sets no separate swap
-  limit). A change reaches the manager at its next start (`lever stop && lever up`, on the same
+  limit). A change reaches the manager at its next start (`lever stop && lever start`, on the same
   conversation), and a worker at its next fresh start.
 - **`broker.max_running_workers`** makes the broker refuse a worker start, resume, recycle or wake
   past the cap with a message the manager can act on (suspend or stop a worker first), instead of letting
@@ -175,10 +175,10 @@ The guest budget for this profile is about 2-2.5 GB: the guest about 0.3 GB, the
 and one worker 0.4-0.5 GB each, their work and the page cache the rest. That leaves room in 4 GiB
 for a second light worker or a memory spike.
 
-`lever apply` and `lever up` warn, and `lever doctor` and `lever health` fail their *VM size* row, when an existing VM was created with other `cpus` or `memory`:
+`lever apply` and `lever start` warn, and `lever doctor` and `lever health` fail their *VM size* row, when an existing VM was created with other `cpus` or `memory`:
 those apply only when Lima creates the VM. To recreate it and keep the manager's conversation:
-`lever conversation backup`, `lever destroy`, `lever up`, then `lever conversation restore`. `guest_profile` applies to an existing VM at the next `apply` or
-`up`.
+`lever conversation backup`, `lever destroy`, `lever start`, then `lever conversation restore`. `guest_profile` applies to an existing VM at the next `apply` or
+`start`.
 
 On OrbStack, the VM is OrbStack's own: set its memory and CPU limits in OrbStack's settings.
 `resources` and `max_running_workers` work there too; `cpus`, `memory` and `guest_profile` are

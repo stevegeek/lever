@@ -248,7 +248,7 @@ func TestLockConversation(t *testing.T) {
 	if got := managerLockHolder(app, st); !strings.Contains(got, "`lever conversation new` from the chat page (pid ") {
 		t.Fatalf("holder = %q", got)
 	}
-	for _, verb := range []string{"lever conversation restore", "lever up", "lever apply", "lever stop", "lever reload"} {
+	for _, verb := range []string{"lever conversation restore", "lever start", "lever apply", "lever stop", "lever reload"} {
 		take := func() (func(), error) { return lockLifecycle(context.Background(), app, st, verb, 0, nil) }
 		if verb == "lever conversation restore" {
 			take = func() (func(), error) { return lockConversation(context.Background(), app, st, verb, "", 0, nil) }
@@ -266,19 +266,19 @@ func TestLockConversation(t *testing.T) {
 	if got := managerLockHolder(app, st); got != "" {
 		t.Fatalf("holder after release = %q", got)
 	}
-	up, err := lockLifecycle(context.Background(), app, st, "lever up", 0, nil)
+	up, err := lockLifecycle(context.Background(), app, st, "lever start", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lockConversation(context.Background(), app, st, "lever conversation new", "", 0, nil); err == nil || !strings.Contains(err.Error(), "`lever up` (pid ") {
-		t.Fatalf("new under up: %v", err)
+	if _, err := lockConversation(context.Background(), app, st, "lever conversation new", "", 0, nil); err == nil || !strings.Contains(err.Error(), "`lever start` (pid ") {
+		t.Fatalf("new under start: %v", err)
 	}
 	up()
 	in := &config.App{Name: "mgr", Tree: root}
 	if _, err := lockConversation(context.Background(), in, st, "lever conversation new", "", 0, nil); !errors.Is(err, errConvStateInTree) {
 		t.Fatalf("state in tree: %v", err)
 	}
-	free, err := lockLifecycle(context.Background(), in, st, "lever up", 0, nil)
+	free, err := lockLifecycle(context.Background(), in, st, "lever start", 0, nil)
 	if err != nil {
 		t.Fatalf("up with the state in the tree: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestLockWait(t *testing.T) {
 	root := t.TempDir()
 	st := state.State{Dir: filepath.Join(root, "state")}
 	app := &config.App{Name: "mgr", Tree: filepath.Join(root, "tree")}
-	held, err := lockLifecycle(context.Background(), app, st, "lever up", 0, nil)
+	held, err := lockLifecycle(context.Background(), app, st, "lever start", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,10 +303,10 @@ func TestLockWait(t *testing.T) {
 	notice := func(s string) { notices = append(notices, s) }
 	_, err = lockConversation(context.Background(), app, st, "lever conversation new", " for the daily reset", 30*time.Millisecond, notice)
 	var ee *cli.ExitError
-	if !errors.As(err, &ee) || ee.Code != exitConversationLocked || !strings.Contains(err.Error(), "`lever up` (pid ") || !strings.Contains(err.Error(), "waited") {
+	if !errors.As(err, &ee) || ee.Code != exitConversationLocked || !strings.Contains(err.Error(), "`lever start` (pid ") || !strings.Contains(err.Error(), "waited") {
 		t.Fatalf("wait ran out: %v", err)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "`lever up`") || !strings.Contains(notices[0], "--wait") {
+	if len(notices) != 1 || !strings.Contains(notices[0], "`lever start`") || !strings.Contains(notices[0], "--wait") {
 		t.Fatalf("notices = %q", notices)
 	}
 	go func(release func()) {
@@ -322,7 +322,7 @@ func TestLockWait(t *testing.T) {
 	}
 	unlock()
 	ctx, cancel := context.WithCancel(context.Background())
-	held, err = lockLifecycle(context.Background(), app, st, "lever up", 0, nil)
+	held, err = lockLifecycle(context.Background(), app, st, "lever start", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

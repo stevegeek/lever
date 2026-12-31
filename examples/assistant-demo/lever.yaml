@@ -25,7 +25,7 @@ broker:
   tools:
     # FIRST-PARTY: the broker launches this subprocess (host-side) and injects
     # -backend/-admin. `-csv` is relative to the broker's working dir (the instance
-    # root, where you run `lever up`), so it reads the host file at
+    # root, where you run `lever start`), so it reads the host file at
     # workspace/data/todos.csv directly — the same file that's bind-mounted into
     # the jail, but the tool reads the host copy, not through the mount.
     - name: todo

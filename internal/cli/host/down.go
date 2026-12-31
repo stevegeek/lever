@@ -56,7 +56,7 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 						return err
 					}
 					defer unlock()
-					// The remote proxy goes too, with its stamp: a later `up` would otherwise
+					// The remote proxy goes too, with its stamp: a later `start` would otherwise
 					// reuse it, with a cached jail prefix naming the destroyed machine.
 					stopHostDaemons(cmd, st)
 					if serr := removeIfPresent(st.RemoteStamp()); serr != nil {
@@ -78,7 +78,7 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 			}
 			if err := b.Teardown(cmd.Context()); err != nil {
 				// The machine may still hold every home: its records stay, so
-				// the next up resumes them rather than making new agents over
+				// the next start resumes them rather than making new agents over
 				// them.
 				return err
 			}

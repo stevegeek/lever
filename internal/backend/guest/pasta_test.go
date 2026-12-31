@@ -228,8 +228,8 @@ func TestEnsureRuntimesNamesTheFixForALiveDropInChange(t *testing.T) {
 	} {
 		g := Guest{Host: r, UserPrefix: []string{"orb", "-m", "m"}, RootPrefix: []string{"orb", "-u", "root", "-m", "m"}}
 		err := g.EnsureRuntimes(context.Background(), "devuser")
-		if err == nil || !strings.Contains(err.Error(), "`lever stop`, then `lever up`") {
-			t.Fatalf("code %d: err = %v; want the refusal naming lever stop and lever up", r.code, err)
+		if err == nil || !strings.Contains(err.Error(), "`lever stop`, then `lever start`") {
+			t.Fatalf("code %d: err = %v; want the refusal naming lever stop and lever start", r.code, err)
 		}
 	}
 	// Any other failure keeps its own error.

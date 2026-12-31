@@ -29,7 +29,7 @@ not.
   through the broker's checked routes. Nothing but Lever starts an agent.
 - It cannot change what its container is. Its image, workspace, mounts, limits, model and auth
   mode are kept in its record on the host, outside every mount. A worker's record is fixed at
-  create. The manager's follows the config at each `lever up` or `lever apply` start; the broker
+  create. The manager's follows the config at each `lever start` or `lever apply` start; the broker
   never writes it ([§5](/security-model/config-trust/)). Each start runs the
   record's image with `--pull=never` and checks the container's live mounts from the guest kernel,
   removing a container whose mounts differ ([§4.1](/security-model/worker-isolation/)).
@@ -78,7 +78,7 @@ not.
   anything.
 
 > **Operator warning — treat a compromised agent's tree as contaminated.** Restarting the agent,
-> even with `lever up --fresh`, gives a fresh *conversation*, not a fresh *tree*: a modified
+> even with `lever start --fresh`, gives a fresh *conversation*, not a fresh *tree*: a modified
 > `CLAUDE.md`, a planted script, or tampered working files persist and will contaminate the next
 > run. Before you re-run that agent, dispatch a new one onto the same tree, or attach that tree to
 > any other system, **the human operator must audit the tree and confirm it is clean** (or restore

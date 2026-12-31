@@ -88,7 +88,7 @@ func checkVoiceTool(ctx context.Context, app *config.App) checkResult {
 	switch {
 	case err != nil:
 		return checkResult{name, false, fmt.Sprintf("not running: %s does not answer (%v): %s", socket, err, lost),
-			"start the broker (lever up or lever reload); if the tool is configured, " + toolLogHint(w, ok, socket)}
+			"start the broker (lever start or lever reload); if the tool is configured, " + toolLogHint(w, ok, socket)}
 	case !h.Ready:
 		return checkResult{name, false, fmt.Sprintf("running, but whisper-server is not ready (starting, or its program or the model %s failed a check): %s", h.Model, lost),
 			toolLogHint(w, ok, socket) + "; fetch the model with lever voice fetch if it is missing"}

@@ -416,7 +416,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	// The broker's changes to the manager go through the manager's one
 	// lifecycle, on the same runtime: the tree mount checks before the
 	// resume and the liveness gate after it. The broker resumes the
-	// manager's record as stored; only lever up and apply write its shape.
+	// manager's record as stored; only lever start and apply write its shape.
 	managerDeps := apply.Deps{
 		ManagerVerbs:  pr,
 		ManagerRecord: ManagerRecord(pr, app.Name),

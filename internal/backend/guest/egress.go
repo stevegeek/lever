@@ -35,7 +35,7 @@ import (
 // chain untouched: failing closed, never reopening to find out.
 //
 // The rules are not persisted in the guest: after a guest reboot there is no
-// LEVER_EGRESS chain until the next apply or up, which always applies egress
+// LEVER_EGRESS chain until the next apply or start, which always applies egress
 // before it starts agents.
 //
 // rebuilt reports whether a new ruleset was committed. On the I2 skip path v6

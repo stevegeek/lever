@@ -39,7 +39,7 @@ compromised agent can rewrite its own `CLAUDE.md`, and Claude Code will auto-loa
 version in every later session. This is not a containment failure (the file is within what the
 agent already controls, and CLAUDE.md-loading is how the harness works — an agent could always
 create one), but it has one consequence: **tree-resident instructions persist across
-restarts**. `lever up --fresh` gives you a fresh conversation, not a fresh tree — if you suspect
+restarts**. `lever start --fresh` gives you a fresh conversation, not a fresh tree — if you suspect
 an agent was prompt-injected, audit what it wrote to the tree (CLAUDE.md included), don't just
 restart the thread. When you need boot instructions an agent cannot alter, `prompt_file` is the
 mechanism; `lever init`'s scaffolds are working material, not a trust anchor.
@@ -73,7 +73,7 @@ closes that for the directories it names:
 - Every entry must be a real directory reached through no symlink, and no symlink inside an entry
   may point outside it (code loaded through such a link would read agent-writable content). apply
   checks this before every create and resume of the manager, and again right before the create,
-  after a `--fresh` delete has removed the old manager. A path that fails makes `lever up` fail,
+  after a `--fresh` delete has removed the old manager. A path that fails makes `lever start` fail,
   naming it.
 - Comparisons fold case: on a case-insensitive host (APFS by default) `Assistant/tools` and
   `assistant/tools` are one directory. Inside the container, a case alias of a protected path
@@ -100,7 +100,7 @@ closes that for the directories it names:
   and fail or warn when a mount covers another directory than the host has there now; a check that
   cannot run is reported as unconfirmed, never as protected. The same holds for a worker dir (or an
   entry's parent) recreated on the host: the manager's pin stays on the old directory. It is
-  reported, and the manager's next start (`lever stop`, then `lever up`) fixes it. Never recreate
+  reported, and the manager's next start (`lever stop`, then `lever start`) fixes it. Never recreate
   those on the host.
 - **Each start mounts what the path names at that moment.** Podman resolves each mount source
   again, following symbolic links, at every start of the manager's container. Three checks guard
@@ -111,7 +111,7 @@ closes that for the directories it names:
   kernel's mount table: the tree's own mount, at the same path) and removes the container, failing
   the start, when one comes from elsewhere, is missing at its place or is read-write where it
   should be read-only; a check that cannot run fails the start the same way. Every start of the
-  manager runs all three: `lever up`, `lever apply`, `lever conversation restore` and `new`, and
+  manager runs all three: `lever start`, `lever apply`, `lever conversation restore` and `new`, and
   the broker's re-enrol bounce.
 - The hard-link refusal also catches a pnpm `node_modules` (hard-linked from its store) and the
   objects of a `git clone --local`; keep such things out of protected directories.
@@ -121,9 +121,9 @@ closes that for the directories it names:
 that reaches out of the entry, a `Gemfile`, `.bundle/config`, `package.json` or lockfile kept beside
 (not inside) it, the tree's `.git` (hooks, `core.fsmonitor` and other config run code when **you** run
 `git` there), `mise`/`asdf`/`direnv` files a shell picks up on `cd`. Move such files inside an entry,
-or do not trust them. **Applied at the next start:** `lever up` and `lever apply` write the config
+or do not trust them. **Applied at the next start:** `lever start` and `lever apply` write the config
 into the manager's record before each create or resume, so a change reaches the manager at its next
-start (`lever stop`, then `lever up`), on the same conversation; no `--fresh` is needed. A running
+start (`lever stop`, then `lever start`), on the same conversation; no `--fresh` is needed. A running
 manager is never changed: `lever apply` warns, and `lever doctor`'s *manager read-only paths* row
 fails, while the running manager lacks a mount. Removing an entry likewise takes effect at the next
 start. The broker resumes the record as stored and never writes its shape, since its copy of the
@@ -167,7 +167,7 @@ fails, the path counts as inside: config load refuses it and names the error, an
 directory that counts as inside turns off everything lever would keep there for agents not to
 reach (the ledgers, conversation backups, workers' named sessions, push and voice models), with
 doctor naming the error. Such a state directory also runs no agent at all: the agent records would be
-manager-writable there, so `lever up`, `lever apply` and the broker refuse to start the manager, and
+manager-writable there, so `lever start`, `lever apply` and the broker refuse to start the manager, and
 the broker answers every agent verb with an error saying so. Keep `lever.yaml` (and so its
 `.lever-state` directory) outside the tree.
 
@@ -326,7 +326,7 @@ reasons it logs are fixed text, never container output. It asks again every 30 s
 the broker before the manager, so a fresh create gains the mounts after the first ask), and writes
 the reason into the tool's log once per reason. `lever apply` names the held tools when it keeps or
 resumes a manager that lacks the mounts. The fix is the one for the mounts themselves:
-`lever up --fresh` (with `--keep-conversation` to keep the conversation, which you then trust as much as the
+`lever start --fresh` (with `--keep-conversation` to keep the conversation, which you then trust as much as the
 manager). A manager that lacked the mounts before could already have rewritten the program; check it
 before you trust it again. `lever-tool-github` refuses its `-app-key` and `-state` inside its
 `-tree` on its own as well, `lever-tool-whisper` its `-server`, `-models` and `-dictate-socket`, and

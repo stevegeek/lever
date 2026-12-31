@@ -164,7 +164,7 @@ func (l *Lima) ensureVM(ctx context.Context, cfg backend.Config) (vmBoot, error)
 	}
 	if !created && cfg.Warn != nil {
 		for _, d := range inst.sizingDrift(cfg.CPUs, cfg.Memory) {
-			cfg.Warn("jail: warning: %s; Lima applies it only when it creates the VM (to recreate: `lever conversation backup`, `lever destroy`, `lever up`, then `lever conversation restore`)", d)
+			cfg.Warn("jail: warning: %s; Lima applies it only when it creates the VM (to recreate: `lever conversation backup`, `lever destroy`, `lever start`, then `lever conversation restore`)", d)
 		}
 	}
 	s := rep.Start("start VM")
@@ -345,13 +345,13 @@ func (l *Lima) verifyRealizedConfig(ctx context.Context, projectTree string) (re
 		return inst, fmt.Errorf("parse realized config for %q: %w", l.Machine(), err)
 	}
 	if !inst.matchesContainment(projectTree) {
-		return inst, fmt.Errorf("lima VM %q exists with a mismatched containment config (mounts/port-forwards/containerd drifted from the lever template); run 'lever destroy' then 'lever up' to recreate", l.Machine())
+		return inst, fmt.Errorf("lima VM %q exists with a mismatched containment config (mounts/port-forwards/containerd drifted from the lever template); run 'lever destroy' then 'lever start' to recreate", l.Machine())
 	}
 	return inst, nil
 }
 
 // VMSize is the cpus and memory the existing VM was created with, as
-// `limactl list --json` reports them: the values `lever up` compares with
+// `limactl list --json` reports them: the values `lever start` compares with
 // the config.
 func (l *Lima) VMSize(ctx context.Context) (backend.VMSize, error) {
 	var inst realizedInstance
@@ -500,7 +500,7 @@ const limaDNSChain = "LIMADNS"
 
 // resolverForward returns the DNS targets on the alias that ApplyEgress
 // ACCEPTs ahead of the alias DROP in the open posture. The LIMADNS ports
-// change on every VM boot, and egress is re-applied on every `up`, so reading
+// change on every VM boot, and egress is re-applied on every `start`, so reading
 // them at apply time is exact. A missing chain yields no targets rather than
 // an error: the alias DROP then stays as it was.
 //
@@ -537,11 +537,11 @@ var _ backend.Backend = (*Lima)(nil)
 
 // RebootAdvice is how an operator reboots the jail VM without losing the
 // manager's conversation.
-const RebootAdvice = "`lever stop`, then `lever up`, reboots the VM and keeps the manager conversation"
+const RebootAdvice = "`lever stop`, then `lever start`, reboots the VM and keeps the manager conversation"
 
 // RecreateAdvice is how an operator replaces the jail VM (a new image, a
 // create-time setting) and keeps the manager conversation.
-const RecreateAdvice = "`lever conversation backup`, then `lever destroy` (deletes the VM and the conversation) and `lever up`, then `lever conversation restore`"
+const RecreateAdvice = "`lever conversation backup`, then `lever destroy` (deletes the VM and the conversation) and `lever start`, then `lever conversation restore`"
 
 // ensureGuestProfile: what systemd refuses is a warning; a failed write of
 // lever's own files fails the bring-up.
@@ -656,13 +656,13 @@ func (l *Lima) rebootGuest(ctx context.Context, cfg backend.Config, instDir, par
 			warn("jail: warning: rebooting the guest to apply %s failed: limactl stop: %s; the VM keeps running without it", params, stopErr)
 			return false, nil
 		case serr != nil:
-			return false, fmt.Errorf("rebooting the guest to apply %s: limactl stop: %s; the VM's state is unknown: %v (run `lever up` again)", params, stopErr, serr)
+			return false, fmt.Errorf("rebooting the guest to apply %s: limactl stop: %s; the VM's state is unknown: %v (run `lever start` again)", params, stopErr, serr)
 		case status != "Stopped":
-			return false, fmt.Errorf("rebooting the guest to apply %s: limactl stop: %s; the VM is %q (run `lever up` again)", params, stopErr, status)
+			return false, fmt.Errorf("rebooting the guest to apply %s: limactl stop: %s; the VM is %q (run `lever start` again)", params, stopErr, status)
 		}
 	}
 	if err = l.startVM(ctx, cfg.HostSwap, instDir, warn); err != nil {
-		return false, fmt.Errorf("rebooting the guest to apply %s: limactl start: %w (run `lever up` again: the VM's next boot applies %s)", params, err, params)
+		return false, fmt.Errorf("rebooting the guest to apply %s: limactl start: %w (run `lever start` again: the VM's next boot applies %s)", params, err, params)
 	}
 	return true, nil
 }

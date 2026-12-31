@@ -67,7 +67,7 @@ func TestCheckBrokerAliveNotStarted(t *testing.T) {
 		t.Fatal("no broker.pid must fail the check")
 	}
 	if !strings.Contains(r.fix, "lever apply") {
-		t.Fatalf("fix should point at lever apply/up: %q", r.fix)
+		t.Fatalf("fix should point at lever apply/start: %q", r.fix)
 	}
 }
 
@@ -718,7 +718,7 @@ func TestCheckLeverVersion(t *testing.T) {
 		{"same release, other commit", "0.28.1 (0123456789ab-dirty)", nil, true, "same release 0.28.1 (the release is compared, not the commit)", ""},
 		{"same release, bare label", "0.28.1\n", nil, true, "same release 0.28.1", ""},
 		{"older release", "0.7.0 (26c87cd47dcc)", nil, false, "carries lever 0.7.0 (26c87cd47dcc) but the host lever is 0.28.1 (21ff051f651f)", "make lever-image"},
-		{"newer release", "0.29.0", nil, false, "carries lever 0.29.0 but the host lever is", "lever stop && lever up"},
+		{"newer release", "0.29.0", nil, false, "carries lever 0.29.0 but the host lever is", "lever stop && lever start"},
 		{"release is a prefix of the host's", "0.28", nil, false, "carries lever 0.28 ", "lever apply"},
 		{"no label", "", nil, true, "not checked: no lever_version label on img — the image predates the label", ""},
 		{"blank label", "  \n", nil, true, "not checked: no lever_version label", ""},
@@ -759,7 +759,7 @@ func TestCheckLeverVersionJailABI(t *testing.T) {
 		{"same ABI, same build", hostFull, "4", true, "the same build as the host", "info:", ""},
 		{"same ABI, no version label", "", "4", true, "carries jail ABI 4, the same as the host lever", "built from", ""},
 		{"other ABI, same release", "0.34.2 (0123456789ab)", "3", false,
-			"carries jail ABI 3, built from lever 0.34.2 (0123456789ab) but the host lever (0.34.2 (21ff051f651f)) has jail ABI 4", "", "lever stop && lever up"},
+			"carries jail ABI 3, built from lever 0.34.2 (0123456789ab) but the host lever (0.34.2 (21ff051f651f)) has jail ABI 4", "", "lever stop && lever start"},
 		{"newer ABI", "0.35.0", "5", false, "carries jail ABI 5", "", "make lever-image"},
 		{"blank ABI falls back to the release", "0.34.1 (0123456789ab)", "  ", false,
 			"carries lever 0.34.1 (0123456789ab) but the host lever is 0.34.2 (21ff051f651f)", "", "make lever-image"},
@@ -918,14 +918,14 @@ func TestCheckManagerLive(t *testing.T) {
 		{"running, idle", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "idle", LastActivityEvent: now.Add(-2 * time.Hour)}), nil, true, "activity idle, 2h0m0s ago", ""},
 		{"running, harness error", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "harness_error", LastActivityEvent: now.Add(-5 * time.Minute)}), nil, false, "model, API or auth error", "credential row"},
 		{"running, quota exhausted", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "quota_exhausted", LastActivityEvent: now.Add(-5 * time.Minute)}), nil, false, "rate-limit or quota error", "lever usage"},
-		{"absent", listing(agentrt.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 second"}), nil, false, "no record", "lever up"},
+		{"absent", listing(agentrt.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 second"}), nil, false, "no record", "lever start"},
 		{"suspended", listing(agentrt.Agent{Slug: "assistant", Phase: "suspended"}), nil, false, `phase "suspended"`, "on its conversation"},
 		{"stopped", listing(agentrt.Agent{Slug: "assistant", Phase: "stopped"}), nil, false, `phase "stopped"`, "/resume"},
-		{"starting", listing(agentrt.Agent{Slug: "assistant", Phase: "starting"}), nil, false, `phase "starting"`, "lever up"},
+		{"starting", listing(agentrt.Agent{Slug: "assistant", Phase: "starting"}), nil, false, `phase "starting"`, "lever start"},
 		// An exited container: its code picks the fixed hint.
 		{"exited 70", listing(agentrt.Agent{Slug: "assistant", Phase: "error", ContainerStatus: "Exited (70) 3 seconds ago"}), exited(70), false, "exited with code 70: the tmux server ended", "on its conversation"},
-		{"exited, unknown code", listing(agentrt.Agent{Slug: "assistant", Phase: "error"}), exited(3), false, "exited with code 3", "lever up"},
-		{"error, no container", listing(agentrt.Agent{Slug: "assistant", Phase: "error"}), func(context.Context, string) (int, bool, error) { return 0, false, nil }, false, `phase "error"`, "lever up"},
+		{"exited, unknown code", listing(agentrt.Agent{Slug: "assistant", Phase: "error"}), exited(3), false, "exited with code 3", "lever start"},
+		{"error, no container", listing(agentrt.Agent{Slug: "assistant", Phase: "error"}), func(context.Context, string) (int, bool, error) { return 0, false, nil }, false, `phase "error"`, "lever start"},
 	}
 	for _, c := range cases {
 		r := checkManagerLive(context.Background(), "/lever", "assistant", c.list, c.exit, now)
@@ -962,17 +962,17 @@ func TestCheckManagerImage(t *testing.T) {
 		wantFix    string
 	}{
 		{"same", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}), true, "lever.local/lever-claude:arm64", ""},
-		{"created by an older lever on the bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "oldlocal/lever-claude:arm64"}), false, "assistant (oldlocal/lever-claude:arm64) recorded on an unqualified image name", "lever stop && lever up"},
-		{"same, podman-qualified bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "localhost/oldlocal/lever-claude:arm64"}), false, "unqualified", "lever stop && lever up"},
-		{"unqualified, configured bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever-claude:arm64"}), false, "unqualified", "lever stop && lever up"},
+		{"created by an older lever on the bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "oldlocal/lever-claude:arm64"}), false, "assistant (oldlocal/lever-claude:arm64) recorded on an unqualified image name", "lever stop && lever start"},
+		{"same, podman-qualified bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "localhost/oldlocal/lever-claude:arm64"}), false, "unqualified", "lever stop && lever start"},
+		{"unqualified, configured bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever-claude:arm64"}), false, "unqualified", "lever stop && lever start"},
 		{"a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w", Image: "oldlocal/lever-claude:arm64"}), false, "w (oldlocal/lever-claude:arm64)", "lever worker recycle NAME"},
 		{"a worker with no image", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w"}), false, "w (no image)", "lever worker purge NAME --force"},
 		{"a worker on a digest", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w", Image: "x@sha256:aa"}), true, "as configured", ""},
-		{"drifted", listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", Image: "oldlocal/lever-claude:v1"}), false, "oldlocal/lever-claude:v1", "lever stop && lever up"},
+		{"drifted", listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", Image: "oldlocal/lever-claude:v1"}), false, "oldlocal/lever-claude:v1", "lever stop && lever start"},
 		{"no manager record, a worker on a bare name", listing(agentrt.Agent{Slug: "w", Image: "oldlocal/lever-claude:arm64"}), false, "w (oldlocal/lever-claude:arm64) recorded on an unqualified", "lever worker recycle NAME"},
-		{"drifted manager, a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/other:arm64"}, agentrt.Agent{Slug: "w", Image: "oldlocal/lever-claude:arm64"}), false, "w (oldlocal/lever-claude:arm64)", "lever stop && lever up"},
+		{"drifted manager, a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/other:arm64"}, agentrt.Agent{Slug: "w", Image: "oldlocal/lever-claude:arm64"}), false, "w (oldlocal/lever-claude:arm64)", "lever stop && lever start"},
 		{"no record", listing(agentrt.Agent{Slug: "scratch", Phase: "running", Image: "lever.local/x:1"}), true, "not checked", ""},
-		{"record without image", listing(agentrt.Agent{Slug: "assistant", Phase: "running"}), false, "assistant (no image)", "lever stop && lever up"},
+		{"record without image", listing(agentrt.Agent{Slug: "assistant", Phase: "running"}), false, "assistant (no image)", "lever stop && lever start"},
 		{"list fails", func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, true, "not checked", ""},
 	}
 	if r := checkManagerImage(context.Background(), "/lever", "assistant", "", listing()); r.ok || !strings.Contains(r.fix, "manager.image") {
@@ -1004,7 +1004,7 @@ func TestCheckManagerImage(t *testing.T) {
 func TestCheckClaudeVersionAdvisesNextStart(t *testing.T) {
 	p := doctorProbes{claudeVersion: func(string) (string, error) { return "2.1.240", nil }}
 	got := checkClaudeVersion("img", "", p)
-	if !strings.Contains(got.detail, "lever stop && lever up") || strings.Contains(got.detail, "--fresh") {
+	if !strings.Contains(got.detail, "lever stop && lever start") || strings.Contains(got.detail, "--fresh") {
 		t.Fatalf("detail = %q", got.detail)
 	}
 }
@@ -1147,14 +1147,14 @@ func TestCheckManagerReadOnly(t *testing.T) {
 	}{
 		{"all mounted, probe refused", want, mgr, inspectOf(map[string][]jail.Mount{"cm": full}), refused, true, false, "1 path(s) read-only in \"assistant\", 3 pin(s) mounted (checked live from the guest", ""},
 		{"created before the setting", want, mgr, inspectOf(map[string][]jail.Mount{"cm": {ws}}), refused, false, false,
-			"assistant/tools not mounted read-only: the agent can write it", "lever stop && lever up"},
-		{"entry pin missing", want, mgr, inspectOf(map[string][]jail.Mount{"cm": with(ws, ro)}), refused, false, false, "assistant not pinned: the agent can rename it away", "lever stop && lever up"},
+			"assistant/tools not mounted read-only: the agent can write it", "lever stop && lever start"},
+		{"entry pin missing", want, mgr, inspectOf(map[string][]jail.Mount{"cm": with(ws, ro)}), refused, false, false, "assistant not pinned: the agent can rename it away", "lever stop && lever start"},
 		{"worker pin missing", want, mgr, inspectOf(map[string][]jail.Mount{"cm": {ws, pin, ro, wpins[0]}}), refused, false, false,
-			"workers/w (a worker dir) not pinned: the manager can replace it with a symbolic link and have that worker mount a protected directory", "lever stop && lever up"},
+			"workers/w (a worker dir) not pinned: the manager can replace it with a symbolic link and have that worker mount a protected directory", "lever stop && lever start"},
 		{"entry mounted rw", want, mgr, inspectOf(map[string][]jail.Mount{"cm": with(ws, pin, jail.Mount{Source: "/lever/assistant/tools", Destination: "/workspace/assistant/tools", RW: true})}), refused, false, false,
-			"assistant/tools mounted read-write", "lever stop && lever up"},
+			"assistant/tools mounted read-write", "lever stop && lever start"},
 		{"entry from another source", want, mgr, inspectOf(map[string][]jail.Mount{"cm": with(ws, pin, jail.Mount{Source: "/elsewhere", Destination: "/workspace/assistant/tools"})}), refused, false, false,
-			"assistant/tools mounted from another source", "lever stop && lever up"},
+			"assistant/tools mounted from another source", "lever stop && lever start"},
 		// The false OK the inspect alone gave: the mount is listed, but the host
 		// replaced the directory and writes land in the new one.
 		{"entry replaced on the host", want, mgr, inspectOf(map[string][]jail.Mount{"cm": full}), probeOf(nil, "/workspace/assistant/tools"), false, false,
@@ -1167,7 +1167,7 @@ func TestCheckManagerReadOnly(t *testing.T) {
 		{"foreign namespace", want, mgr, inspectOf(map[string][]jail.Mount{"cm": full}), probeOf(jail.ErrForeignNamespace), false, false, "mount namespace made inside the container", "compromised"},
 		{"probe not wired", want, mgr, inspectOf(map[string][]jail.Mount{"cm": full}), nil, true, true, "live check is not wired", "lever wiring gap"},
 		{"container not running", want, listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "Exited (0) 2 minutes ago", ContainerID: "cm"}),
-			inspectOf(map[string][]jail.Mount{"cm": full}), refused, true, true, "live check did not run (the manager container is not running)", "lever up"},
+			inspectOf(map[string][]jail.Mount{"cm": full}), refused, true, true, "live check did not run (the manager container is not running)", "lever start"},
 		// No id in the listing: the container is found by its name.
 		{"no container id, found by name", want, listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "running"}),
 			inspectOf(map[string][]jail.Mount{"lever--assistant": full}), refused, true, false, "checked live from the guest", ""},
@@ -1264,12 +1264,12 @@ func TestCheckAgentNetwork(t *testing.T) {
 		wantFix    string
 	}{
 		{"all pasta", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "pasta", "proj--w2": "pasta"}), true, "3 agent container(s) run pasta", ""},
-		{"slirp4netns manager (lever#35)", fleet, modesOf(map[string]string{"cm": "slirp4netns", "c1": "pasta"}), false, "assistant (slirp4netns)", "lever stop`, then `lever up"},
-		{"pasta with its own options reaches loopback", fleet, modesOf(map[string]string{"cm": "pasta:--map-host-loopback,169.254.1.2", "c1": "pasta"}), false, "can reach the guest's loopback", "lever stop`, then `lever up"},
-		{"slirp4netns loopback is refused", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "slirp4netns:allow_host_loopback=true"}), false, "w1 (slirp4netns:allow_host_loopback=true)", "lever stop`, then `lever up"},
-		{"pasta lookalike", fleet, modesOf(map[string]string{"cm": "pastax", "c1": "pasta"}), false, "assistant (pastax)", "lever stop`, then `lever up"},
+		{"slirp4netns manager (lever#35)", fleet, modesOf(map[string]string{"cm": "slirp4netns", "c1": "pasta"}), false, "assistant (slirp4netns)", "lever stop`, then `lever start"},
+		{"pasta with its own options reaches loopback", fleet, modesOf(map[string]string{"cm": "pasta:--map-host-loopback,169.254.1.2", "c1": "pasta"}), false, "can reach the guest's loopback", "lever stop`, then `lever start"},
+		{"slirp4netns loopback is refused", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "slirp4netns:allow_host_loopback=true"}), false, "w1 (slirp4netns:allow_host_loopback=true)", "lever stop`, then `lever start"},
+		{"pasta lookalike", fleet, modesOf(map[string]string{"cm": "pastax", "c1": "pasta"}), false, "assistant (pastax)", "lever stop`, then `lever start"},
 		{"host network worker by container name", fleet, modesOf(map[string]string{"cm": "pasta", "proj--w2": "host"}), false, "w2 (host)", "recreated"},
-		{"loopback and host both named", fleet, modesOf(map[string]string{"cm": "slirp4netns", "proj--w2": "host"}), false, "w2 (host)", "lever up"},
+		{"loopback and host both named", fleet, modesOf(map[string]string{"cm": "slirp4netns", "proj--w2": "host"}), false, "w2 (host)", "lever start"},
 		{"no containers", fleet, modesOf(nil), true, "no agent containers", ""},
 		{"inspect failure is not a finding", fleet, modesOf(map[string]string{"cm": "pasta"}, "c1"), true, "could not inspect w1", ""},
 		{"list failure", func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, modesOf(nil), true, "not checked (could not list agents)", ""},
@@ -1372,7 +1372,7 @@ func TestCheckNestedVirt(t *testing.T) {
 	if r := checkNestedVirt(ctx, true, true, guestOK(), "p--m", has); !r.ok {
 		t.Fatalf("all good: %+v", r)
 	}
-	if r := checkNestedVirt(ctx, true, true, guestOK(), "p--m", lacks); r.ok || !strings.Contains(r.fix, "lever stop && lever up") {
+	if r := checkNestedVirt(ctx, true, true, guestOK(), "p--m", lacks); r.ok || !strings.Contains(r.fix, "lever stop && lever start") {
 		t.Fatalf("container lacks kvm: %+v", r)
 	}
 	bad := proc.NewFakeRunner()
@@ -1381,7 +1381,7 @@ func TestCheckNestedVirt(t *testing.T) {
 		t.Fatalf("wrong mode: %+v", r)
 	}
 	// Off on Lima: the manager created while it was on keeps the device.
-	if r := checkNestedVirt(ctx, false, true, guestOK(), "p--m", has); r.ok || !strings.Contains(r.detail, "still has /dev/kvm") || !strings.Contains(r.fix, "lever stop && lever up") {
+	if r := checkNestedVirt(ctx, false, true, guestOK(), "p--m", has); r.ok || !strings.Contains(r.detail, "still has /dev/kvm") || !strings.Contains(r.fix, "lever stop && lever start") {
 		t.Fatalf("off, manager has kvm: %+v", r)
 	}
 	if r := checkNestedVirt(ctx, false, true, guestOK(), "p--m", lacks); !r.ok {

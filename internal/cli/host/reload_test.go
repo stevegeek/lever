@@ -54,7 +54,7 @@ func TestReloadRefusesWhereApplyRefusesOnTheContactGate(t *testing.T) {
 	}
 }
 
-// reload restates the remote-exposure warnings, as apply and up do.
+// reload restates the remote-exposure warnings, as apply and start do.
 func TestReloadPrintsTheRemoteWarnings(t *testing.T) {
 	dir := writeInstance(t, remoteBase+"  trust_forwarded_host: true\n")
 	if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o755); err != nil {

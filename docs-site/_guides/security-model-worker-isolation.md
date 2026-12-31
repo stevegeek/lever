@@ -159,7 +159,7 @@ Two properties a shared namespace would give for free are preserved without it:
   that address in both postures (the closed posture's loopback ACCEPT admits only `127.0.0.0/8`
   and `::1`). `lever apply` refuses a guest whose pasta it does not know, and refuses to change the
   drop-in while containers run, since a running container keeps the pasta it started with: power
-  the jail off with `lever stop`, then `lever up`. The stack e2e checks from inside a worker that
+  the jail off with `lever stop`, then `lever start`. The stack e2e checks from inside a worker that
   the netns gateway, `169.254.1.2` and `host.containers.internal` answer on none of the ports it
   probes, in both postures.
 - **Egress containment.** The allowlist is enforced on the jail's `OUTPUT` chain. pasta's userspace
@@ -203,7 +203,7 @@ a worker mounts only its own subdirectory. What an entry changes, and what still
   when it writes it), every directory between the tree root and the folder, and every worker
   `dir`: a mount point cannot be renamed or removed. lever also walks each folder's path from the
   tree root on the host and refuses a missing folder or a link on the path: before the manager is
-  started or resumed by `lever apply`/`lever up`, and before every worker start and resume. And
+  started or resumed by `lever apply`/`lever start`, and before every worker start and resume. And
   while any folder is configured, the broker starts or resumes a worker (any worker: a worker dir
   the manager swapped for a link to a folder would mount it read-write) only after reading the
   manager container's mounts (its configuration and, for a running manager, the kernel's mount
@@ -243,7 +243,7 @@ a worker mounts only its own subdirectory. What an entry changes, and what still
   when one covers another directory than the host has now.
 
 **Residual risks.** A running agent keeps its mounts until it is recreated: withdrawing access is
-complete only after the purge (or, for the manager, `lever up --fresh`), and the manager's own
+complete only after the purge (or, for the manager, `lever start --fresh`), and the manager's own
 resume is not refused, only reported by doctor. The checks before a mount and the mount itself are
 not atomic; the pins are what close that window, which is why workers wait for them. Writers'
 mounts are checked by configuration only, since a writer is meant to write.
@@ -275,7 +275,7 @@ broker checks. What spawning adds, and how it is held:
   its spawn is driven no more and holds no grants (only destroy reaches it, by that device and
   inode). A manager started before templates were configured lacks the read-only mount: while it
   runs, the broker refuses every worker and spawned agent start and resume, and `lever apply` and
-  `lever doctor` say so. `lever stop`, then `lever up`, gives it the mount, since the manager's
+  `lever doctor` say so. `lever stop`, then `lever start`, gives it the mount, since the manager's
   record follows the config at each start.
 - **Destroy reads the workspace without following it.** It archives and removes only through a
   handle on that directory, so nothing outside the workspace is read or removed. The archive walk

@@ -70,7 +70,7 @@ func samePath(a, b string) bool {
 }
 
 func mismatchError(machine, detail string) error {
-	return fmt.Errorf("orbstack machine %q exists with a mismatched containment config (%s); run 'lever destroy' then 'lever up' to recreate", machine, detail)
+	return fmt.Errorf("orbstack machine %q exists with a mismatched containment config (%s); run 'lever destroy' then 'lever start' to recreate", machine, detail)
 }
 
 // verifyMachineConfig fails closed unless OrbStack's own record of the

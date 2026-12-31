@@ -101,11 +101,11 @@ func TestLifecycleRecordConverge(t *testing.T) {
 	if err := st.RecordConverge("apply", "c1", "v1", at); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordConverge("up", "c2", "v1", at.Add(time.Hour)); err != nil {
+	if err := st.RecordConverge("start", "c2", "v1", at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	l, err := st.LoadLifecycle()
-	if err != nil || l.LastConverge == nil || *l.LastConverge != (ConvergeRecord{By: "up", Config: "c2", Version: "v1", At: at.Add(time.Hour)}) {
+	if err != nil || l.LastConverge == nil || *l.LastConverge != (ConvergeRecord{By: "start", Config: "c2", Version: "v1", At: at.Add(time.Hour)}) {
 		t.Fatalf("last converge: %+v %v", l.LastConverge, err)
 	}
 	if !st.StepMatches("x", "y") {

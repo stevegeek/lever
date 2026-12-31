@@ -239,7 +239,7 @@ func TestStopOnAlreadyStoppedMachineIsHarmless(t *testing.T) {
 	}
 }
 
-// A stopped machine is STARTED (so `up` resumes it), not treated as a no-op.
+// A stopped machine is STARTED (so `start` resumes it), not treated as a no-op.
 
 func TestEnsureMachineStartsStoppedMachine(t *testing.T) {
 	f := proc.NewFakeRunner()

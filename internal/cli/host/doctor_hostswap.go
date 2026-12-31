@@ -19,7 +19,7 @@ import (
 // before doctor warns: past it, the guest stalls on whatever it touches.
 const hostSwapWarnBytes = 1 << 30
 
-const hostSwapRestartFix = "a VM that something else started (`limactl start` by hand, a service at boot) runs outside the no-swap scope until lever starts it again: restart it through lever, `lever stop`, then `lever up` (keeps the manager conversation). lever up starts it in a no-swap systemd user scope when your user lingers (`loginctl enable-linger`) and the user manager can set memory.swap.max; otherwise it warns why not"
+const hostSwapRestartFix = "a VM that something else started (`limactl start` by hand, a service at boot) runs outside the no-swap scope until lever starts it again: restart it through lever, `lever stop`, then `lever start` (keeps the manager conversation). lever start starts it in a no-swap systemd user scope when your user lingers (`loginctl enable-linger`) and the user manager can set memory.swap.max; otherwise it warns why not"
 
 func gib(n int64) string { return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30)) }
 
@@ -203,7 +203,7 @@ func readAsyncPFProbe(ctx context.Context, jr proc.Runner) (asyncPFProbe, error)
 	return parseAsyncPFProbe(res.Stdout), nil
 }
 
-const asyncPFFix = "the stuck tasks do not recover: `lever stop` (or `limactl stop -f <vm>` if it hangs), then `lever up`. That reboot also applies no-kvmapf when `lever apply` reported it pending; keep the VM out of host swap (row \"VM host swap\")"
+const asyncPFFix = "the stuck tasks do not recover: `lever stop` (or `limactl stop -f <vm>` if it hangs), then `lever start`. That reboot also applies no-kvmapf when `lever apply` reported it pending; keep the VM out of host swap (row \"VM host swap\")"
 
 // checkGuestAsyncPF warns when guest tasks are stuck waiting for the host to
 // bring back a page it swapped out (KVM async page faults). A warning only.
@@ -236,7 +236,7 @@ func checkGuestAsyncPF(backendName string, p asyncPFProbe, perr error) checkResu
 	}
 	if hung != "" {
 		return warnResult(name, "no task is stuck now, but "+hung,
-			"if the guest is slow or tasks hang: `lever stop`, then `lever up`; keep the VM out of host swap (row \"VM host swap\")")
+			"if the guest is slow or tasks hang: `lever stop`, then `lever start`; keep the VM out of host swap (row \"VM host swap\")")
 	}
 	detail := "no guest task is waiting on a KVM async page fault"
 	if p.noKVMAPF {

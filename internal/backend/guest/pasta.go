@@ -44,7 +44,7 @@ const (
 // pastaLiveFix ends both of the script's live-change refusals on stderr.
 // The caller recognises the refusal by it as well as by pastaExitLive: the
 // exit status reached lever as 1 through Lima's shell in a live run.
-const pastaLiveFix = "run lever stop, then lever up"
+const pastaLiveFix = "run lever stop, then lever start"
 
 // pastaDropInScript writes the podman drop-in that matches the guest's pasta,
 // deciding in the guest from `pasta --help`. Agents run in their own pasta
@@ -61,7 +61,7 @@ const pastaLiveFix = "run lever stop, then lever up"
 // would change while any container of the run user runs, or podman cannot
 // say, the script changes nothing and fails (exit 4): the operator powers
 // the jail off (`lever stop`), which ends every container, and runs
-// `lever up` again. An unchanged drop-in is left alone.
+// `lever start` again. An unchanged drop-in is left alone.
 func pastaDropInScript() string {
 	var b strings.Builder
 	b.WriteString(`set -e

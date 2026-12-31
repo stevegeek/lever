@@ -101,22 +101,22 @@ warning; `--force`, `--check` and `--adopt` are described in the
 ## 5. Bring it up
 
 ```sh
-lever up
+lever start
 ```
 
-`lever up` runs the plan from step 3 (creating the jail if needed), starts the manager, and hands
+`lever start` runs the plan from step 3 (creating the jail if needed), starts the manager, and hands
 you its terminal. **First boot takes ~10-15 minutes** (runtimes + a multi-GB image load); after
-that a `lever up` after `lever stop` typically takes 1-2 minutes, and one with the manager already
+that a `lever start` after `lever stop` typically takes 1-2 minutes, and one with the manager already
 running only seconds. [System requirements & sizing](/getting-started/requirements/) has the
 numbers per backend and what the first boot downloads.
 
-`up` is idempotent: re-running it resumes a suspended manager and re-attaches. Detach with
-`Ctrl-b d`; the manager keeps running in the jail, and `lever attach` or the next `lever up`
+`start` is idempotent: re-running it resumes a suspended manager and re-attaches. Detach with
+`Ctrl-b d`; the manager keeps running in the jail, and `lever attach` or the next `lever start`
 re-attaches to the same conversation.
 `--fresh` starts a new manager thread; `--no-attach` brings up without attaching.
 
 To reattach without re-provisioning, run `lever attach` from the instance root in a separate
-terminal. It is strictly passive: if the jail is not up it fails with "run `lever up` first".
+terminal. It is strictly passive: if the jail is not up it fails with "run `lever start` first".
 
 If something looks wrong, run `lever doctor`; each failing check prints a fix hint (the full check
 list is in the [CLI reference](/reference/cli/#setup-and-diagnosis)).
@@ -182,15 +182,15 @@ Three levels, from lightest to heaviest:
 | Manager state | still running | suspended, then the VM halts | gone |
 | Disk (image, containers) | untouched | untouched | deleted |
 | Host broker (and remote proxy) | still running | stopped | stopped, staged state cleared |
-| Resume with | `lever up` / `lever attach` | `lever up` (powers back on, **same conversation**) | `lever up` (full re-provision) |
+| Resume with | `lever start` / `lever attach` | `lever start` (powers back on, **same conversation**) | `lever start` (full re-provision) |
 
 `stop` stops the host broker (and the remote proxy), suspends the manager and every running worker
 (best-effort), then powers the jail off; the
-next `lever up` resumes the same manager conversation. `destroy` removes the jail machine
-`lever-<name>`; your tree on disk is untouched, and the next `lever up` re-provisions from scratch.
+next `lever start` resumes the same manager conversation. `destroy` removes the jail machine
+`lever-<name>`; your tree on disk is untouched, and the next `lever start` re-provisions from scratch.
 See the [CLI reference](/reference/cli/#everyday-lifecycle).
 
 `lever stop --keep-vm` does everything `stop` does except power the VM off: the agents are
-suspended and the broker stopped, so the next `lever up` skips the VM boot. The VM
+suspended and the broker stopped, so the next `lever start` skips the VM boot. The VM
 keeps its memory on the host until you power it off; see
 [stopping without powering off](/operations/#stopping-without-powering-off).

@@ -157,7 +157,7 @@ func idleAtPrompt(phase, activity string) *bool {
 }
 
 // operatorWorker decodes an operator worker request into req and resolves
-// its worker. The manager is not a worker here: `lever up` owns it.
+// its worker. The manager is not a worker here: `lever start` owns it.
 func (b *Broker) operatorWorker(w http.ResponseWriter, r *http.Request, verb string, req any, name func() string) (WorkerSpec, bool) {
 	if err := decodeBody(w, r, workerBodyLimit, req); err != nil {
 		b.audit("worker", operatorActor, "deny", verb+": bad body")
@@ -170,7 +170,7 @@ func (b *Broker) operatorWorker(w http.ResponseWriter, r *http.Request, verb str
 	}
 	if !ok {
 		b.audit("worker", operatorActor, "deny", verb+": not a declared worker")
-		refuse(w, ReasonNotAWorker, "not a declared worker (the manager is started with `lever up`)", http.StatusForbidden)
+		refuse(w, ReasonNotAWorker, "not a declared worker (the manager is started with `lever start`)", http.StatusForbidden)
 		return WorkerSpec{}, false
 	}
 	return spec, true

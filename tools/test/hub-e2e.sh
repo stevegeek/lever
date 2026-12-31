@@ -33,7 +33,7 @@
 # streams open (VmHWM, printed; over 64 MiB fails); the chat child killed
 # with the member connected is started again on the same listener and key,
 # and a post after it shows once; a second hub serve on the directory exits
-# and leaves the first serving; lever up and lever stop refuse in one line
+# and leaves the first serving; lever start and lever stop refuse in one line
 # and touch no backend; a hub config with a manager: key, chat off (a held
 # identity lock) and a ca.key in the state directory each make hub serve
 # exit non-zero; the child dies with its parent (SIGTERM and SIGKILL); an

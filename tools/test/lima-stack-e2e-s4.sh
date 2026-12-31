@@ -816,22 +816,22 @@ p = sys.argv[1] + "/instance-id.json"
 d = json.load(open(p))
 d["dir"] = sys.argv[1] + ".orig"
 json.dump(d, open(p, "w"))' "$ST"
-upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
+upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach 2>&1); rc=$?
 printf '%s\n' "$upc" | grep -iE "moved or copied|chat" | head -3 | mask_secrets | cut -c1-250 | sed 's/^/      | /'
-checkx "lever up on a copied state directory succeeds ($rc)" '[ "$rc" = 0 ]'
+checkx "lever start on a copied state directory succeeds ($rc)" '[ "$rc" = 0 ]'
 checkx "and says why chat is off" '[[ "$upc" == *"moved or copied"* ]]'
 checkx "chat is off: the room list answers 503 ($(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/api/rooms"))" '[ "$(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/api/rooms")" = 503 ]'
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
 idn=$(cd "$INST" && "$LEVER" identity new 2>&1); rc=$?
 UUID2=$(printf '%s\n' "$idn" | cardof | s4 field 'd.get("id", "")')
 checkx "lever identity new makes a new identity ($rc, $UUID2)" '[ "$rc" = 0 ] && [ -n "$UUID2" ] && [ "$UUID2" != "$UUID" ]'
-upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
+upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach 2>&1); rc=$?
 OPDMN=$(rid "$OPERATOR" "direct:$NAME")
 r=$(rpost "$OPERATOR" "$OPDMN" "stack e2e post on the new identity")
 checkx "and chat is on again ($rc; $r)" '[ "$rc" = 0 ] && [[ "$OPDMN" == "$UUID2.r"* ]] && [ "${r%% *}" = 201 ]'
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
 rm -rf "$ST" && mv "$ST.orig" "$ST"
-upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
+upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach 2>&1); rc=$?
 checkx "the original state directory back, its identity and history are back ($rc)" '[ "$rc" = 0 ] && [ "$(rid "$OPERATOR" "direct:$NAME")" = "$OPDM" ] && rhist "$OPERATOR" "$OPDM" | s4 hist_ids | grep -qx "$M0"'
 check "the manager runs with its identity" await_agent "$NAME"
 AMDM=$(aroom "$NAME" direct)
@@ -840,8 +840,8 @@ checkx "the manager reads an old message with chat_history" 'ahist "$NAME" "$AMD
 idr=$(cd "$INST" && "$LEVER" identity rotate 2>&1); rc=$?
 k1=$(printf '%s\n' "$idr" | cardof | s4 field 'd.get("key", "")'); k0=$(s4 field 'd.get("key", "")' < "$WORK/card.json")
 checkx "lever identity rotate gives a new key and keeps the UUID ($rc)" '[ "$rc" = 0 ] && [ -n "$k1" ] && [ "$k1" != "$k0" ] && [[ "$idr" == *"$UUID"* ]]'
-upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
-checkx "lever up after the rotation ($rc)" '[ "$rc" = 0 ]'
+upc=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach 2>&1); rc=$?
+checkx "lever start after the rotation ($rc)" '[ "$rc" = 0 ]'
 check "the manager runs with its identity" await_agent "$NAME"
 h=$(ahist "$NAME" "$AMDM")
 checkx "an old message is not returned by chat_history" '[[ "$h" == *"\"messages\""* ]] && ! s4 hist_ids <<<"$h" | grep -qx "$MH"'

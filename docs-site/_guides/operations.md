@@ -8,13 +8,15 @@ Recipes for running an instance day to day.
 
 ## Changing config on a running instance
 
-The broker reads `lever.yaml` **once, at its own startup** — and a re-run of `lever up`/`apply`
-deliberately keeps a healthy broker process running. So editing the config (new worker, new tool,
-changed grants) and re-applying **silently changes nothing at the broker layer**: the symptom is a
-correct-looking config plus unexplained denials ("unknown recipient", 403s for a grant you can see
-in the file).
+The broker reads `lever.yaml` **once, when it starts**. `lever apply` and `lever start` compare the
+running broker with the config: they restart it when a setting it uses changed (a new worker, tool or
+grant) or when the `lever` binary did, and keep it otherwise.
 
-Use `lever reload`:
+They compare only what `lever.yaml` says, not what is in the files it names. After you change such a
+file, a tool's secret for example, they keep the broker, and a tool that read the file at its start
+goes on with the old content.
+
+`lever reload` always restarts the broker, and its tools with it:
 
 ```sh
 lever reload   # stops the broker, re-runs apply on the current config, spawns a fresh broker
@@ -23,18 +25,18 @@ lever reload   # stops the broker, re-runs apply on the current config, spawns a
 It restarts the broker onto the edited config, re-reads the worker declarations, and re-applies
 egress — but leaves the running manager container alone (apply's start-manager sees it already
 running), so the **manager's conversation is preserved** and your TTY is not taken. It's the broker
-half of a `lever stop` + `lever up` without the VM power cycle or the re-attach. CA, keys, and
-enrolments all persist. (A full `lever stop && lever up` still works and additionally power-cycles
+half of a `lever stop` + `lever start` without the VM power cycle or the re-attach. CA, keys, and
+enrolments all persist. (A full `lever stop && lever start` still works and additionally power-cycles
 the VM if you want that.)
 
 A change to the manager's own settings (`manager.image`, `read_only`, `resources`, `model`,
 instructions, `shared_folders`, `nested_virt`) reaches it at its next start, not at a reload of a
-running manager: run `lever stop && lever up`. The conversation is kept, and no `--fresh` is needed
+running manager: run `lever stop && lever start`. The conversation is kept, and no `--fresh` is needed
 ([manager settings applied at the next start](#manager-settings-applied-at-the-next-start)).
 
 reload validates the edited config *before* it stops the broker, so a config typo fails with the
 old broker still serving. If a later step fails (backend, image load), the broker can be briefly
-down until you re-run `lever up` — the same recoverable window as a `stop`+`up` that fails midway.
+down until you re-run `lever start` — the same recoverable window as a `stop`+`start` that fails midway.
 It is the broker restart that picks up the edited worker list.
 
 > **reload adds and changes; it does not remove.** reload re-reads the config so the fresh broker
@@ -90,15 +92,15 @@ it starts again:
 - **The verb is in the manager image.** `lever-manager agent recycle` exists only in a
   `lever-manager` binary of this release or later. Rebuild the image (`make lever-image`, and
   rebuild an instance image built from it), run `lever apply` to load it, then
-  `lever stop && lever up`: the manager gets a new container on the configured image at every
+  `lever stop && lever start`: the manager gets a new container on the configured image at every
   start, and keeps its conversation.
   Until then the manager's old binary has no `recycle` command.
 - **The skill changes on an instance with contact logins.** Setting `recyclable: true` on the
   first worker and running `lever init` changes the manager's `lever-operator` skill. While the
   manager's session was started on the old skill, contacts cannot post to the manager; that ends
-  only when the manager starts fresh (plain `lever up --fresh`, which backs the old conversation
+  only when the manager starts fresh (plain `lever start --fresh`, which backs the old conversation
   up first; `--keep-conversation` would keep the old skill too). Make the config change and the
-  image rebuild together, then run one `lever up --fresh`.
+  image rebuild together, then run one `lever start --fresh`.
 
 - **What is lost:** the worker's conversation. Nothing can resume it afterwards.
 - **What is kept:** the worker's `dir` (its work product). The next piece of work sees the files
@@ -227,7 +229,7 @@ conversation backup end up together, in one private directory per agent,
 and tokens can never name another agent.
 
 - **Restarts.** Spawned agents survive `lever reload`, `lever stop` (which suspends running ones)
-  and `lever up` (which leaves them suspended: resume the ones you need). A broker that stopped in
+  and `lever start` (which leaves them suspended: resume the ones you need). A broker that stopped in
   the middle of a spawn or a destroy settles it when it starts again: a spawn whose agent has a
   runtime record is kept, one without is undone, and a destroy is finished. Until then the agent holds no
   grants and no verb drives it.
@@ -393,7 +395,7 @@ templates:
      worker `dir` and `dir_root` (the manager does not start without it).
   2. Run `lever apply`. It restarts the broker, which refuses to start a run or agent of a
      template with a cache until the manager holds it read-only.
-  3. Restart the manager (`lever stop && lever up`), which then mounts the cache read-only.
+  3. Restart the manager (`lever stop && lever start`), which then mounts the cache read-only.
   4. Run `lever doctor` and check the *manager read-only paths* row is green.
   5. Only then empty the directory and fill it from the host. Content written in it before the
      manager held it read-only is not trusted: the manager could have written it. An existing
@@ -402,7 +404,7 @@ templates:
   it in), never the directory itself: a mount stays on the directory that existed at the start, so
   a replaced one leaves the manager on the old one, and doctor's *manager read-only paths* row
   fails until it restarts. Never hard-link a file into a cache; copy it. Lever looks for hard links
-  that leave a cache only when it creates the manager (a first `lever up`, or `lever up --fresh`),
+  that leave a cache only when it creates the manager (a first `lever start`, or `lever start --fresh`),
   not at each restart, and that walk reads every file, so it is slow on a large cache.
 - **Changing or dropping one.** An agent's mounts are fixed when it is spawned, so a changed cache
   reaches new agents and runs only. A dropped cache stays mounted in the agents and runs that hold
@@ -607,7 +609,7 @@ $ ssh lever-host destroy g-k3f7qa < /dev/null
   that the command runs (a test script, a Makefile) decides that status, so pass a reviewed or
   trusted checkout, or a command that does not trust it.
 - **Once, never twice.** A run is started exactly once. A broker restart while it runs changes
-  nothing: the next list or the minute pass reads its result. A VM restart, or `lever up` after a
+  nothing: the next list or the minute pass reads its result. A VM restart, or `lever start` after a
   crash, ends it as `unknown` (`lost`), never as passed, and never starts it again. `lever stop`
   stops a running one (`stopped`). Suspend, resume, start, restart, recycle, new-session, messages,
   the web terminal, rooms, delegation and restore are refused (`command-run`), at load or at the
@@ -648,7 +650,7 @@ so it gives no agent anything new:
   with no record is created with the task in `F`, else its `task_file` from the config; an existing
   record is resumed; a running worker is left alone.
 - `lever worker resume NAME` brings a worker that is not running back up and waits until it is live.
-  Run it after `lever stop` and `lever up` (which resumes the manager, not the workers), or whenever
+  Run it after `lever stop` and `lever start` (which resumes the manager, not the workers), or whenever
   a send is refused with exit `9`. The messages queued for the worker go out once it is live. It is a no-op for a running worker. It does not start a worker
   that has no record (exit `8`): `lever worker start` does.
 - `lever worker watch NAME [--json]` prints the worker's events from the broker's event log as
@@ -768,7 +770,7 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   tar). Refusals carry the reason in `X-Lever-Reason`, as for the other worker verbs.
 
 To bring workers up with the instance, set `autostart: true` on them in `lever.yaml`. After the
-manager is up, `lever up` and `lever apply` then resume or start each one (a `worker-autostart NAME`
+manager is up, `lever start` and `lever apply` then resume or start each one (a `worker-autostart NAME`
 step each), as `lever worker start NAME` with no `--task-file` would. A worker that doesn't come up
 is a warning naming it and the command to retry; the bring-up still succeeds. Note that this also
 brings back a worker you stopped with `lever worker stop`.
@@ -819,7 +821,7 @@ refused: start it first.
 
 - **Delivery.** The queued messages go out in order on the agent's next start, resume or wake
   through lever (`lever worker resume`, `lever-manager agent resume`, a chat-page wake), and within
-  30 seconds of it running again by any other way (`lever up` for the manager, a re-enrol bounce).
+  30 seconds of it running again by any other way (`lever start` for the manager, a re-enrol bounce).
   Each is sent as a live send would be: the same marker, the same handling of the sender's text,
   and a host record written at delivery, so the recipient's `message_verify` names the sender's own
   kind. Under the marker lever adds `[lever: sent at TIME, queued while you were suspended]` (or
@@ -831,7 +833,7 @@ refused: start it first.
   what `chat_history` would show the agent, back to the last message it was sent or read, over the newest 50.
 - **Waking.** `--wake` on either send also resumes the recipient to deliver now, in the background,
   when the sender may resume it (the operator any declared worker, the manager the workers it may
-  drive; a worker may wake no one, and the manager is only ever brought back by `lever up`) and
+  drive; a worker may wake no one, and the manager is only ever brought back by `lever start`) and
   the running caps and memory budget let it start now. Otherwise the message stays queued and the
   answer says why. A wake that fails later leaves the message queued and tells the sender why.
 - **Limits.** `broker.messaging.queue` sets `max_messages` (20), `max_bytes` (256 KiB of message
@@ -898,7 +900,7 @@ All host-side state lives in `.lever-state/` at the instance root:
 | `broker.out.log` | the broker process's own stdout and stderr (startup, and Go's own lines) | broker won't start |
 | `tool-logs/<tool>.log` | one file per supervised tool (its own stdout/stderr, not shared with the others, and the broker's lines about that tool: held back, or failed to start) | a specific tool misbehaves (never registered, crashed, or returned bad output) and you need forensics without other tools' output in the way |
 | `broker.pid` | the daemonized broker's pid | `lever doctor` reads it for the alive check |
-| `logs/bringup-<command>-<time>.jsonl` | one record per `lever apply`, `lever up` and `lever acceptance`: each step with its time and outcome, and for a failed step the log lines shown with it; the last 10 runs are kept | a bring-up was slow or failed and the terminal output is gone; `lever doctor`'s *last bring-up* row summarises the newest |
+| `logs/bringup-<command>-<time>.jsonl` | one record per `lever apply`, `lever start` and `lever acceptance`: each step with its time and outcome, and for a failed step the log lines shown with it; the last 10 runs are kept | a bring-up was slow or failed and the terminal output is gone; `lever doctor`'s *last bring-up* row summarises the newest |
 
 ### The shape of a log line
 
@@ -949,7 +951,7 @@ their result and, on a failure, `lever-agent: <text>`.
 
 ### Watching a bring-up
 
-`lever apply`, `lever up` and `lever acceptance` list their steps as they run: the jail's
+`lever apply`, `lever start` and `lever acceptance` list their steps as they run: the jail's
 (start VM, guest hardening, guest state, packages and runtimes, egress firewall, nested
 virt), then apply's numbered steps, then the manager's. *Guest state* reads, in two guest calls,
 what the jail steps after it check; on a jail that is already provisioned those steps then say
@@ -1095,7 +1097,7 @@ with the state directory.
 - **`lever doctor`'s `chat rooms` row** counts the live, retired, page and deleted rooms. It fails on
   an own record that does not read (that room refuses every post) and on a chat server that holds a
   newer record than this directory ([records after a restore](/chat-server/#records-after-a-restore)).
-- **A room in `lever.yaml` with a page room's name** hides the page room; `lever up` names it.
+- **A room in `lever.yaml` with a page room's name** hides the page room; `lever start` names it.
 
 ### The instance's identity
 
@@ -1133,10 +1135,10 @@ history stays on the central one. Rooms of other instances are not on the local 
 ### Running under systemd or launchd
 
 Lever ships **no unit file**, and it is not a service in the supervisor's sense.
-`lever up --no-attach` (or `lever apply`) is a one-shot bring-up: it powers the jail on, starts the
+`lever start --no-attach` (or `lever apply`) is a one-shot bring-up: it powers the jail on, starts the
 broker (and the remote proxy) as **detached** host processes with their own pid
 files, and returns. `lever stop` stops those host processes by pid, suspends the manager and the
-running workers, and powers the jail off. Nothing restarts a broker that dies; the next `lever up`,
+running workers, and powers the jail off. Nothing restarts a broker that dies; the next `lever start`,
 `apply` or `reload` starts one.
 
 So do not wrap `lever broker serve` in a unit with a restart policy: `lever stop` and
@@ -1156,7 +1158,7 @@ Description=lever instance myinstance
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/path/to/instance
-ExecStart=/usr/local/bin/lever up --no-attach
+ExecStart=/usr/local/bin/lever start --no-attach
 ExecStop=/usr/local/bin/lever stop
 TimeoutStartSec=15min
 
@@ -1199,7 +1201,7 @@ Every agent, the manager included, is a plain podman container that Lever starts
   one starts a new one.
 - **The home** is `~/.lever/agents/<project>/<name>/home` in the VM (the jail run user's home),
   mounted at `/home/lever`. It holds the conversation. A recycle, purge or destroy deletes a
-  worker's; `lever up --fresh` deletes the manager's, after a conversation backup.
+  worker's; `lever start --fresh` deletes the manager's, after a conversation backup.
 - **The records** are on the host, in `.lever-state/runtime/` (see
   [what lever writes](#what-lever-writes-and-what-to-retain)). A worker's image, workspace,
   mounts, limits, model and auth mode are fixed when its record is created; only a recycle (or
@@ -1207,11 +1209,11 @@ Every agent, the manager included, is a plain podman container that Lever starts
   template's `image` changes (or a Lever release changes the agent image), suspend each
   long-lived agent, run `lever agent update NAME` and resume it: it keeps its name, home,
   workspace and conversation and runs on the new image from then on (see
-  [Moving a long-lived agent to a new image](#moving-a-long-lived-agent-to-a-new-image)). The manager's record is different: `lever up` and
+  [Moving a long-lived agent to a new image](#moving-a-long-lived-agent-to-a-new-image)). The manager's record is different: `lever start` and
   `lever apply` write the config into it before every start of a manager that is not running, so a
-  config change reaches the manager at its next start (`lever stop && lever up`). The broker never
+  config change reaches the manager at its next start (`lever stop && lever start`). The broker never
   writes the manager's shape: its heal resumes the record as it is. With the state directory
-  inside the tree the manager could rewrite these records, so no agent runs at all: `lever up`,
+  inside the tree the manager could rewrite these records, so no agent runs at all: `lever start`,
   `lever apply` and the broker refuse with "the state directory (.lever-state, beside lever.yaml)
   is inside the tree, where the manager could rewrite the agent records (and agents could reach the
   chat store, so chat and messages between agents would be off); keep lever.yaml outside the
@@ -1250,7 +1252,7 @@ and its Jail ABI) therefore reaches an agent only when you move it. For each lon
 
 ```sh
 lever worker suspend NAME         # a running agent is refused
-lever up                          # loads the template's image into the VM, if it is not there yet
+lever start                          # loads the template's image into the VM, if it is not there yet
 lever agent update NAME           # or, over ssh: update NAME
 lever worker resume NAME
 ```
@@ -1281,7 +1283,7 @@ limactl shell lever-<name> podman logs <project>--<agent>   # or: orb -m lever-<
 
 The log holds `lever-agent init`'s own lines (`component=lever-agent cmd=init`), boot's, and the
 sidecars'. It never holds the conversation. `podman ps -a --filter label=lever.agent=<agent>`
-shows the exit code. For the manager, `lever up` and doctor's *manager agent* row print it with
+shows the exit code. For the manager, `lever start` and doctor's *manager agent* row print it with
 a fixed hint ([a manager that died](#a-manager-that-died)):
 
 | Exit | Meaning |
@@ -1302,7 +1304,7 @@ until it is resumed. The code is a hint, not proof: the agent can forge Claude's
 
 A manager whose container exited, was killed (the OOM killer, `podman kill`) or is gone reads
 `error` at once. Nothing restarts it on its own; the broker logs one `ERROR` event. Run
-`lever up`: it writes the config into the record and resumes the manager on its conversation.
+`lever start`: it writes the config into the record and resumes the manager on its conversation.
 Before the resume it prints the container's exit code and init's fixed hint, for example:
 
 ```text
@@ -1314,27 +1316,27 @@ The hints, by code:
 | Code | Hint |
 |---|---|
 | `64` | the start file was missing or invalid (a Lever fault; run `lever doctor`) |
-| `65` | enrolment or harness configuration failed (the broker is unreachable, or the ticket was spent); `lever up` stages a new ticket |
+| `65` | enrolment or harness configuration failed (the broker is unreachable, or the ticket was spent); `lever start` stages a new ticket |
 | `66` | Claude's first-run state could not be written (the home is not writable) |
 | `67` | tmux did not start |
 | `70` | the tmux server ended without Claude's status: a tmux crash or a kill, usually the guest's OOM killer (`sudo dmesg` in the guest; cores in `/var/lib/lever/cores`) |
 | `137` | the container was killed (SIGKILL): the OOM killer, or `podman kill` |
 
 Another code is printed with no hint. A container podman no longer lists (removed, or the guest
-restarted) prints nothing: the record still reads `error`, and `lever up` resumes it the same way.
+restarted) prints nothing: the record still reads `error`, and `lever start` resumes it the same way.
 Doctor's *manager agent* row shows the same code and hint for a manager in `error`, with
-`lever up` as the fix. When the manager dies during `lever up`'s own start gate, the error
+`lever start` as the fix. When the manager dies during `lever start`'s own start gate, the error
 (`came up, then died` or `did not come up`) ends with the same code and hint.
 
 The code comes from the agent's side, so lever only uses it to pick one of these fixed strings.
 
 ## Manager settings applied at the next start
 
-`lever up` and `lever apply` write the config into the manager's record before every start of a
+`lever start` and `lever apply` write the config into the manager's record before every start of a
 manager that is not running: `manager.image`, `read_only`, `shared_folders`, `resources`,
 `model`, the instructions, the skip-permissions switch and `nested_virt`. A running
 manager is never changed: `lever apply` warns that the change waits for its next start. So a
-change to any of them takes effect with `lever stop && lever up`, on the same conversation.
+change to any of them takes effect with `lever stop && lever start`, on the same conversation.
 `--fresh` is not needed for it; use `--fresh` only for a clean home (below). The broker's own
 heal of the manager resumes the record as it is.
 
@@ -1344,7 +1346,7 @@ heal of the manager resumes the record as it is.
   entry, or a worker while the list is set, takes effect at the next start. Edit a protected
   directory in place: replacing it on the host (`rm -rf` and recreate, a rename deploy, a
   `git checkout` that removes it) leaves the running manager's read-only mount on the old
-  directory until its next start. Before every start `lever up` checks that each entry is a real
+  directory until its next start. Before every start `lever start` checks that each entry is a real
   directory reached through no symbolic link, and fails naming the path otherwise. After every
   start lever reads the manager's mounts back from the guest kernel's mount table; on any
   mismatch, or a check that cannot run, it removes the container and the start fails. Doctor's
@@ -1354,7 +1356,7 @@ heal of the manager resumes the record as it is.
 - **`nested_virt`** (Lima on an x86_64 Linux host) — gives the **manager** container `/dev/kvm`;
   workers do not get it. `lever apply` checks the host's KVM `nested` module and
   installs the guest udev rule (`/dev/kvm` mode 0666); a jail VM created without `/dev/kvm` needs a
-  recreate (`lever conversation backup`, `lever destroy`, `lever up`, `lever conversation restore`). Doctor's `nested virt` row
+  recreate (`lever conversation backup`, `lever destroy`, `lever start`, `lever conversation restore`). Doctor's `nested virt` row
   checks the guest device, the manager's device, and that the old podman drop-in that gave every
   container the device is gone (`lever apply` removes it). Lever passes the device as a bind of
   the guest's `/dev/kvm` to itself, after it checks that the guest's `/dev/kvm` is a character
@@ -1375,10 +1377,10 @@ It backs the conversation up, then starts the manager again in a new Claude sess
 record, in the same image, and the new session runs the manager's boot prompt, so the
 manager opens with whatever that prompt asks for (a stand-up, an overview). The prompt is
 `manager.prompt_file` as it is when the command runs, so an edit since the manager was created
-takes effect without `lever up --fresh`. lever reads it before it changes anything: a prompt it
+takes effect without `lever start --fresh`. lever reads it before it changes anything: a prompt it
 cannot read, or one over 96 KiB, stops the command with the manager untouched. With no
-`prompt_file`, the new session starts with no task. A later `lever up` that has to start the
-manager in a new session reads `prompt_file` again. It takes about as long as `lever stop` and `lever up` take for the manager alone. From
+`prompt_file`, the new session starts with no task. A later `lever start` that has to start the
+manager in a new session reads `prompt_file` again. It takes about as long as `lever stop` and `lever start` take for the manager alone. From
 the phone, the [chat page](/remote-access/#the-buttons) has the same action.
 
 What happens, in order:
@@ -1402,11 +1404,11 @@ What happens, in order:
 4. It starts the record in a new session with the boot prompt, and runs the same checks as any
    resume of the manager (the read_only host check, the mount check after the start, then the wait
    for claude's session start). The new session is recorded for the contact gate as
-   `lever up --fresh` records one; when the manager's lever skill cannot be read, it is recorded
+   `lever start --fresh` records one; when the manager's lever skill cannot be read, it is recorded
    on no skill, and contacts cannot post to the manager until it next starts fresh.
 
 From the stop on, the old session cannot be continued by a resume. If a later step fails, the
-manager stays down, and the error names the backup: `lever up` starts the manager (in a new
+manager stays down, and the error names the backup: `lever start` starts the manager (in a new
 session), and `lever conversation restore <id>` after that puts the old conversation back. A new
 conversation is reversible the same way afterwards: `lever conversation restore` with the backup
 it printed puts the old conversation back.
@@ -1444,7 +1446,7 @@ as the command from your terminal does, so contacts can post to the manager afte
 
 - **Busy, locked or not running:** a manager in the middle of a turn, or one that is not running,
   changes nothing. While another command holds the [lifecycle lock](#the-lifecycle-lock) (`lever
-  up`, `apply`, `stop`, `reload`, a new conversation from the chat page, the broker's certificate
+  start`, `apply`, `stop`, `reload`, a new conversation from the chat page, the broker's certificate
   heal) the run waits up to 10 minutes for it. In each case the broker tries again every 10
   minutes for 2 hours from the set time, then gives up for the day.
 - **A failure is not retried** that day. The next day's runs as usual.
@@ -1474,15 +1476,15 @@ tree there is no daily reset.
 The chat page's **Suspend** for the manager stops its container and keeps its conversation; the
 broker, the workers, the chat server and the proxy keep running. **Start** on the page brings it
 back on the same conversation. Messages for it wait in its queue (20 messages, 7 days). The daily
-reset and the broker's re-enrol healer leave it alone. If the proxy is down too, `lever up` on the
+reset and the broker's re-enrol healer leave it alone. If the proxy is down too, `lever start` on the
 host brings the manager back. The page's manager runs (Start, Suspend, Restart, New conversation)
-take the lifecycle lock like `lever up`, log to `.lever-state/logs/conversation-new.log`, and refuse
+take the lifecycle lock like `lever start`, log to `.lever-state/logs/conversation-new.log`, and refuse
 when `lever.yaml` changed since the last apply.
 
 ## The lifecycle lock
 
 Every lever command that changes an instance holds one lock per instance
-(`.lever-state/conversation.lock`) while it does: `lever up`, `apply`, `reload`, `stop`, `destroy`,
+(`.lever-state/conversation.lock`) while it does: `lever start`, `apply`, `reload`, `stop`, `destroy`,
 `acceptance`, `conversation new`, `restore` and `backup`, and the part of `lever attach` that
 detaches other terminals. While one of them runs, another exits `6`,
 names the command that holds the lock (with its pid and start time), and changes nothing: an
@@ -1498,9 +1500,9 @@ Use it in scripts and scheduled runs. lever's own unattended callers wait by def
 conversation from the chat page up to 3 minutes, the daily reset up to 10, and `lever attach` up to
 2.
 
-The attach itself holds no lock: `lever up` lets go of the lock before it attaches you, so a new
+The attach itself holds no lock: `lever start` lets go of the lock before it attaches you, so a new
 conversation from the chat page can run while you are attached; its stop ends your attach, and
-`lever up` says so instead of reporting the manager dead. The broker's heal of an expired manager
+`lever start` says so instead of reporting the manager dead. The broker's heal of an expired manager
 certificate skips while the lock is held (the next lapse retries); it lets go of the lock once the
 resumed manager's container has started with its mounts checked, before it waits for claude to
 start. `lever stop` does not
@@ -1513,19 +1515,19 @@ restore, and the others take no lock: a lock file there would be the agents' to 
 
 ## The manager's conversation across `--fresh`
 
-A config change no longer needs `--fresh`: `lever stop && lever up` applies it on the same
+A config change no longer needs `--fresh`: `lever stop && lever start` applies it on the same
 conversation ([manager settings applied at the next start](#manager-settings-applied-at-the-next-start)).
-`lever up --fresh` is for a clean home. It deletes the manager's record, its container, its start
+`lever start --fresh` is for a clean home. It deletes the manager's record, its container, its start
 directory and its home in the jail, where Claude Code keeps the conversation (`~/.claude/projects`)
 and where the agent kept its settings, memory and skills. The new record gets a new id.
 
-- **`lever up --fresh`** backs the conversation up before it deletes anything: it suspends a
+- **`lever start --fresh`** backs the conversation up before it deletes anything: it suspends a
   running manager, copies its `~/.claude/projects` to `.lever-state/conversations/<id>/` and prints
   the path. If the backup fails, or lever cannot find the manager's home in the jail, nothing is
-  deleted, the manager is resumed and `up` stops: fix the cause, or run
-  `lever up --fresh --no-backup` to discard the conversation without a copy. The new manager
+  deleted, the manager is resumed and `start` stops: fix the cause, or run
+  `lever start --fresh --no-backup` to discard the conversation without a copy. The new manager
   starts a new conversation.
-- **`lever up --fresh --keep-conversation`** does the same, then, once the new manager is live,
+- **`lever start --fresh --keep-conversation`** does the same, then, once the new manager is live,
   suspends it, puts the backed-up transcripts in its home and resumes it, so `claude --continue`
   picks up the old conversation. Use it for a clean home with the old conversation. The new
   manager's boot turn is cut short, and its transcript is moved aside in the manager's home
@@ -1542,7 +1544,7 @@ and where the agent kept its settings, memory and skills. The new record gets a 
   starts a new session, silently. That start does not move the contact baseline (see
   [remote access](/remote-access/)): the session record is not rewritten, so the contact gate
   keeps comparing with the skill of the last recorded session.
-- **Recreating the VM** (`lever destroy`, `lever up`) loses the agent homes too: run
+- **Recreating the VM** (`lever destroy`, `lever start`) loses the agent homes too: run
   `lever conversation backup` first and `lever conversation restore` after. `lever destroy` does
   not touch the state directory.
 
@@ -1562,7 +1564,7 @@ skill is the one on disk; a backup that does not know it refuses contacts until 
 fresh start.
 
 **When not to keep it.** To get rid of a session you no longer trust (a compromise, a prompt
-injection), use plain `lever up --fresh`: `--keep-conversation` brings the session back.
+injection), use plain `lever start --fresh`: `--keep-conversation` brings the session back.
 
 ## Shared folders
 
@@ -1579,7 +1581,7 @@ between workers, build outputs, or reviewed tools that one agent publishes for t
    config only when it starts, and a change to `shared_folders` restarts it.
 3. Give the agents the mount. The manager comes first, because it mounts every folder
    (read-only unless it writes it) and holds the pins that protect the folder: run
-   `lever stop && lever up`, which writes the new mounts into its record at its next start and
+   `lever stop && lever start`, which writes the new mounts into its record at its next start and
    keeps its conversation. Until it has them, the broker refuses to start or resume any worker.
    A worker's mounts are fixed when its record is created, so for each worker,
    `lever worker purge <worker>` (or `lever-manager agent recycle` from the manager for a
@@ -1594,7 +1596,7 @@ restart the manager and recreate the workers whose access changed. Until then th
 record holds access the config withdrew, and doctor fails for any agent that still holds it. Keep a
 removed folder on the host until every worker that mounted it is recreated: a resume needs the mount
 source. The manager drops it at its next start. Adding a **worker** while any folder is configured
-also needs a manager restart (`lever stop && lever up`), as with `manager.read_only`: the manager
+also needs a manager restart (`lever stop && lever start`), as with `manager.read_only`: the manager
 pins every worker dir, and the broker holds back every worker until the running manager has the
 new plan. (Removing one leaves an unused pin, which `lever apply` only
 warns about.)
@@ -1643,7 +1645,7 @@ manager:
   runs its own hooks unless you set `own_hooks: false` on it.
 - **Changing them.** Edit the config and run `lever reload` (or `lever apply`): the broker
   restarts and the manager's envelope is staged again. A running agent keeps the values of its
-  last start; the new ones apply at its next start (`lever stop && lever up` for the manager, a
+  last start; the new ones apply at its next start (`lever stop && lever start` for the manager, a
   stop and a resume for a worker). That holds for a removed setting too: a running agent keeps
   what lever wrote until its next start. `lever apply` warns while the running manager differs,
   and doctor's `claude settings` row compares each running agent with the config.
@@ -1666,7 +1668,7 @@ manager:
   remove the two settings and run `lever apply` to unblock the agent at once.
 - **Images.** Delivery needs the new `lever-agent` in the agent image. Run `make lever-image`
   (and rebuild any instance image built `FROM` it), then put each agent on the new image: the
-  manager with `lever stop && lever up` (it starts on the configured image), a worker with
+  manager with `lever stop && lever start` (it starts on the configured image), a worker with
   `lever worker purge <name>` or a recycle. An older image ignores the block, and doctor's row
   shows the difference.
 
@@ -1697,19 +1699,19 @@ opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%
   every value before it is printed; the host never reads the line or the file back.
 - **Turning it off.** Set `status_line: false` at the top of `lever.yaml` and run `lever apply`;
   each agent drops the line at its next start (for a running manager, `lever apply` warns and
-  `lever stop && lever up` applies it). An agent's own `statusLine`, in its
+  `lever stop && lever start` applies it). An agent's own `statusLine`, in its
   `~/.claude/settings.json` or its image, then applies; while lever's line is on, the managed
   setting wins over it.
 - **Images.** The line needs an agent image built from this lever or later.
 
 ## A frozen attach view
 
-The view `lever attach` (or `lever up`) gives you can freeze, or keep an old terminal's size,
+The view `lever attach` (or `lever start`) gives you can freeze, or keep an old terminal's size,
 while the agent and Claude Code run normally. The usual cause is a stale tmux client: an earlier
 attach whose terminal went away (a closed window, a dropped ssh session, a host that slept) is
 still attached to the agent's tmux session.
 
-By default `lever attach` and `lever up` leave the other terminals attached to the agent alone,
+By default `lever attach` and `lever start` leave the other terminals attached to the agent alone,
 so a second terminal can watch alongside the first. `--detach-others` detaches them before the
 attach, as `tmux attach -d` does, and prints how many it detached. An agent's tmux session, the
 manager's included, has no client of its own: init starts it detached. Only clients a
@@ -1738,7 +1740,7 @@ tmux from trixie-backports, replacing the base image's 3.5a (see
 
 **What happens.** Init reaps the dead server, finds no exit status from claude, stops the
 sidecars and exits 70. The agent reads `error`, and the broker logs one `ERROR` event. A worker
-comes back on the same conversation with a resume. For the manager, `lever up` prints the exit
+comes back on the same conversation with a resume. For the manager, `lever start` prints the exit
 code and its hint before it resumes it on its conversation (see
 [a manager that died](#a-manager-that-died)): 70 is a tmux crash or a kill, usually the guest's
 out-of-memory killer (the guest's `sudo dmesg` names the victim); 137 is a SIGKILL of the whole
@@ -1746,7 +1748,7 @@ container. Lever reads only the exit code, never the container log.
 
 **The core.** In a Lima jail, lever sets the guest's `kernel.core_pattern` to a handler,
 `/usr/local/libexec/lever-core-handler` (with `/etc/sysctl.d/99-lever-core.conf`, converged on every
-apply and up). It keeps the core dump of a process named `tmux: server` (or `tmux`) and drops every
+apply and start). It keeps the core dump of a process named `tmux: server` (or `tmux`) and drops every
 other dump. The cores stay in the guest, in `/var/lib/lever/cores` (root only, mode 0700, files 0600,
 named `core.tmux.<time>.<pid>`); lever never copies one to the host or into a container. A tmux
 server core holds the terminal contents of the agent's panes, and the server's memory besides,
@@ -1833,13 +1835,13 @@ access and restarts the harness with `claude --continue`; both features fight th
   that name the container it ran in. After the next container restart, Claude is started with
   `--continue`, and Claude refuses: "Your most recent conversation moved to a background session
   … registered from another machine or container, so this one can't tell whether it is still
-  running", and exits, which ends the container. `lever apply` or `lever up` then reports the
+  running", and exits, which ends the container. `lever apply` or `lever start` then reports the
   manager `came up, then died`, with the container's exit code. Lever no longer names this cause
   in that error (it reads no container log); doctor's row and the recovery below cover it.
 - **Recovery.** In the agent home (`/home/lever` in the agent's container), move aside the
   `~/.claude/sessions/*.json` records that hold `"kind":"bg"` or a `"parkedJobId"`, and
   `~/.claude/jobs/` and `~/.claude/daemon*`. The conversation transcript is not touched and
-  stays. Then `lever stop && lever up` for the manager, or `lever worker resume NAME` for a worker
+  stays. Then `lever stop && lever start` for the manager, or `lever worker resume NAME` for a worker
   (an agent's home is `~/.lever/agents/<project>/<name>/home` in the VM). While the container runs, doctor's
   `claude background sessions` row counts such records left by another container: they will block
   the next `--continue`.
@@ -1856,10 +1858,10 @@ access and restarts the harness with `claude --continue`; both features fight th
 
 `lever stop --keep-vm` is `lever stop` without the power-off. It stops the broker and the remote
 proxy, suspends the manager and every running worker (the conversation is kept, as with a plain
-stop), and leaves the VM running. The next `lever up` finds the VM already
+stop), and leaves the VM running. The next `lever start` finds the VM already
 up (the *start VM* step reads *already running*), so it skips the VM boot, then starts the broker
 and resumes the manager. Use it for a short break, or overnight when a fast
-morning `lever up` matters more than the memory.
+morning `lever start` matters more than the memory.
 
 The trade-off is memory. A running VM keeps its memory on the host while nothing runs in it:
 with Lima, the memory the guest has used stays allocated to the VM process, up to the
@@ -1870,7 +1872,7 @@ or before a long time away; `lever stop` also powers off a VM that `--keep-vm` l
 
 What stays the same: containment does not change (the VM keeps its egress firewall, and with the
 broker stopped the jail reaches nothing of the host's), and a guest the host kills or restarts
-meanwhile is recovered by the next `lever up` like any other
+meanwhile is recovered by the next `lever start` like any other
 ([recovery after a hard VM kill](#recovery-after-a-hard-vm-kill)).
 
 `--keep-vm` fails (non-zero exit) when it cannot vouch that the agents are suspended: when the
@@ -1900,7 +1902,7 @@ and records what it could not capture instead of failing.
 | `lever stop --keep-vm`, after the agents are suspended and the guest synced | `keep-vm` | `suspended` when every suspend took and the sync worked, else `none` |
 | `lever tree snapshot` | `manual` | `vm-off` when the machine is stopped before and after the walk, else `none` |
 
-lever asks the backend again after the walk: a `lever up` that started meanwhile turns `vm-off`
+lever asks the backend again after the walk: a `lever start` that started meanwhile turns `vm-off`
 into `none`. A failed or incomplete snapshot at stop or destroy is a warning; it never changes
 their exit status. `--no-tree-backup` skips it, `tree_backup.at_stop: false` turns it off, and
 `--machine` never takes one. There is no resident timer: run `lever tree snapshot` from cron or
@@ -2149,8 +2151,8 @@ lever tree snapshot -q; lever tree lock -- sh -c 'restic backup "$LEVER_TREE_BAC
 | Denied *with* a token attached | not granted, expired, or revoked | `tail .lever-state/broker.log` — the deny line names the reason; fix grants in `lever.yaml`, then `lever reload` |
 | "unknown recipient" / new worker invisible | broker still running on the old config | `lever reload` |
 | `msg send` refused "chat is unavailable"; web chat 503 | chat is off: the state directory is inside the tree, moved or copied, the chat server child is down (on a kernel with Landlock, also when its sandbox or self-test fails), or a central server is down or unreachable | `lever doctor` (`chat`, `chat server`, `chat server child`, `chat sandbox` rows) and the `no chat:` line in `broker.log`; after a move `lever identity keep`, for a copy `lever identity new`; for a central server see [a central chat server that is down](#a-central-chat-server-that-is-down) |
-| `lever up`, `apply`, `reload` or `hub serve` refuses: ".lever-state/chat/format says format ..." or ".lever-state/chat/store has no format ..." | the chat store is of another format | run the lever version that wrote it, or move `.lever-state/chat` away and run again: the rooms start empty ([the format of the chat state](/chat-server/#the-format-of-the-chat-state)) |
-| `lever up` or `apply` fails: "config: ... unknown key ... (line N)" | `lever.yaml` has a key this version does not have, or a misspelt one | the line lists the keys it can be; see the [configuration reference](/reference/config/) |
+| `lever start`, `apply`, `reload` or `hub serve` refuses: ".lever-state/chat/format says format ..." or ".lever-state/chat/store has no format ..." | the chat store is of another format | run the lever version that wrote it, or move `.lever-state/chat` away and run again: the rooms start empty ([the format of the chat state](/chat-server/#the-format-of-the-chat-state)) |
+| `lever start` or `apply` fails: "config: ... unknown key ... (line N)" | `lever.yaml` has a key this version does not have, or a misspelt one | the line lists the keys it can be; see the [configuration reference](/reference/config/) |
 | Every call to the chat server fails: "chat: this server speaks protocol 3 and the caller N: ..." | the hub and an instance run different versions of lever | upgrade the hub and every instance it serves together |
 | `lever doctor` `chat` row: an owner's "key is not known yet"; no room of it joined | the pin of that instance has a fingerprint and no card, and no record of it that lists this instance was read yet | give the pin a `card:` (`lever identity card` on that instance), or have that instance make a room with this one |
 | `lever doctor` `chat` row: rooms of an owner refused (`stale`, `rule 4`, ...) | the owner has not signed the room for 72 hours, or its key is not the one pinned here (it rotated its key, or the server is not honest) | for a key: compare `lever identity show` on that instance with `chat.instances` by another channel, and pin the new fingerprint only if its operator confirms it |
@@ -2160,29 +2162,29 @@ lever tree snapshot -q; lever tree lock -- sh -c 'restic backup "$LEVER_TREE_BAC
 | `lever doctor` `operator record` row fails | `.lever-state/chat-operator-seen.json` is not a 0600 regular file of yours: until fixed, no message of another instance counts as an operator's | `chmod 600` it, or move it aside and let the broker write a new one |
 | The page shows "Older messages are hidden" | the room was joined later or reopened, the messages rotated out, or they were dropped: signed with a key this instance forgot (`lever identity rotate --forget`) or with a bad signature (`lever doctor`'s `chat messages` row counts them). Messages of a retired key are not hidden: they show as past | nothing to fix |
 | A message on the page is marked unverified | it is signed by a key of another instance this instance does not pin: an instance not in `chat.instances`, or one whose pin was forgotten | pin that instance (its id and fingerprint from its operator) if you trust it; no agent reads such a message either way |
-| `lever up` or `apply` fails: "stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever up`" | the first bring-up after upgrading to 2.0 writes a pasta drop-in without the loopback mapping, and a running container keeps the mapping it started with | `lever stop` (it powers the jail off, which ends every container), then `lever up`: it writes the new drop-in and resumes the agents, each on its conversation |
+| `lever start` or `apply` fails: "stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever start`" | the first bring-up after upgrading to 2.0 writes a pasta drop-in without the loopback mapping, and a running container keeps the mapping it started with | `lever stop` (it powers the jail off, which ends every container), then `lever start`: it writes the new drop-in and resumes the agents, each on its conversation |
 | A worker reads phase `error` | its container exited, died or is gone (Claude exited, init failed, the guest restarted) | `podman logs <project>--<name>` in the jail and the exit code ([an agent that did not start](#an-agent-that-did-not-start)); `lever worker resume NAME` continues its conversation |
-| `lever up` or `apply` fails: "the state directory is inside the tree, where the manager could rewrite the agent records"; every agent verb of the broker answers 502 | `.lever-state` (beside `lever.yaml`) lies inside `tree`, where the manager could rewrite the agent records, so no agent runs | keep `lever.yaml` outside the tree (move the instance, or point `tree` elsewhere), then `lever up` |
+| `lever start` or `apply` fails: "the state directory is inside the tree, where the manager could rewrite the agent records"; every agent verb of the broker answers 502 | `.lever-state` (beside `lever.yaml`) lies inside `tree`, where the manager could rewrite the agent records, so no agent runs | keep `lever.yaml` outside the tree (move the instance, or point `tree` elsewhere), then `lever start` |
 | 503 `tool <name>: backend unavailable` on a tool call | the tool's server isn't listening | `grep backend_unavailable .lever-state/broker.log` names the backend and the error; `lever doctor` (`tool backends` row); start your server |
 | `lever apply` fails: "the broker on 127.0.0.1:8444 belongs to another lever instance" | another instance on this host uses the same broker ports | give this instance its own `broker.jail_port` and `broker.admin_port`; see [two instances on one host](#two-instances-on-one-host) |
-| `lever up` fails naming a `manager.read_only` entry or a pinned directory ("config: manager.read_only entry …" or "config: <dir> (pinned while …)") | before every start of the manager, lever checks that each read_only entry and each pinned directory is a real directory reached through no symbolic link. One is missing, or it (or a parent) was replaced by a link, perhaps by an agent | restore the directory as a real directory, or remove the entry from `lever.yaml`; then `lever up`. A removed entry is dropped from the manager at that start |
-| `lever up` exits **3**: "start-manager: resume of the manager failed. lever did NOT delete the manager …" | podman could not start the manager's container (a missing image, a podman fault in the guest). lever keeps the record and the conversation; it never starts a fresh manager on its own after a failed resume | run `lever up` again — a transient failure clears; `lever doctor` (manager row) for the cause. To give the session up, run `lever up --fresh` (it backs the conversation up first; `--keep-conversation` resumes the new manager on it). In a script, test the exit code (3), not the text: the message ends with the runtime's own words after "Cause:" |
-| `lever up --fresh` fails: "start-manager: --fresh: deleting manager … failed, so nothing was created and no enrolment ticket was staged" | podman could not confirm that the old manager's container is gone. That container mounts the tree and could redeem the new manager's enrolment ticket, so lever keeps the record, stages no ticket and creates nothing. The conversation was backed up before the delete | in the guest, as the jail user: `podman ps -a --filter name='^<project>--<manager>$'`; if it is still listed, `podman rm -f <project>--<manager>`; then `lever up --fresh` again |
-| Changed `manager.image` (or rebuilt under a new tag) but the manager still runs the old image; doctor's `manager image` row fails | a running manager keeps its container, and with it its image, until its next start | `lever stop && lever up`: the manager starts on the configured image, on the same conversation |
-| Doctor's `agent lever version` row fails | the agent image's in-jail code does not match the host `lever`: its `lever_jail_abi` label differs from the host's jail ABI (or, on an image without that label, its `lever_version` release differs). The tag names only the arch, so any `make lever-image` on the host (a throwaway instance, another checkout) replaces it. A release that changed no in-jail code keeps the jail ABI, so the row passes and shows the release difference as information | rebuild from the host lever's source: `make lever-image LEVER_IMAGE_FORCE=1`, then any instance image built `FROM` it; `lever apply`; `lever stop && lever up` to start the manager on it (the conversation is kept) |
-| On `lima` with `egress: open`, every agent turn ends in `Request timed out` (about 4.5 min) while `lever up` looks fine; doctor's `guest DNS` row fails | the guest resolver is a nat DNAT to the host alias on a per-boot port, which the `LEVER_EGRESS` alias DROP swallowed (lever < 0.22.2, lever#34); in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows the `-d <alias> DROP` counter climbing with every lookup | upgrade lever and re-run `lever apply` — the open posture now ACCEPTs the live `LIMADNS` DNAT targets ahead of the alias DROP; `lever doctor`'s `guest DNS` row confirms a lookup completes |
-| Doctor's `manager agent` row says the manager is `stalled` over an `Up` container | the manager reported `working` and nothing was heard from it for 15 minutes: it cannot reach the model API (guest DNS, an outage), its credential expired, or a turn is stuck. An idle manager at its prompt is not failed | `lever attach` shows the harness (a stuck call ends in `Request timed out`); check the `guest DNS` and credential rows; `lever stop` then `lever up` restarts the harness |
-| Doctor's `manager agent` row: the manager is stopped, or `lever up` logs that a stopped manager starts in a new claude session | the record was stopped (`lever conversation new` stops it to end a session, and leaves it stopped when a later step fails); a stopped record's next start is a new session | `lever up`, then `lever attach` and `/resume` to pick the old conversation (it stays in the agent home) |
-| `lever-manager agent resume <w>` returns 502 after `lever stop && lever up`; the audit detail ends in `statfs …/lever/tickets/<w>: no such file or directory` | the worker's ticket directory is a tmpfs under the run user's `XDG_RUNTIME_DIR` and the jail restart emptied it; before 0.22.4 the resume verb never re-staged a ticket (lever#36) | upgrade lever; on an older version, stage one through the admin route (`curl -X POST 127.0.0.1:8444/worker-ticket -d '{"worker":"<w>"}'`) and resume again |
-| `lever apply`/`up` fails at `load-image`: "payload does not match any of the supported image formats … trying to reuse blob … readlink …/overlay/l/: no such file or directory", maybe after podman's "storage corruption might have occurred" | the jail's podman store holds a damaged layer left by an earlier failed or interrupted load, and podman picked it to reuse; the image archive is fine. Doctor's *podman storage* row counts the layers no image uses | back up the guest's `~/.lever/agents`, then as the jail user `podman system reset --force`, then `lever up` without `--fresh`: see [recovering the jail's podman store](#recovering-the-jails-podman-store) |
-| `lever up` prints that the manager reads `error` and its container exited with code 70 | the tmux server in the manager's container ended under claude: a crash, or a kill, usually the guest's OOM killer | nothing more: `lever up` resumes it on its conversation. `sudo dmesg` in the guest names an OOM victim; in a Lima jail the guest keeps a crash core in `/var/lib/lever/cores` (see [tmux server crashes](#tmux-server-crashes) and [a manager that died](#a-manager-that-died)) |
+| `lever start` fails naming a `manager.read_only` entry or a pinned directory ("config: manager.read_only entry …" or "config: <dir> (pinned while …)") | before every start of the manager, lever checks that each read_only entry and each pinned directory is a real directory reached through no symbolic link. One is missing, or it (or a parent) was replaced by a link, perhaps by an agent | restore the directory as a real directory, or remove the entry from `lever.yaml`; then `lever start`. A removed entry is dropped from the manager at that start |
+| `lever start` exits **3**: "start-manager: resume of the manager failed. lever did NOT delete the manager …" | podman could not start the manager's container (a missing image, a podman fault in the guest). lever keeps the record and the conversation; it never starts a fresh manager on its own after a failed resume | run `lever start` again — a transient failure clears; `lever doctor` (manager row) for the cause. To give the session up, run `lever start --fresh` (it backs the conversation up first; `--keep-conversation` resumes the new manager on it). In a script, test the exit code (3), not the text: the message ends with the runtime's own words after "Cause:" |
+| `lever start --fresh` fails: "start-manager: --fresh: deleting manager … failed, so nothing was created and no enrolment ticket was staged" | podman could not confirm that the old manager's container is gone. That container mounts the tree and could redeem the new manager's enrolment ticket, so lever keeps the record, stages no ticket and creates nothing. The conversation was backed up before the delete | in the guest, as the jail user: `podman ps -a --filter name='^<project>--<manager>$'`; if it is still listed, `podman rm -f <project>--<manager>`; then `lever start --fresh` again |
+| Changed `manager.image` (or rebuilt under a new tag) but the manager still runs the old image; doctor's `manager image` row fails | a running manager keeps its container, and with it its image, until its next start | `lever stop && lever start`: the manager starts on the configured image, on the same conversation |
+| Doctor's `agent lever version` row fails | the agent image's in-jail code does not match the host `lever`: its `lever_jail_abi` label differs from the host's jail ABI (or, on an image without that label, its `lever_version` release differs). The tag names only the arch, so any `make lever-image` on the host (a throwaway instance, another checkout) replaces it. A release that changed no in-jail code keeps the jail ABI, so the row passes and shows the release difference as information | rebuild from the host lever's source: `make lever-image LEVER_IMAGE_FORCE=1`, then any instance image built `FROM` it; `lever apply`; `lever stop && lever start` to start the manager on it (the conversation is kept) |
+| On `lima` with `egress: open`, every agent turn ends in `Request timed out` (about 4.5 min) while `lever start` looks fine; doctor's `guest DNS` row fails | the guest resolver is a nat DNAT to the host alias on a per-boot port, which the `LEVER_EGRESS` alias DROP swallowed (lever < 0.22.2, lever#34); in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows the `-d <alias> DROP` counter climbing with every lookup | upgrade lever and re-run `lever apply` — the open posture now ACCEPTs the live `LIMADNS` DNAT targets ahead of the alias DROP; `lever doctor`'s `guest DNS` row confirms a lookup completes |
+| Doctor's `manager agent` row says the manager is `stalled` over an `Up` container | the manager reported `working` and nothing was heard from it for 15 minutes: it cannot reach the model API (guest DNS, an outage), its credential expired, or a turn is stuck. An idle manager at its prompt is not failed | `lever attach` shows the harness (a stuck call ends in `Request timed out`); check the `guest DNS` and credential rows; `lever stop` then `lever start` restarts the harness |
+| Doctor's `manager agent` row: the manager is stopped, or `lever start` logs that a stopped manager starts in a new claude session | the record was stopped (`lever conversation new` stops it to end a session, and leaves it stopped when a later step fails); a stopped record's next start is a new session | `lever start`, then `lever attach` and `/resume` to pick the old conversation (it stays in the agent home) |
+| `lever-manager agent resume <w>` returns 502 after `lever stop && lever start`; the audit detail ends in `statfs …/lever/tickets/<w>: no such file or directory` | the worker's ticket directory is a tmpfs under the run user's `XDG_RUNTIME_DIR` and the jail restart emptied it; before 0.22.4 the resume verb never re-staged a ticket (lever#36) | upgrade lever; on an older version, stage one through the admin route (`curl -X POST 127.0.0.1:8444/worker-ticket -d '{"worker":"<w>"}'`) and resume again |
+| `lever apply`/`start` fails at `load-image`: "payload does not match any of the supported image formats … trying to reuse blob … readlink …/overlay/l/: no such file or directory", maybe after podman's "storage corruption might have occurred" | the jail's podman store holds a damaged layer left by an earlier failed or interrupted load, and podman picked it to reuse; the image archive is fine. Doctor's *podman storage* row counts the layers no image uses | back up the guest's `~/.lever/agents`, then as the jail user `podman system reset --force`, then `lever start` without `--fresh`: see [recovering the jail's podman store](#recovering-the-jails-podman-store) |
+| `lever start` prints that the manager reads `error` and its container exited with code 70 | the tmux server in the manager's container ended under claude: a crash, or a kill, usually the guest's OOM killer | nothing more: `lever start` resumes it on its conversation. `sudo dmesg` in the guest names an OOM victim; in a Lima jail the guest keeps a crash core in `/var/lib/lever/cores` (see [tmux server crashes](#tmux-server-crashes) and [a manager that died](#a-manager-that-died)) |
 | The attach view is frozen (or keeps an old terminal's size) while the agent works | a stale tmux client: an earlier attach whose terminal went away is still attached | `Ctrl-L`; else `Ctrl-b d` and `lever attach --detach-others`, which detaches the stale client (a plain `lever attach` leaves it attached; see [a frozen attach view](#a-frozen-attach-view)); `Esc` leaves Claude Code's background-agent view if a stray key opened it |
 | Manager boots into a stale/odd state | suspect the tree, not the thread | see [security-model §5.1](/security-model/config-trust/) — `--fresh` resets the conversation, not the tree |
 | Doctor nags `skipped-modified` about a SKILL.md / CLAUDE.md you customized on purpose | your edits aren't recorded as accepted | `lever init --adopt` — records them as your baseline (host-side); doctor then passes, and any change *past* that baseline still fails as "modified since adoption" (tamper signal preserved) |
-| `lever up` printed `is up.` but the manager is dead moments later, or doctor's `manager agent` row fails | the harness died after its container started: a failed boot in `lever-agent init` (enrolment, Claude Code's settings), a Claude that exits at once, a killed tmux server | after a start or resume, `lever up` waits until claude's tmux pane in the manager container is alive (up to 2 min: init runs boot first), then until claude reports that its session started (lever's `claude-ready` hook, up to 2 min more), and reports the manager up as soon as it has. A claude whose pane stays alive but which never reports in the 2 min (a dialog that waits for a key before its session starts, a `/tmp` claude cannot write, hooks disabled in its settings) is not failed: lever falls back to the 3 s settle window and its second look at the pane and container, and if they pass reports the manager up with a warning; `lever attach` shows what claude waits at. A death during that window still fails. `lever up` on a terminal attaches to a manager it has just created as soon as the pane is alive, and to a resumed one after the same wait as without a terminal. Either way `up` looks at the manager again after you detach, reporting `is not running after the attach ended` with what it saw; `--no-attach` and `lever apply` always wait. It reports `came up, then died` when the container stops, the record leaves running, or the pane dies before the report; a claude that exits before it comes up while tmux still answers is `came up, then died: claude exited before it came up`. It reports `did not come up` when the container runs but no tmux server answers in it after the wait (init's boot still running or hung). When the container exited, the error ends with its exit code and init's fixed hint ([a manager that died](#a-manager-that-died)). The container log in the guest (`podman logs <project>--<manager>`) holds init's last lines. Fix the cause, then `lever up` again |
-| `lever up` (or `apply`) warns `the manager's claude never reported its session start to lever` | claude's tmux pane stayed alive for 2 min, but lever's `claude-ready` hook never wrote its file: claude most likely waits at a dialog before its session starts (a trust, login or update prompt), cannot write `/tmp` in the container, or runs with hooks disabled in its settings. With no readiness signal lever used the 3 s settle window and a second look at the pane (or, when the pane cannot be read, the container) instead, and counted the manager up | `lever attach` shows what claude waits at; answer or fix it. Check that `/tmp` in the manager image is writable and that the agent's `claude_settings` do not disable hooks. A death during the window still fails the start |
-| `lever up` (or `apply`) prints `start-manager: manager "<name>" still starting — …; 45s elapsed` | a manager start takes a while: the container start, init's boot and claude's start up to its session start can run over a minute | nothing: it prints a line about every 15 s with what it waits for, the record's phase and container, and the time since the start. A line that repeats the same stage for minutes names where it is stuck |
-| The manager start fails (`claude exited before it came up`, or `came up, then died`) and doctor's `claude background sessions` row warns | the conversation was moved into a Claude Code background session (`/background`, `/bg`, the left-arrow key) before the last restart; its session records name the old container, and `claude --continue` refuses | move the stale records aside in the agent home, then `lever stop && lever up`; see [background sessions and /login](#background-sessions-and-login) |
+| `lever start` printed `is up.` but the manager is dead moments later, or doctor's `manager agent` row fails | the harness died after its container started: a failed boot in `lever-agent init` (enrolment, Claude Code's settings), a Claude that exits at once, a killed tmux server | after a start or resume, `lever start` waits until claude's tmux pane in the manager container is alive (up to 2 min: init runs boot first), then until claude reports that its session started (lever's `claude-ready` hook, up to 2 min more), and reports the manager up as soon as it has. A claude whose pane stays alive but which never reports in the 2 min (a dialog that waits for a key before its session starts, a `/tmp` claude cannot write, hooks disabled in its settings) is not failed: lever falls back to the 3 s settle window and its second look at the pane and container, and if they pass reports the manager up with a warning; `lever attach` shows what claude waits at. A death during that window still fails. `lever start` on a terminal attaches to a manager it has just created as soon as the pane is alive, and to a resumed one after the same wait as without a terminal. Either way `start` looks at the manager again after you detach, reporting `is not running after the attach ended` with what it saw; `--no-attach` and `lever apply` always wait. It reports `came up, then died` when the container stops, the record leaves running, or the pane dies before the report; a claude that exits before it comes up while tmux still answers is `came up, then died: claude exited before it came up`. It reports `did not come up` when the container runs but no tmux server answers in it after the wait (init's boot still running or hung). When the container exited, the error ends with its exit code and init's fixed hint ([a manager that died](#a-manager-that-died)). The container log in the guest (`podman logs <project>--<manager>`) holds init's last lines. Fix the cause, then `lever start` again |
+| `lever start` (or `apply`) warns `the manager's claude never reported its session start to lever` | claude's tmux pane stayed alive for 2 min, but lever's `claude-ready` hook never wrote its file: claude most likely waits at a dialog before its session starts (a trust, login or update prompt), cannot write `/tmp` in the container, or runs with hooks disabled in its settings. With no readiness signal lever used the 3 s settle window and a second look at the pane (or, when the pane cannot be read, the container) instead, and counted the manager up | `lever attach` shows what claude waits at; answer or fix it. Check that `/tmp` in the manager image is writable and that the agent's `claude_settings` do not disable hooks. A death during the window still fails the start |
+| `lever start` (or `apply`) prints `start-manager: manager "<name>" still starting — …; 45s elapsed` | a manager start takes a while: the container start, init's boot and claude's start up to its session start can run over a minute | nothing: it prints a line about every 15 s with what it waits for, the record's phase and container, and the time since the start. A line that repeats the same stage for minutes names where it is stuck |
+| The manager start fails (`claude exited before it came up`, or `came up, then died`) and doctor's `claude background sessions` row warns | the conversation was moved into a Claude Code background session (`/background`, `/bg`, the left-arrow key) before the last restart; its session records name the old container, and `claude --continue` refuses | move the stale records aside in the agent home, then `lever stop && lever start`; see [background sessions and /login](#background-sessions-and-login) |
 | Doctor fails "modified since adoption" | something changed a scaffold after you adopted it — possibly an agent (the tree is agent-writable) | review the diff first; if the change is yours, re-run `lever init --adopt`; if not, `lever init --force` restores framework content |
 
 ## Two instances on one host
@@ -2214,7 +2216,7 @@ instance A's admin port in instance B's `allow_ports` hands B's agents A's unaut
 API.
 
 **A broker is never shared.** Each instance has a random instance id, made on first use in
-`.lever-state/instance-id.json`, and its broker reports it on `/epoch`. `lever apply`, `up` and
+`.lever-state/instance-id.json`, and its broker reports it on `/epoch`. `lever apply`, `start` and
 `reload` reuse or restart a running broker only when it reports this instance's id (or, for a broker
 from an older lever, as below). When another instance's broker answers on the configured admin port,
 they stop with an error that names the ports to change, and leave that broker running. `lever
@@ -2259,7 +2261,7 @@ to `.gitignore` when the instance root is a repository. Details:
 [`image_tar`](/reference/config/#manager).
 
 To upgrade the image, replace the archive and run `lever apply` (the digest changes, so it
-streams), then `lever up --fresh` to recreate the manager onto it — a plain `up` (or `stop && up`)
+streams), then `lever start --fresh` to recreate the manager onto it — a plain `start` (or `stop && start`)
 resumes the record on the image it was created with.
 
 ## Health: is the instance up?
@@ -2290,7 +2292,7 @@ An instance is three things on the host and one in the VM.
 | **Config and boot files** | `lever.yaml` and every file it names at the instance root: prompts, instructions, `image_tar` archives, `templates_dir`, `image_build` contexts, and the secret files (`api_key_file`, `oauth_token_file`, the operator's signing key, wherever they live) | any time: lever reads them (`lever init` and `lever apply` write only scaffolds and `.lever-state`) | **yes** |
 | **State** | `.lever-state/` (below) | after `lever stop`, for a consistent copy; a copy of a running instance catches each file at its own moment (JSON files are replaced by rename, but a log being appended can end in a half line, and two files may disagree) | **yes** |
 | **The tree** | the directory `tree:` names: the agents' workspaces | `lever tree snapshot` once [`tree_backup`](#tree-backups) is on, or a copy after `lever stop` | **yes** |
-| **The VM** | the agents' homes (each conversation), the container images, podman's store | not copied: `lever up` makes it again | no; see below |
+| **The VM** | the agents' homes (each conversation), the container images, podman's store | not copied: `lever start` makes it again | no; see below |
 
 Inside `.lever-state/`:
 
@@ -2329,7 +2331,7 @@ broker's own backups of spawned agents are described under [Idle agents and back
    instance had. (`instance-id.json` names the state directory the instance was made for, so a
    different path is [another instance](#two-instances-on-one-host), not a restore.) Put the
    `image_tar` archives back too, or build them again.
-3. `lever up` (or `lever apply` from a script). It creates the VM, loads the images, starts the
+3. `lever start` (or `lever apply` from a script). It creates the VM, loads the images, starts the
    broker with the restored CA and key, and starts the manager on a new conversation.
 4. `lever conversation restore` puts the manager's newest backup into it.
 5. `lever agent archives`, then `lever agent restore NAME` for each destroyed agent to bring back (each
@@ -2342,7 +2344,7 @@ is back.
 
 ## Installing and upgrading without a terminal
 
-Everything here runs from a script: `lever apply` is `lever up` without the attach, and
+Everything here runs from a script: `lever apply` is `lever start` without the attach, and
 `lever health --json` is its check.
 
 **Install, at a pinned version** (`VERSION` such as `2.0.0`; Linux or macOS, `OS` and `ARCH` as the release names them):
@@ -2379,7 +2381,7 @@ lever apply && lever health --json
 ```
 
 - **The manager** is started again by `apply` on the same conversation, on the image `lever.yaml`
-  names now (a manager keeps what it started with while it runs; `lever stop` and `lever up` is how
+  names now (a manager keeps what it started with while it runs; `lever stop` and `lever start` is how
   a change reaches it).
 - **Workers and spawned agents** stay suspended after the stop and the upgrade, until the manager,
   `lever worker resume`, the ssh `resume` or `autostart` resumes them. A resume runs the image in the
@@ -2389,8 +2391,8 @@ lever apply && lever health --json
 - **Nothing is lost:** conversations, workspaces, queued messages and archives are all in the state or the VM's
   disk, which a stop keeps.
 - **Start the VM through lever.** A VM that something else started (`limactl start` by hand, after a
-  host reboot or an upgrade of Lima) runs its qemu outside the no-swap scope `lever up` puts it in, and
-  `lever doctor` then warns about host swap. `lever stop` and `lever up` clear it.
+  host reboot or an upgrade of Lima) runs its qemu outside the no-swap scope `lever start` puts it in, and
+  `lever doctor` then warns about host swap. `lever stop` and `lever start` clear it.
 
 The stack e2e covers this with a suspended spawned agent: it stays suspended across the stop and the
 `apply`, keeps its home and resumes on it.
@@ -2419,7 +2421,7 @@ ARG MISE_VERSION
 RUN ...
 ```
 
-`lever up` and `lever apply` build what is missing, as the step `build-image` (with progress, like
+`lever start` and `lever apply` build what is missing, as the step `build-image` (with progress, like
 `load-image`), inside the VM and on the manager's image, after the images are loaded. Packages
 download, so the instance's egress must be open. The build is not given a credential or the
 broker, and `--pull=never` means the only image it can start from is `${BASE}`. The image's name is
@@ -2428,11 +2430,11 @@ image, Lever's version and the Jail ABI. So:
 
 - the same recipe is the same image and is built once;
 - after a Lever upgrade (a new version, often a new Jail ABI) or any change to the recipe, the next
-  `lever up` builds a new image, and agents spawned from then on run it;
+  `lever start` builds a new image, and agents spawned from then on run it;
 - agents already running keep their image; to move a long-lived one, [update it](#moving-a-long-lived-agent-to-a-new-image);
 - older built images that no agent record uses are removed after a build.
 
-A failed build fails the `lever up` with the template's name; its full output is in
+A failed build fails the `lever start` with the template's name; its full output is in
 `.lever-state/image-builds/<template>.log`, and `lever doctor` shows each template's image as built,
 not built yet or failed (and agents still on an older one). A recipe's context holds regular files
 and directories only, so a link refuses it. The base image's identity counts, too: when the
@@ -2440,7 +2442,7 @@ manager's image comes from an `image_tar`, a new archive is a new base.
 
 Some limits to know. The recipe's directory must sit beside the tree, never above it. The name of an
 image is made when the config loads, from the files as they are then: a file changed before the
-build ends the build (run `lever up` again). A base image loaded from the host's Docker (no
+build ends the build (run `lever start` again). A base image loaded from the host's Docker (no
 `image_tar`) that is rebuilt under the same name is not seen as a change; a new Lever version, or
 an `image_tar` archive, is. The build's `RUN` steps use the VM's own network, so they can reach
 what the VM reaches; a recipe is as trusted as the `lever.yaml` that names it. Older built images
@@ -2449,7 +2451,7 @@ are removed only after a build, and only for templates still in the config.
 **Moving an `image_tar` template to a recipe.** Put the project's Containerfile and the files it
 copies in a directory at the instance root, change its first line to `ARG BASE` and `FROM ${BASE}`
 (where it had `FROM lever-claude:<tag>`), and replace the template's `image` and `image_tar` with
-`image_build: {context: <dir>}`. `lever up` builds it. Agents spawned before the change keep the old image until
+`image_build: {context: <dir>}`. `lever start` builds it. Agents spawned before the change keep the old image until
 you update them.
 
 ## Recovering the jail's podman store
@@ -2457,7 +2459,7 @@ you update them.
 The agent images and containers live in the jail's rootless podman store. That store can be
 damaged in a way that the image archive is not, and then every image load fails.
 
-**Symptoms.** `lever apply` or `lever up` fails at `load-image`, and podman's error (lever prints
+**Symptoms.** `lever apply` or `lever start` fails at `load-image`, and podman's error (lever prints
 its last lines) says `payload does not match any of the supported image formats`, with a cause like
 `trying to reuse blob … reading layer … creating file-getter: readlink …/overlay/l/: no such file or
 directory`, often after podman's warning that storage corruption might have occurred. Doctor's
@@ -2489,16 +2491,16 @@ the store by hand corrupts it further.
 
 `podman system reset --force` deletes the whole podman store of the user who runs it.
 
-- **Lost:** every image in the jail (`lever up` loads the configured images again, from `image_tar`
+- **Lost:** every image in the jail (`lever start` loads the configured images again, from `image_tar`
   or the host Docker store, and warms them, which takes a few minutes for a large image); every
   container, the manager's and the workers', with anything written inside a container outside
   its mounts (packages an agent installed at run time, for example); podman volumes and networks
   in the jail.
 - **Kept:** the agent homes, where each conversation
   lives (bind mounts under `~/.lever/agents/`, outside the podman store), the tree, and lever's
-  state on the host, the agent records in `.lever-state/runtime/` included. `lever up`
+  state on the host, the agent records in `.lever-state/runtime/` included. `lever start`
   re-applies lever's guest configuration either way. An agent that was running reads `error`
-  afterwards; `lever up` resumes the manager, and a worker needs a resume.
+  afterwards; `lever start` resumes the manager, and a worker needs a resume.
 
 ### The runbook
 
@@ -2527,12 +2529,12 @@ the store by hand corrupts it further.
 2. **Reset the store, as the jail user** (the same shell; not as root, whose store is a different
    one): `podman system reset --force`. If podman complains about `XDG_RUNTIME_DIR`, run
    `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
-3. **Bring the instance up again on the same records:** `lever up` on the host, **without
+3. **Bring the instance up again on the same records:** `lever start` on the host, **without
    `--fresh`**. The `load-image` step loads and warms the images again, and the manager record
    resumes with its conversation. `--fresh` would discard the conversation and is not needed.
 4. `lever doctor`: the *podman storage* row should read `no orphan layers`.
 
-If `lever up` then exits 3 (the resume failed), see the troubleshooting table; the record and the
+If `lever start` then exits 3 (the resume failed), see the troubleshooting table; the record and the
 conversation are still kept. To restore the backup, stop the agents (`lever stop --keep-vm`),
 move the damaged `~/.lever/agents` aside and unpack the archive in `$HOME`.
 
@@ -2546,13 +2548,13 @@ on an idle CPU about 45 minutes after the nested VM started; the oops path fault
 double fault on the stack guard page), then ran `kmsg_dump`, whose EFI pstore backend made an EFI
 runtime call that hung in a spinlock. CPU after CPU soft-locked for about a day, until Lima
 killed QEMU. lever answers that with three things: the guest recovers instead of hanging, a newer
-guest kernel, and a `lever up` that resumes the manager after such a kill.
+guest kernel, and a `lever start` that resumes the manager after such a kill.
 
 ### Crash recovery in every Lima guest
 
-Every `lever apply` and `lever up` converges these in every Lima guest, `nested_virt` or not
-(an existing VM gets them on its next apply or up). `lever up` does it before it looks at the
-manager, so it runs whether up then applies, resumes a suspended manager or only attaches to a
+Every `lever apply` and `lever start` converges these in every Lima guest, `nested_virt` or not
+(an existing VM gets them on its next apply or start). `lever start` does it before it looks at the
+manager, so it runs whether start then applies, resumes a suspended manager or only attaches to a
 running one. They are on by default and have no switch:
 
 - **Sysctls**, in `/etc/sysctl.d/99-lever-crash-recovery.conf` and applied to the running kernel:
@@ -2594,7 +2596,7 @@ changed or `grub.cfg` lacks one of the parameters. lever reboots the guest only 
 **What a panic does to the VM.** The guest kernel asks for a reboot 10 s after a panic. What the
 VM then does depends on Lima's driver: under **qemu** the guest reboots, unless Lima starts QEMU
 with `-no-reboot` (then QEMU exits and the VM stops); under **vz** (Apple Virtualization.framework,
-lever's default on macOS) a guest reboot usually stops the VM. Either way, `lever up` brings it
+lever's default on macOS) a guest reboot usually stops the VM. Either way, `lever start` brings it
 back (it starts a stopped VM) and resumes the manager (see
 [recovery after a hard VM kill](#recovery-after-a-hard-vm-kill)). **Unverified as of this
 release:** no panic has been forced on a lever-managed Lima VM under either driver, and lever does
@@ -2615,12 +2617,12 @@ the cloud image through grub; with a custom one, add `efi_pstore.pstore_disable=
 vCPU that the host did not run for 20 s or more looks the same from inside. That happens under
 heavy CPU steal on an overcommitted host, and can happen after the host sleeps or is suspended
 with the VM running. The guest then panics and reboots (or stops), and every agent in it goes
-down with it; `lever up` brings the manager back, workers are restarted as usual.
+down with it; `lever start` brings the manager back, workers are restarted as usual.
 
 lever has no setting to turn it off, and an override file does not hold: every `lever apply` and
-`lever up` rewrites `/etc/sysctl.d/99-lever-crash-recovery.conf` and sets the value in the running
+`lever start` rewrites `/etc/sysctl.d/99-lever-crash-recovery.conf` and sets the value in the running
 kernel again. `sudo sysctl -w kernel.softlockup_panic=0` in the guest turns it off until the next
-apply or up. If it bites repeatedly, give the VM fewer vCPUs than the host has free, keep the host
+apply or start. If it bites repeatedly, give the VM fewer vCPUs than the host has free, keep the host
 awake while agents run, and open an issue: a switch would be the fix.
 
 #### What needs a reboot
@@ -2634,13 +2636,13 @@ parameters the running kernel lacks, lever reboots the guest once, before it pro
 it: `limactl stop`, then the same start (in the no-swap scope where it applies), then the check
 again. It prints `jail: rebooted the guest once to apply no-kvmapf` (the parameters it applied).
 A new kernel from `guest_kernel: hwe` boots in the same reboot. So after an upgrade one `lever
-stop`, then `lever up`, is enough. There is at most one such reboot per bring-up, and a VM that
+stop`, then `lever start`, is enough. There is at most one such reboot per bring-up, and a VM that
 was already running is never rebooted, since agents may be working in it.
 
 What is still pending after that, or on a running VM, prints `jail: reboot pending: …` (the line
-names only what is missing); `lever stop`, then `lever up`, reboots the VM and keeps the manager
+names only what is missing); `lever stop`, then `lever start`, reboots the VM and keeps the manager
 conversation. A reboot whose `limactl stop` fails while the VM still runs leaves it running with
-the line printed; any other failure fails the bring-up, and the next `lever up` starts the VM with
+the line printed; any other failure fails the bring-up, and the next `lever start` starts the VM with
 the parameters.
 Doctor's *guest crash recovery* row reads `/proc/sys/kernel/*`, `/proc/cmdline` and `/sys/module`
 and warns until all of it is in place.
@@ -2660,8 +2662,8 @@ On a 26.04 guest (every VM lever creates now) `hwe` means `linux-generic-hwe-26.
 `linux-generic-hwe-24.04` (well past 6.8) and `ga` the 6.8 release kernel. On any other release
 `hwe` installs nothing and warns. Unset, it is `hwe` with `nested_virt` and `ga` without: the 6.8
 GA kernel is the one that crashed under nested load, and an instance that runs no nested VM has
-no reason to change kernels under it. lever installs the package on the next apply or up and then
-warns that a reboot is pending until the guest runs the new kernel (`lever stop`, then `lever up`).
+no reason to change kernels under it. lever installs the package on the next apply or start and then
+warns that a reboot is pending until the guest runs the new kernel (`lever stop`, then `lever start`).
 The GA kernel stays installed; grub's *Advanced options* menu still offers it. lever counts the
 package installed only when dpkg says `install ok installed`.
 
@@ -2682,10 +2684,10 @@ Later, when the package is still missing:
   catch-all `DROP`, lever does not run apt at all and says so in a warning.
 - **A failed install is stamped.** When the install fails, lever writes
   `.lever-state/hwe-install-failed.json` (mode 0600) with the VM's `/etc/machine-id` and the
-  time. While the stamp names the VM and the instance's posture is `egress: closed`, apply and up
+  time. While the stamp names the VM and the instance's posture is `egress: closed`, apply and start
   warn and do not run apt, so they do not wait out apt's timeouts each time. An apply under the
   open posture tries again and removes the stamp when the package is installed; deleting the
-  stamp makes the next apply or up try again. A recreated VM has a new machine id, so an old
+  stamp makes the next apply or start try again. A recreated VM has a new machine id, so an old
   stamp does not apply to it.
 
 Doctor's *guest kernel* row shows the guest's Ubuntu release and `uname -r`, and warns when
@@ -2712,7 +2714,7 @@ the 24 h soak that step 9 of the live test plan asks for.
 A guest killed hard (a wedged kernel, QEMU killed, a host crash) and started again leaves every
 agent that was running in phase `error`: its record says it should run, and its container is
 gone or exited. Nothing records the guest's boot for this, and nothing is suspended or recovered
-by hand. `lever up` resumes the manager on its conversation (it prints the exit code first when
+by hand. `lever start` resumes the manager on its conversation (it prints the exit code first when
 podman still lists the container; see [a manager that died](#a-manager-that-died)), and
 `lever worker resume NAME` (or the manager's `agent resume`) does the same for a worker. lever
 never uses `--fresh` for this.
@@ -2721,9 +2723,9 @@ never uses `--fresh` for this.
 
 1. With the crash recovery in place the guest should panic and reboot by itself within seconds of
    the oops or soft lockup. The manager does not come back by itself: run
-   `lever up`, which resumes the manager (above).
+   `lever start`, which resumes the manager (above).
 2. If the guest stays wedged (no answer from `limactl shell <vm> true`, QEMU at full CPU), stop
-   it on the host: `limactl stop --force <vm>`, or kill its QEMU process. Then `lever up`.
+   it on the host: `limactl stop --force <vm>`, or kill its QEMU process. Then `lever start`.
 3. Keep the evidence. The guest console goes to the Lima instance directory on the host
    (`~/.lima/<vm>/serial*.log`), which holds the oops even when the guest could not write its
    disk, and Lima recreates those files on every VM start. lever saves them first (see
@@ -2747,7 +2749,7 @@ so whatever touches it stalls on the host's swap-in, and with KVM async page fau
 manager's `resources` caps work inside the guest; they do not stop the host swapping the guest
 out.
 
-On a Linux host every bring-up that starts a stopped VM (`lever up`, `lever apply`, `lever
+On a Linux host every bring-up that starts a stopped VM (`lever start`, `lever apply`, `lever
 conversation new` and `restore`, `lever reload`) starts it with
 
 ```
@@ -2767,7 +2769,7 @@ does. The scope is used only when both hold:
 
 Otherwise, or when `systemd-run` cannot start the scope, the VM starts the old way and apply
 warns why; the limit is never a reason not to start the VM. A running VM is not moved: restart it
-(`lever stop`, then `lever up`) to get the limit; until then each bring-up warns that the running
+(`lever stop`, then `lever start`) to get the limit; until then each bring-up warns that the running
 VM's QEMU is outside such a scope. After an upgrade that one restart also brings `no-kvmapf`: the
 bring-up reboots the guest once more by itself to apply it (see [what needs a
 reboot](#what-needs-a-reboot)). `lever provision` does not read `lever.yaml`, so a VM it
@@ -2787,14 +2789,14 @@ one. It warns above 1 GiB in host swap, and while the host may swap the VM out w
 `kvm_async_pf_task_wait_schedule` (read as root through `sudo -n`; it samples a second time 5 s
 later only when the first finds one, and a task whose context-switch count did not move is stuck)
 and counts the kernel's hung-task traces in that function this boot. Stuck tasks do not recover:
-`lever stop` (or `limactl stop -f <vm>` when that hangs), then `lever up`.
+`lever stop` (or `limactl stop -f <vm>` when that hangs), then `lever start`.
 
 ### Saved guest console logs
 
 Lima recreates the VM's console and host-agent logs (`serial.log`, `serialp.log`, `serialv.log`
 and `ha.stderr.log` in the instance directory, `limactl list <vm> --format '{{.Dir}}'`) each
 time the VM starts, and the guest keeps no crash record of its own (EFI pstore is off, above). So
-before `lever apply` or `lever up` starts a stopped Lima VM, lever copies those files to
+before `lever apply` or `lever start` starts a stopped Lima VM, lever copies those files to
 `.lever-state/guest-logs/<UTC time>/` (for example `20261015T030405Z`; the directory is 0700,
 each file 0600). Empty files are skipped, each copy keeps only the last 4 MiB of its file, and a
 link or any other non-regular file is not copied (the apply warns). A set whose serial log holds
@@ -2804,7 +2806,7 @@ sets, 160 MiB in the worst case.
 
 A panic the guest recovers from by itself (it reboots 10 s later) leaves the VM process running,
 so its trace stays in the live `serial.log` until the VM next restarts. `lever apply` and
-`lever up` against a running VM look for such a line in that log and, once per VM run, save a
+`lever start` against a running VM look for such a line in that log and, once per VM run, save a
 `-panic` set and warn; a later trace in the same run reaches the set saved before the next
 start. A failed save is a warning; it never stops the bring-up. lever saves nothing when
 `.lever-state` is inside the tree the agents mount (they could read, forge or delete the copies
@@ -2836,7 +2838,7 @@ To stop it:
    `/etc/sysctl.d` after the kernel reads that parameter, so lever's file sets it back to 1; add
    `systemd.mask=systemd-sysctl.service` on the same line so the boot keeps 0.
 4. Once the guest is up, fix the cause (remove the faulting module, pin the working kernel as
-   grub's default) before the next `lever apply` or `lever up`: both set `panic_on_oops=1` again.
+   grub's default) before the next `lever apply` or `lever start`: both set `panic_on_oops=1` again.
 
 This path is unverified on Lima as of this release (the console steps vary by Lima version and
 driver).
@@ -2848,12 +2850,12 @@ driver).
    (`make lever-image`, or `make lever-image-bins` + your instance's own image build), then
    `lever apply` to load it (or re-save it over the `image_tar` archive on a Docker-less host,
    then `lever apply`). The manager runs a new image from its next start
-   (`lever stop && lever up`), on the same conversation. The agent-side binaries changed when the release's jail ABI did:
+   (`lever stop && lever start`), on the same conversation. The agent-side binaries changed when the release's jail ABI did:
    `lever doctor`'s `agent lever version` row fails after step 3 if they did.
 2. `lever init` — refreshes the scaffolded skills (your edited and adopted copies are left
    alone; `--check` to preview). If you've customized scaffolds and doctor nags about them, accept them once with
    `lever init --adopt`.
-3. `lever reload` (or `lever stop && lever up` to also power-cycle the VM) — restart onto the new
+3. `lever reload` (or `lever stop && lever start` to also power-cycle the VM) — restart onto the new
    binaries/config.
 4. `lever doctor` — every check green means the upgrade landed. The `agent lever version` row
    fails while the agent image's in-jail code is older than the host's (its `lever_jail_abi` label
@@ -2880,7 +2882,7 @@ To move a VM to 26.04, recreate it:
 2. `lever destroy`. It deletes the VM and everything in it: the agent homes,
    the podman store, and anything an agent left in the guest outside the tree. The tree and the
    instance's `.lever-state` are on the host and are not touched.
-3. `lever up`. This is a first boot: it downloads the 26.04 image (about 0.9 GB, once per host),
+3. `lever start`. This is a first boot: it downloads the 26.04 image (about 0.9 GB, once per host),
    installs the guest packages, copies the agent image in again and starts the manager fresh,
    10-15 minutes in all.
 4. `lever conversation restore`, which puts the backed-up conversation into the new manager.
@@ -2905,7 +2907,7 @@ recreate above is the tested path.
 - **Agent messages and files need the new agent image.** `remote.agent_messages`,
   `remote.files` and `remote.push` are off by default. To turn on agent messages or files:
   `make lever-image` (and rebuild an instance image built from it), `lever init`, `lever apply`,
-  then start the agents fresh: `lever up --fresh` for the manager (it backs the conversation up
+  then start the agents fresh: `lever start --fresh` for the manager (it backs the conversation up
   first; keeping it with `--keep-conversation` also keeps the skill it started with), purge and
   start for a worker. Push touches no agent: `lever apply` restarts the
   proxy with it.

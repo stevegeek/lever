@@ -266,7 +266,7 @@ type DispatchConfig struct {
 	// (busy: ErrManagerBusy), runs UnderLock, refuses a manager whose tree
 	// mounts are not as planned (ErrManagerRefused), and gates the manager
 	// after the bounce. It resumes the manager's record as stored: only
-	// `lever up` and `lever apply` write its shape. Only the manager's own
+	// `lever start` and `lever apply` write its shape. Only the manager's own
 	// lapsed certificate starts the bounce. Worker resumes never go through
 	// it. nil: the broker never changes the manager (fail closed), as with
 	// the state directory inside the tree.

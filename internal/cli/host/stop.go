@@ -26,12 +26,12 @@ import (
 // errNoAnswer labels a keep-vm snapshot whose guest could not be synced.
 var errNoAnswer = errors.New("the jail did not answer")
 
-// newStopCmd powers the jail machine off but keeps its disk, so `lever up`
+// newStopCmd powers the jail machine off but keeps its disk, so `lever start`
 // can resume without a re-apply. Unlike `destroy`, it keeps the machine and
 // staged runtime state.
 //
 // With --keep-vm the agents are suspended and the host daemons stopped, but
-// the VM stays running (and keeps its memory): the next `lever up` starts
+// the VM stays running (and keeps its memory): the next `lever start` starts
 // only the broker and the manager.
 func newStopCmd(factory BackendFactory) *cobra.Command {
 	var machine, backendFlag *string
@@ -39,7 +39,7 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 	var lockWait time.Duration
 	cmd := &cobra.Command{
 		Use:   "stop",
-		Short: "Power off the jail, keeping its disk (fast `lever up` resume)",
+		Short: "Power off the jail, keeping its disk (fast `lever start` resume)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// --keep-vm needs this instance's broker and agents, so it refuses a --machine
 			// target rather than leave a foreign jail half stopped.
@@ -126,7 +126,7 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 			if err := b.Stop(cmd.Context()); err != nil {
 				return err
 			}
-			cmd.Printf("machine %q stopped — disk preserved; run `lever up` to resume.\n", m)
+			cmd.Printf("machine %q stopped — disk preserved; run `lever start` to resume.\n", m)
 			if snapshotTree {
 				treeSnapshotAt(cmd, ia.app, st, treebackup.TriggerStop, quiescentAfterStop(b))
 			}
@@ -136,7 +136,7 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 	machine, backendFlag = addJailTargetFlags(cmd)
 	cmd.Flags().BoolVar(&noTreeBackup, "no-tree-backup", false, "do not take the tree snapshot this stop would take (tree_backup.at_stop)")
 	addLockWaitFlag(cmd, &lockWait, 0)
-	cmd.Flags().BoolVar(&keepVM, "keep-vm", false, "suspend the agents and stop the broker, but leave the VM running (it keeps its memory on the host); the next `lever up` skips the VM boot")
+	cmd.Flags().BoolVar(&keepVM, "keep-vm", false, "suspend the agents and stop the broker, but leave the VM running (it keeps its memory on the host); the next `lever start` skips the VM boot")
 	return cmd
 }
 
@@ -146,12 +146,12 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 // did not take is an error: that container keeps running.
 func stopKeepVM(cmd *cobra.Command, answered bool, machine string, suspended bool) error {
 	if !answered {
-		return fmt.Errorf("stop --keep-vm: machine %q did not answer, so no agent was suspended; if it is running, `lever stop` powers it off (and `lever up` starts it again)", machine)
+		return fmt.Errorf("stop --keep-vm: machine %q did not answer, so no agent was suspended; if it is running, `lever stop` powers it off (and `lever start` starts it again)", machine)
 	}
 	if !suspended {
 		return fmt.Errorf("stop --keep-vm: machine %q left running with the broker stopped, but not every agent was suspended (warnings above); its container goes on running in the VM. `lever stop` powers the VM off", machine)
 	}
-	cmd.Printf("machine %q left running — agents suspended, broker stopped; the VM keeps its memory on the host. Run `lever up` to resume, or `lever stop` to power it off.\n", machine)
+	cmd.Printf("machine %q left running — agents suspended, broker stopped; the VM keeps its memory on the host. Run `lever start` to resume, or `lever stop` to power it off.\n", machine)
 	return nil
 }
 
@@ -161,7 +161,7 @@ func stopKeepVM(cmd *cobra.Command, answered bool, machine string, suspended boo
 func suspendAgents(cmd *cobra.Command, b backend.Backend, app *config.App, st state.State) bool {
 	rt, verbs, err := stopRuntime(b, app, st)
 	if errors.Is(err, brokerctl.ErrStateInTree) {
-		// No agent runs with the state directory inside the tree: lever up
+		// No agent runs with the state directory inside the tree: lever start
 		// refuses to start one there.
 		return true
 	}
@@ -170,7 +170,7 @@ func suspendAgents(cmd *cobra.Command, b backend.Backend, app *config.App, st st
 		return false
 	}
 	if verbs == nil {
-		// Before the first `lever up`: no agent has run.
+		// Before the first `lever start`: no agent has run.
 		return true
 	}
 	ok := true
@@ -191,7 +191,7 @@ func suspendAgents(cmd *cobra.Command, b backend.Backend, app *config.App, st st
 }
 
 // stopRuntime is the runtime lever stop suspends the agents on: the worker
-// pass's and the manager's verbs, nil before the first `lever up`. A test
+// pass's and the manager's verbs, nil before the first `lever start`. A test
 // seam.
 var stopRuntime = func(b backend.Backend, app *config.App, st state.State) (workerSuspender, apply.ManagerRuntime, error) {
 	rt, pr, err := hostRuntime(b, app, st)
@@ -214,7 +214,7 @@ func reportManagerSuspendError(cmd *cobra.Command, rt workerSuspender, name, pro
 			return true
 		}
 	}
-	cmd.PrintErrf("lever: warning: suspending manager %q failed (its conversation may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(firstLine(serr.Error())))
+	cmd.PrintErrf("lever: warning: suspending manager %q failed (its conversation may not resume cleanly on next start): %s\n", name, termsafe.Sanitize(firstLine(serr.Error())))
 	return false
 }
 
@@ -283,7 +283,7 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	agents, err := sc.List(lctx, project)
 	cancel()
 	if err != nil {
-		cmd.PrintErrf("lever: warning: listing agents failed, no worker was suspended (a running worker may not resume cleanly on next up): %s\n", termsafe.Sanitize(firstLine(err.Error())))
+		cmd.PrintErrf("lever: warning: listing agents failed, no worker was suspended (a running worker may not resume cleanly on next start): %s\n", termsafe.Sanitize(firstLine(err.Error())))
 		return false
 	}
 	var names []string
@@ -319,14 +319,14 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	for i, name := range names {
 		if errs[i] != nil {
 			ok = false
-			cmd.PrintErrf("lever: warning: suspend of worker %q failed (it may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(firstLine(errs[i].Error())))
+			cmd.PrintErrf("lever: warning: suspend of worker %q failed (it may not resume cleanly on next start): %s\n", name, termsafe.Sanitize(firstLine(errs[i].Error())))
 			continue
 		}
 		if slices.Contains(spawned, name) {
-			cmd.Printf("agent %q suspended — it stays suspended after `lever up`; resume it with `lever worker resume %s`.\n", name, name)
+			cmd.Printf("agent %q suspended — it stays suspended after `lever start`; resume it with `lever worker resume %s`.\n", name, name)
 			continue
 		}
-		cmd.Printf("worker %q suspended — it stays suspended after `lever up`; resume it from the manager (`lever-manager agent resume %s`).\n", name, name)
+		cmd.Printf("worker %q suspended — it stays suspended after `lever start`; resume it from the manager (`lever-manager agent resume %s`).\n", name, name)
 	}
 	return ok
 }

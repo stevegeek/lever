@@ -677,7 +677,7 @@ func TestRemoteControllerStartReplacesAProxyInsideTheTree(t *testing.T) {
 	}
 }
 
-// TestConvergeNotice: up says what changed since the last bring-up that ran
+// TestConvergeNotice: start says what changed since the last bring-up that ran
 // the whole plan, and nothing when nothing did or nothing was recorded. With
 // the state directory inside the tree it neither reads nor writes a record.
 func TestConvergeNotice(t *testing.T) {
@@ -694,10 +694,10 @@ func TestConvergeNotice(t *testing.T) {
 	edited := *app
 	edited.CPUs = 4
 	got := convergeNotice(&edited, st)
-	if !strings.Contains(got, "the config changed") || !strings.Contains(got, "`lever apply`") || !strings.Contains(got, "this up applies it") {
+	if !strings.Contains(got, "the config changed") || !strings.Contains(got, "`lever apply`") || !strings.Contains(got, "this start applies it") {
 		t.Fatalf("config edit: %q", got)
 	}
-	if err := st.RecordConverge("up", convergeDigest(app), "v-older", time.Now()); err != nil {
+	if err := st.RecordConverge("start", convergeDigest(app), "v-older", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := convergeNotice(app, st); !strings.Contains(got, "the lever binary changed") || strings.Contains(got, "config") {
@@ -706,14 +706,14 @@ func TestConvergeNotice(t *testing.T) {
 
 	inTree := state.State{Dir: filepath.Join(root, "in", "state")}
 	in := &config.App{Name: "mgr", Tree: filepath.Join(root, "in"), CPUs: 2}
-	recordConverge(in, inTree, "up", func(string, ...any) { t.Error("warned") })
+	recordConverge(in, inTree, "start", func(string, ...any) { t.Error("warned") })
 	if _, err := os.Stat(inTree.LifecycleFile()); !os.IsNotExist(err) {
 		t.Fatalf("a record was written inside the tree: %v", err)
 	}
 	if err := os.MkdirAll(inTree.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := inTree.RecordConverge("up", "forged", "forged", time.Now()); err != nil {
+	if err := inTree.RecordConverge("start", "forged", "forged", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := convergeNotice(in, inTree); got != "" {
@@ -766,7 +766,7 @@ func scriptGuestHome(f *proc.FakeRunner) {
 }
 
 // With the state directory inside the tree, where the manager could rewrite
-// its own record, up and apply refuse before the jail is touched; the
+// its own record, start and apply refuse before the jail is touched; the
 // broker-only plan (the VM acceptance gate) starts no manager and goes on.
 func TestBuildApplyDepsRefusesStateInTree(t *testing.T) {
 	p := writeTmpConfig(t)
@@ -795,7 +795,7 @@ func TestBuildApplyDepsRefusesStateInTree(t *testing.T) {
 	}
 }
 
-// up and apply wire the manager's lifecycle on the one podman runtime: its
+// start and apply wire the manager's lifecycle on the one podman runtime: its
 // verbs, its record and its ticket outside the tree.
 func TestBuildApplyDepsWiresTheManager(t *testing.T) {
 	p := writeTmpConfig(t)

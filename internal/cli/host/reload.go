@@ -31,7 +31,7 @@ func newReloadCmd(bf BackendFactory) *cobra.Command {
 				return err
 			}
 			defer unlock()
-			// The checks apply and up run, before the broker is stopped: a config
+			// The checks apply and start run, before the broker is stopped: a config
 			// the contact gate refuses must not go live through reload, and a
 			// refusal leaves the running broker on the old config.
 			if err := preBringupChecks(cmd, app, stateFor(path)); err != nil {

@@ -71,7 +71,7 @@ func realPath(p string) string {
 }
 
 // CheckChatState refuses a state directory whose chat state is of another
-// format, or of none, with one line that says what to do. lever up, apply,
+// format, or of none, with one line that says what to do. lever start, apply,
 // reload and hub serve call it before anything starts; the broker calls it
 // again before it writes the format file. A state directory inside the tree
 // has no chat state.
@@ -271,7 +271,7 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 	}
 	child.format = func() error {
 		if cs := st.ReadChatState(); cs.Kind != state.ChatStateCurrent {
-			return fmt.Errorf("%s does not hold chat format %s; the chat server is not started on it (lever up says why)", st.ChatDir(), state.ChatFormatVersion)
+			return fmt.Errorf("%s does not hold chat format %s; the chat server is not started on it (lever start says why)", st.ChatDir(), state.ChatFormatVersion)
 		}
 		return nil
 	}

@@ -66,7 +66,7 @@ func TestHealLapsedErrorWorkerResumes(t *testing.T) {
 }
 
 // A lapsed worker in a mid-transition phase (e.g. "starting"): NOT bounceable
-// — no verb fires; the audit trail tells the operator to run `lever up`.
+// — no verb fires; the audit trail tells the operator to run `lever start`.
 func TestHealUnbounceablePhaseAuditsOnly(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "starting"}},

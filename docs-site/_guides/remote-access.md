@@ -111,7 +111,7 @@ lever apply
 ```
 
 This starts the proxy as a daemonized child, the same lifecycle pattern as the broker:
-`apply`/`up` start it, `lever stop` stops it alongside the rest of the instance. `lever up` runs
+`apply`/`start` start it, `lever stop` stops it alongside the rest of the instance. `lever start` runs
 the same steps, so after `lever stop`, a host or VM restart, or a change to the `remote:` config
 it starts the proxy on the current config. A proxy of this lever binary and config that is serving
 is kept. The proxy itself records what it runs (`.lever-state/remote.stamp`); with the state
@@ -236,7 +236,7 @@ and its chat is operator steering for every agent. For anyone else, use a
 
 ### Removing a login
 
-`lever apply`, `lever reload` and `lever up` (on every path, also when the manager is already
+`lever apply`, `lever reload` and `lever start` (on every path, also when the manager is already
 running) first write what each login may now do to `.lever-state/remote-grants.json`. The running
 proxy reads that file on every request and before every push, and re-checks every open stream and
 terminal session about once a second: a login that is no longer there, or whose tier, agents,
@@ -244,7 +244,7 @@ terminal session about once a second: a login that is no longer there, or whose 
 live output streams and terminal sessions are closed. Every other login keeps working, and the
 proxy restart at the end of the apply admits the login again under its new settings. A change to a
 setting every login shares refuses every login until that restart. An unreadable or missing file
-refuses every login. A `lever up` that finds the manager running or suspended applies nothing
+refuses every login. A `lever start` that finds the manager running or suspended applies nothing
 else: run `lever reload` to restart the proxy.
 
 ## Non-Tailscale fronts
@@ -298,11 +298,11 @@ too: any tailnet peer could connect to it directly, bypassing `tailscale serve`,
 `Tailscale-User-Login` with any login. Use `tailscale serve` in front of the loopback bind.
 The jail's egress chain is replaced atomically (per address family) on every `lever apply`, so there
 is no window in which the private ranges are open. It is not persisted in the guest, though: after a guest reboot there is
-no chain until the next `lever apply`/`up`, which applies it before it starts any agent.
+no chain until the next `lever apply`/`start`, which applies it before it starts any agent.
 `0.0.0.0`/`::` listens on every address, public ones included, and needs
 `allow_wildcard_bind: true` as well; with the default `identity_header` it is refused outright,
 because it listens on the tailnet address too. A non-loopback bind prints a warning on every `lever apply`,
-`lever up` and `lever remote serve`, and `lever doctor` shows it as a `remote exposure` warning
+`lever start` and `lever remote serve`, and `lever doctor` shows it as a `remote exposure` warning
 row.
 
 **`Host` vs `X-Forwarded-Host`.** The proxy's DNS-rebinding defence matches the request's
@@ -960,15 +960,15 @@ agent. The page asks before each one and says what it does to the agent's conver
   nothing.
 - **The manager** has Start, Suspend, Restart and New conversation, and **no Stop**: a stop would
   end its conversation with no copy. Its buttons run a detached host command under the lifecycle
-  lock, as `lever up` and `lever apply` do (`lever conversation new --by chat` for a new
+  lock, as `lever start` and `lever apply` do (`lever conversation new --by chat` for a new
   conversation, which backs the conversation up first; hidden `lever manager start|suspend|restart`
   runs for the others), with their output in `.lever-state/logs/conversation-new.log`. Suspend and
   Restart, like New conversation, ask before they interrupt a turn. Start acts only on a manager
-  that has a record and is not running (otherwise run `lever up`). The three new runs refuse
+  that has a record and is not running (otherwise run `lever start`). The three new runs refuse
   ("lever.yaml changed since the last apply; run `lever apply` on the host") when `lever.yaml` is
   not the config the broker runs, so a button never applies half of an edited config. A suspended
   manager can be started from the page, because Suspend leaves the broker and the proxy running;
-  if the proxy is down too, the way back is `lever up` on the host. Messages for a suspended
+  if the proxy is down too, the way back is `lever start` on the host. Messages for a suspended
   manager wait in its queue (20 messages, 7 days). The daily reset and the broker's healer leave a
   manager suspended from the page alone.
 - **Who.** Operators only, checked in the proxy and again in the broker. A contact, an unknown
@@ -1039,7 +1039,7 @@ room. The two never mix:
   rooms.
 - **Names are unique** across configured and page rooms. If `lever.yaml` later declares a room with
   a page room's name, the configured room wins: the page room is hidden (nobody reads, posts in or
-  gets anything from it), and `lever up` and `lever doctor` name it. It comes back when the
+  gets anything from it), and `lever start` and `lever doctor` name it. It comes back when the
   configured room is removed, and can still be deleted from the page. The two never share history.
 - **A deleted page room never comes back.** Deleting it deletes its messages on the chat server. Its
   id is random and never reused, so a new room with the same name is empty.
@@ -1234,21 +1234,21 @@ in it. See [contacts in rooms](/contacts-in-rooms/) before you do.
 - **Markers cannot make chat pass for lever.** The agent verifies the message, and the broker
   answers from the sent ledger: the contact's own words, tier `contact`, whatever they say.
 - **Contacts need current skills, in the running sessions too.** An older skill trusts a lever
-  marker, and a contact can type one. So `lever apply`, `lever up` and `lever remote serve`
+  marker, and a contact can type one. So `lever apply`, `lever start` and `lever remote serve`
   refuse contact logins until `lever init` has written this version's skills for every agent, and
   while the state directory is inside the tree. The disk is not enough: a resumed session keeps
   the skill text it read before. Lever records each fresh session start (a manager created by
   apply, a worker created by the broker, a New conversation from the page; never a resume) with
   the skill on disk then, in `.lever-state/sessions.jsonl` (0600, a host record like the ledgers).
-  The fresh start `lever up` makes on its own for a manager with no conversation to continue is the
+  The fresh start `lever start` makes on its own for a manager with no conversation to continue is the
   exception: the agent can bring it about, so it is recorded only when the skill on disk (read
   before the delete and again right before the create) is the one the manager's last recorded
   session started with. Otherwise lever records a session matching no skill, which refuses contacts
-  until the manager next starts fresh other than on its own (`lever up --fresh`); a manager with no
+  until the manager next starts fresh other than on its own (`lever start --fresh`); a manager with no
   record gets none. The broker delivers a contact's post to an agent only while that agent's last
   fresh start saw the skill that is on disk now; otherwise the state is `skipped` and the page says
   the agent cannot take your messages yet. Every bring-up prints one warning line that names such
-  agents (at most eight, grouped by reason). For the manager, run `lever up --fresh` (it backs the
+  agents (at most eight, grouped by reason). For the manager, run `lever start --fresh` (it backs the
   conversation up first; `--keep-conversation` does not help, the kept conversation keeps its old
   skill); a worker takes contact messages once it starts fresh, for example with New conversation
   on the page.
@@ -1332,7 +1332,7 @@ start messages only to contacts).
   skills, and `apply` refuses contact logins while the skills on disk are not the ones this config
   renders. `apply` then restarts the broker and the proxy; until it runs, they keep the old setting,
   and the `agent messages` row of `lever doctor` says so. Each contact agent must start fresh on the
-  new skill: `lever up --fresh` for the manager, New conversation for a worker. Until then a
+  new skill: `lever start --fresh` for the manager, New conversation for a worker. Until then a
   contact's post to it is skipped as not fresh.
 
 ## Notifications
@@ -1544,7 +1544,7 @@ covers it.
 - **Turning it on or off.** The skills change with the setting,
   so run `lever init` first (it rewrites them), then `lever apply` (it restarts the broker and
   the proxy). From then on a contact sees every agent as not fresh, and cannot post to
-  it, until that agent starts a fresh session on the new skill: `lever up --fresh` for the
+  it, until that agent starts a fresh session on the new skill: `lever start --fresh` for the
   manager (it backs the conversation up first), purge and start for a worker. The operator is not
   held back. The agent image must contain this release's lever-agent: run `make lever-image` (and
   rebuild an instance image built from it) before the fresh starts. With files off, messages still arrive,

@@ -109,7 +109,7 @@ test('confirmText: every verb asks; the plan\'s stop text; a stopped start says 
   assert.equal(confirmText('restart', W('running')), 'Restart ci-fixer? It gets a new container on the same conversation.');
   assert.match(confirmText('new-conversation', W('running')), /^Start a new conversation for ci-fixer\? The current one is saved on the host first\./);
   assert.match(confirmText('new-conversation', W('running', { activity: 'working' })), /ci-fixer is working now: its turn is cut off\.$/);
-  assert.match(confirmText('suspend', M('running')), /`lever up` on the host brings it back/);
+  assert.match(confirmText('suspend', M('running')), /`lever start` on the host brings it back/);
   assert.match(confirmText('new-conversation', M('running')), /lever backs up the current one/);
   assert.equal(forceText('restart', 'boss'), 'boss is in the middle of a turn. Interrupt it and restart it anyway?');
 });
@@ -127,7 +127,7 @@ test('refusalText: a fixed sentence per word and reason; never the answer\'s own
   assert.equal(refusalText('stop', w, 429, { error: 'rate-limited' }, '4'), 'Too many changes in a short time; try again in 4 s.');
   assert.equal(refusalText('stop', w, 429, { error: 'rate-limited' }, 'soon'), 'Too many changes in a short time; try again in a minute.');
   assert.equal(refusalText('restart', w, 409, { error: 'not-running', state: 'suspended' }), 'ci-fixer is not running: Start starts it.');
-  assert.match(refusalText('start', M('no-record'), 409, { error: 'no-record' }), /`lever up` on the host creates it/);
+  assert.match(refusalText('start', M('no-record'), 409, { error: 'no-record' }), /`lever start` on the host creates it/);
   assert.match(refusalText('suspend', M('running'), 409, { error: 'config-changed' }), /run `lever apply` on the host/);
   assert.match(refusalText('suspend', M('running'), 409, { error: 'in-progress' }), /already changing the manager/);
   assert.equal(refusalText('stop', w, 403, { error: 'not-allowed' }), 'Only an operator can do this.');

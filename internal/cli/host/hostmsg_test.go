@@ -80,7 +80,7 @@ func TestHostMsgSendWithoutTheBrokerRefuses(t *testing.T) {
 	t.Chdir(dir)
 	fr := proc.NewFakeRunner()
 	_, err := clitest.Exec(t, stubRoot(&stubBackend{runner: fr}), "msg", "send", "hi", "--to", "assistant")
-	testutil.WantErrContaining(t, err, "no operator socket", "lever up", "lever attach")
+	testutil.WantErrContaining(t, err, "no operator socket", "lever start", "lever attach")
 	if len(fr.Calls) != 0 {
 		t.Fatal("msg send must never call into the jail itself")
 	}

@@ -54,7 +54,7 @@ agents; see [what Lever is](/introduction/#what-you-can-do-from-the-web-page).
 
 **Platforms:** macOS on Apple Silicon with [OrbStack](https://orbstack.dev), or
 Lima (macOS `vz`, Linux QEMU/KVM; Lima >= 2.0.0, checked at bring-up). The
-Linux/Lima path is validated end-to-end. `lever stop` -> `lever up` resumes the manager conversation; if the resume fails, lever keeps the record, and `lever up --fresh` is how you start a new one.
+Linux/Lima path is validated end-to-end. `lever stop` -> `lever start` resumes the manager conversation; if the resume fails, lever keeps the record, and `lever start --fresh` is how you start a new one.
 `remote:` loads on both backends; on Lima it is not yet live-validated (see the
 [remote access guide](/remote-access/#lima)).
 

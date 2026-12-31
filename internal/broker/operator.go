@@ -113,7 +113,7 @@ type WorkerResumeRequest struct {
 // It resumes any record that is not running, as the manager's verb does:
 // suspended, stopped, completed, or error (with a forced resume). A worker
 // with no record is refused (start it instead), as is the manager: `lever
-// up` owns it. A request For a chat login is wakeFor.
+// start` owns it. A request For a chat login is wakeFor.
 func (b *Broker) handleOperatorWorkerResume(w http.ResponseWriter, r *http.Request) {
 	var req WorkerResumeRequest
 	if err := decodeBody(w, r, jailBodyLimit, &req); err != nil {
@@ -136,7 +136,7 @@ func (b *Broker) handleOperatorWorkerResume(w http.ResponseWriter, r *http.Reque
 	}
 	if !ok {
 		b.audit("worker", operatorActor, "deny", "resume: not a declared worker")
-		refuse(w, ReasonNotAWorker, "not a declared worker (the manager is resumed with `lever up`)", http.StatusForbidden)
+		refuse(w, ReasonNotAWorker, "not a declared worker (the manager is resumed with `lever start`)", http.StatusForbidden)
 		return
 	}
 	if b.isRevoked(spec.Name) {

@@ -71,7 +71,7 @@ func stubRoot(sb *stubBackend) *cobra.Command {
 func wantJailNotUp(t testing.TB, err error) {
 	t.Helper()
 	testutil.WantErrIs(t, err, errJailNotUp)
-	testutil.WantErrContaining(t, err, "lever up")
+	testutil.WantErrContaining(t, err, "lever start")
 }
 
 func wantSubcommands(t *testing.T, name string, subs ...string) {

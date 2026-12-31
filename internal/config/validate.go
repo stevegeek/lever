@@ -1010,7 +1010,7 @@ func (a *App) knownAgent(name string) bool {
 // non-loopback address must be one the jail's egress chain drops in every
 // posture (egress.DroppedForJail); under open egress any agent could dial a
 // public one and forge the header. The egress chain is not persisted in the
-// guest, but apply and up apply it before starting any agent. Everyone else
+// guest, but apply and start apply it before starting any agent. Everyone else
 // is the operator's host firewall, which lever cannot see.
 //
 // The wildcard is refused unless allow_wildcard_bind acknowledges it. A

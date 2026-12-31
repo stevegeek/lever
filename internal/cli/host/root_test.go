@@ -16,7 +16,7 @@ func TestHostRootHasProvisioningOnly(t *testing.T) {
 	// msg is on both roots with different trust models: the host's is
 	// operator-authority and goes to the operator socket; the manager's is
 	// broker-routed.
-	for _, want := range []string{"up", "apply", "destroy", "stop", "doctor", "provision", "attach", "msg", "version"} {
+	for _, want := range []string{"start", "apply", "destroy", "stop", "doctor", "provision", "attach", "msg", "version"} {
 		if !n[want] {
 			t.Errorf("host root missing %q", want)
 		}
@@ -90,17 +90,17 @@ func TestRootVersionFlag(t *testing.T) {
 // TestUsageOnlyForUsageErrors: a run-time failure prints no usage text;
 // cobra's own flag and argument errors, and a usageError, keep it.
 func TestUsageOnlyForUsageErrors(t *testing.T) {
-	const usage = "Usage:\n  lever up [CONFIG] [flags]"
+	const usage = "Usage:\n  lever start [CONFIG] [flags]"
 	missing := t.TempDir() + "/nope/lever.yaml"
 	for _, c := range []struct {
 		name      string
 		argv      []string
 		wantUsage bool
 	}{
-		{"runtime failure", []string{"up", missing}, false},
-		{"unknown flag", []string{"up", "--bogus"}, true},
-		{"too many arguments", []string{"up", "a", "b"}, true},
-		{"flag combination checked in RunE", []string{"up", "--no-backup"}, true},
+		{"runtime failure", []string{"start", missing}, false},
+		{"unknown flag", []string{"start", "--bogus"}, true},
+		{"too many arguments", []string{"start", "a", "b"}, true},
+		{"flag combination checked in RunE", []string{"start", "--no-backup"}, true},
 		{"bad --action JSON", []string{"directive", "send", "hello", "--action", "{"}, true},
 		{"invalid action", []string{"directive", "send", "hello", "--action", `{"kind":"nope"}`}, true},
 		{"bad --not-before", []string{"directive", "send", "hello", "--instruction", "x", "--not-before", "soon"}, true},

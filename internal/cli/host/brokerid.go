@@ -110,7 +110,7 @@ func requireOwnBroker(ctx context.Context, client *http.Client, adminPort int, s
 		return err
 	}
 	if got.InstanceID == "" {
-		return fmt.Errorf("the broker on 127.0.0.1:%d reports no instance id (an older lever started it): run `lever stop`, then `lever up`, which starts it with this binary", adminPort)
+		return fmt.Errorf("the broker on 127.0.0.1:%d reports no instance id (an older lever started it): run `lever stop`, then `lever start`, which starts it with this binary", adminPort)
 	}
 	if ours == "" || got.InstanceID != ours {
 		return foreignBrokerError(adminPort, got, ours)

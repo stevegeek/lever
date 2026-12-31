@@ -18,7 +18,7 @@ import (
 // config: podman's start checks the tree mounts it was given, and the record
 // follows the config (Reshape). A manager kept running keeps what it started
 // with, so a config changed since shows only here, and takes effect at its
-// next start (`lever stop && lever up`). None of it changes the manager.
+// next start (`lever stop && lever start`). None of it changes the manager.
 
 // warnKeptManager runs the warnings once the gate passed over a manager
 // that was kept running.
@@ -45,7 +45,7 @@ func (r *run) warnManagerClaude(ctx context.Context, jp string) {
 	if got.Matches(want) {
 		return
 	}
-	r.d.Log("start-manager: warning: manager %q runs with claude settings %s, but the config sets %s; the config's values take effect at its next start (`lever stop && lever up`). If a start does not change them, the image's lever-agent predates them: rebuild it (`make lever-image`), then run `lever stop && lever up` (a start runs the configured image)",
+	r.d.Log("start-manager: warning: manager %q runs with claude settings %s, but the config sets %s; the config's values take effect at its next start (`lever stop && lever start`). If a start does not change them, the image's lever-agent predates them: rebuild it (`make lever-image`), then run `lever stop && lever start` (a start runs the configured image)",
 		r.app.Name, got.Describe(), jail.DescribeClaude(want))
 }
 
@@ -58,7 +58,7 @@ func (r *run) warnManagerStatusLine(got jail.ClaudeDelivered) {
 		return
 	}
 	word := map[bool]string{true: "on", false: "off"}
-	r.d.Log("start-manager: warning: manager %q runs with lever's status line %s, but the config turns it %s (status_line); the config takes effect at its next start (`lever stop && lever up`). If a start does not change it, the image's lever-agent predates it: rebuild it (`make lever-image`), then run `lever stop && lever up`",
+	r.d.Log("start-manager: warning: manager %q runs with lever's status line %s, but the config turns it %s (status_line); the config takes effect at its next start (`lever stop && lever start`). If a start does not change it, the image's lever-agent predates it: rebuild it (`make lever-image`), then run `lever stop && lever start`",
 		r.app.Name, word[got.StatusLine], word[on])
 }
 
@@ -219,7 +219,7 @@ func LiveTreeMountGaps(ctx context.Context, live LiveMountChecker, jp, ref strin
 // of the manager, which mounts the plan the config names, and for a replaced
 // directory, editing protected directories in place from now on.
 func ManagerTreeMountsFix(g TreeMountGaps) string {
-	fix := "run `lever stop && lever up`: the next start mounts the plan the config names, and keeps the conversation"
+	fix := "run `lever stop && lever start`: the next start mounts the plan the config names, and keeps the conversation"
 	if g.Stale() {
 		fix += "; from then on edit protected directories in place — replacing one on the host (rm -rf and recreate, a rename-based deploy, a git checkout that removes and re-adds it) drops the protection until the next start"
 	}
@@ -252,7 +252,7 @@ func (r *run) warnManagerTreeMounts(ctx context.Context, jp string) {
 		live, err := LiveTreeMountGaps(ctx, r.d.CheckLiveMounts, jp, ref, want)
 		switch {
 		case errors.Is(err, jail.ErrForeignNamespace):
-			r.d.Log("start-manager: warning: manager %q: %v. Something in the container moved it there to show lever a staged view of its mounts: treat the manager as compromised and recreate it with `lever up --fresh`, without --keep-conversation", r.app.Name, err)
+			r.d.Log("start-manager: warning: manager %q: %v. Something in the container moved it there to show lever a staged view of its mounts: treat the manager as compromised and recreate it with `lever start --fresh`, without --keep-conversation", r.app.Name, err)
 			return
 		case err != nil:
 			r.d.Log("start-manager: warning: lever could not check manager %q's live mounts from the guest (%v); run `lever doctor` to check", r.app.Name, err)
@@ -320,4 +320,4 @@ func (r *run) warnManagerNestedVirt(ctx context.Context, jp string) {
 
 // NestedVirtRecreateFix is how a manager gains or drops /dev/kvm: its next
 // start, which takes the device from the config.
-const NestedVirtRecreateFix = "the change applies at its next start: `lever stop && lever up` (the conversation is kept)"
+const NestedVirtRecreateFix = "the change applies at its next start: `lever stop && lever start` (the conversation is kept)"

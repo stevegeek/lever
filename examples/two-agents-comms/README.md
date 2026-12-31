@@ -25,7 +25,7 @@ two-agents-comms/
 From inside this directory (`lever` reads `./lever.yaml`; there is no walk-up):
 
 ```sh
-lever up                # bring up the instance + attach the manager
+lever start                # bring up the instance + attach the manager
 # or, headless:
 lever apply
 lever apply --dry-run   # preview the bring-up plan only

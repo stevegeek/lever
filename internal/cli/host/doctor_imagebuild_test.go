@@ -32,7 +32,7 @@ func TestCheckTemplateImages(t *testing.T) {
 		return rows[0]
 	}
 	// Not built, no log: missing.
-	if r := row(checkTemplateImages(context.Background(), app, st, spawned, held(false))); r.ok || !strings.Contains(r.detail, "not built yet") || !strings.Contains(r.fix, "lever up") {
+	if r := row(checkTemplateImages(context.Background(), app, st, spawned, held(false))); r.ok || !strings.Contains(r.detail, "not built yet") || !strings.Contains(r.fix, "lever start") {
 		t.Fatalf("%+v", r)
 	}
 	// A failed build leaves a log that says so.

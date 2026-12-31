@@ -214,7 +214,7 @@ test-lima-github-e2e: e2e-lock-free install
 
 # Live e2e of the lifecycle under races and faults on a real Lima VM: pairs of
 # lever commands at once, and the broker, lever or the guest killed
-# during an up, each followed by an up that must converge. Bounded by
+# during a start, each followed by a start that must converge. Bounded by
 # CHAOS_BUDGET (default 30 min); a watchdog stops the whole run 90 min past
 # it. Needs IMAGE_TAR or IMAGE_CACHE (an archive the stack e2e saved); see the
 # script's header.

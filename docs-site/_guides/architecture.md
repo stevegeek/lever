@@ -11,7 +11,7 @@ relies on these names (internal/skills/lever-operator/SKILL.md).
 Lever is an orchestration-and-interface layer. Every agent, the manager included, runs on
 **Lever's own runtime**: a plain rootless podman container that Lever starts in the jail, with its
 record on the host and `lever-agent init` as its first process. One runtime serves every agent:
-the broker drives workers and spawned agents, and `lever up` and `lever apply` drive the manager.
+the broker drives workers and spawned agents, and `lever start` and `lever apply` drive the manager.
 Around that runtime Lever has an **opinionated project model** (a project is a directory), a
 **security jail** that contains every agent, a **capability broker** (Lever's own host-side
 credential and tool-access broker), a **chat server** that stores every message, and a **single
@@ -139,7 +139,7 @@ guarantee above. Config validation enforces a non-git tree root.
 |---|---|---|
 | `lever` (Go binary) | operator CLI + entry point; drives the manager's lifecycle on the agent runtime; provisions the jail | **core** (runs on host) |
 | rootless podman | the container runtime of every agent (rootless, see security-model.md) | core (inside the jail) |
-| Agent runtime (`internal/podmanrt`) | one runtime for every agent, used by the capability broker and by `lever up`, `apply`, `stop`, `attach`, doctor and the conversation commands: one `podman create`, `podman init` and `podman start` per start, with the mount check, and a closed agent's network rules, between init and start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored. The manager's record follows the config: `lever up` and `lever apply` write it before every start of a manager that is not running; the broker never writes its shape | **core** (runs on host, drives the jail) |
+| Agent runtime (`internal/podmanrt`) | one runtime for every agent, used by the capability broker and by `lever start`, `apply`, `stop`, `attach`, doctor and the conversation commands: one `podman create`, `podman init` and `podman start` per start, with the mount check, and a closed agent's network rules, between init and start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored. The manager's record follows the config: `lever start` and `lever apply` write it before every start of a manager that is not running; the broker never writes its shape | **core** (runs on host, drives the jail) |
 | `lever-agent init` | PID 1 of every agent container, the manager's included: enrols with the broker, writes Claude's first-run state, starts the gateway and renewal sidecars, runs Claude in tmux, reaps children. Claude's hooks and the `report_status` tool post the agent's activity to the broker's `/agent/status` | **core** (inside each agent) |
 | Lever capability broker | host-side: holds the real model credential, mints CN-bound capability tokens, proxies `/llm` and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), signs every message with the instance's key and posts it to the chat server before it delivers it, signs the record of every room it owns (`.lever-state/chat-records/`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
 | Chat server (`lever broker chat`, a hidden command) | the store of every room's record, messages, read marks and delivery states. Local by default: a sandboxed child of the broker on the host, on the Unix socket `.lever-state/chat.sock` (TLS with a key made at each start), with its store in `.lever-state/chat/store/`. The broker is its only client. Or central: the same child run by a [hub](/hub/) (`chat.serve`) with one TCP listener, for several instances whose rooms may hold agents of more than one. See [the chat system](/chat-server/) | **core** (runs on host) |
@@ -272,7 +272,7 @@ instance's records remain the authority on what was asked and whether it is done
 
 ## 5. Entry point
 
-`lever up` is the everyday command an operator runs on the host. It:
+`lever start` is the everyday command an operator runs on the host. It:
 
 1. Ensures the jail (the OrbStack isolated machine or the Lima VM) is up, with rootless podman
    and the egress allowlist applied, and the broker (with its chat server) running on the host.
@@ -280,7 +280,7 @@ instance's records remain the authority on what was asked and whether it is done
    the prior conversation if the manager was suspended or died, creates it if absent, and keeps it
    if already running.
 3. Hands the terminal to the manager session (`podman exec … tmux attach -t lever` in the jail, from the
-   host). On detach, the manager keeps **running**; the next `lever up` or
+   host). On detach, the manager keeps **running**; the next `lever start` or
    `lever attach` re-attaches to the same conversation.
 
 Three lifecycle verbs, at increasing cost:
@@ -288,10 +288,10 @@ Three lifecycle verbs, at increasing cost:
 - **detach** (`Ctrl-b d`) — leave the TTY. The manager keeps running (lever suspends nothing on
   detach); the jail machine keeps running.
 - **`lever stop`** — suspend the manager and every running worker and spawned agent, and stop
-  every running command run (through podman; best-effort), stop the host broker, power the jail machine off. Disk and session are preserved; `lever up` powers back on and resumes the same
+  every running command run (through podman; best-effort), stop the host broker, power the jail machine off. Disk and session are preserved; `lever start` powers back on and resumes the same
   conversation.
 - **`lever destroy`** — delete the jail machine, with every agent home, and remove the agent
-  records (`.lever-state/runtime/agents.json`) and the manager's instructions file; `lever up` fully
+  records (`.lever-state/runtime/agents.json`) and the manager's instructions file; `lever start` fully
   re-provisions.
 
 ## 6. Agent image & runtime provisioning

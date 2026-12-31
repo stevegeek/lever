@@ -24,7 +24,7 @@ import (
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-// `lever up --fresh` deletes the manager's record and its home, where
+// `lever start --fresh` deletes the manager's record and its home, where
 // Claude Code keeps the transcripts. So --fresh backs them up
 // first (package convbackup), and --keep-conversation or `lever conversation
 // restore` puts them back into the new record's home.
@@ -102,7 +102,7 @@ func (o convOps) backup(ctx context.Context, reason string) (m convbackup.Meta, 
 
 // backupIf with skipEmpty saves and prunes nothing when the transcripts hold no
 // bytes, so an agent that empties its transcripts cannot push the real backups
-// out of the store one `lever up` at a time.
+// out of the store one `lever start` at a time.
 func (o convOps) backupIf(ctx context.Context, reason string, skipEmpty bool) (m convbackup.Meta, found bool, err error) {
 	store, err := o.store()
 	if err != nil {
@@ -149,13 +149,13 @@ func (o convOps) backupIf(ctx context.Context, reason string, skipEmpty bool) (m
 	return m, true, nil
 }
 
-// backupBeforeDelete is BackupManagerConversation for `up --fresh` (the
+// backupBeforeDelete is BackupManagerConversation for `start --fresh` (the
 // manager's lifecycle suspends a running manager first, so the copy is the
 // conversation as it ends). *saved is set when there was a conversation to
 // save.
 func (o convOps) backupBeforeDelete(saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
 	return func(ctx context.Context, _ *agentrt.Agent) error {
-		m, found, err := o.backupIf(ctx, "up --fresh", false)
+		m, found, err := o.backupIf(ctx, "start --fresh", false)
 		if errors.Is(err, convbackup.ErrNoHome) {
 			// The delete removes a home lever could not find: no proof there is
 			// nothing to lose.

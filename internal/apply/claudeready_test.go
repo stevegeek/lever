@@ -323,7 +323,7 @@ func TestReadyGateRunsOnHarnessOnce(t *testing.T) {
 		d := readyDeps(p, nil)
 		d.ReadyWait = 20 * time.Millisecond
 		n := 0
-		err := gateManagerLive(context.Background(), d, d.ManagerLiveRetry, "hello", "/lever", "up", nil, gateOpts{onHarness: func() { n++ }})
+		err := gateManagerLive(context.Background(), d, d.ManagerLiveRetry, "hello", "/lever", "start", nil, gateOpts{onHarness: func() { n++ }})
 		if err != nil || n != 1 {
 			t.Fatalf("%s: err %v, onHarness ran %d times, want once", name, err, n)
 		}

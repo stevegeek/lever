@@ -33,7 +33,7 @@ const (
 	// exitConfigChanged: lever.yaml is not the config the instance was last
 	// brought up on; nothing was changed.
 	exitConfigChanged = 13
-	// exitManagerNoRecord: Start found no manager record; `lever up` makes
+	// exitManagerNoRecord: Start found no manager record; `lever start` makes
 	// one.
 	exitManagerNoRecord = 14
 	// exitManagerSuspendedStartFailed: a restart suspended the manager and
@@ -43,7 +43,7 @@ const (
 
 var (
 	errConfigChanged   = errors.New("lever.yaml changed since the last apply; run `lever apply` on the host. Nothing was changed")
-	errManagerNoRecord = errors.New("the manager has no record; `lever up` starts it. Nothing was changed")
+	errManagerNoRecord = errors.New("the manager has no record; `lever start` starts it. Nothing was changed")
 )
 
 // configApplied reports whether app, as loaded from lever.yaml now, is the
@@ -150,7 +150,7 @@ var ensureManager = apply.EnsureManager
 // lifecycle lock already held (d.ManagerLock is apply.HeldManagerLock):
 //
 //	start    ManagerKeep, only over a record that exists (a manager with
-//	         none is `lever up`'s to create, with its checks)
+//	         none is `lever start`'s to create, with its checks)
 //	suspend  ManagerPark, only over a running manager, refused while it
 //	         reports a turn unless force
 //	restart  ManagerPark then ManagerKeep in the one hold of the lock: a
@@ -203,7 +203,7 @@ func managerVerb(ctx context.Context, app *config.App, d apply.Deps, verb string
 		}
 		if _, err := ensureManager(ctx, app, d, apply.ManagerRequest{Intent: apply.ManagerKeep, Subject: subject}); err != nil {
 			// The suspend held: the page says so, not a bare failure.
-			return cli.WithExitCode(fmt.Errorf("the manager was suspended and did not start again (its conversation is kept; the page's Start or `lever up` starts it): %w", err), exitManagerSuspendedStartFailed)
+			return cli.WithExitCode(fmt.Errorf("the manager was suspended and did not start again (its conversation is kept; the page's Start or `lever start` starts it): %w", err), exitManagerSuspendedStartFailed)
 		}
 		return nil
 	}

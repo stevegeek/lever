@@ -48,7 +48,7 @@ func BeginSession(app *config.App, st state.State, version, agent string) (commi
 const UncheckedSkill = "unchecked (fresh start lever made on its own)"
 
 // FenceUnattendedSession runs right before a fresh session lever starts on
-// its own: a resume whose next start is fresh (lever up over a stopped
+// its own: a resume whose next start is fresh (lever start over a stopped
 // manager, the broker's certificate heal). The agent can bring such a start
 // about and writes the tree that holds its skill, so the start must not
 // carry the last recorded session's skill over to a skill the agent wrote.

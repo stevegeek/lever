@@ -20,13 +20,13 @@ func TestCheckLastBringup(t *testing.T) {
 	if err := os.MkdirAll(st.BringupLogDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sum := progress.Summary{Command: "up", Outcome: "ok", TotalMS: 61400, At: now.Add(-2 * time.Hour),
+	sum := progress.Summary{Command: "start", Outcome: "ok", TotalMS: 61400, At: now.Add(-2 * time.Hour),
 		Slowest: []progress.StepTime{{Step: "[11/11] start-manager", MS: 24000}}}
 	if err := progress.WriteLast(st.LastBringup(), sum); err != nil {
 		t.Fatal(err)
 	}
 	r := checkLastBringup(st, now)
-	if !r.ok || !strings.Contains(r.detail, "up done in 1m1s (slowest: [11/11] start-manager 24.0s) (2h ago)") ||
+	if !r.ok || !strings.Contains(r.detail, "start done in 1m1s (slowest: [11/11] start-manager 24.0s) (2h ago)") ||
 		!strings.Contains(r.detail, filepath.Join(st.Dir, "logs")) {
 		t.Fatalf("row: %+v", r)
 	}
@@ -54,7 +54,7 @@ func TestFileTailRedactsAndBounds(t *testing.T) {
 func TestFinishOnReturnRecordsAPanicAsAFailure(t *testing.T) {
 	st := state.State{Dir: t.TempDir()}
 	os.MkdirAll(st.BringupLogDir(), 0o700)
-	b := &bringup{rep: progress.New(progress.Options{Mode: progress.ModeQuiet, Command: "up"}), state: st}
+	b := &bringup{rep: progress.New(progress.Options{Mode: progress.ModeQuiet, Command: "start"}), state: st}
 	func() {
 		defer func() {
 			if recover() == nil {

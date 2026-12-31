@@ -118,7 +118,7 @@ func sendContext(ctx context.Context, r proc.Runner, prefix []string, src, dir, 
 	case pErr != nil:
 		return fmt.Errorf("build image: packing the context: %w", pErr)
 	case want != "" && hex.EncodeToString(h.Sum(nil)) != want:
-		return fmt.Errorf("build image: the context changed since the image's name was made from it; run lever up again")
+		return fmt.Errorf("build image: the context changed since the image's name was made from it; run lever start again")
 	case runErr != nil:
 		return fmt.Errorf("build image: unpacking the context in the jail: %w: %s", runErr, podmanFailure(res.Stderr, ""))
 	}

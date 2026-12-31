@@ -44,7 +44,7 @@ type Meta struct {
 	ID      string    `json:"id"`
 	Agent   string    `json:"agent"`
 	Created time.Time `json:"created"`
-	// Reason says what took the backup ("up --fresh", "manual", "before
+	// Reason says what took the backup ("start --fresh", "manual", "before
 	// restore").
 	Reason  string `json:"reason"`
 	Version string `json:"lever_version"`
@@ -176,7 +176,7 @@ func (s Store) Save(m Meta, write func(w io.Writer) (Stats, error)) (Meta, error
 	_ = r.Remove(filepath.Join(m.ID, saveLockName))
 	unlock()
 	locked = false
-	// Make the rename durable: `up --fresh` deletes the guest's copy next.
+	// Make the rename durable: `start --fresh` deletes the guest's copy next.
 	// Best effort, as a store that cannot sync its directory still holds
 	// the backup.
 	if d, err := r.Open("."); err == nil {

@@ -3317,7 +3317,7 @@ test('an unknown first name: the page asks, and on yes sends to the whole room u
   assert.equal(env.store[`lever-chat-unsent:op%40x:${CORE}`], undefined);
   // The question quotes the server's token, whatever the page would make of the text.
   env.confirmAnswers.push(false);
-  await type(env, '\u200d@ci\u2011fixer go');
+  await type(env, '@ci\u2011fixer go');
   env.els.composer.dispatch('submit');
   await tick(10);
   assert.equal(env.confirms.at(-1), 'No member is called what the-server-said. Members here: boss, w1, alice. Send to the whole room?');

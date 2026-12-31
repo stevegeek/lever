@@ -130,6 +130,7 @@ import {
   ASLEEP_MS,
   connectionState,
   connectionText,
+  hiddenParts,
   leftover,
   nextRetry,
   retryAfterMs,
@@ -3014,6 +3015,11 @@ function send(asked = Date.now()) {
   if (!c || busy(c) || box.block(c.id)) return;
   const files = box.ready(c.id);
   if (!text && !files.length) return;
+  const found = hiddenParts(text);
+  if (found.count) {
+    askHidden(c, text, found);
+    return;
+  }
   const length = messageLength(text);
   if (length > MAX_MESSAGE) {
     showError(`The message is ${length} characters; the limit is ${MAX_MESSAGE}.`);
@@ -3032,6 +3038,44 @@ function send(asked = Date.now()) {
   outbox.set(c.id, job);
   void run(job, true);
 }
+
+// The question before a message with characters that cannot be sent: what
+// goes without them, and where they were. Nothing is taken out unasked.
+const hid = { d: $('hiddenask'), title: $('hiddentitle'), text: $('hiddentext'), show: $('hiddenshow'), send: $('hiddensend'), cancel: $('hiddencancel'), of: null };
+
+function askHidden(c, text, found) {
+  if (!found.clean) {
+    showError('The message holds only characters that cannot be seen. Clear the box and write it again.');
+    return;
+  }
+  hid.of = { c, text, found };
+  setText(hid.title, `This message has ${found.count} hidden character${found.count === 1 ? '' : 's'}`);
+  hid.show.checked = false;
+  drawHidden();
+  if (!hid.d.open) hid.d.showModal();
+  hid.send.focus();
+}
+
+function drawHidden() {
+  const { found } = hid.of;
+  if (!hid.show.checked) {
+    setText(hid.text, found.clean);
+    return;
+  }
+  hid.text.replaceChildren(...found.parts.map((p) => span(p === null ? 'hiddenmark' : '', p === null ? 'hidden' : p)));
+}
+
+hid.show.addEventListener('change', drawHidden);
+hid.cancel.addEventListener('click', () => hid.d.close());
+hid.send.addEventListener('click', () => {
+  const { c, text, found } = hid.of;
+  hid.d.close();
+  // A tap on a notification may have opened another room meanwhile.
+  if (chat !== c || el.text.value.trim() !== text) return;
+  setBox(c, found.clean);
+  send();
+});
+hid.d.addEventListener('close', () => el.text.focus());
 
 // soon runs a waiting job again shortly, but not before a Retry-After.
 function soon(job) {

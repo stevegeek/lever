@@ -7,6 +7,12 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **Chat: a message with hidden characters can be sent without them.** Copied text can carry characters nobody sees, such
+  as text-direction marks, which Lever refuses. The page now shows the message without them, and where they were, and
+  sends it once you confirm.
+
 ## [2.0.0-beta.2] - 2026-12-31
 
 ### Upgrade

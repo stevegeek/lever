@@ -8,6 +8,7 @@ import {
   RETRY_WINDOW_MS,
   connectionState,
   connectionText,
+  hiddenParts,
   leftover,
   nextRetry,
   retryAfterMs,
@@ -1204,6 +1205,22 @@ test('nextRetry goes by the wall clock: a sleep starts the window again, a slow 
   assert.deepEqual([nextRetry(plan, woke, woke).since, nextRetry(plan, woke, woke).attempt], [woke, 1]);
   assert.equal(nextRetry(plan, 170000, 9e6).since, 9e6, 'slept during the attempt');
   assert.equal(nextRetry({ ...plan, since: 5000, at: 6000 }, 1000, 1000).since, 1000, 'the clock was set back');
+});
+
+test('hiddenParts finds what the server refuses in a message, and nothing else', () => {
+  const said = 'Il totale è €1.250,00, venerdì? 👩‍👩‍👧 ❤️ नमस्ते\n\tfine';
+  assert.deepEqual(hiddenParts(said), { parts: [said], count: 0, clean: said });
+  assert.deepEqual(hiddenParts('a \u202a€5\u202c b'), { parts: ['a ', null, '€5', null, ' b'], count: 2, clean: 'a €5 b' });
+  assert.deepEqual(hiddenParts('\u200ehi'), { parts: [null, 'hi'], count: 1, clean: 'hi' });
+  for (const c of ['\u00ad', '\u061c', '\u200b', '\u200f', '\u2028', '\u2066', '\ufeff', '\u3164', '\u0007', '\u0085', '\u{e0041}']) {
+    assert.equal(hiddenParts(`x${c}y`).clean, 'xy', c.codePointAt(0).toString(16));
+  }
+  // Fine inside a message, not at its start.
+  for (const c of ['\u200d', '\ufe0f', '\u0301', '\u034f']) {
+    assert.equal(hiddenParts(`x${c}y`).count, 0, c.codePointAt(0).toString(16));
+    assert.equal(hiddenParts(`${c} y`).clean, 'y', c.codePointAt(0).toString(16));
+  }
+  assert.equal(hiddenParts('\u200b\u200b').clean, '');
 });
 
 test('leftover keeps what was typed after the sent text', () => {

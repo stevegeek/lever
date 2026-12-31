@@ -534,12 +534,6 @@ func (b *Broker) ensureWorkspaceDir(spec WorkerSpec) error {
 	return b.verifyStrictWorkspace(spec)
 }
 
-// dirIdentityChangedText is the refusal for errDirIdentityChanged.
-func dirIdentityChangedText(name string) string {
-	return "agent " + name + "'s workspace has the inode spawn recorded, but its device number changed, as a host reboot on btrfs does; the record was kept. " +
-		"If the directory is the agent's own (a real directory whose birth time matches the agent's creation), the operator runs `lever agent rebind " + name + " --force`"
-}
-
 // verifyStrictWorkspace is the manager.read_only check of an existing worker
 // workspace: no symlink on its path below the tree, and its real path does
 // not overlap a read_only entry. The bind source is re-resolved on every
@@ -941,11 +935,6 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err)+"; the record was kept", http.StatusForbidden)
 			return false
 		}
-		if errors.Is(err, errDirIdentityChanged) {
-			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, dirIdentityChangedText(spec.Name), http.StatusConflict)
-			return false
-		}
 		if errors.Is(err, fsutil.ErrEscapesTree) || errors.Is(err, ErrReadOnlyOverlap) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
 			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace is reached through a symbolic link or overlaps a protected directory (manager.read_only, a shared folder or a template cache); the record was kept", http.StatusForbidden)
@@ -1049,11 +1038,6 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		if errors.Is(err, ErrCacheDir) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
 			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err), http.StatusForbidden)
-			return
-		}
-		if errors.Is(err, errDirIdentityChanged) {
-			b.audit("worker", actor, "deny", "start "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, dirIdentityChangedText(spec.Name), http.StatusConflict)
 			return
 		}
 		if errors.Is(err, fsutil.ErrEscapesTree) {

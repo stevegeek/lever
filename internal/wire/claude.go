@@ -134,17 +134,6 @@ const ReadyHookCommand = "lever-agent claude-ready"
 // absolute path, so nothing earlier in Claude Code's PATH stands in for it.
 const StatusLineCommand = AgentInitPath + " statusline"
 
-// statusLineCommandBare is the form an earlier boot wrote, found through
-// PATH.
-const statusLineCommandBare = "lever-agent statusline"
-
-// IsStatusLineCommand reports whether cmd is lever's status line, in the
-// absolute form boot writes or the bare form an earlier boot wrote. Boot
-// uses it to tell lever's status line from one an agent or an image set.
-func IsStatusLineCommand(cmd string) bool {
-	return cmd == StatusLineCommand || cmd == statusLineCommandBare
-}
-
 // RateLimitsPath is where the in-jail gateway records the subscription's
 // unified rate-limit headers of the last /llm response, for the status line.
 // The agent can write it: it is the agent's own view, never read by the host.

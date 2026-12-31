@@ -86,24 +86,6 @@ func (b *Broker) collect(name string, dryRun bool) (int64, error) {
 	defer unlock()
 	var freed int64
 	if b.archiveDir != "" {
-		p := path.Join(b.archiveDir, name+".tar.gz")
-		fi, err := os.Lstat(p)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return 0, fmt.Errorf("its archive: %w", err)
-		case !fi.Mode().IsRegular():
-			return 0, errors.New("its archive is not a regular file; left for the operator")
-		default:
-			freed += fi.Size()
-			if !dryRun {
-				if err := os.Remove(p); err != nil {
-					return 0, fmt.Errorf("removing its archive: %w", err)
-				}
-			}
-		}
-	}
-	if b.archiveDir != "" {
 		n, err := b.removeArchiveDir(name, dryRun)
 		if err != nil {
 			return freed, err

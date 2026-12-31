@@ -24,7 +24,7 @@ import (
 // lever.yaml. Every verb goes through the broker's operator socket.
 func newAgentCmd(bf BackendFactory) *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentUpdateCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(bf),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentUpdateCmd(), newAgentGCCmd(), newAgentRemoteVerbCmd(bf),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }
@@ -394,7 +394,7 @@ func newAgentGCCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		Short: "Delete the archives and conversation backups of agents destroyed long ago",
 		Long: "For every agent destroyed at least --older ago (default 30d), delete its archive (workspace and\n" +
-			"conversation, or the older separate workspace archive and conversation backups) from the state\n" +
+			"conversation) and conversation backups from the state\n" +
 			"directory, and drop its record, keeping only its name so it is never used again. A workspace kept in\n" +
 			"the tree (on_destroy: keep) is not touched. Destructive, so it requires --force; --dry-run lists what\n" +
 			"would go. `lever agent archive-delete NAME` deletes one archive now.",

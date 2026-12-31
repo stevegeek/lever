@@ -948,14 +948,9 @@ func checkGuestDNS(ctx context.Context, closedEgress bool, jr proc.Runner) check
 		"in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows which DROP the lookups hit; on lima the resolver path is the LIMADNS DNAT to the host alias, which `lever apply` ACCEPTs in the open posture (lever#34) — re-run `lever apply`, then `lever up`"}
 }
 
-// legacyKVMDropInTest is true while a legacy podman drop-in that put /dev/kvm
-// in every container is still in the guest.
-const legacyKVMDropInTest = `test -e "$HOME/.config/containers/containers.conf.d/20-lever-kvm.conf"`
-
 // checkNestedVirt reports whether nested_virt reached the jail and only the
 // manager: on, /dev/kvm in the guest with mode 0666 and in the manager's
-// container (only the exit code of `test -c` is read); on or off, no legacy
-// drop-in giving every container the device. Off, a Lima manager created while
+// container (only the exit code of `test -c` is read). Off, a Lima manager created while
 // it was on still holds the device. Not applicable off Lima.
 func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, managerRef string, probe func(context.Context, string, string) (bool, error)) checkResult {
 	const check = "nested virt"
@@ -972,10 +967,6 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 			return checkResult{check, false, "guest /dev/kvm: " + got,
 				"`lever apply` installs the rule; if /dev/kvm is missing the VM was created before nested_virt or the host nested module is off: `lever conversation backup`, `lever destroy`, `lever up`, `lever conversation restore`"}
 		}
-	}
-	if res, err := jr.Run(ctx, nil, "sh", "-c", legacyKVMDropInTest); err == nil && res.Code == 0 {
-		return checkResult{check, false, "the legacy podman drop-in that gives every container in the guest /dev/kvm (workers too) is present",
-			"run `lever apply` (removes it); workers created while it was there keep /dev/kvm until they are recreated"}
 	}
 	if probe == nil || managerRef == "" {
 		if !on {
@@ -998,7 +989,7 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 	case !has:
 		return checkResult{check, false, "the manager container has no /dev/kvm (created before nested_virt)", apply.NestedVirtRecreateFix}
 	}
-	return checkResult{check, true, "guest /dev/kvm 0666, manager has /dev/kvm, no legacy drop-in", ""}
+	return checkResult{check, true, "guest /dev/kvm 0666, manager has /dev/kvm", ""}
 }
 
 func activityAge(a *agentrt.Agent, now time.Time) string {

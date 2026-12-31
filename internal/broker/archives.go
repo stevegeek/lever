@@ -21,9 +21,9 @@ import (
 // A destroyed agent's archive is one host directory, <archives>/<name>/
 // (0700), holding workspace.tar.gz (on_destroy: archive) and
 // conversation.tar.gz (the conversation backup destroy took, moved there
-// from the conversation backups), each 0600. An agent destroyed before this
-// layout has the old split one: <archives>/<name>.tar.gz and its backups
-// under the state directory's agent-conversations/<name>/; both are read.
+// from the conversation backups), each 0600. A backup that could not
+// be moved stays under the state directory's agent-conversations/<name>/,
+// and is read from there.
 //
 // Restore spawns a new agent (a new name) from the archive: spawn's
 // admission, caps, memory budget and rollback, with its workspace seeded
@@ -59,7 +59,8 @@ type ArchiveEntry struct {
 	CreatedAt   time.Time `json:"created_at"`
 	DestroyedAt time.Time `json:"destroyed_at,omitzero"`
 	Memory      string    `json:"memory,omitempty"`
-	// Format is "combined" (one directory) or "split" (from before it).
+	// Format is "combined" (an archive directory) or "split" (only the
+	// conversation backups).
 	Format string `json:"format"`
 	// WorkspaceBytes and TranscriptBytes are the compressed archives' sizes
 	// (0: none).
@@ -264,7 +265,7 @@ type archiveSource struct {
 }
 
 // archiveParts are where a destroyed agent's workspace and conversation
-// are, in whichever layout.
+// are.
 type archiveParts struct {
 	format       string
 	workspace    *archiveSource
@@ -300,8 +301,8 @@ func regularSource(p string) (*archiveSource, error) {
 	return &archiveSource{bytes: fi.Size(), open: func() (io.ReadCloser, error) { return openRegular(p) }}, nil
 }
 
-// partsOf finds rec's archive: the combined directory first, then the old
-// split files for whatever it lacks.
+// partsOf finds rec's archive: the archive directory first, then the
+// conversation backups when it holds no conversation.
 func (b *Broker) partsOf(rec AgentRecord) (archiveParts, error) {
 	var out archiveParts
 	if b.archiveDir == "" || !archiveNameRE.MatchString(rec.Name) {
@@ -330,15 +331,6 @@ func (b *Broker) partsOf(rec AgentRecord) (archiveParts, error) {
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return out, err
-	}
-	if out.workspace == nil {
-		ws, err := regularSource(path.Join(b.archiveDir, rec.Name+".tar.gz"))
-		if err != nil {
-			return out, err
-		}
-		if ws != nil {
-			out.workspace, out.format = ws, "split"
-		}
 	}
 	if out.conversation == nil {
 		store := b.conversationStore(rec.Name)

@@ -608,9 +608,8 @@ func TestEnsureUpDNATTargetsWinOverResolverUpstream(t *testing.T) {
 	}
 }
 
-// EnsureUp ends with the nested-virt step: two guest calls (root, user) after
-// Provision, carrying the udev rule when on and its removal when off; both
-// remove the legacy drop-in.
+// EnsureUp ends with the nested-virt step: one guest call, as root, after
+// Provision, carrying the udev rule when on and its removal when off.
 func TestEnsureUpNestedVirtStep(t *testing.T) {
 	old := readHostFile
 	oldArch := hostArch
@@ -628,20 +627,20 @@ func TestEnsureUpNestedVirtStep(t *testing.T) {
 			t.Fatalf("on=%v: EnsureUp: %v", on, err)
 		}
 		n := len(f.Calls)
-		if n < 2 {
-			t.Fatalf("too few calls: %+v", f.Calls)
+		if n < 1 {
+			t.Fatal("no call")
 		}
-		root, user := f.Calls[n-2], f.Calls[n-1]
-		rs, us := root.Args[len(root.Args)-1], user.Args[len(user.Args)-1]
+		root := f.Calls[n-1]
+		rs := root.Args[len(root.Args)-1]
 		if !strings.Contains(strings.Join(root.Args, " "), "sudo") {
-			t.Errorf("on=%v: second-to-last call must be the root step: %v", on, root.Args)
+			t.Errorf("on=%v: last call must be the root step: %v", on, root.Args)
 		}
 		if on {
-			if !strings.Contains(rs, "chmod 0666 /dev/kvm") || !strings.Contains(us, `rm -f "$HOME/.config/containers/containers.conf.d/20-lever-kvm.conf"`) {
-				t.Errorf("on: want kvm scripts, got\n%s\n%s", rs, us)
+			if !strings.Contains(rs, "chmod 0666 /dev/kvm") {
+				t.Errorf("on: want the kvm script, got\n%s", rs)
 			}
-		} else if !strings.Contains(rs, "rm -f /etc/udev/rules.d/65-lever-kvm.rules") || !strings.Contains(rs, "chmod 0660 /dev/kvm") || !strings.Contains(us, `rm -f "$HOME/.config/containers/containers.conf.d/20-lever-kvm.conf"`) {
-			t.Errorf("off: want removal scripts, got\n%s\n%s", rs, us)
+		} else if !strings.Contains(rs, "rm -f /etc/udev/rules.d/65-lever-kvm.rules") || !strings.Contains(rs, "chmod 0660 /dev/kvm") {
+			t.Errorf("off: want the removal script, got\n%s", rs)
 		}
 	}
 }

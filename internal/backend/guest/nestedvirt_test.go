@@ -18,8 +18,8 @@ func TestEnsureNestedVirtOn(t *testing.T) {
 			if err := g.EnsureNestedVirt(context.Background(), true); err != nil {
 				t.Fatal(err)
 			}
-			if len(f.Calls) != 2 {
-				t.Fatalf("want 2 calls (root, user), got %d: %+v", len(f.Calls), f.Calls)
+			if len(f.Calls) != 1 {
+				t.Fatalf("want 1 call (root), got %d: %+v", len(f.Calls), f.Calls)
 			}
 			root := f.Calls[0].Args[len(f.Calls[0].Args)-1]
 			for _, want := range []string{"test -c /dev/kvm", KVMUdevRulePath, `KERNEL=="kvm", MODE="0666"`, "chmod 0666 /dev/kvm"} {
@@ -29,13 +29,6 @@ func TestEnsureNestedVirtOn(t *testing.T) {
 			}
 			if !equalPrefix(f.Calls[0].Args, shape.rootPrefix[1:]) {
 				t.Errorf("call 0 must use the root prefix %v, got %v", shape.rootPrefix, f.Calls[0].Args)
-			}
-			if !equalPrefix(f.Calls[1].Args, shape.userPrefix[1:]) {
-				t.Errorf("call 1 must use the user prefix %v, got %v", shape.userPrefix, f.Calls[1].Args)
-			}
-			user := f.Calls[1].Args[len(f.Calls[1].Args)-1]
-			if !strings.Contains(user, `rm -f "`+legacyKVMDropInPath+`"`) || strings.Contains(user, "devices") {
-				t.Errorf("on user script must only remove the legacy drop-in:\n%s", user)
 			}
 		})
 	}
@@ -51,11 +44,10 @@ func TestEnsureNestedVirtOffRemoves(t *testing.T) {
 			if err := g.EnsureNestedVirt(context.Background(), false); err != nil {
 				t.Fatal(err)
 			}
-			if len(f.Calls) != 2 {
-				t.Fatalf("want 2 calls, got %d", len(f.Calls))
+			if len(f.Calls) != 1 {
+				t.Fatalf("want 1 call, got %d", len(f.Calls))
 			}
 			root := f.Calls[0].Args[len(f.Calls[0].Args)-1]
-			user := f.Calls[1].Args[len(f.Calls[1].Args)-1]
 			for _, want := range []string{"rm -f " + KVMUdevRulePath, "chmod 0660 /dev/kvm", "exit 0"} {
 				if !strings.Contains(root, want) {
 					t.Errorf("off root script missing %q:\n%s", want, root)
@@ -63,9 +55,6 @@ func TestEnsureNestedVirtOffRemoves(t *testing.T) {
 			}
 			if strings.Contains(root, "0666") || strings.Contains(root, "exit 4") {
 				t.Errorf("off root script must not grant or require /dev/kvm:\n%s", root)
-			}
-			if !strings.Contains(user, `rm -f "`+legacyKVMDropInPath+`"`) {
-				t.Errorf("off user script must remove the drop-in:\n%s", user)
 			}
 		})
 	}

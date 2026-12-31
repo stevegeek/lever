@@ -61,7 +61,7 @@ func assertOnlyAgentViewOff(t *testing.T, path string) {
 	hooks, _ := m["hooks"].(map[string]any)
 	cmds := sessionStartCommands(t, m)
 	if len(m) != 4 || !isLeverStatusLine(m) || m[DisableAgentViewSetting] != true || len(env) != 1 || env[DisableAgentViewEnv] != "1" ||
-		len(hooks) != 5 || len(statusCommands(m)) != 5 || len(cmds) != 1 || cmds[ReadyHookCommand] != "" {
+		len(hooks) != 6 || len(statusCommands(m)) != 6 || len(cmds) != 1 || cmds[ReadyHookCommand] != "" {
 		t.Fatalf("managed settings = %v, want only %s=1, %s: true and the claude-ready hook", m, DisableAgentViewEnv, DisableAgentViewSetting)
 	}
 	if _, ok := cmds[ReadyHookCommand]; !ok {
@@ -376,7 +376,7 @@ func statusCommands(m map[string]any) map[string][]string {
 	return out
 }
 
-// The five status groups are there once after two merges, next to the ready
+// The six status groups are there once after two merges, next to the ready
 // and after-compact groups and an agent's own hooks.
 func TestMergeManagedSettingsStatusHooks(t *testing.T) {
 	settings := map[string]any{}
@@ -391,7 +391,7 @@ func TestMergeManagedSettingsStatusHooks(t *testing.T) {
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	want := map[string]string{"SessionStart": "session_start", "UserPromptSubmit": "prompt", "Stop": "stop",
-		"Notification": "notification", "PostToolUse": "tool"}
+		"Notification": "notification", "PreToolUse": "question", "PostToolUse": "tool"}
 	got := statusCommands(m)
 	if len(got) != len(want) {
 		t.Fatalf("status hooks = %v", got)
@@ -406,6 +406,9 @@ func TestMergeManagedSettingsStatusHooks(t *testing.T) {
 		t.Errorf("SessionStart = %v", cmds)
 	}
 	hooks := m["hooks"].(map[string]any)
+	if pre := hooks["PreToolUse"].([]any)[0].(map[string]any); pre["matcher"] != questionTools {
+		t.Errorf("PreToolUse runs for %v", pre["matcher"])
+	}
 	if !strings.Contains(string(b), "my-own-stop") || !strings.Contains(string(b), "my-own-tool") ||
 		len(hooks["Stop"].([]any)) != 2 || len(hooks["PostToolUse"].([]any)) != 2 {
 		t.Errorf("an agent's own hook was lost: %s", b)

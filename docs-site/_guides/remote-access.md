@@ -1373,6 +1373,12 @@ on a real device yet (Linux Chrome, iPhone).
   spawned agents it may message starts waiting at its prompt: the push carries
   `{"v":1,"agent":"<name>","kind":"waiting"}` and nothing more. Contacts never get one. Waiting is
   what the agent reports, and a message push for the same agent in the last minute stands for it.
+- **Questions.** An operator login gets "<agent> is waiting for an answer in its terminal" when an
+  agent in one of its rooms starts to wait there: a question, or an approval. This holds for every agent, of another
+  instance too, in a room the login has opened. The push carries `{"v":1,"room":"<room id>","agent":"<name>","kind":"question"}`,
+  nothing of the question, and a tap opens the chat: the room of two with the agent, else the smallest room it is in.
+  One each time it starts to wait (a question that follows another at once gives no second one), at most one an agent a minute, within the 6 a minute of all rooms. What already waits when
+  the proxy starts, or when a device is turned on, gives none. Contacts never get one.
 - **Turning it on.** Per device, from **Turn on notifications** in the agent list (the browser
   asks for permission then). On an iPhone, add the page to the Home Screen first and open it from
   there (iOS 16.4 or later). On Linux Chrome, the browser tab or the installed app both work.
@@ -1403,7 +1409,7 @@ on a real device yet (Linux Chrome, iPhone).
   A message marked unverified (its sender's key is not pinned here) and a past message (a key rotated
   away, or an old pin) never push and never count as unread.
 - **On a hub.** A [hub](/hub/#notifications) pushes for its page's rooms with the same rules. It has no
-  agents, so no "waiting for you". A person with a login on the hub and one on an instance is two logins:
+  agents of its own, so no "waiting for you", but it tells of questions of the agents in its rooms. A person with a login on the hub and one on an instance is two logins:
   in a room both are in, a device with both pages' notifications on gets two. Turn them on, on each
   device, on the page you use for that room, normally the hub's.
 - **How it works.** The proxy's one event stream from the broker drives it: a message in a room of

@@ -52,6 +52,12 @@ func TestAgentStatesReachTheHub(t *testing.T) {
 	if first != chatserver.AgentIdle && first != chatserver.AgentWorking {
 		t.Fatalf("a running agent reads %q", first)
 	}
+	x.af.b.questions.set("worker", questionOpen)
+	if got := see(); got != chatserver.AgentQuestion {
+		t.Fatalf("with a question in its terminal it reads %q", got)
+	}
+	x.af.b.questions.set("worker", questionNone)
+	see()
 	// An instance never heard from is not away yet on a new server.
 	if s, _ := stateOn(t, x.hb, opLogin, room, x.z.ID(), "bot"); s != "" {
 		t.Fatalf("an instance not heard from reads %q", s)

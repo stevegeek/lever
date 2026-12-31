@@ -144,6 +144,9 @@ import {
   presenceText,
   receipts,
   stateSummary,
+  askingIn,
+  askingText,
+  QUESTION,
   workingLine,
   errorText,
   hashAgent,
@@ -258,6 +261,10 @@ const el = {
   state: $('state'),
   memberline: $('memberline'),
   nowline: $('nowline'),
+  askbar: $('askbar'),
+  askbarTitle: $('askbar-title'),
+  askbarText: $('askbar-text'),
+  askbarOpen: $('askbar-open'),
   roomnote: $('roomnote'),
   roombar: $('roombar'),
   showall: $('showall'),
@@ -769,7 +776,8 @@ function avatar(m) {
   const a = hide(span(`avatar ${m.kind === 'user' ? 'cp' : colour(m.kind === 'remote' ? m.instance : '')}`, initials(m.kind === 'user' ? m.handle || m.tier : m.name)));
   // Working is told apart from idle here too, for one the login may see.
   const p = presence(m, activityOf(m));
-  if (m.kind === 'agent') a.append(span(`mdot st-${p === 'working' ? p : m.state}`, ''));
+  if (p === QUESTION) a.append(span('mdot st-question', ''));
+  else if (m.kind === 'agent') a.append(span(`mdot st-${p === 'working' ? p : m.state}`, ''));
   else if (p) a.append(span(`mdot st-${p}`, ''));
   return a;
 }
@@ -807,10 +815,12 @@ function roomRow(r) {
   // A change the chat server has not taken, or refused; a retired room.
   const state = roomStateMark(r);
   if (state) head.append(span(`rstate${r.pending && !r.failed ? ' pending' : ''}`, state));
-  b.append(avatar(face), head, span('preview', preview(r, roster)), badge);
+  // An agent that waits for an answer says so in place of the last message.
+  const asks = !!face && isDirect(r, roster) && presence(face, activityOf(face)) === QUESTION;
+  b.append(avatar(face), head, asks ? span('preview asks', QUESTION) : span('preview', preview(r, roster)), badge);
   // The dot's state, for a screen reader.
-  if (face && face.kind === 'agent') b.append(span('sr', ` (${chipText(face)})`));
-  else if (face && face.state) b.append(span('sr', ` (${face.state})`));
+  if (!asks && face && face.kind === 'agent') b.append(span('sr', ` (${chipText(face)})`));
+  else if (!asks && face && face.state) b.append(span('sr', ` (${face.state})`));
   if (r.unread) b.className = 'unread';
   b.addEventListener('click', () => {
     openWant = null; // the person's choice wins over a room still to be listed
@@ -1060,9 +1070,32 @@ function sideTerminal() {
   return { name: m.name, at: p.label, url, note: '', open: p.terminal };
 }
 
+// syncAsk shows an operator the bar over the message box while an agent of
+// the room waits for an answer, unless its terminal is open beside it. Only
+// a chat with one agent has a terminal to open here.
+function syncAsk(beside) {
+  const asking = chat && roster && roster.tier === 'operator' && !(beside && tabsFor()) ? askingIn(chat.room, activityOf) : [];
+  const was = el.askbar.hidden;
+  el.askbar.hidden = !asking.length;
+  if (asking.length) {
+    const t = askingText(asking);
+    // Written only when it changes: it is read out.
+    if (el.askbarTitle.textContent !== t.title) setText(el.askbarTitle, t.title);
+    if (el.askbarText.textContent !== t.text) setText(el.askbarText, t.text);
+    el.askbarOpen.hidden = !tabsFor();
+  }
+  if (was !== el.askbar.hidden) stickToEnd();
+}
+
+function openAsked() {
+  if (widest.matches && sideTerminal()) showSide(true);
+  else setView('terminal');
+}
+
 function syncSide() {
   const s = view === 'chat' && widest.matches ? sideTerminal() : null;
   const on = !!s && sideTerm && fileMode !== 'side';
+  syncAsk(on);
   el.showterm.hidden = !s;
   expanded(el.showterm, on);
   setText(el.showtermLabel, on ? 'Hide terminal' : 'Show terminal');
@@ -1562,6 +1595,7 @@ function applyView() {
   if (c.agent) {
     v = inputView(a, !!managerRoom(), roster && roster.tier);
     showState(chipText(a), v.input);
+    if (a && a.activity === 'question') el.state.className = 'state asks';
   } else if (r.shape === 'direct' || r.shape === 'agents') {
     // A room of two the login reads but is not in: its agents' states.
     const ag = agentsOf(r);
@@ -1582,6 +1616,8 @@ function applyView() {
   const many = r.shape === 'group';
   const far = pairAgent(r, roster);
   const place = far ? far.instanceName || 'another instance' : '';
+  if (far && presence(far, '') === QUESTION) el.memberline.classList.add('asks');
+  else el.memberline.classList.remove('asks');
   shown(el.memberline, far ? [place, presence(far, '')].filter(Boolean).join(' · ') : many ? stateSummary(r, activityOf) || memberLine(r, roster) : '');
   syncAvatar(r);
   // A change the chat server has not taken, or refused, or a retired room:
@@ -3581,6 +3617,7 @@ if (typeof widest.addEventListener === 'function') {
     emitRoom();
   });
 }
+el.askbarOpen.addEventListener('click', openAsked);
 el.showterm.addEventListener('click', () => showSide(!sideTerm || fileMode === 'side'));
 el.termsideHide.addEventListener('click', () => {
   showSide(false);

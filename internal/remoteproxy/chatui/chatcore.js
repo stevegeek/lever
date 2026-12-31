@@ -1146,9 +1146,9 @@ export const LIST_MS = 15000;
 const STATES = new Set(['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']);
 // question: a question waits for an answer in the agent's terminal.
 const ACTIVITIES = new Set(['working', 'waiting', 'idle', 'question']);
-const QUESTION = 'question in its terminal';
+export const QUESTION = 'waiting for an answer';
 // The words the server gives for an agent of another instance.
-const FAR_STATES = new Set(['working', 'idle', 'asleep', 'stopped', 'unreachable']);
+const FAR_STATES = new Set(['working', 'idle', 'question', 'asleep', 'stopped', 'unreachable']);
 const LABEL_MAX = 60;
 
 // agentList is null when body is not a list. A row needs a name and a known
@@ -1290,7 +1290,7 @@ const CHIP = {
 
 export function chipText(a) {
   const state = str(a && a.state);
-  if (state === 'running') return a.activity === 'question' ? QUESTION : ACTIVITIES.has(str(a.activity)) ? a.activity : 'running';
+  if (state === 'running') return a.activity === 'question' ? `${QUESTION} in its terminal` : ACTIVITIES.has(str(a.activity)) ? a.activity : 'running';
   return Object.hasOwn(CHIP, state) ? CHIP[state] : 'unknown';
 }
 
@@ -1300,7 +1300,7 @@ export function chipText(a) {
 // is not known.
 export function presence(m, activity) {
   if (!m || m.kind === 'user') return '';
-  if (m.kind === 'remote') return m.state;
+  if (m.kind === 'remote') return m.state === 'question' ? QUESTION : m.state;
   switch (m.state) {
     case 'running':
       return activity === 'question' ? QUESTION : activity === 'working' ? 'working' : activity ? 'idle' : 'running';
@@ -1337,9 +1337,23 @@ export function notJoinedText(m) {
 export function presenceText(m, now) {
   const out = notJoinedText(m);
   if (out) return out;
+  if (m.state === 'question') return QUESTION;
   if (m.state !== 'unreachable') return m.state;
   const at = ago(m.seen, now);
   return at ? `unreachable, last seen ${at}` : 'unreachable';
+}
+
+// askingIn is the room's agents that wait for an answer in their terminal.
+export const askingIn = (room, activityOf) => room.members.filter((m) => presence(m, activityOf(m)) === QUESTION);
+
+// askingText is what the bar over the message box says of them: a title and
+// a line.
+export function askingText(members) {
+  const one = members.length === 1;
+  // Another instance does not keep every message for later.
+  const kept = members.every((m) => m.kind !== 'remote');
+  return { title: `${listed(members.map((m) => m.name))} ${one ? 'is' : 'are'} ${QUESTION}`,
+    text: `A question is open in ${one ? 'its' : 'their'} terminal. ${kept ? 'Messages wait' : 'A message may not get there'} until it is answered.` };
 }
 
 const PRESENCE_ORDER = ['working', QUESTION, 'idle', 'running', 'asleep', 'stopped', 'unreachable'];

@@ -32,6 +32,7 @@ func (p *Push) Run(ctx context.Context) {
 	if p.g.cfg.Spawned != nil {
 		wg.Go(func() { p.watchWaiting(ctx) })
 	}
+	wg.Go(func() { p.watchQuestions(ctx) })
 	wg.Go(func() {
 		for {
 			select {
@@ -89,6 +90,11 @@ func (p *Push) Run(ctx context.Context) {
 			case ChatEventReload:
 				for _, w := range watchers {
 					w.sched.add("", 0, true)
+				}
+			case ChatEventState:
+				select {
+				case p.asks <- struct{}{}:
+				default:
 				}
 			case ChatEventMessage:
 				if !ids.ValidRoom(ev.Room) {

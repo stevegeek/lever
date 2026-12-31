@@ -870,14 +870,20 @@ refused: start it first.
 Claude Code can wait for an answer in its terminal: a question at its start, one Claude asks, or a menu somebody
 left open. A message pasted there would answer it, since its Enter takes the choice that is marked. So lever looks
 at the agent's screen just before each delivery. Over a question it types nothing, and messages wait in the queue
-as for an agent that is not running, with the phase `running-question`. Lever looks again every 30 seconds and
-delivers once the question is gone.
+as for an agent that is not running, with the phase `running-question`.
+
+Lever also looks at the screen when Claude Code says that it asks something (its `Notification` hook, and a
+`PreToolUse` hook for the tools `AskUserQuestion` and `ExitPlanMode`), so a question shows within seconds and with
+no message sent. It looks again when the agent goes on, and every 30 seconds, and delivers what waited once the
+question is gone. What the agent reports only makes lever look: the screen decides.
 
 - `lever doctor`'s `agent questions` row looks at every running agent and names those with a question. The chat page
-  shows *question in its terminal* for an agent once a message has met one.
+  marks the agent *waiting for an answer* and shows operators a bar over the message box, with a button that opens the
+  terminal. An operator's device can get a [notification](/remote-access/#notifications).
 - Answer it in the terminal: `lever attach [NAME]`, or the chat page's terminal.
 - A contact's post, and a message from an agent of another instance, never wait in the queue: such a message is
   not delivered, and its state says so.
+- A menu somebody opened by hand, such as `/model`, is not reported: lever finds it at the next message.
 - Lever recognises a question by its screen: no message box, and a `❯` mark on one line of a list. A question that
   Claude Code draws in another way is not recognised.
 
@@ -1650,7 +1656,7 @@ manager:
   `lever-agent after-compact` and gives the agent the note, marked
   `[after compaction: note from this instance's lever.yaml]`. Boot adds
   Lever's status hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `Notification`,
-  `PostToolUse`, each running `lever-agent hook`) to the managed-settings file of every agent;
+  `PostToolUse`, and `PreToolUse` for the tools that ask a question, each running `lever-agent hook`) to the managed-settings file of every agent;
   the broker records every agent's reports, the manager's included. With nothing configured, boot adds only the switch that turns
   background sessions off (see [background sessions and /login](#background-sessions-and-login)).
 - **Hooks.** A worker and a template's agent run only lever's own Claude Code hooks: hooks in

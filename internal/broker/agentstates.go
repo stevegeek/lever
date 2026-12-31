@@ -211,7 +211,11 @@ func (b *Broker) ownStates(ctx context.Context, feed []feedRoom) map[string]stri
 	}
 	for _, a := range agents {
 		if _, in := out[a.Slug]; in {
-			out[a.Slug] = stateWord(a)
+			w := stateWord(a)
+			if (w == chatserver.AgentWorking || w == chatserver.AgentIdle) && b.questions.state(a.Slug) == questionOpen {
+				w = chatserver.AgentQuestion
+			}
+			out[a.Slug] = w
 		}
 	}
 	return out

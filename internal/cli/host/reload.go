@@ -9,8 +9,8 @@ import (
 )
 
 // newReloadCmd applies config changes to a running instance without a VM power
-// cycle. The broker reads lever.yaml only at startup and a re-apply keeps a
-// healthy broker, so reload stops the broker and runs the same idempotent
+// cycle. Apply restarts the broker only when its version or config hash differs;
+// reload always stops it, then runs the same idempotent
 // apply plan. The VM stays up and the running manager is kept, so its
 // conversation is preserved.
 func newReloadCmd(bf BackendFactory) *cobra.Command {

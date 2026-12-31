@@ -547,7 +547,7 @@ func classifyLinkLocalProbe(ip string, res proc.Result, err error) (linkState, e
 // means the REJECT is wider than its /32; an open address is a hole.
 func metadataVerdict(meta, control linkState) (bool, error) {
 	if meta != linkRejected {
-		return false, fmt.Errorf("egress-refused: metadata address %s was %q, want %q (the chain's icmp-host-prohibited REJECT and the lo ACCEPT for its answer; a closed chain from before them needs lever destroy and up)", egress.MetadataV4, meta, linkRejected)
+		return false, fmt.Errorf("egress-refused: metadata address %s was %q, want %q (the chain's icmp-host-prohibited REJECT and the lo ACCEPT for its answer; a closed chain from before them needs lever destroy and lever start)", egress.MetadataV4, meta, linkRejected)
 	}
 	if control != linkDropped {
 		return false, fmt.Errorf("egress-refused: link-local control %s was %q, want %q (only the metadata /32 may be rejected)", linkLocalControl, control, linkDropped)

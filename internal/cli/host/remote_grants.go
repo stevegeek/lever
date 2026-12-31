@@ -73,7 +73,7 @@ func fenceRemoteLogins(app *config.App, st state.State, stop func() error) error
 		if err := stop(); err != nil {
 			return err
 		}
-		// The stamp is what lets up start the proxy without an apply. Turning remote
+		// The stamp is what lets start bring up the proxy without an apply. Turning remote
 		// access back on must go through apply, which fences the logins first,
 		// and the config hash cannot tell.
 		if err := removeIfPresent(st.RemoteStamp()); err != nil {

@@ -4,7 +4,7 @@
 # bring-up (a manager and a worker) it:
 #   - holds the lifecycle lock and runs every command that takes it: each
 #     exits 6 at once, names the holder and stages no enrolment ticket;
-#   - races two lever commands at a time (up, apply, stop --keep-vm,
+#   - races two lever commands at a time (start, apply, stop --keep-vm,
 #     conversation new, worker resume, worker new-session): each pair ends
 #     with both done, or one done and one clean refusal (exit 6 naming the
 #     holder, or a worker verb's JSON refusal with a reason), and a plain
@@ -176,7 +176,7 @@ EOF
 
 # lv <log> <secs> <args...>: one lever command in the instance, bounded.
 lv() { local log=$1 secs=$2; shift 2; (cd "$INST" && timeout "$secs" "$LEVER" "$@" > "$log" 2>&1); }
-upna() { lv "$1" 1800 up --no-attach; }
+upna() { lv "$1" 1800 start --no-attach; }
 lockfile="$INST/.lever-state/conversation.lock"
 # lock_free: no process holds the lifecycle lock.
 lock_free() { python3 -c 'import fcntl,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)' "$lockfile" 2>/dev/null; }
@@ -259,7 +259,7 @@ limactl delete --force "$VM" >/dev/null 2>&1 && echo "deleted stale $VM"
 say "lever start"
 upna "$WORK/up.log"; rc=$?
 tail -12 "$WORK/up.log" | mask_secrets | sed 's/^/      | /'
-checkx "the first up succeeds ($rc)" '[ "$rc" = 0 ]'
+checkx "the first start succeeds ($rc)" '[ "$rc" = 0 ]'
 if running; then ok "the manager runs"; else bad "the manager runs"; exit 1; fi
 lv "$WORK/wstart.log" 600 worker start worker --task-file "$WORK/task.txt" --json; rc=$?
 checkx "the worker starts ($rc)" '[ "$rc" = 0 ]'

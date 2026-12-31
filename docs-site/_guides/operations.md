@@ -12,9 +12,10 @@ The broker reads `lever.yaml` **once, when it starts**. `lever apply` and `lever
 running broker with the config: they restart it when a setting it uses changed (a new worker, tool or
 grant) or when the `lever` binary did, and keep it otherwise.
 
-They compare only what `lever.yaml` says, not what is in the files it names. After you change such a
-file, a tool's secret for example, they keep the broker, and a tool that read the file at its start
-goes on with the old content.
+They compare the settings, the template files of `templates_dir` included, not what is in the other
+files that `lever.yaml` names. After you change such a file, a tool's secret for example, they keep the
+broker, and a tool that read the file at its start goes on with the old content. They also keep it
+when only `manager.image` changed, so a worker with no `image` of its own starts on the old one.
 
 `lever reload` always restarts the broker, and its tools with it:
 
@@ -2554,8 +2555,7 @@ guest kernel, and a `lever start` that resumes the manager after such a kill.
 
 Every `lever apply` and `lever start` converges these in every Lima guest, `nested_virt` or not
 (an existing VM gets them on its next apply or start). `lever start` does it before it looks at the
-manager, so it runs whether start then applies, resumes a suspended manager or only attaches to a
-running one. They are on by default and have no switch:
+manager. They are on by default and have no switch:
 
 - **Sysctls**, in `/etc/sysctl.d/99-lever-crash-recovery.conf` and applied to the running kernel:
   `kernel.panic_on_oops=1` (an oops panics instead of leaving a half-dead kernel),

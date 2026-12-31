@@ -104,7 +104,7 @@ func (s State) WorkerSessions() string { return filepath.Join(s.Dir, "worker-ses
 func (s State) Sessions() string { return filepath.Join(s.Dir, "sessions.jsonl") }
 
 // ConversationLock is the flock every change to the manager's record takes
-// (lever conversation new and restore, up, apply, stop, reload, and the
+// (lever conversation new and restore, start, apply, stop, reload, and the
 // broker's heal of the manager).
 func (s State) ConversationLock() string { return filepath.Join(s.Dir, "conversation.lock") }
 

@@ -164,7 +164,7 @@ func (b *Broker) healLapsedManager(ctx context.Context, cn, slug string, stage f
 	switch {
 	case errors.Is(err, ErrManagerBusy):
 		b.uncountReenrol(cn)
-		b.audit("reenrol", cn, "error", "natural lapse: lever is changing the manager (a new conversation, a restore, up, apply, stop or reload); heal skipped, the next lapse retries")
+		b.audit("reenrol", cn, "error", "natural lapse: lever is changing the manager (a new conversation, a restore, start, apply, stop or reload); heal skipped, the next lapse retries")
 		return
 	case errors.Is(err, errHealRevoked):
 		b.audit("reenrol", cn, "deny", "revoked identity presented an expired leaf — not healing")

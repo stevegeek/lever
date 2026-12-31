@@ -104,7 +104,7 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 	return cmd
 }
 
-// lockForDestroy takes the lifecycle lock for the whole teardown, so no up,
+// lockForDestroy takes the lifecycle lock for the whole teardown, so no start,
 // apply, stop, new conversation or broker heal acts on a jail being deleted.
 // A held lock refuses with exit 6 and names the holder, as for the other
 // lifecycle commands. destroy is the last resort, also for a holder that

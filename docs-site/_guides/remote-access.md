@@ -244,8 +244,7 @@ terminal session about once a second: a login that is no longer there, or whose 
 live output streams and terminal sessions are closed. Every other login keeps working, and the
 proxy restart at the end of the apply admits the login again under its new settings. A change to a
 setting every login shares refuses every login until that restart. An unreadable or missing file
-refuses every login. A `lever start` that finds the manager running or suspended applies nothing
-else: run `lever reload` to restart the proxy.
+refuses every login.
 
 ## Non-Tailscale fronts
 

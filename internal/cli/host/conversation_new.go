@@ -149,7 +149,7 @@ func (o convOps) afterStop(m convbackup.Meta, saved bool, cause error) error {
 }
 
 // lockConversation keeps the changes to one instance's manager record apart:
-// new and restore suspend, swap or stop it; up, apply, stop and reload
+// new and restore suspend, swap or stop it; start, apply, stop and reload
 // resume, suspend or recreate it. verb and from (where the command came from, or "")
 // name the caller to the one it turns away; maxWait is lockWait's.
 func lockConversation(ctx context.Context, app *config.App, st state.State, verb, from string, maxWait time.Duration, notice func(string)) (func(), error) {

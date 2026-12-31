@@ -1598,7 +1598,7 @@ checkx "a spawned agent runs before the upgrade ($SU)" '[[ "$SU" =~ ^s-[a-z2-7]{
 (cd "$INST" && "$LEVER" worker suspend "$SU" 2>&1 | tail -1)
 suhome() { G sh -c 'stat -c %i "$HOME"/.lever/agents/*/"$1"/home 2>/dev/null' _ "$SU"; }
 SUINO=$(suhome)
-# A stop and up of the whole stack keeps every span of the own room records
+# A stop and start of the whole stack keeps every span of the own room records
 # (history stays readable, no bound is reset): the open spans, with their
 # since, before the stop.
 SPANS0=$(s4 spans "$INST/.lever-state/chat-records/own")
@@ -1608,7 +1608,7 @@ checkx "and the manager: no container" '! many'
 checkx "the manager's record reads suspended ($(mrec desired))" '[ "$(mrec desired)" = suspended ]'
 (cd "$INST" && timeout 900 "$LEVER" stop 2>&1 | tail -3)
 up 15
-checkx "lever stop ended the command run as stopped, and up did not run it again" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"phase\"]==\"finished\" and a[0][\"run\"][\"ended_by\"]==\"stopped\" else 1)" "$GT" && [ "$(wc -l < "$INST/workspace/gates/$GT/count")" = 1 ]'
+checkx "lever stop ended the command run as stopped, and start did not run it again" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"phase\"]==\"finished\" and a[0][\"run\"][\"ended_by\"]==\"stopped\" else 1)" "$GT" && [ "$(wc -l < "$INST/workspace/gates/$GT/count")" = 1 ]'
 LA destroy "$GT" >/dev/null
 checkx "the worker's record reads suspended after lever start" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[\"worker\"][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json"'
 checkx "the suspended spawned agent is still suspended after the upgrade, with no container" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[sys.argv[2]][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json" "$SU" && ! X ps -a --format "{{.Names}}" | grep -qx "lever--$SU"'
@@ -1654,14 +1654,14 @@ ppid0=$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)
 write_config "$IMAGE_LINE" "    - { login: $CONTACT2, tier: contact, agents: [$NAME] }"
 upna "$WORK/up-config.log"; rc=$?
 tail -4 "$WORK/up-config.log" | mask_secrets | sed 's/^/      | /'
-checkx "up with an edited config succeeds ($rc)" '[ "$rc" = 0 ]'
-check "up says the config changed since the last bring-up" grep -q "the config changed since the last bring-up" "$WORK/up-config.log"
-checkx "up restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
+checkx "start with an edited config succeeds ($rc)" '[ "$rc" = 0 ]'
+check "start says the config changed since the last bring-up" grep -q "the config changed since the last bring-up" "$WORK/up-config.log"
+checkx "start restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
 code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
 checkx "the new contact reads its rooms through the proxy ($code)" '[ "$code" = 200 ] && [ -n "$(rid "$CONTACT2" "direct:$NAME")" ]'
 write_config "$IMAGE_LINE"
 upna "$WORK/up-config2.log"; rc=$?
-checkx "up with the contact removed succeeds ($rc)" '[ "$rc" = 0 ]'
+checkx "start with the contact removed succeeds ($rc)" '[ "$rc" = 0 ]'
 code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
 checkx "the removed contact is refused ($code)" '[ "$code" = 403 ]'
 check "the manager still runs" running
@@ -1671,7 +1671,7 @@ mstart0=$(X inspect -f '{{.State.StartedAt}}' "lever--$NAME")
 ppid0=$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)
 t0=$SECONDS
 upna "$WORK/up-warm.log"; rc=$?
-echo "      | warm up took $((SECONDS - t0))s"
+echo "      | warm start took $((SECONDS - t0))s"
 checkx "a warm start succeeds ($rc)" '[ "$rc" = 0 ]'
 check "it skips the warm-up a finished one covers" grep -q "already loaded and warmed" "$WORK/up-warm.log"
 checkx "it says nothing changed" '! grep -q "changed since the last bring-up" "$WORK/up-warm.log"'
@@ -1690,11 +1690,11 @@ if [ ! -e "$WORK/held-wait" ]; then
 	wait "$holder" 2>/dev/null
 else
 	upna "$WORK/up-locked.log"; rc=$?
-	checkx "up under a held lock exits 6 at once ($rc)" '[ "$rc" = 6 ]'
+	checkx "start under a held lock exits 6 at once ($rc)" '[ "$rc" = 6 ]'
 	upna "$WORK/up-wait.log" --wait 3m; rc=$?
 	wait "$holder" 2>/dev/null
-	checkx "up --wait runs once the holder lets go ($rc)" '[ "$rc" = 0 ]'
-	check "up --wait said what it waited for" grep -q "waiting up to 3m0s" "$WORK/up-wait.log"
+	checkx "start --wait runs once the holder lets go ($rc)" '[ "$rc" = 0 ]'
+	check "start --wait said what it waited for" grep -q "waiting up to 3m0s" "$WORK/up-wait.log"
 fi
 
 say "lever conversation new on the running manager"
@@ -1827,7 +1827,7 @@ MG sh -c "mkdir -p /home/lever/.claude/projects/-workspace && echo '{\"marker\":
 checkx "the marker transcript is in the manager's home" 'MG test -s "/home/lever/.claude/projects/-workspace/$KMARK.jsonl"'
 kid0=$(mrec id)
 # kill_case <what> <hint|-> <fault command...>: the fault, then doctor and a
-# plain lever start. hint: what the up must print about the exit (- for none).
+# plain lever start. hint: what it must print about the exit (- for none).
 kill_case() {
 	local what=$1 hint=$2 err0 rc; shift 2
 	err0=$(events "$NAME" ERROR)
@@ -2049,9 +2049,9 @@ checkx "the calls pass until the budget is reached, then are refused (200 200 40
 checkx "list --json shows the budget, the use and the template maximum" 'RV "list --json" </dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); a=[x for x in d[\"agents\"] if x[\"name\"]==sys.argv[1]]; t=[x for x in d[\"templates\"] if x[\"name\"]==\"session\"]; sys.exit(0 if a and a[0].get(\"budget\")==1000 and a[0].get(\"budget_used\",0)>=1000 and t and t[0].get(\"max_budget\")==1000000 else 1)" "$SB"'
 RV "destroy $SB --stop" </dev/null >/dev/null
 RV "resume $S3" </dev/null >/dev/null
-# templates_dir (T2028): a template a deploy wrote is loaded by lever start; a
+# templates_dir: a template a deploy wrote is loaded by lever start; a
 # bad file fails the start by name, and what runs keeps running.
-say "templates_dir: a template from a directory (T2028)"
+say "templates_dir: a template from a directory"
 mkdir -p "$INST/templates.d"
 printf 'name: review\nprefix: r\ndir_root: reviews\nresources: {memory: 1GiB}\nmax_instances: 1\nmax_running: 1\nspawners: [operator]\n' > "$INST/templates.d/review.yaml"
 python3 - "$INST/lever.yaml" <<'PY'

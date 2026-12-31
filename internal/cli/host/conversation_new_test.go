@@ -234,7 +234,7 @@ func TestNewConversationPhases(t *testing.T) {
 }
 
 // TestLockConversation: one change to the manager record at a time across
-// new, restore, up, apply, stop and reload, with its own exit code and the holder
+// new, restore, start, apply, stop and reload, with its own exit code and the holder
 // named; new and restore refuse a state directory inside the tree, where the
 // others take no lock.
 func TestLockConversation(t *testing.T) {

@@ -53,6 +53,9 @@ version bump moves the block under the new version heading.
 ### Changed
 
 - **`lever start`** is the new name of `lever up`, to go with `lever stop`.
+- **`lever apply` and `lever start` restart the broker after more changes**: the manager's grants (`manager.obtain`,
+  `manager.delegate`) and `manager.model`, `egress`, and the operator's directive settings. Until now the running broker
+  kept the old ones until `lever reload` or `lever stop`.
 - Messages that waited for a question in the terminal go out as soon as the agent goes on, not only at the next look
   30 seconds later.
 - `lever-manager msg list` no longer marks Lever's own events as an agent's words.

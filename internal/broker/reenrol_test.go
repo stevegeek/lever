@@ -558,7 +558,7 @@ func TestHealManagerLifecycleOutcomes(t *testing.T) {
 }
 
 // The manager's heal never bounces it while lever holds the lifecycle lock
-// (a new conversation, a restore, up, stop): busy skips it without a ticket
+// (a new conversation, a restore, start, stop): busy skips it without a ticket
 // or a counted attempt. A revoke that lands before the lock is held wins.
 func TestHealSkipsTheManagerWhileLeverChangesIt(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{

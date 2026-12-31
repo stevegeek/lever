@@ -710,7 +710,7 @@ checkx "exits non-zero, naming the running hub" '[ "$RC" != 0 ] && [ "$RC" != 12
 checkx "the first keeps its socket and serves" '[ -S "$HST/operator.sock" ] && kill -0 "$HUBPID" && [ "$(code alice@example.com GET /lever/chat)" = 200 ]'
 
 say "the jail commands refuse a hub in one line and touch no backend"
-for verb in up stop apply reload destroy health; do
+for verb in start stop apply reload destroy health; do
 	OUT=$(cd "$HUB" && timeout 60 "$LEVER" $verb 2>&1); RC=$?
 	show "$OUT"
 	checkx "lever $verb: non-zero, one line, naming the hub" '[ "$RC" != 0 ] && [ "$(printf "%s\n" "$OUT" | grep -c .)" = 1 ] && [[ "$OUT" == *hub* ]]'

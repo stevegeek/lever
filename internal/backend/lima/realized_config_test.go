@@ -141,8 +141,8 @@ func TestVerifyRealizedConfigDetectsDrift(t *testing.T) {
 			if !strings.Contains(err.Error(), configDriftMsg) || !strings.Contains(err.Error(), vm) {
 				t.Fatalf("error should name the VM and say %q; got: %v", configDriftMsg, err)
 			}
-			if !strings.Contains(err.Error(), "lever destroy") || !strings.Contains(err.Error(), "lever up") {
-				t.Fatalf("error should tell the operator to 'lever destroy' then 'lever up'; got: %v", err)
+			if !strings.Contains(err.Error(), "lever destroy") || !strings.Contains(err.Error(), "lever start") {
+				t.Fatalf("error should tell the operator to 'lever destroy' then 'lever start'; got: %v", err)
 			}
 		})
 	}

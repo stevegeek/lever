@@ -34,6 +34,11 @@ func ConfigHash(app *config.App) string {
 	// folders and read-only entries feed worker specs and guards a stale
 	// broker would keep enforcing with old values. The broker schedules the
 	// daily reset on the time it read at start.
+	//
+	// The manager's grants, model (the default its workers start with),
+	// egress and the operator's directive settings are read once, at start.
+	// A worker's default image is the manager's, and is left out: a new
+	// manager image alone does not restart the broker.
 	return state.HashJSON(struct {
 		Broker          config.Broker
 		Workers         []config.Worker
@@ -56,8 +61,29 @@ func ConfigHash(app *config.App) string {
 		// ChatInstances: the broker builds its pins, their local names and
 		// the joins (with their remote/ rooms) at start.
 		ChatInstances []config.ChatInstancePin `json:",omitempty"`
+
+		ManagerObtain   []config.Grant         `json:",omitempty"`
+		ManagerDelegate []config.DelegateGrant `json:",omitempty"`
+		ManagerModel    string                 `json:",omitempty"`
+		EgressClosed    bool                   `json:",omitempty"`
+		Directives      *directivesStamp       `json:",omitempty"`
 	}{app.Broker, app.Workers, app.Templates, ChatConfigured(app), RoomsConfig(app), agentMessagesStampOf(app), filesStampOf(app), app.ManagerClaude(),
-		app.SharedFolders, app.Manager.ReadOnly, app.Manager.DailyReset, memoryBudget(app), chatServerStampOf(app), app.Chat.Instances})
+		app.SharedFolders, app.Manager.ReadOnly, app.Manager.DailyReset, memoryBudget(app), chatServerStampOf(app), app.Chat.Instances,
+		app.Manager.Obtain, app.Manager.Delegate, app.Manager.Model, app.ClosedInternetEgress(), directivesStampOf(app)})
+}
+
+// directivesStamp is the part of operator: the broker checks directives with.
+// signing_key and directive_expiry belong to `lever directive send`.
+type directivesStamp struct {
+	AllowedSigners string
+	ExpiryMax      time.Duration
+}
+
+func directivesStampOf(app *config.App) *directivesStamp {
+	if !app.DirectivesEnabled() {
+		return nil
+	}
+	return &directivesStamp{AllowedSigners: app.OperatorAllowedSignersPath(), ExpiryMax: app.EffectiveDirectiveExpiryMax()}
 }
 
 // chatServerStamp is the part of chat.server the broker bakes in at start

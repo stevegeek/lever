@@ -6,7 +6,7 @@ import "errors"
 // not wording. Each sentinel's text is part of the user-facing message.
 var (
 	// errJailNotUp is wrapped by the passive verbs (attach, msg) when the
-	// jail's run user cannot be resolved; the operator must run `lever up`.
+	// jail's run user cannot be resolved; the operator must run `lever start`.
 	errJailNotUp = errors.New("jail not up")
 
 	errRemoteDisabled = errors.New("remote access is disabled — set remote.enabled: true in the config")

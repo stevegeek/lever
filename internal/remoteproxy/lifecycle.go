@@ -60,7 +60,7 @@ var (
 	// ErrConfigChanged: lever.yaml on disk is not the config the instance
 	// was last brought up on; a button must not apply half of an edit.
 	ErrConfigChanged = errors.New("lever.yaml changed since the last apply")
-	// ErrManagerNoRecord: the manager has no record; `lever up` makes one.
+	// ErrManagerNoRecord: the manager has no record; `lever start` makes one.
 	ErrManagerNoRecord = errors.New("the manager has no record")
 	// ErrManagerNotRunning: the run found the manager not running.
 	ErrManagerNotRunning = errors.New("the manager is not running")

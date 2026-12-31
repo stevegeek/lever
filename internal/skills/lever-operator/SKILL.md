@@ -422,7 +422,7 @@ discarded and recreated with a different task, ask the operator.
   queued. A message waits at most 7 days, then is dropped and you get a
   `queue-notice`.
   `lever-manager msg recipients` lists the addresses you may send to.
-  After the operator's `lever stop` + `lever up`, workers that were running
+  After the operator's `lever stop` + `lever start`, workers that were running
 <!-- lever:recycle off -->
   are suspended: resume the ones you need. Replacing the pinned task entirely means discarding the worker, which
   only the operator can do (`lever worker purge`) — ask them.

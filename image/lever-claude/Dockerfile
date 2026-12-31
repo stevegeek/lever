@@ -53,7 +53,7 @@ ENV NODE_EXTRA_CA_CERTS=/home/lever/.lever-id/ca.crt
 
 # Claude Code is baked at an EXPLICIT version. Bump this ARG deliberately (or pass
 # --build-arg CLAUDE_CODE_VERSION=...), rebuild, `lever apply`; running
-# containers pick it up when next recreated (manager: `lever stop && lever up`).
+# containers pick it up when next recreated (manager: `lever stop && lever start`).
 # The in-container auto-updater stays disabled (DISABLE_AUTOUPDATER below):
 # updates happen by image rebuild, never at runtime.
 ARG CLAUDE_CODE_VERSION=2.1.354

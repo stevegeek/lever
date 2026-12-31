@@ -49,7 +49,7 @@ func checkTTSTool(ctx context.Context, app *config.App) checkResult {
 	switch {
 	case err != nil:
 		return checkResult{name, false, fmt.Sprintf("not running: %s does not answer (%v): %s", socket, err, lost),
-			"start the broker (lever up or lever reload); if the tool is configured, " + logHint}
+			"start the broker (lever start or lever reload); if the tool is configured, " + logHint}
 	case !h.Ready:
 		return checkResult{name, false, fmt.Sprintf("running, but not ready (its sherpa-onnx program or the model %s failed a check): %s", h.Model, lost),
 			logHint + "; fetch the model with lever voice fetch " + h.Model + " if it is missing, or install sherpa-onnx 2.0 or later, then lever reload"}

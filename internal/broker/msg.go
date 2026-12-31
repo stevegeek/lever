@@ -341,9 +341,9 @@ func notRunningText(actor, slug string, toManager bool, phase string) (refusal, 
 	case phase == phaseQuestion:
 		return "a question waits for an answer in the terminal of " + slug + ", which a message would give; answer it there", ReasonNotRunning, phase
 	case toManager && phase == "":
-		return "the manager has no record; the operator starts it with `lever up`", ReasonNoRecord, phase
+		return "the manager has no record; the operator starts it with `lever start`", ReasonNoRecord, phase
 	case toManager:
-		return "the manager is not running (phase " + phase + "); the operator resumes it with `lever up`", ReasonNotRunning, phase
+		return "the manager is not running (phase " + phase + "); the operator resumes it with `lever start`", ReasonNotRunning, phase
 	case phase == "" && actor == operatorActor:
 		return "worker " + slug + " has no record (never started, or purged); start it with `lever worker start " + slug + "`", ReasonNoRecord, phase
 	case phase == "":

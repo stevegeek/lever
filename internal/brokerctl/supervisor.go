@@ -168,7 +168,7 @@ func (s *Supervisor) vetHeld(ctx context.Context, held []ToolSpec) {
 					reported[t.Name] = class
 					s.logTool(t.Name, slog.LevelWarn, fmt.Sprintf("not starting the tool: its program lies in the tree under manager.read_only %v, "+
 						"and %s. A manager without those read-only mounts could have rewritten it. To fix it, back up the manager's "+
-						"conversation, then run `lever up --fresh` to recreate the manager with the mounts, and check the program "+
+						"conversation, then run `lever start --fresh` to recreate the manager with the mounts, and check the program "+
 						"before you trust it again. Retrying every %s.",
 						t.ReadOnly, boundedReason(err), retry))
 				}

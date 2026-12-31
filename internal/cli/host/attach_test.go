@@ -66,7 +66,7 @@ func TestAttachNamePositionalIsNotAConfigPath(t *testing.T) {
 }
 
 // TestAttachIsPassiveWhenJailNotUp: attach against a down jail fails fast with
-// a `lever up` hint and never provisions the machine.
+// a `lever start` hint and never provisions the machine.
 func TestAttachIsPassiveWhenJailNotUp(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	t.Chdir(dir)
@@ -172,7 +172,7 @@ func TestDetachBeforeAttach(t *testing.T) {
 	}
 }
 
-// The attach (`lever attach`, and `lever up` on a terminal or off one)
+// The attach (`lever attach`, and `lever start` on a terminal or off one)
 // detaches other terminals only when asked, and before it attaches.
 func TestAttachDetachesOnlyWhenAsked(t *testing.T) {
 	for _, detachOthers := range []bool{false, true} {
@@ -235,7 +235,7 @@ func TestAttachCommandDetachOthersFlag(t *testing.T) {
 // Both attaching verbs take --detach-others, off by default, and not --shared.
 func TestAttachAndUpDetachOthersFlag(t *testing.T) {
 	root := stubRoot(&stubBackend{})
-	for _, verb := range []string{"attach", "up"} {
+	for _, verb := range []string{"attach", "start"} {
 		c, _, err := root.Find([]string{verb})
 		if err != nil {
 			t.Fatalf("%s: %v", verb, err)

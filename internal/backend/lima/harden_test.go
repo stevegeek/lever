@@ -469,7 +469,7 @@ func TestEnsureUpFailedRestartFailsOnce(t *testing.T) {
 	f, r := rebootRig(t, listStopped)
 	r.on(contains("limactl start"), proc.Result{}, proc.Result{Code: 1, Stderr: "level=fatal msg=boom\n"})
 	_, err := ensureUpRig(r)
-	if err == nil || !strings.Contains(err.Error(), "rebooting the guest to apply no-kvmapf") || !strings.Contains(err.Error(), "lever up") {
+	if err == nil || !strings.Contains(err.Error(), "rebooting the guest to apply no-kvmapf") || !strings.Contains(err.Error(), "lever start") {
 		t.Fatalf("err = %v", err)
 	}
 	if stops, starts := callsMatching(f, "limactl stop"), callsMatching(f, "limactl start"); len(stops) != 1 || len(starts) != 2 {

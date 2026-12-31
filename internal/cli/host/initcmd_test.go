@@ -43,7 +43,7 @@ func initFixtureBare(t *testing.T, tree string) string {
 	return root
 }
 
-// TestInitCreatesMissingTree: `lever init` runs before the first `lever up`,
+// TestInitCreatesMissingTree: `lever init` runs before the first `lever start`,
 // so it creates the tree (one level, under an existing parent) and scaffolds
 // into it.
 func TestInitCreatesMissingTree(t *testing.T) {
@@ -127,7 +127,7 @@ func TestInitScaffoldsAndIsIdempotent(t *testing.T) {
 			t.Fatalf("missing %s", p)
 		}
 	}
-	// init may be the first to create the state dir: 0700, as up makes it.
+	// init may be the first to create the state dir: 0700, as start makes it.
 	if fi, err := os.Stat(filepath.Join(root, ".lever-state")); err != nil {
 		t.Fatal(err)
 	} else if fi.Mode().Perm() != 0o700 {

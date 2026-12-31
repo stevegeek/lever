@@ -8,7 +8,7 @@
 #   ./record-demo.sh
 #
 # The setup (version, dry-run, doctor) is scripted; then you get an
-# interactive `lever up`. Type `morning` at the manager, watch the standup,
+# interactive `lever start`. Type `morning` at the manager, watch the standup,
 # then Ctrl-b d to detach and stop the cast.
 set -euo pipefail
 
@@ -23,7 +23,7 @@ asciinema rec --overwrite --title "lever assistant-demo" "$CAST" -c 'bash -lc "
   echo; echo \"\$ lever apply --dry-run\"; lever apply --dry-run; sleep 2
   echo; echo \"# scaffolding operator skills\"; echo \"\$ lever init\"; lever init; sleep 2
   echo; echo \"# bringing the assistant up — type: morning\"; sleep 1
-  lever up
+  lever start
 "'
 
 echo

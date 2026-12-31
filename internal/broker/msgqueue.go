@@ -917,7 +917,7 @@ func (b *Broker) mayInterrupt(caller, slug string) bool {
 // running caps and the memory budget) must let it start now.
 func (b *Broker) wakeRefusal(ctx context.Context, caller, slug string) string {
 	if slug == b.managerSlug {
-		return "the manager is brought back by the operator with `lever up`"
+		return "the manager is brought back by the operator with `lever start`"
 	}
 	spec, ok := b.workerSpec(slug)
 	switch {

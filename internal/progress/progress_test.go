@@ -59,7 +59,7 @@ func newRep(t *testing.T, mode Mode, rec string) (*Reporter, *syncBuf, *clock, *
 	out := &syncBuf{}
 	c := &clock{t: time.Date(2026, 10, 12, 13, 0, 0, 0, time.UTC)}
 	m := newManual()
-	rep := New(Options{Mode: mode, Out: out, Record: rec, Command: "up", Now: c.now, Ticker: m.ticker})
+	rep := New(Options{Mode: mode, Out: out, Record: rec, Command: "start", Now: c.now, Ticker: m.ticker})
 	return rep, out, c, m
 }
 
@@ -88,7 +88,7 @@ func TestNilReporterIsANoOp(t *testing.T) {
 
 func TestPlainLinesHeartbeatAndSummary(t *testing.T) {
 	rep, out, c, m := newRep(t, ModePlain, "")
-	rep.Header("lever up: instance \"dev\" (lima)")
+	rep.Header("lever start: instance \"dev\" (lima)")
 	rep.Group("jail", 0)
 	s := rep.Start("start VM")
 	c.add(14 * time.Second)
@@ -110,7 +110,7 @@ func TestPlainLinesHeartbeatAndSummary(t *testing.T) {
 	sum := rep.Finish(nil)
 
 	want := []string{
-		`13:00:00 lever up: instance "dev" (lima)`,
+		`13:00:00 lever start: instance "dev" (lima)`,
 		`13:00:00 start VM ...`,
 		`13:00:16 start VM still running (16s): waiting for ssh`,
 		`13:00:17 start VM ok (17.0s)`,
@@ -119,7 +119,7 @@ func TestPlainLinesHeartbeatAndSummary(t *testing.T) {
 		`13:00:17 [2/2] load-image ...`,
 		`13:00:17 [2/2] load-image skipped (0.0s): already loaded`,
 		`13:00:17 lever: warning: something`,
-		`13:00:17 up done in 17.3s (slowest: start VM 17.0s)`,
+		`13:00:17 start done in 17.3s (slowest: start VM 17.0s)`,
 	}
 	if got := strings.Split(strings.TrimSpace(out.String()), "\n"); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("plain output:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -189,7 +189,7 @@ func TestTTYLiveLineIsClearedBeforeOtherOutput(t *testing.T) {
 	if !strings.Contains(got, "  ok    start VM  3.0s\n") {
 		t.Fatalf("no finished line: %q", got)
 	}
-	if !strings.HasSuffix(got, "up done in 3.0s (slowest: start VM 3.0s)\n") {
+	if !strings.HasSuffix(got, "start done in 3.0s (slowest: start VM 3.0s)\n") {
 		t.Fatalf("live line left behind: %q", got)
 	}
 }
@@ -297,7 +297,7 @@ func TestRecordPathPrunesAndLastRoundTrips(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
 	base := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC)
 	for i := 0; i < 12; i++ {
-		p, err := RecordPath(dir, "up", base.Add(time.Duration(i)*time.Minute))
+		p, err := RecordPath(dir, "start", base.Add(time.Duration(i)*time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +312,7 @@ func TestRecordPathPrunesAndLastRoundTrips(t *testing.T) {
 	if _, err := ReadLast(last); !errors.Is(err, ErrNoRecord) {
 		t.Fatalf("missing last: %v", err)
 	}
-	sum := Summary{Command: "up", Outcome: "ok", TotalMS: 61400, At: base, Slowest: []StepTime{{Step: "start-manager", MS: 24000}}}
+	sum := Summary{Command: "start", Outcome: "ok", TotalMS: 61400, At: base, Slowest: []StepTime{{Step: "start-manager", MS: 24000}}}
 	if err := WriteLast(last, sum); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestRecordPathPrunesAndLastRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := got.Describe(base.Add(90 * time.Minute)); d != "up done in 1m1s (slowest: start-manager 24.0s) (1h30m ago)" {
+	if d := got.Describe(base.Add(90 * time.Minute)); d != "start done in 1m1s (slowest: start-manager 24.0s) (1h30m ago)" {
 		t.Fatalf("Describe = %q", d)
 	}
 }

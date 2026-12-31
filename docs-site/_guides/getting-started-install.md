@@ -68,7 +68,7 @@ CLAUDE_CODE_VERSION` in the Dockerfile) and disables the in-container auto-updat
 self-update; upgrades happen by rebuild. To bump: edit the ARG (or pass `--build-arg
 CLAUDE_CODE_VERSION=X.Y.Z`), rebuild the image with `make lever-image LEVER_IMAGE_FORCE=1` (the
 build script refuses to overwrite an existing `lever.local/lever-claude:<arch>` without it),
-`lever apply`, and `lever stop && lever up`: the manager starts on the image the config names at
+`lever apply`, and `lever stop && lever start`: the manager starts on the image the config names at
 every start, on the same conversation.
 
 **tmux version:** `lever-agent init` runs each agent's harness in a tmux session. Debian trixie's
@@ -89,7 +89,7 @@ the in-jail compatibility version in a third, `lever_jail_abi` (a number that ch
 code baked into the image changes). `lever doctor`'s `agent lever version` row compares the jail ABI
 with the host `lever`: equal passes, and a different release is shown for information only; a
 different ABI fails. The fix is to rebuild the image from the host lever's source, `lever apply`,
-then `lever stop && lever up`. An image without `lever_jail_abi` (built before that label existed) falls back to
+then `lever stop && lever start`. An image without `lever_jail_abi` (built before that label existed) falls back to
 comparing the release in `lever_version` and fails when it differs. An image with neither label
 (built before the labels existed, or by running `build-lever-image.sh` without
 `LEVER_IMAGE_VERSION`) reads as "not checked".

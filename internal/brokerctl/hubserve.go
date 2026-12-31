@@ -27,7 +27,7 @@ import (
 // supervisor and no usage meter.
 
 // ErrNotHub is ServeHub's answer for a config that is not a hub.
-var ErrNotHub = errors.New(`this lever.yaml is not a hub (no "hub: {}"); an instance with agents runs with lever up`)
+var ErrNotHub = errors.New(`this lever.yaml is not a hub (no "hub: {}"); an instance with agents runs with lever start`)
 
 // hubStateEntries are the names a hub writes in its state directory, and
 // the only ones CheckHubState lets it hold: its identity (identity/,

@@ -732,7 +732,7 @@ func TestWarnManagerNestedVirt(t *testing.T) {
 	r := &run{app: &config.App{Name: "assistant", Backend: config.BackendLima, NestedVirt: true}, d: Deps{Log: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}}
 	r.d.ProbeContainerDevice = func(ctx context.Context, ref, p string) (bool, error) { return false, nil }
 	r.warnManagerNestedVirt(context.Background(), "/lever/proj")
-	if len(logs) != 1 || !strings.Contains(logs[0], "has no /dev/kvm") || !strings.Contains(logs[0], "lever stop && lever up") {
+	if len(logs) != 1 || !strings.Contains(logs[0], "has no /dev/kvm") || !strings.Contains(logs[0], "lever stop && lever start") {
 		t.Fatalf("on, lacks: logs = %q", logs)
 	}
 	logs = nil
@@ -745,7 +745,7 @@ func TestWarnManagerNestedVirt(t *testing.T) {
 	// Off: a manager created while it was on keeps the device.
 	r.app.NestedVirt = false
 	r.warnManagerNestedVirt(context.Background(), "/lever/proj")
-	if len(logs) != 1 || !strings.Contains(logs[0], "still has /dev/kvm") || !strings.Contains(logs[0], "lever stop && lever up") {
+	if len(logs) != 1 || !strings.Contains(logs[0], "still has /dev/kvm") || !strings.Contains(logs[0], "lever stop && lever start") {
 		t.Fatalf("off, has: logs = %q", logs)
 	}
 	logs = nil

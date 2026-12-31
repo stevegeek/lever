@@ -26,7 +26,7 @@ func TestValidateRejectsUnconfinedImageTar(t *testing.T) {
 	}
 }
 
-// An agent inside the mounted tree must not be able to point the next `up`
+// An agent inside the mounted tree must not be able to point the next `start`
 // at a tar it wrote.
 func TestLoadRejectsImageTarInsideTheTree(t *testing.T) {
 	cases := map[string]string{

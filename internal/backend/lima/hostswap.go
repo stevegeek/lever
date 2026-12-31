@@ -175,7 +175,7 @@ func warnRunningVMSwap(hostSwap bool, instDir string, warn func(string, ...any))
 	if err != nil || s.NoSwap() {
 		return
 	}
-	warn("jail: warning: the running VM's qemu (pid %d) is not in a cgroup with memory.swap.max=0 (%s); the host can swap the VM's memory out until the VM next starts (`lever stop`, then `lever up`; or set host_swap: true)", s.PID, s.Limit())
+	warn("jail: warning: the running VM's qemu (pid %d) is not in a cgroup with memory.swap.max=0 (%s); the host can swap the VM's memory out until the VM next starts (`lever stop`, then `lever start`; or set host_swap: true)", s.PID, s.Limit())
 }
 
 // HostSwap is what the host's /proc and cgroup files say about a running

@@ -194,7 +194,7 @@ func TestQueueDeliversInOrderOnResume(t *testing.T) {
 }
 
 // The loop delivers to an agent that runs again by any path (a resume lever
-// did not make, the manager's `lever up`).
+// did not make, the manager's `lever start`).
 func TestQueuePassDeliversToARunningAgent(t *testing.T) {
 	f := queueBroker(t, "running")
 	f.setPhase("assistant", "suspended")
@@ -443,7 +443,7 @@ func TestQueueWake(t *testing.T) {
 		rec := postNote(t, f.b, `{"to":"manager","body":"x","wake":true}`)
 		var res wire.OperatorNoteResponse
 		_ = json.Unmarshal(rec.Body.Bytes(), &res)
-		if rec.Code != http.StatusOK || !res.Queued || res.Waking || !strings.Contains(res.Note, "lever up") {
+		if rec.Code != http.StatusOK || !res.Queued || res.Waking || !strings.Contains(res.Note, "lever start") {
 			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
 	})

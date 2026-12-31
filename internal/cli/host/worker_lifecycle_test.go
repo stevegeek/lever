@@ -183,7 +183,7 @@ func TestWorkerVerbsWithoutBroker(t *testing.T) {
 		if verb == "list" {
 			args = []string{"worker", "list"}
 		}
-		if _, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), args...); exitCodeOf(err) != 11 || !strings.Contains(err.Error(), "lever up") {
+		if _, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), args...); exitCodeOf(err) != 11 || !strings.Contains(err.Error(), "lever start") {
 			t.Errorf("%s, no broker: %v (exit %d)", verb, err, exitCodeOf(err))
 		}
 	}
@@ -274,7 +274,7 @@ func TestAutostartWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := autostartWorker(t.Context(), app, st, "scratch"); err == nil || !strings.Contains(err.Error(), "lever up") {
+	if err := autostartWorker(t.Context(), app, st, "scratch"); err == nil || !strings.Contains(err.Error(), "lever start") {
 		t.Fatalf("no broker: %v", err)
 	}
 	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorWorkerStart: {body: `{"worker":"scratch","phase":"running"}`}})

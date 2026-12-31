@@ -30,7 +30,7 @@ var podmanProgressPrefixes = []string{
 // jail's container store.
 const StorageCorruptionHint = "the jail's podman store looks damaged: run `lever doctor` (podman storage row) " +
 	"and follow \"Recovering the jail's podman store\" in the operations guide (back up first, then " +
-	"`podman system reset --force` as the jail user, then `lever up` without --fresh)"
+	"`podman system reset --force` as the jail user, then `lever start` without --fresh)"
 
 func podmanStorageDamaged(out string) bool {
 	low := strings.ToLower(out)

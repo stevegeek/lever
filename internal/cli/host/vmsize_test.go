@@ -10,7 +10,7 @@ import (
 )
 
 func TestCheckVMSize(t *testing.T) {
-	const fix = "`lever conversation backup`, `lever destroy`, `lever up`, then `lever conversation restore`"
+	const fix = "`lever conversation backup`, `lever destroy`, `lever start`, then `lever conversation restore`"
 	vm := &backend.VMSize{CPUs: 4, MemoryBytes: 12 << 30}
 	cases := []struct {
 		name   string

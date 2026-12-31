@@ -97,7 +97,7 @@ func TestWithExitHintLeavesOtherErrorsAlone(t *testing.T) {
 	}
 }
 
-// lever up over a manager that reads error says why it died before it
+// lever start over a manager that reads error says why it died before it
 // resumes it: init's exit code and its fixed hint. A container podman no
 // longer lists as exited (removed) says nothing, and the resume still runs.
 func TestEnsureUpOverAnErrorRecordLogsTheExitHint(t *testing.T) {

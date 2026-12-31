@@ -21,7 +21,7 @@ import (
 const identityMovedMsg = "This state directory was moved or copied. Chat and agent messages are off. " +
 	"Run `lever identity keep` if you moved it, or `lever identity new` if it is a copy."
 
-const identityRestartMsg = "A running broker still uses the identity it loaded at its start: run `lever stop`, then `lever up`."
+const identityRestartMsg = "A running broker still uses the identity it loaded at its start: run `lever stop`, then `lever start`."
 
 func newIdentityCmd() *cobra.Command {
 	c := &cobra.Command{
@@ -68,7 +68,7 @@ func identityInstanceID(verb string, st state.State, dir string) (string, error)
 	return instanceID, nil
 }
 
-// identityMovedWarning is the line `lever up` and `lever apply` print when
+// identityMovedWarning is the line `lever start` and `lever apply` print when
 // this state directory's identity belongs to another directory (it was
 // moved or copied), so the broker keeps chat off (plan 2.3); "" otherwise,
 // and for a directory with no identity yet.

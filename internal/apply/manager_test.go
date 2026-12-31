@@ -279,7 +279,7 @@ func TestFreshIgnoresAPreStagedTicket(t *testing.T) {
 }
 
 // A start whose post-start mount check failed is a refusal; the record is
-// as it was, and lever up keeps the conversation.
+// as it was, and lever start keeps the conversation.
 func TestEnsureUpMountMismatchIsRefused(t *testing.T) {
 	fm := newFakeManager("hello", agentrt.PhaseSuspended)
 	fm.resumeErr = fmt.Errorf("launch: %w", podmanrt.ErrMountMismatch)

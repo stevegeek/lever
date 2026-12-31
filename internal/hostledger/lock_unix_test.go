@@ -32,11 +32,11 @@ func TestTryLockFile(t *testing.T) {
 // TryLockFile too, and is gone once released.
 func TestTryLockFileAs(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "x.lock")
-	unlock, err := TryLockFileAs(p, "lever up (pid 1)")
+	unlock, err := TryLockFileAs(p, "lever start (pid 1)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := LockHolder(p); got != "lever up (pid 1)" {
+	if got := LockHolder(p); got != "lever start (pid 1)" {
 		t.Fatalf("holder = %q", got)
 	}
 	if _, err := TryLockFile(p); !errors.Is(err, ErrLocked) {
@@ -45,7 +45,7 @@ func TestTryLockFileAs(t *testing.T) {
 	if _, err := TryLockFileAs(p, "other"); !errors.Is(err, ErrLocked) {
 		t.Fatalf("second holder: %v", err)
 	}
-	if got := LockHolder(p); got != "lever up (pid 1)" {
+	if got := LockHolder(p); got != "lever start (pid 1)" {
 		t.Fatalf("a refused holder wrote: %q", got)
 	}
 	unlock()

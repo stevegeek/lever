@@ -18,7 +18,7 @@ import (
 // instance root and outside the mounted tree, so only the host user writes
 // it; each *.yaml file in it holds one template, as an entry of `templates:`
 // does. The files join the config at load, so everything that checks
-// lever.yaml checks them too, and a bad file fails the load (an apply, a up)
+// lever.yaml checks them too, and a bad file fails the load (an apply, a start)
 // by name before anything is changed. Template names and prefixes must be
 // unique across lever.yaml and the directory (validateTemplates). A file's
 // instructions_file is relative to the instance root, as in lever.yaml.

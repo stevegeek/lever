@@ -33,7 +33,7 @@
 # streams open (VmHWM, printed; over 64 MiB fails); the chat child killed
 # with the member connected is started again on the same listener and key,
 # and a post after it shows once; a second hub serve on the directory exits
-# and leaves the first serving; lever up and lever stop refuse in one line
+# and leaves the first serving; lever start and lever stop refuse in one line
 # and touch no backend; a hub config with a manager: key, chat off (a held
 # identity lock) and a ca.key in the state directory each make hub serve
 # exit non-zero; the child dies with its parent (SIGTERM and SIGKILL); an
@@ -710,7 +710,7 @@ checkx "exits non-zero, naming the running hub" '[ "$RC" != 0 ] && [ "$RC" != 12
 checkx "the first keeps its socket and serves" '[ -S "$HST/operator.sock" ] && kill -0 "$HUBPID" && [ "$(code alice@example.com GET /lever/chat)" = 200 ]'
 
 say "the jail commands refuse a hub in one line and touch no backend"
-for verb in up stop apply reload destroy health; do
+for verb in start stop apply reload destroy health; do
 	OUT=$(cd "$HUB" && timeout 60 "$LEVER" $verb 2>&1); RC=$?
 	show "$OUT"
 	checkx "lever $verb: non-zero, one line, naming the hub" '[ "$RC" != 0 ] && [ "$(printf "%s\n" "$OUT" | grep -c .)" = 1 ] && [[ "$OUT" == *hub* ]]'

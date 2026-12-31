@@ -263,7 +263,7 @@ func TestFreshBackupThenRestore(t *testing.T) {
 	if err := f.ops.backupBeforeDelete(&saved)(context.Background(), &agentrt.Agent{Slug: "mgr", Phase: agentrt.PhaseRunning}); err != nil {
 		t.Fatal(err)
 	}
-	if saved == nil || saved.Files != 1 || saved.SkillHash != "skill-v1" || saved.Reason != "up --fresh" {
+	if saved == nil || saved.Files != 1 || saved.SkillHash != "skill-v1" || saved.Reason != "start --fresh" {
 		t.Fatalf("saved = %+v", saved)
 	}
 	if len(f.sc.calls) != 0 {
@@ -408,14 +408,14 @@ func TestRestoreRefusals(t *testing.T) {
 	}
 }
 
-// up hands start-manager a backup only for --fresh without --no-backup.
+// start hands start-manager a backup only for --fresh without --no-backup.
 func TestUpBackup(t *testing.T) {
 	var saved *convbackup.Meta
 	conv := convOps{}
 	for _, c := range []struct {
 		fresh, noBackup, want bool
 	}{{false, false, false}, {true, true, false}, {true, false, true}} {
-		if got := upBackup(conv, c.fresh, c.noBackup, &saved) != nil; got != c.want {
+		if got := startBackup(conv, c.fresh, c.noBackup, &saved) != nil; got != c.want {
 			t.Errorf("fresh=%v noBackup=%v: backup wired %v, want %v", c.fresh, c.noBackup, got, c.want)
 		}
 	}

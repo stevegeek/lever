@@ -37,7 +37,7 @@ built — `make lever-image`; see the [getting-started guide](../../docs-site/_g
 
 1. **Build the two demo tools.** The broker spawns `lever-tool-todo` with a fixed
    PATH of `/usr/local/bin:/usr/bin:/bin`; it does not use your shell PATH, and
-   `lever apply` / `lever up` fail at config load if the command does not resolve
+   `lever apply` / `lever start` fail at config load if the command does not resolve
    there. Build it into `/usr/local/bin`, or build it anywhere and set an absolute
    path in `command:` in `lever.yaml`. You run `weather-stub` from your shell, so
    it may go in `~/.local/bin` (on your shell PATH) or run as `./weather-stub`:
@@ -66,7 +66,7 @@ built — `make lever-image`; see the [getting-started guide](../../docs-site/_g
 5. **Bring the instance up and greet it:**
 
    ```sh
-   lever up              # first boot pulls runtimes + loads the image (~10-15 min)
+   lever start              # first boot pulls runtimes + loads the image (~10-15 min)
    ```
 
    In the manager session, type **`morning`**. The manager will mint a `weather`
@@ -103,7 +103,7 @@ asciinema play demo.cast  # preview
 ```
 
 It records the deterministic setup (`lever version`, `apply --dry-run`,
-`lever init`) automatically, then drops you into a live `lever up` so the morning
+`lever init`) automatically, then drops you into a live `lever start` so the morning
 standup is a real recorded conversation. Detach with `Ctrl-b d` to end the cast.
 Upload with `asciinema upload demo.cast`, or render a GIF with
 [`agg`](https://github.com/asciinema/agg): `agg demo.cast demo.gif`.

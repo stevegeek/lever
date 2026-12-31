@@ -133,7 +133,7 @@ func runHealthChecks(ctx context.Context, app *config.App, st state.State, b bac
 			why = "the check ran out of time"
 		}
 		for _, i := range []int{1, 2} {
-			checks[i] = checkResult{checks[i].name, false, why, "run `lever up`, or `lever doctor` for the detail"}
+			checks[i] = checkResult{checks[i].name, false, why, "run `lever start`, or `lever doctor` for the detail"}
 		}
 	}
 	rep := healthReport{OK: true}

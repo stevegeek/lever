@@ -149,7 +149,7 @@ func TestEveryCommandRefusesAHub(t *testing.T) {
 	}
 }
 
-// up, apply, reload, stop and destroy refuse a hub in one line, and stop
+// start, up, apply, reload, stop and destroy refuse a hub in one line, and stop
 // and destroy say how a hub stops; with a malformed hub: too, which is a
 // hub by its operator's intent.
 func TestLifecycleCommandsRefuseAHub(t *testing.T) {
@@ -169,7 +169,7 @@ func lifecycleRefusesAHub(t *testing.T, form string) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	for _, args := range [][]string{{"up"}, {"apply"}, {"reload"}, {"stop"}, {"destroy"}, {"stop", "--machine", "lever-x"},
+	for _, args := range [][]string{{"start"}, {"up"}, {"apply"}, {"reload"}, {"stop"}, {"destroy"}, {"stop", "--machine", "lever-x"},
 		{"destroy", "--machine", "lever-x", "--force"}, {"health"}, {"provision", "--tree", "x"}} {
 		root := newRootWith(func(string, string) (backend.Backend, error) {
 			t.Errorf("lever %v built a backend", args)

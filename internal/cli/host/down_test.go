@@ -49,7 +49,7 @@ func TestRemoveRuntimeRecords(t *testing.T) {
 
 // TestDestroyAlsoStopsRemoteProxy: destroy must stop the remote proxy as stop
 // does. A surviving proxy keeps its listeners and the tailscale front pointed
-// at a machine that is gone, and with its stamp left the next `lever up`
+// at a machine that is gone, and with its stamp left the next `lever start`
 // reuses it, with a cached jail prefix naming the destroyed machine.
 func TestDestroyAlsoStopsRemoteProxy(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
@@ -86,13 +86,13 @@ func TestDestroyAlsoStopsRemoteProxy(t *testing.T) {
 	select {
 	case <-proxyDone:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the remote proxy outlived `lever destroy`: it keeps serving a destroyed instance, and the next `up` would reuse it")
+		t.Fatal("the remote proxy outlived `lever destroy`: it keeps serving a destroyed instance, and the next `start` would reuse it")
 	}
 	if _, err := os.Stat(st.RemotePID()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("remote.pid should be removed by destroy, stat err = %v", err)
 	}
 	if _, err := os.Stat(st.RemoteStamp()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("remote.stamp should be removed by destroy — a surviving stamp is what makes a later `up` accept a stale proxy as current; stat err = %v", err)
+		t.Fatalf("remote.stamp should be removed by destroy — a surviving stamp is what makes a later `start` accept a stale proxy as current; stat err = %v", err)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestLockForDestroy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lockLifecycle(context.Background(), app, st, "lever up", 0, nil); err == nil || !strings.Contains(err.Error(), "`lever destroy` (pid ") {
+	if _, err := lockLifecycle(context.Background(), app, st, "lever start", 0, nil); err == nil || !strings.Contains(err.Error(), "`lever destroy` (pid ") {
 		t.Fatalf("up during destroy: %v", err)
 	}
 	unlock()
@@ -172,7 +172,7 @@ func TestLockForDestroy(t *testing.T) {
 
 // The agent records go only once the teardown succeeded, and with the
 // instance's own machine named by --machine too: a failed teardown may leave
-// every home in the VM, and records gone over it would make the next up
+// every home in the VM, and records gone over it would make the next start
 // start new agents over the old homes.
 func TestDestroyRemovesRecordsOnlyAfterTheTeardown(t *testing.T) {
 	dir := writeInstance(t, managerYAML)

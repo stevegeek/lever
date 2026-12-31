@@ -24,7 +24,7 @@ const defaultHarnessWait = 2 * time.Minute
 // or a probe that cannot wait for it). Known harness deaths (a task past the
 // tmux cap, --continue with no conversation, an auth failure) land within
 // three seconds of the pane; a later death is caught by `lever doctor` and
-// `lever up`'s look after a detach.
+// `lever start`'s look after a detach.
 //
 // The record's activity is no start signal: it is the agent's own report.
 // Hence lever's own claude-ready marker. A variable so tests can shorten it.
@@ -347,7 +347,7 @@ func confirmHarnessPane(ctx context.Context, h harnessCheck, settle time.Duratio
 }
 
 // gateManagerLive is the manager liveness gate every bring-up path shares,
-// including `lever up`'s resume/no-op paths that bypass Run. subject
+// including `lever start`'s resume/no-op paths that bypass Run. subject
 // prefixes the error; ctx errors pass through unwrapped. prog may be nil.
 //
 // With a settle window and an in-container probe, up means: the record
@@ -688,7 +688,7 @@ func recordLeftRunning(ctx context.Context, list func(context.Context) ([]agentr
 	return "", false
 }
 
-// CheckManagerAfterDetach is `lever up`'s look at the manager once the
+// CheckManagerAfterDetach is `lever start`'s look at the manager once the
 // operator's attach has ended; it catches a claude that died in its first
 // seconds. It reports only positive evidence of death; a probe that cannot
 // run over a running record says nothing.
@@ -700,7 +700,7 @@ func CheckManagerAfterDetach(ctx context.Context, d Deps, name, project string) 
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	err = fmt.Errorf("up: manager %q is not running after the attach ended: %w — if you did not end it yourself, it died; `lever up` starts it again (the conversation is kept), `lever doctor` shows the manager row", name, err)
+	err = fmt.Errorf("start: manager %q is not running after the attach ended: %w — if you did not end it yourself, it died; `lever start` starts it again (the conversation is kept), `lever doctor` shows the manager row", name, err)
 	return withExitHint(ctx, d, err, name)
 }
 

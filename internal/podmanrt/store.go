@@ -247,7 +247,7 @@ func (f File) check() error {
 		seen[r.Name] = true
 		if r.Kind == KindManager {
 			if manager != "" {
-				return fmt.Errorf("two manager records (%q and %q); the instance's name was likely changed while a manager record of the old name was kept: put the old name back in the config, or `lever destroy` and `lever up` to start over", manager, r.Name)
+				return fmt.Errorf("two manager records (%q and %q); the instance's name was likely changed while a manager record of the old name was kept: put the old name back in the config, or `lever destroy` and `lever start` to start over", manager, r.Name)
 			}
 			manager = r.Name
 		}

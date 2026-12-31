@@ -152,7 +152,7 @@ func TestWorkerResumeWithoutTheBroker(t *testing.T) {
 	dir := msgDir(t)
 	t.Chdir(dir)
 	_, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "worker", "resume", "scratch")
-	if exitCodeOf(err) != 11 || !strings.Contains(err.Error(), "lever up") {
+	if exitCodeOf(err) != 11 || !strings.Contains(err.Error(), "lever start") {
 		t.Fatalf("%v (exit %d)", err, exitCodeOf(err))
 	}
 }

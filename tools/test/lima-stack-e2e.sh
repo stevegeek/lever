@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live Lima e2e of the whole stack: a real `lever up` with the agent image,
+# Live Lima e2e of the whole stack: a real `lever start` with the agent image,
 # the manager and three workers on Lever's own podman runtime (lever-agent
 # init as PID 1, the manager's mounts, delivery into the pane, the
 # lifecycle, status reports, a crash), messages both ways, rooms (who may
@@ -7,9 +7,9 @@
 # operator and a contact, the broker fence, agents spawned from a template
 # and destroyed (operator and manager), command runs (kind: command: the
 # result from podman, the output, the refusals), `lever stop` and a resume, `lever
-# up` applying a config change, a warm `lever up`, `lever up --wait` under a
+# start` applying a config change, a warm `lever start`, `lever start --wait` under a
 # held lock, `lever conversation new`, a killed manager coming back on its
-# conversation, `lever up --fresh`, `lever attach`, the subscription token on
+# conversation, `lever start --fresh`, `lever attach`, the subscription token on
 # the host, nested virtualization (when the host has it), and doctor.
 # `make test-lima-e2e` covers the jail and the broker alone.
 #
@@ -51,7 +51,7 @@ if [ -n "${E2E_ONLY:-}" ] && [ -z "${E2E_FILTER_DIR:-}" ]; then
 		BEGIN { keep = 1; infn = 0 }
 		/^say "/ {
 			t = $0; sub(/^say "/, "", t); sub(/"$/, "", t)
-			keep = (t ~ /^(build \(|clean slate$|lever up$|teardown$)/ || t ~ re)
+			keep = (t ~ /^(build \(|clean slate$|lever start$|teardown$)/ || t ~ re)
 			if (!keep) print "echo \"$(ts)   SKIP: " t " (E2E_ONLY)\""
 		}
 		/^if \[ "\$FOCUS" = 0 \]; then$/ { print; print ":"; next }
@@ -392,7 +392,7 @@ row_ok() { local r; r=$(doctor_row "$1"); echo "      | ${r:-(no row)}" | cut -c
 fake_key_row() { [[ "$1" == "✗ manager agent "* && "$1" == *"its last turn ended on a model, API or auth error"* ]]; }
 manager_ok() { local r; r=$(doctor_row "manager agent"); echo "      | ${r:-(no row)}" | cut -c1-300; [[ "$r" == ✓* ]] || fake_key_row "$r"; }
 no_failed_row() { local l; while IFS= read -r l; do [[ "$l" == "✗ "* ]] && ! fake_key_row "$l" && return 1; done <<<"$doctor_out"; return 0; }
-# up runs `lever apply`: `lever up` ends by attaching, which needs a terminal.
+# up runs `lever apply`: `lever start` ends by attaching, which needs a terminal.
 up() { (cd "$INST" && timeout 3600 "$LEVER" apply 2>&1 | tee "$WORK/up.log" | mask_secrets | tail -${1:-25}); }
 
 # Rooms and web chat helpers. The manager runs on a fake API key, so no model
@@ -504,7 +504,7 @@ limactl delete --force "$VM" >/dev/null 2>&1 && echo "deleted stale $VM"
 (cd "$INST" && "$LEVER" init >/dev/null 2>&1)
 
 if [ -z "${IMAGE_TAR:-}" ]; then
-	say "first lever up (stops at the image: none yet)"
+	say "first lever start (stops at the image: none yet)"
 	up 8
 	limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$VM" || { bad "no VM after the first up"; exit 1; }
 
@@ -557,7 +557,7 @@ if [ -n "${SAVE_IMAGE_TAR:-}" ]; then
 	if cp "$INST/img.tar" "$SAVE_IMAGE_TAR"; then ok "agent image archive saved to $SAVE_IMAGE_TAR"; else bad "saving the image archive to $SAVE_IMAGE_TAR"; fi
 fi
 
-say "lever up"
+say "lever start"
 up 80
 if running; then ok "the manager runs"; else bad "the manager runs"; exit 1; fi
 cimage() { X inspect -f '{{.ImageName}}' "$1" 2>/dev/null; }
@@ -591,15 +591,15 @@ checkx "a write into the shared folder fails (the manager is no writer)" '! MG s
 checkx "a write into a template cache fails (only the host fills it)" '! MG sh -c "echo x > /workspace/caches/gate/f" 2>/dev/null && [ "$(MG cat /workspace/caches/gate/cached.txt)" = "stack e2e cache" ]'
 checkx "protected2 is writable before it is listed" 'MG sh -c "echo x > /workspace/protected2/before" && rm -f "$INST/workspace/protected2/before"'
 # A second entry takes effect at the next start, with no --fresh, on the same
-# conversation: the record follows the config at every lever up.
+# conversation: the record follows the config at every lever start.
 ntx0=$(mtx | grep -c .)
 # Kept for every later config.
 RO="protected, protected2"
 write_config "$IMAGE_LINE"
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
-upm=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
+upm=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach 2>&1); rc=$?
 printf '%s\n' "$upm" | tail -2 | mask_secrets | sed 's/^/      | /'
-checkx "lever up with a second read_only entry succeeds, with no --fresh ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "lever start with a second read_only entry succeeds, with no --fresh ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "the new entry is read-only" '! MG sh -c "echo x > /workspace/protected2/f" 2>/dev/null'
 checkx "the first is still read-only" '! MG sh -c "echo x > /workspace/protected/f" 2>/dev/null'
 checkx "the record holds both entries" 'python3 -c "import json,sys; a=[r for r in json.load(open(sys.argv[1]))[\"agents\"] if r[\"name\"]==sys.argv[2]][0]; ro={m[\"rel\"] for m in a.get(\"tree_mounts\") or [] if m.get(\"read_only\")}; sys.exit(0 if {\"protected\",\"protected2\"} <= ro else 1)" "$INST/.lever-state/runtime/agents.json" "$NAME"'
@@ -609,15 +609,15 @@ checkx "and claude continues it" 'waitfor 30 mcontinued'
 # the next start is refused and names the path; put back, it starts.
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
 mv "$INST/workspace/protected2" "$INST/workspace/protected2.real" && ln -s protected2.real "$INST/workspace/protected2"
-upm=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
+upm=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach 2>&1); rc=$?
 printf '%s\n' "$upm" | grep -m1 protected2 | mask_secrets | cut -c1-300 | sed 's/^/      | /'
-checkx "lever up over a read_only entry swapped for a link fails ($rc)" '[ "$rc" != 0 ]'
+checkx "lever start over a read_only entry swapped for a link fails ($rc)" '[ "$rc" != 0 ]'
 checkx "and names the path" '[[ "$upm" == *protected2* ]]'
 checkx "and starts no manager container" '! mup'
 rm "$INST/workspace/protected2" && mv "$INST/workspace/protected2.real" "$INST/workspace/protected2"
-upm=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach 2>&1); rc=$?
+upm=$(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach 2>&1); rc=$?
 printf '%s\n' "$upm" | tail -1 | mask_secrets | sed 's/^/      | /'
-checkx "with the entry put back, lever up succeeds ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "with the entry put back, lever start succeeds ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "and the entry is read-only again" '! MG sh -c "echo x > /workspace/protected2/f" 2>/dev/null'
 
 fi # FOCUS
@@ -1585,7 +1585,7 @@ checkx "doctor has no verified chat row" '[ -z "$(doctor_row "verified chat")" ]
 check "doctor: no failed row" no_failed_row
 
 if [ "$FOCUS" = 0 ]; then
-say "lever stop, then lever up (agents resume)"
+say "lever stop, then lever start (agents resume)"
 stx0=$(mtx)
 # A command run going at the stop ends as stopped and is never run again.
 mkdir -p "$INST/gate-inputs/stop" && printf 'echo run-$$ >> /workspace/count; exec sleep 600\n' > "$INST/gate-inputs/stop/run.sh"
@@ -1598,7 +1598,7 @@ checkx "a spawned agent runs before the upgrade ($SU)" '[[ "$SU" =~ ^s-[a-z2-7]{
 (cd "$INST" && "$LEVER" worker suspend "$SU" 2>&1 | tail -1)
 suhome() { G sh -c 'stat -c %i "$HOME"/.lever/agents/*/"$1"/home 2>/dev/null' _ "$SU"; }
 SUINO=$(suhome)
-# A stop and up of the whole stack keeps every span of the own room records
+# A stop and start of the whole stack keeps every span of the own room records
 # (history stays readable, no bound is reset): the open spans, with their
 # since, before the stop.
 SPANS0=$(s4 spans "$INST/.lever-state/chat-records/own")
@@ -1608,9 +1608,9 @@ checkx "and the manager: no container" '! many'
 checkx "the manager's record reads suspended ($(mrec desired))" '[ "$(mrec desired)" = suspended ]'
 (cd "$INST" && timeout 900 "$LEVER" stop 2>&1 | tail -3)
 up 15
-checkx "lever stop ended the command run as stopped, and up did not run it again" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"phase\"]==\"finished\" and a[0][\"run\"][\"ended_by\"]==\"stopped\" else 1)" "$GT" && [ "$(wc -l < "$INST/workspace/gates/$GT/count")" = 1 ]'
+checkx "lever stop ended the command run as stopped, and start did not run it again" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"phase\"]==\"finished\" and a[0][\"run\"][\"ended_by\"]==\"stopped\" else 1)" "$GT" && [ "$(wc -l < "$INST/workspace/gates/$GT/count")" = 1 ]'
 LA destroy "$GT" >/dev/null
-checkx "the worker's record reads suspended after lever up" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[\"worker\"][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json"'
+checkx "the worker's record reads suspended after lever start" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[\"worker\"][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json"'
 checkx "the suspended spawned agent is still suspended after the upgrade, with no container" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[sys.argv[2]][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json" "$SU" && ! X ps -a --format "{{.Names}}" | grep -qx "lever--$SU"'
 checkx "its home is the same directory" '[ -n "$SUINO" ] && [ "$(suhome)" = "$SUINO" ]'
 (cd "$INST" && "$LEVER" worker resume "$SU" 2>&1 | tail -1)
@@ -1646,39 +1646,39 @@ doctor_run
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
 check "doctor: no failed row after the resume" no_failed_row
 
-say "lever up applies a config change, with no lever apply"
-# upna <log> [args...]: `lever up --no-attach`, which runs the whole plan.
-upna() { local log=$1; shift; (cd "$INST" && timeout 1800 "$LEVER" up --no-attach "$@" > "$log" 2>&1); }
+say "lever start applies a config change, with no lever apply"
+# upna <log> [args...]: `lever start --no-attach`, which runs the whole plan.
+upna() { local log=$1; shift; (cd "$INST" && timeout 1800 "$LEVER" start --no-attach "$@" > "$log" 2>&1); }
 CONTACT2=contact2@example.com
 ppid0=$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)
 write_config "$IMAGE_LINE" "    - { login: $CONTACT2, tier: contact, agents: [$NAME] }"
 upna "$WORK/up-config.log"; rc=$?
 tail -4 "$WORK/up-config.log" | mask_secrets | sed 's/^/      | /'
-checkx "up with an edited config succeeds ($rc)" '[ "$rc" = 0 ]'
-check "up says the config changed since the last bring-up" grep -q "the config changed since the last bring-up" "$WORK/up-config.log"
-checkx "up restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
+checkx "start with an edited config succeeds ($rc)" '[ "$rc" = 0 ]'
+check "start says the config changed since the last bring-up" grep -q "the config changed since the last bring-up" "$WORK/up-config.log"
+checkx "start restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
 code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
 checkx "the new contact reads its rooms through the proxy ($code)" '[ "$code" = 200 ] && [ -n "$(rid "$CONTACT2" "direct:$NAME")" ]'
 write_config "$IMAGE_LINE"
 upna "$WORK/up-config2.log"; rc=$?
-checkx "up with the contact removed succeeds ($rc)" '[ "$rc" = 0 ]'
+checkx "start with the contact removed succeeds ($rc)" '[ "$rc" = 0 ]'
 code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
 checkx "the removed contact is refused ($code)" '[ "$code" = 403 ]'
 check "the manager still runs" running
 
-say "a warm lever up changes nothing"
+say "a warm lever start changes nothing"
 mstart0=$(X inspect -f '{{.State.StartedAt}}' "lever--$NAME")
 ppid0=$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)
 t0=$SECONDS
 upna "$WORK/up-warm.log"; rc=$?
-echo "      | warm up took $((SECONDS - t0))s"
-checkx "a warm up succeeds ($rc)" '[ "$rc" = 0 ]'
+echo "      | warm start took $((SECONDS - t0))s"
+checkx "a warm start succeeds ($rc)" '[ "$rc" = 0 ]'
 check "it skips the warm-up a finished one covers" grep -q "already loaded and warmed" "$WORK/up-warm.log"
 checkx "it says nothing changed" '! grep -q "changed since the last bring-up" "$WORK/up-warm.log"'
 checkx "the manager container was not restarted" '[ "$mstart0" = "$(X inspect -f "{{.State.StartedAt}}" "lever--$NAME")" ]'
 checkx "the proxy was kept" '[ "$ppid0" = "$(cat "$INST/.lever-state/remote.pid")" ]'
 
-say "lever up --wait waits out a held lifecycle lock"
+say "lever start --wait waits out a held lifecycle lock"
 python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(15)' \
 	"$INST/.lever-state/conversation.lock" "$WORK/held-wait" &
 holder=$!
@@ -1690,11 +1690,11 @@ if [ ! -e "$WORK/held-wait" ]; then
 	wait "$holder" 2>/dev/null
 else
 	upna "$WORK/up-locked.log"; rc=$?
-	checkx "up under a held lock exits 6 at once ($rc)" '[ "$rc" = 6 ]'
+	checkx "start under a held lock exits 6 at once ($rc)" '[ "$rc" = 6 ]'
 	upna "$WORK/up-wait.log" --wait 3m; rc=$?
 	wait "$holder" 2>/dev/null
-	checkx "up --wait runs once the holder lets go ($rc)" '[ "$rc" = 0 ]'
-	check "up --wait said what it waited for" grep -q "waiting up to 3m0s" "$WORK/up-wait.log"
+	checkx "start --wait runs once the holder lets go ($rc)" '[ "$rc" = 0 ]'
+	check "start --wait said what it waited for" grep -q "waiting up to 3m0s" "$WORK/up-wait.log"
 fi
 
 say "lever conversation new on the running manager"
@@ -1818,7 +1818,7 @@ check "doctor: no failed row after the new conversation" no_failed_row
 
 say "a killed manager comes back on its conversation"
 # No restore step: a dead container reads error at once, the
-# broker logs one ERROR event, and a plain lever up resumes the same record on
+# broker logs one ERROR event, and a plain lever start resumes the same record on
 # the same conversation (claude --continue), saying why it died when podman
 # still lists the container. A transcript only this conversation holds marks
 # it.
@@ -1827,7 +1827,7 @@ MG sh -c "mkdir -p /home/lever/.claude/projects/-workspace && echo '{\"marker\":
 checkx "the marker transcript is in the manager's home" 'MG test -s "/home/lever/.claude/projects/-workspace/$KMARK.jsonl"'
 kid0=$(mrec id)
 # kill_case <what> <hint|-> <fault command...>: the fault, then doctor and a
-# plain lever up. hint: what the up must print about the exit (- for none).
+# plain lever start. hint: what it must print about the exit (- for none).
 kill_case() {
 	local what=$1 hint=$2 err0 rc; shift 2
 	err0=$(events "$NAME" ERROR)
@@ -1851,10 +1851,10 @@ kill_case() {
 	fi
 	checkx "$what: the broker logs one ERROR event for it" 'waitfor 60 "[ \$(events \"$NAME\" ERROR) -gt $err0 ]"'
 	bpid0=$(cat "$INST/.lever-state/broker.pid" 2>/dev/null)
-	(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-killed.log" 2>&1); rc=$?
-	echo "      | the broker's pid across the up: ${bpid0:-none} -> $(cat "$INST/.lever-state/broker.pid" 2>/dev/null)"
+	(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" start --no-attach > "$WORK/up-killed.log" 2>&1); rc=$?
+	echo "      | the broker's pid across the start: ${bpid0:-none} -> $(cat "$INST/.lever-state/broker.pid" 2>/dev/null)"
 	grep -E "reads error|exited with code" "$WORK/up-killed.log" | head -2 | mask_secrets | cut -c1-300 | sed 's/^/      | /'
-	checkx "$what: lever up succeeds ($rc)" '[ "$rc" = 0 ]'
+	checkx "$what: lever start succeeds ($rc)" '[ "$rc" = 0 ]'
 	checkx "$what: it prints no restore step" '! grep -qiE "restor(e|es|ing) (its|the) conversation" "$WORK/up-killed.log"'
 	if [ "$hint" != - ]; then
 		checkx "$what: it says why the manager died" 'grep -q "exited with code .*$hint" "$WORK/up-killed.log"'
@@ -1872,7 +1872,7 @@ kill_case "podman rm -f" - X rm -f "lever--$NAME"
 # Claude and exits 70.
 kill_case "the tmux server killed" "the tmux server ended without Claude's status" MG tmux kill-server
 
-say "lever up --fresh on podman"
+say "lever start --fresh on podman"
 # --fresh deletes the record and the home after a backup, and starts a new
 # record on a new session; --keep-conversation puts the old conversation
 # back; --no-backup takes none.
@@ -1881,11 +1881,11 @@ FMARK="stack-e2e-fresh-$$"
 MG sh -c 'echo x > /home/lever/stack-e2e-home-marker'
 MG sh -c "mkdir -p /home/lever/.claude/projects/-workspace && echo '{\"marker\":\"$FMARK\"}' > /home/lever/.claude/projects/-workspace/$FMARK.jsonl"
 fid0=$(mrec id); fbk0=$(newestbk)
-upf() { (cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach "$@" > "$WORK/up-fresh.log" 2>&1); }
+upf() { (cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach "$@" > "$WORK/up-fresh.log" 2>&1); }
 upf --fresh; rc=$?
 tail -2 "$WORK/up-fresh.log" | mask_secrets | sed 's/^/      | /'
 fbk1=$(newestbk)
-checkx "lever up --fresh succeeds ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "lever start --fresh succeeds ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "it took a backup first ($fbk0 -> $fbk1)" '[ -n "$fbk1" ] && [ "$fbk1" != "$fbk0" ]'
 checkx "the home is new (its marker is gone)" '! MG test -e /home/lever/stack-e2e-home-marker'
 checkx "and holds no old transcript" '! MG test -e "/home/lever/.claude/projects/-workspace/$FMARK.jsonl"'
@@ -1899,14 +1899,14 @@ MG sh -c "mkdir -p /home/lever/.claude/projects/-workspace && echo '{\"marker\":
 fid1=$(mrec id)
 upf --fresh --keep-conversation; rc=$?
 tail -2 "$WORK/up-fresh.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up --fresh --keep-conversation succeeds ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "lever start --fresh --keep-conversation succeeds ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "on a new record ($fid1 -> $(mrec id))" '[ "$(mrec id)" != "$fid1" ]'
 checkx "the conversation is carried over (its marker transcript)" 'MG grep -q "$KMARK2" "/home/lever/.claude/projects/-workspace/$KMARK2.jsonl"'
 checkx "and claude continues it (--continue)" 'waitfor 30 mcontinued'
 fbk2=$(newestbk)
 upf --fresh --no-backup; rc=$?
 tail -2 "$WORK/up-fresh.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up --fresh --no-backup succeeds ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "lever start --fresh --no-backup succeeds ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "and takes no backup ($fbk2, $(newestbk))" '[ "$(newestbk)" = "$fbk2" ]'
 checkx "the transcript is gone" '! MG test -e "/home/lever/.claude/projects/-workspace/$KMARK2.jsonl"'
 
@@ -1960,9 +1960,9 @@ s = open(p).read()
 s = s.replace("  api_key_file: console-api-key\n", "  oauth_token_file: oauth-token\n  llm_upstream: http://127.0.0.1:%s\n" % port, 1)
 open(p, "w").write(s)
 PY
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-oauth.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" start --no-attach > "$WORK/up-oauth.log" 2>&1); rc=$?
 tail -2 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up applies oauth_token_file ($rc)" '[ "$rc" = 0 ]'
+checkx "lever start applies oauth_token_file ($rc)" '[ "$rc" = 0 ]'
 curl -s -o /dev/null -w "      | fake upstream answers: %{http_code}\n" "http://127.0.0.1:$FP/" && : > "$WORK/fake-up.log"
 # One call as Claude Code makes it: the manager's own capability and base
 # URL (the in-container gateway to the broker's /llm), read from its
@@ -2049,9 +2049,9 @@ checkx "the calls pass until the budget is reached, then are refused (200 200 40
 checkx "list --json shows the budget, the use and the template maximum" 'RV "list --json" </dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); a=[x for x in d[\"agents\"] if x[\"name\"]==sys.argv[1]]; t=[x for x in d[\"templates\"] if x[\"name\"]==\"session\"]; sys.exit(0 if a and a[0].get(\"budget\")==1000 and a[0].get(\"budget_used\",0)>=1000 and t and t[0].get(\"max_budget\")==1000000 else 1)" "$SB"'
 RV "destroy $SB --stop" </dev/null >/dev/null
 RV "resume $S3" </dev/null >/dev/null
-# templates_dir (T2028): a template a deploy wrote is loaded by lever up; a
-# bad file fails the up by name, and what runs keeps running.
-say "templates_dir: a template from a directory (T2028)"
+# templates_dir: a template a deploy wrote is loaded by lever start; a
+# bad file fails the start by name, and what runs keeps running.
+say "templates_dir: a template from a directory"
 mkdir -p "$INST/templates.d"
 printf 'name: review\nprefix: r\ndir_root: reviews\nresources: {memory: 1GiB}\nmax_instances: 1\nmax_running: 1\nspawners: [operator]\n' > "$INST/templates.d/review.yaml"
 python3 - "$INST/lever.yaml" <<'PY'
@@ -2062,32 +2062,32 @@ if "templates_dir:" not in s:
     s = s.replace("\ntemplates:\n", "\ntemplates_dir: templates.d\ntemplates:\n", 1)
 open(p, "w").write(s)
 PY
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" start --no-attach > "$WORK/up-tdir.log" 2>&1); rc=$?
 tail -2 "$WORK/up-tdir.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up loads the directory's template ($rc)" '[ "$rc" = 0 ] && LA list | grep -q "^review "'
+checkx "lever start loads the directory's template ($rc)" '[ "$rc" = 0 ] && LA list | grep -q "^review "'
 # A template's dir_root is mounted into the manager when it starts: the
 # manager picks the new one up at its next start, as for a template in lever.yaml.
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir2.log" 2>&1); rc=$?
-checkx "lever up after a stop restarts the manager with the new mount ($rc)" '[ "$rc" = 0 ] && mup'
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" start --no-attach > "$WORK/up-tdir2.log" 2>&1); rc=$?
+checkx "lever start after a stop restarts the manager with the new mount ($rc)" '[ "$rc" = 0 ] && mup'
 rt=$(LA spawn review --task-file "$WORK/brief.md" --json)
 echo "      | $rt" | cut -c1-300
 SR=$(printf '%s' "$rt" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "an agent spawns from it ($SR)" '[[ "$SR" =~ ^r-[a-z2-7]{6}$ ]]'
 LA destroy "$SR" --stop --force >/dev/null
 printf 'name: broken\nprefix: b\ndir_root: broken\nresources: {memory: 1GiB}\nmax_instances: 1\nmax_running: 1\nmax_runing: 2\n' > "$INST/templates.d/bad.yaml"
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir-bad.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" start --no-attach > "$WORK/up-tdir-bad.log" 2>&1); rc=$?
 tail -2 "$WORK/up-tdir-bad.log" | mask_secrets | sed 's/^/      | /'
-checkx "a bad template file fails the up, naming the file ($rc)" '[ "$rc" != 0 ] && grep -q "bad.yaml" "$WORK/up-tdir-bad.log"'
+checkx "a bad template file fails the start, naming the file ($rc)" '[ "$rc" != 0 ] && grep -q "bad.yaml" "$WORK/up-tdir-bad.log"'
 checkx "the manager keeps running" 'mup'
 rm -f "$INST/templates.d/bad.yaml"
 kill "$FAKE_UP" 2>/dev/null
 say "the manager starts again with no token in its container"
 sed -i.bak '/^  llm_upstream:/d' "$INST/lever.yaml"
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-again.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" start --no-attach > "$WORK/up-again.log" 2>&1); rc=$?
 tail -2 "$WORK/up-again.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up starts the manager ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "lever start starts the manager ($rc)" '[ "$rc" = 0 ] && mup'
 tlen=$(MG sh -c 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | wc -c' 2>/dev/null | tr -d ' ')
 checkx "the manager's environment holds no token (${tlen:-?} bytes)" '[ "$tlen" = 0 ]'
 checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-again.log" "$INST/.lever-state/runtime/agents.json"'
@@ -2126,15 +2126,15 @@ write_rec
 set_mark one
 # A new template's directory is mounted into the manager when it starts.
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
-(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build1.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach > "$WORK/up-build1.log" 2>&1); rc=$?
 grep -E "build-image" "$WORK/up-build1.log" | tail -3 | sed 's/^/      | /'
-checkx "lever up builds the template's image ($rc)" '[ "$rc" = 0 ] && grep -q "build-image lever.local/build-built:.* ok" "$WORK/up-build1.log"'
+checkx "lever start builds the template's image ($rc)" '[ "$rc" = 0 ] && grep -q "build-image lever.local/build-built:.* ok" "$WORK/up-build1.log"'
 REF1=$(built_refs | head -1)
 checkx "the image is in the VM under a hash tag ($REF1)" '[[ "$REF1" =~ ^lever\.local/build-built:[0-9a-f]{16}$ ]]'
 doctor_run
 checkx "doctor shows the image as built, on the manager's image" '[[ "$(doctor_row "template image built")" == "✓ template image built — built: $REF1, on "* ]]'
-(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-build1b.log" 2>&1)
-checkx "a second lever up does not build it again" 'grep -q "already built" "$WORK/up-build1b.log"'
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" start --no-attach > "$WORK/up-build1b.log" 2>&1)
+checkx "a second lever start does not build it again" 'grep -q "already built" "$WORK/up-build1b.log"'
 rb=$(LA spawn built --task-file "$WORK/brief.md" --json)
 B1=$(printf '%s' "$rb" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "an agent spawns from it ($B1)" '[[ "$B1" =~ ^b-[a-z2-7]{6}$ ]]'
@@ -2142,7 +2142,7 @@ checkx "it runs the built image (the recipe's file is there)" '[ "$(mark_in "$B1
 checkx "its record names the built image" 'grep -q "$REF1" "$INST/.lever-state/runtime/agents.json"'
 # The recipe changes: a new tag, built; the running agent keeps its image.
 set_mark two
-(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build2.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach > "$WORK/up-build2.log" 2>&1); rc=$?
 checkx "a changed recipe is built again ($rc)" '[ "$rc" = 0 ] && grep -q "build-image lever.local/build-built:.* ok" "$WORK/up-build2.log"'
 REF2=$(built_refs | grep -vx "$REF1" | head -1)
 checkx "under a new tag ($REF2); the old one stays while an agent runs it" '[ -n "$REF2" ] && [ "$REF2" != "$REF1" ] && built_refs | grep -qx "$REF1"'
@@ -2153,24 +2153,24 @@ B2=$(printf '%s' "$rb" | python3 -c 'import json,sys; print(json.load(sys.stdin)
 checkx "a new agent runs the new image ($B2)" '[[ "$B2" =~ ^b-[a-z2-7]{6}$ ]] && [ "$(mark_in "$B2")" = two ]'
 # A third build removes the first image: no record uses it any more.
 set_mark three
-(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build3.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach > "$WORK/up-build3.log" 2>&1); rc=$?
 checkx "a third recipe is built ($rc)" '[ "$rc" = 0 ] && grep -q "build-image lever.local/build-built:.* ok" "$WORK/up-build3.log"'
 checkx "the image no record uses is removed, the one a record uses stays" '! built_refs | grep -qx "$REF1" && built_refs | grep -qx "$REF2" && [ "$(built_refs | wc -l | tr -d " ")" = 2 ]'
-# A recipe that does not build fails the up, naming the template and the log.
+# A recipe that does not build fails the start, naming the template and the log.
 printf 'ARG BASE\nFROM ${BASE}\nRUN false\n' > "$INST/images/rec/Containerfile"
-(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build4.log" 2>&1); rc=$?
-checkx "a recipe that fails fails the up, naming the template and the kept log ($rc)" '[ "$rc" != 0 ] && grep -q "template built: the image build failed" "$WORK/up-build4.log" && grep -q "build failed" "$INST/.lever-state/image-builds/built.log"'
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach > "$WORK/up-build4.log" 2>&1); rc=$?
+checkx "a recipe that fails fails the start, naming the template and the kept log ($rc)" '[ "$rc" != 0 ] && grep -q "template built: the image build failed" "$WORK/up-build4.log" && grep -q "build failed" "$INST/.lever-state/image-builds/built.log"'
 checkx "and the image of the running agent is untouched" '[ "$(mark_in "$B2")" = two ]'
-# The recipe works again, so a later lever up (the restore below) can build it.
+# The recipe works again, so a later lever start (the restore below) can build it.
 write_rec
 LA destroy "$B2" --stop --force >/dev/null
 
 # Backup and restore (T2029): the instance's files copied after a stop, the VM
-# destroyed, the files put back, and lever up: the identity, the chat and the
+# destroyed, the files put back, and lever start: the identity, the chat and the
 # archives are the ones that were backed up, and the manager's conversation
 # comes back from its backup. Last, since the VM is made again.
 say "backup and restore of an instance (T2029)"
-(cd "$INST" && timeout 900 "$LEVER" up --no-attach >/dev/null 2>&1)
+(cd "$INST" && timeout 900 "$LEVER" start --no-attach >/dev/null 2>&1)
 (cd "$INST" && "$LEVER" conversation backup 2>&1 | tail -1 | sed 's/^/      | /')
 sum_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 CA0=$(sum_of "$INST/.lever-state/ca.crt")
@@ -2191,9 +2191,9 @@ find "$INST" -mindepth 1 -delete
 tar -C "$INST" -xf "$BK"
 mv "$WORK/img.tar.keep" "$INST/img.tar"
 checkx "the restored state has the same CA and identity" '[ "$(sum_of "$INST/.lever-state/ca.crt")" = "$CA0" ] && [ "$(sum_of "$INST/.lever-state/identity/identity.json")" = "$ID0" ]'
-(cd "$INST" && GOPROXY=off timeout 3000 "$LEVER" up --no-attach > "$WORK/up-restore.log" 2>&1); rc=$?
+(cd "$INST" && GOPROXY=off timeout 3000 "$LEVER" start --no-attach > "$WORK/up-restore.log" 2>&1); rc=$?
 tail -2 "$WORK/up-restore.log" | mask_secrets | sed 's/^/      | /'
-checkx "lever up on the restored files makes the VM again and starts the manager ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "lever start on the restored files makes the VM again and starts the manager ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "the CA, the identity and the broker's key are those that were backed up" '[ "$(sum_of "$INST/.lever-state/ca.crt")" = "$CA0" ] && [ "$(sum_of "$INST/.lever-state/identity/identity.json")" = "$ID0" ]'
 checkx "the archives are all there" '[ "$(ls "$INST/.lever-state/agent-archives" | sort | tr "\n" " ")" = "$ARCH0" ]'
 checkx "the chat rooms are all there" '[ "$(find "$INST/.lever-state/chat/store" -name log.jsonl | wc -l | tr -d " ")" -ge "$CHAT0" ]'

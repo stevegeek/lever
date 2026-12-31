@@ -127,6 +127,37 @@ func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 	}
 }
 
+// What the broker reads once at its start changes the hash, so apply restarts it.
+func TestConfigHashCoversWhatTheBrokerReadsAtStart(t *testing.T) {
+	seen := map[string]string{ConfigHash(&config.App{Name: "hello"}): "nothing set"}
+	for _, c := range []struct {
+		name string
+		set  func(*config.App)
+	}{
+		{"manager.obtain", func(a *config.App) { a.Manager.Obtain = []config.Grant{{Tool: "db", Op: "read"}} }},
+		{"manager.obtain values", func(a *config.App) {
+			a.Manager.Obtain = []config.Grant{{Tool: "db", Op: "read", Values: map[string][]string{"table": {"a"}}}}
+		}},
+		{"manager.delegate", func(a *config.App) {
+			a.Manager.Delegate = []config.DelegateGrant{{Tool: "db", Op: "read", To: []string{"scratch"}}}
+		}},
+		{"manager.model", func(a *config.App) { a.Manager.Model = "m" }},
+		{"egress", func(a *config.App) { a.Egress = config.EgressClosed }},
+		{"operator.allowed_signers", func(a *config.App) { a.Operator.AllowedSigners = "signers" }},
+		{"operator.directive_expiry_max", func(a *config.App) {
+			a.Operator.AllowedSigners, a.Operator.DirectiveExpiryMax = "signers", time.Minute
+		}},
+	} {
+		app := &config.App{Name: "hello"}
+		c.set(app)
+		h := ConfigHash(app)
+		if other, dup := seen[h]; dup {
+			t.Errorf("%s hashes as %s", c.name, other)
+		}
+		seen[h] = c.name
+	}
+}
+
 // Each field of chat.server changes the hash, so `lever apply` restarts a
 // broker that would keep the old URL or pinned key.
 func TestConfigHashFollowsTheChatServer(t *testing.T) {

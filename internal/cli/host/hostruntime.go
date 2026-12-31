@@ -17,7 +17,7 @@ import (
 // hostRuntime is the agent runtime for a host command (brokerctl.HostRuntime),
 // with its broker wrapping: one runtime for every agent, the manager
 // included. It never writes the instance id. The run user must be resolved
-// first. Before the first `lever up` pr is nil and rt refuses every verb.
+// first. Before the first `lever start` pr is nil and rt refuses every verb.
 func hostRuntime(b backend.Backend, app *config.App, st state.State) (broker.WorkerRuntime, *podmanrt.Runtime, error) {
 	id, err := st.ReadInstanceID()
 	if errors.Is(err, state.ErrNoInstanceID) {
@@ -36,10 +36,10 @@ func hostRuntime(b backend.Backend, app *config.App, st state.State) (broker.Wor
 	return brokerctl.BrokerRuntime(pr), pr, nil
 }
 
-// errNotUp answers every verb before the first `lever up`.
-var errNotUp = errors.New("this instance has not been brought up yet; run `lever up`")
+// errNotUp answers every verb before the first `lever start`.
+var errNotUp = errors.New("this instance has not been brought up yet; run `lever start`")
 
-// notUpRuntime is the runtime before the first `lever up` (no instance id):
+// notUpRuntime is the runtime before the first `lever start` (no instance id):
 // no agent has run, so it lists none, and every verb refuses.
 type notUpRuntime struct{}
 

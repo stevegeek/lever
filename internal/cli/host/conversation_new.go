@@ -34,7 +34,7 @@ type newConvRequest struct {
 // made after the new session started.
 type sessionBegin func() (commit func() error, err error)
 
-// beginFreshSession records a new conversation's session as `lever up
+// beginFreshSession records a new conversation's session as `lever start
 // --fresh` does: at the operator's word (the daily reset's time in lever.yaml
 // is that word too), on the skill on disk once the old container is gone. A session it cannot record on a skill gets a record that
 // matches none, so the old session's record never vouches for it.
@@ -69,7 +69,7 @@ const (
 	// was changed.
 	exitConversationBusy = 5
 	// exitConversationLocked: another change to the manager record (`new`,
-	// `restore`, `up`, `apply`, `stop`, `reload`) is running; nothing was
+	// `restore`, `start`, `apply`, `stop`, `reload`) is running; nothing was
 	// changed.
 	exitConversationLocked = 6
 	// exitConversationNotRunning: --by found the manager, or the jail, not
@@ -143,13 +143,13 @@ func (o convOps) newConversation(ctx context.Context, req newConvRequest) (m con
 // old session can no longer be continued, the backup holds it.
 func (o convOps) afterStop(m convbackup.Meta, saved bool, cause error) error {
 	if !saved {
-		return fmt.Errorf("%w; the manager's old session has ended (its home held no conversation to back up): `lever up` starts it in a new conversation", cause)
+		return fmt.Errorf("%w; the manager's old session has ended (its home held no conversation to back up): `lever start` starts it in a new conversation", cause)
 	}
-	return fmt.Errorf("%w; the manager's old session has ended and is in backup %s: `lever up` starts it in a new conversation, and `lever conversation restore %s` after that puts the old one back", cause, m.ID, m.ID)
+	return fmt.Errorf("%w; the manager's old session has ended and is in backup %s: `lever start` starts it in a new conversation, and `lever conversation restore %s` after that puts the old one back", cause, m.ID, m.ID)
 }
 
 // lockConversation keeps the changes to one instance's manager record apart:
-// new and restore suspend, swap or stop it; up, apply, stop and reload
+// new and restore suspend, swap or stop it; start, apply, stop and reload
 // resume, suspend or recreate it. verb and from (where the command came from, or "")
 // name the caller to the one it turns away; maxWait is lockWait's.
 func lockConversation(ctx context.Context, app *config.App, st state.State, verb, from string, maxWait time.Duration, notice func(string)) (func(), error) {
@@ -240,7 +240,7 @@ func takeManagerLock(ctx context.Context, st state.State, verb, from string, max
 	if errors.Is(err, hostledger.ErrLocked) {
 		other := termsafe.Sanitize(hostledger.LockHolder(p))
 		if other == "" {
-			other = "another `lever conversation new`, `conversation restore`, `conversation backup`, `up`, `apply`, `stop`, `reload`, `destroy`, `attach` or `acceptance`"
+			other = "another `lever conversation new`, `conversation restore`, `conversation backup`, `start`, `apply`, `stop`, `reload`, `destroy`, `attach` or `acceptance`"
 		}
 		waited := ""
 		if maxWait > 0 {

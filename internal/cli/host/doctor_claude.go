@@ -139,11 +139,11 @@ const agentViewFix = "agent view not set means boot could not write the switch, 
 	"it, or rebuild the image (`make lever-image`) and recreate the agent on it"
 
 // claudeSettingsFix: a start applies the config's values; only an image that
-// predates them needs a new container, and `lever stop && lever up` resumes on
+// predates them needs a new container, and `lever stop && lever start` resumes on
 // the old image.
-const claudeSettingsFix = "start the agent again: `lever stop && lever up` for the manager, a stop and a resume for a worker. " +
+const claudeSettingsFix = "start the agent again: `lever stop && lever start` for the manager, a stop and a resume for a worker. " +
 	"If a start does not change the values, the agent image's lever-agent predates them: rebuild it (`make lever-image`), then " +
-	"recreate the agent on it — the manager with `lever up --fresh --keep-conversation`, a worker " +
+	"recreate the agent on it — the manager with `lever start --fresh --keep-conversation`, a worker " +
 	"with `lever worker purge <name>` or a recycle. The manager can also have rewritten its own .lever/bootstrap.json; " +
 	"`lever reload` stages a fresh one"
 

@@ -260,7 +260,7 @@ func TestSupervisorHoldsReadOnlyToolUntilGuardPasses(t *testing.T) {
 	}
 	waitFor(t, func() bool {
 		b, _ := os.ReadFile(filepath.Join(logs, "ro.log"))
-		return strings.Contains(string(b), "not starting the tool") && strings.Contains(string(b), "lever up --fresh")
+		return strings.Contains(string(b), "not starting the tool") && strings.Contains(string(b), "lever start --fresh")
 	})
 	held, _ := os.ReadFile(filepath.Join(logs, "ro.log"))
 	if line := strings.TrimSpace(string(held)); !logLineRE.MatchString(line) ||

@@ -968,7 +968,7 @@ func TestWorkerStart_workspaceInTreeSymlinkIsFollowed(t *testing.T) {
 // directory is a tmpfs under the run user's XDG_RUNTIME_DIR that a jail machine
 // restart empties; without re-staging podman refuses the record's volume
 // ("statfs …/lever/tickets/<w>: no such file or directory") on every resume
-// after `lever stop && lever up`.
+// after `lever stop && lever start`.
 func TestWorkerResumeVerbStagesFreshTicket(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker",
 		TicketDir: "/run/user/501/lever/tickets/worker"}

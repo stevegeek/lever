@@ -169,7 +169,7 @@ broker:
         repo: [acme/alpha, acme/beta]
 EOF
 
-say "lever up"
+say "lever start"
 slate=1
 limactl delete --force "$VM" >/dev/null 2>&1
 (cd "$INST" && "$LEVER" init >/dev/null 2>&1)

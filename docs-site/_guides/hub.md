@@ -538,7 +538,7 @@ the changelog says so, and a server and a client of different protocols refuse e
 | `lever identity show [--hub \| --server]`, `card [--server]`, `check` | As on any instance; `--server` is the chat server card. |
 | `lever identity rotate [--forget \| --server]`, `new`, `keep`, `records`, `pins --forget` | With the service stopped: the running hub holds the identity's lock, and they refuse with "the hub is running: stop its service first". `lever identity pins` without `--forget` only prints, and works while the hub runs. |
 | `lever remote status` | The process, the listener, the front command. |
-| `lever up`, `apply`, `reload`, `stop`, `destroy`, `health`, and every other command that reads `lever.yaml` as an instance | Refused in one line: a hub has no jail, manager or agents. Nothing reaches a backend. Stop or restart the service instead. |
+| `lever start`, `apply`, `reload`, `stop`, `destroy`, `health`, and every other command that reads `lever.yaml` as an instance | Refused in one line: a hub has no jail, manager or agents. Nothing reaches a backend. Stop or restart the service instead. |
 
 ## Security
 

@@ -79,7 +79,7 @@ backend never enters a container.
 Bring it up and talk to the manager (see [getting started](/getting-started/)):
 
 ```sh
-lever up
+lever start
 ```
 
 Inside the manager session you dispatch a persona:

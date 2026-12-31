@@ -97,7 +97,7 @@ func remoteRefusal(reason string) string {
 	case broker.ReasonNotSuspended:
 		return "the agent is running: suspend it first"
 	case broker.ReasonImageNotLoaded:
-		return "the template's image is not loaded yet: the operator must run lever up"
+		return "the template's image is not loaded yet: the operator must run lever start"
 	case broker.ReasonBadMemory:
 		return "the template has no such memory size: list --json shows its memory_sizes"
 	case broker.ReasonTemplateBusy, broker.ReasonWorkerCap, broker.ReasonBusy:

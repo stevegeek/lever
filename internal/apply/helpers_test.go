@@ -43,7 +43,7 @@ func countRearm(n *int) func(context.Context) error {
 // for a manager just resumed, with the default budget and the exit hint, as
 // EnsureManager's gateResumed runs it. prog may be nil.
 func WaitManagerLive(ctx context.Context, d Deps, name, project string, prog *Progress) error {
-	err := gateManagerLive(ctx, d, d.ManagerLiveRetry.or(defaultManagerLiveRetry), name, project, "up", prog, gateOpts{})
+	err := gateManagerLive(ctx, d, d.ManagerLiveRetry.or(defaultManagerLiveRetry), name, project, "start", prog, gateOpts{})
 	return withExitHint(ctx, d, err, name)
 }
 

@@ -15,7 +15,7 @@ import (
 )
 
 // checkTemplateImages is one row for each template that builds its image
-// from a recipe (image_build): built, missing (lever up builds it) or
+// from a recipe (image_build): built, missing (lever start builds it) or
 // failed (the last build's log is kept), and the base it is built on. A
 // built image that live agents of the template do not run on yet is a
 // warning, with the verb that moves them. held reports whether the jail
@@ -54,10 +54,10 @@ func checkTemplateImages(ctx context.Context, app *config.App, st state.State, s
 		case buildFailed(logPath, b.Ref):
 			rows = append(rows, checkResult{name, false,
 				fmt.Sprintf("the last build of %s failed; its output is in %s", b.Ref, logPath),
-				"fix the recipe in " + b.Context + " (or the network the build needs), then run `lever up`"})
+				"fix the recipe in " + b.Context + " (or the network the build needs), then run `lever start`"})
 		default:
 			rows = append(rows, checkResult{name, false,
-				fmt.Sprintf("%s is not built yet (on %s)", b.Ref, b.Base), "run `lever up`: it builds the image"})
+				fmt.Sprintf("%s is not built yet (on %s)", b.Ref, b.Base), "run `lever start`: it builds the image"})
 		}
 	}
 	return rows

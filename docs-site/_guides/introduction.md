@@ -17,7 +17,7 @@ is what it takes to run agents safely:
 - a **web page**, opt-in with `remote.enabled`, that serves the rooms to you
   behind Tailscale or another authenticating front
   ([remote access](/remote-access/)),
-- and a small **operator surface** (`lever.yaml`, `lever apply`, `lever up`).
+- and a small **operator surface** (`lever.yaml`, `lever apply`, `lever start`).
 
 ## What you can do from the web page
 

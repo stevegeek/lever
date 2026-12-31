@@ -1,6 +1,9 @@
 package host
 
 import (
+	"bytes"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/wire"
@@ -48,5 +51,41 @@ func TestBrokerReusable(t *testing.T) {
 	}
 	if brokerReusable(wire.EpochResponse{}, "v", "h") {
 		t.Fatal("an old broker (no identity fields) must force a restart")
+	}
+}
+
+// TestUpIsDeprecatedStart: up runs start with every one of its flags, prints a
+// warning first, and is not in the help.
+func TestUpIsDeprecatedStart(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none.yaml")
+	run := func(name string) (string, error) {
+		root := NewRoot()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs([]string{name, missing})
+		err := root.Execute()
+		return out.String(), err
+	}
+	upOut, err := run("up")
+	startOut, serr := run("start")
+	if err == nil || serr == nil || err.Error() != serr.Error() {
+		t.Fatalf("up failed with %v, start with %v", err, serr)
+	}
+	warning, rest, _ := strings.Cut(upOut, "\n")
+	if !strings.Contains(warning, "deprecated") || !strings.Contains(warning, "`lever start`") {
+		t.Errorf("up's first line is not the warning: %q", upOut)
+	}
+	if rest != startOut {
+		t.Errorf("after the warning up printed %q, start %q", rest, startOut)
+	}
+	root := NewRoot()
+	up, _, _ := root.Find([]string{"up"})
+	start, _, _ := root.Find([]string{"start"})
+	if up.Name() != "up" || start.Name() != "start" || up.Flags().FlagUsages() != start.Flags().FlagUsages() {
+		t.Errorf("the flags of %q and %q differ", up.Name(), start.Name())
+	}
+	if up.IsAvailableCommand() {
+		t.Error("the help lists up")
 	}
 }

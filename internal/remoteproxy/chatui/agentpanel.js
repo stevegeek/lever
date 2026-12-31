@@ -211,7 +211,7 @@ export function confirmText(verb, a, queued) {
       if (!manager && a.state === 'no-record') return `Start ${n} on its task?`;
       return `Start ${n}? It continues its conversation.`;
     case 'suspend':
-      if (manager) return `Suspend ${n}? Its container stops and its conversation is kept. The workers, the broker and this page keep running, and Start here brings it back. If this page goes down too, \`lever up\` on the host brings it back.${working}`;
+      if (manager) return `Suspend ${n}? Its container stops and its conversation is kept. The workers, the broker and this page keep running, and Start here brings it back. If this page goes down too, \`lever start\` on the host brings it back.${working}`;
       return `Suspend ${n}? Its container stops and its conversation is kept: Start continues it.${working}`;
     case 'restart':
       return `Restart ${n}? It gets a new container on the same conversation.${working}`;
@@ -323,14 +323,14 @@ function wordText(word, verb, a, status) {
     case 'not-running':
       return verb === 'restart' ? `${n} is not running: Start starts it.` : `${n} is not running; nothing was changed.`;
     case 'no-record':
-      return manager ? `${n} has no record: \`lever up\` on the host creates it.` : `${n} has no record; Start starts it on its task.`;
+      return manager ? `${n} has no record: \`lever start\` on the host creates it.` : `${n} has no record; Start starts it on its task.`;
     case 'unknown':
       return `${n}'s state is not known now; try again in a moment.`;
     case 'busy':
       return `${n} is in the middle of a turn; nothing was changed.`;
     case 'in-progress':
       return manager
-        ? 'lever is already changing the manager (a button, a new conversation, a restore, or lever up, apply, stop or reload). Try again when it is done.'
+        ? 'lever is already changing the manager (a button, a new conversation, a restore, or lever start, apply, stop or reload). Try again when it is done.'
         : `Another change to ${n} is running; try again when it is done.`;
     case 'unavailable':
       return 'This is not available on this instance.';

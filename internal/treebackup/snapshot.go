@@ -98,7 +98,7 @@ type SnapshotOptions struct {
 	LockWait time.Duration
 	NoWait   bool
 	// Quiescent is asked before the walk and again after it: the header
-	// says vm-off only when both answers do, so a racing `lever up` is not
+	// says vm-off only when both answers do, so a racing `lever start` is not
 	// recorded as a quiescent tree.
 	Quiescent func(ctx context.Context) string
 	Interrupt <-chan struct{}

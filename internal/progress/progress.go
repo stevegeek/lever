@@ -1,4 +1,4 @@
-// Package progress reports a bring-up (`lever apply`, `lever up`) as a list
+// Package progress reports a bring-up (`lever apply`, `lever start`) as a list
 // of steps: what runs now, how long each step took, what was skipped and
 // why, and the log tail that explains a failure.
 //
@@ -82,7 +82,7 @@ type Options struct {
 	Mode   Mode
 	Out    io.Writer // the operator's terminal (stderr)
 	Record string    // path of the JSON-lines record of this run; "" = none
-	// Command is "apply" or "up": it names the run in the header and summary.
+	// Command is "apply" or "start": it names the run in the header and summary.
 	Command string
 	// Trace shows each external command as a log line (LEVER_TRACE).
 	Trace bool

@@ -127,8 +127,8 @@ go install github.com/stevegeek/lever/cmd/lever@latest   # host `lever` onto you
 make install              # build host `lever` + the host tools lever-tool-github, lever-tool-whisper, lever-tool-tts → ~/.local/bin (must be on PATH)
 make lever-image          # build the agent image lever.local/lever-claude:<arch>
 
-cd path/to/my-instance && lever up        # bring up jail + broker + manager, attach the manager TTY
-lever up path/to/my-instance/lever.yaml   # or pass an explicit config path
+cd path/to/my-instance && lever start        # bring up jail + broker + manager, attach the manager TTY
+lever start path/to/my-instance/lever.yaml   # or pass an explicit config path
 lever apply                               # headless; --dry-run prints the plan only
 ```
 
@@ -146,7 +146,7 @@ See [config reference](docs-site/_reference/config.md) for every key.
 
 ## Commands
 
-The everyday surface: `lever up` (bring up and attach), `lever apply` (headless), `lever attach`,
+The everyday surface: `lever start` (bring up and attach), `lever apply` (headless), `lever attach`,
 `lever msg send`, `lever reload` (apply config changes to a running instance), `lever stop`,
 `lever destroy`, `lever init` (scaffold operator skills), `lever doctor`, `lever remote status`
 (the web page), `lever identity show` (the instance's identity card). Inside the manager

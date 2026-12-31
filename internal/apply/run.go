@@ -725,8 +725,8 @@ func SharedVolumes(jp string, mounts []config.SharedMount) []agentrt.VolumeMount
 // never sit where a reader expects lever's own statement.
 func ResumeFailed(verb string, err error) error {
 	return cli.WithExitCode(fmt.Errorf("start-manager: %s of the manager failed. lever did NOT delete the manager: its record and its conversation are kept. "+
-		"Run `lever up` again (a transient failure clears), and `lever doctor` for the cause if it does not. "+
-		"`lever up --fresh` discards the session and starts a new manager. Cause: %s", verb, termsafe.Sanitize(err.Error())),
+		"Run `lever start` again (a transient failure clears), and `lever doctor` for the cause if it does not. "+
+		"`lever start --fresh` discards the session and starts a new manager. Cause: %s", verb, termsafe.Sanitize(err.Error())),
 		cli.ExitManagerResumeFailed)
 }
 

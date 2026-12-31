@@ -428,7 +428,7 @@ keeps the instance local.
   and says what ends. New conversation saves the old conversation first or refuses; it records the
   fresh start with the skill read before it, so the contact fence describes the true session. The
   manager has no Stop; its runs refuse when `lever.yaml` is not the config the broker runs, take
-  its lifecycle lock, and go through the same host path as `lever up`. Nothing on the page runs
+  its lifecycle lock, and go through the same host path as `lever start`. Nothing on the page runs
   `lever stop` or destroys an agent.
 - **Notifications** (`remote.push`, on an instance or a hub). The process connects out to four push
   services only, on 443, at public addresses it resolves itself, with no proxy and no redirect, so a
@@ -470,7 +470,7 @@ keeps the instance local.
   own messages, and those of an instance only above an equal share (4 MiB divided by the instances with
   messages in the room). At 16 MiB an hour that takes minutes; removing the member stops it.
 - **Stop from the page ends a conversation.** The confirm is the only guard.
-- **A manager suspended from the page while the proxy is down** comes back only with `lever up` on
+- **A manager suspended from the page while the proxy is down** comes back only with `lever start` on
   the host.
 - **A new conversation delivers what was queued for the old one**, up to the queue's cap.
 - **The join and history bounds compare times set by this broker's clock.** A host clock stepped

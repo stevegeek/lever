@@ -18,7 +18,7 @@ import (
 )
 
 // HostRuntime: a state directory inside the tree is refused with
-// ErrStateInTree; before the first lever up (no instance id) there is no
+// ErrStateInTree; before the first lever start (no instance id) there is no
 // runtime and no error; otherwise the runtime is built.
 func TestHostRuntime(t *testing.T) {
 	stubGuestHome(t)

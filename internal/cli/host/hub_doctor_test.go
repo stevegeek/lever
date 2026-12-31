@@ -225,7 +225,7 @@ func TestCheckHubRemoteFix(t *testing.T) {
 }
 
 // The hub's chat state row fails as hub serve would on a chat
-// store with no format file, and names the hub's start, not lever up.
+// store with no format file, and names the hub's start, not lever start.
 func TestCheckHubChatState(t *testing.T) {
 	dir, st, _ := hubWithIdentity(t)
 	app := loadNoJailHub(t, dir)
@@ -236,7 +236,7 @@ func TestCheckHubChatState(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := checkChatState(app, st)
-	if r.ok || !strings.Contains(r.fix, "lever hub serve") || strings.Contains(r.fix, "lever up") {
+	if r.ok || !strings.Contains(r.fix, "lever hub serve") || strings.Contains(r.fix, "lever start") {
 		t.Fatalf("a store with no format: %+v", r)
 	}
 }

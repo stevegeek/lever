@@ -24,7 +24,7 @@ hello-worker/
 From inside this directory (`lever` reads `./lever.yaml`; there is no walk-up):
 
 ```sh
-lever up                # bring up the jail + attach the manager
+lever start                # bring up the jail + attach the manager
 # or, headless:
 lever apply
 lever apply --dry-run   # preview the bring-up plan only

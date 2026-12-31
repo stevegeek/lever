@@ -318,7 +318,7 @@ func (g Guest) Install(ctx context.Context, archive io.Reader, stamp string) (pa
 	if err != nil {
 		switch res.Code {
 		case exitNoHome:
-			return "", fmt.Errorf("%w: %w (is its record there? `lever up` first)", ErrNotSwapped, ErrNoHome)
+			return "", fmt.Errorf("%w: %w (is its record there? `lever start` first)", ErrNotSwapped, ErrNoHome)
 		case exitNotPlainDir:
 			return "", fmt.Errorf("%w: %w", ErrNotSwapped, ErrNotPlainDir)
 		case exitNotSwapped:

@@ -22,7 +22,7 @@ redeem and binds it to the CSR's CN, so a leaked ticket cannot be replayed or us
 different identity. (The manager's ticket comes from the once-per-broker-process `/bootstrap`
 latch. A worker's is minted by the broker on dispatch. Both are staged in the agent's own start
 directory in the guest runtime dir, mounted read-only at `/run/lever` into that agent's container
-only — never into the tree. Under `lever up --fresh` the manager's is staged only once podman
+only — never into the tree. Under `lever start --fresh` the manager's is staged only once podman
 confirms the discarded manager's container is gone, since that manager shares the CN. A
 `/bootstrap` mint drops any older unspent manager ticket. Only the broker-only acceptance plan
 still stages the manager's ticket at `<tree>/.lever/bootstrap.json`.) The broker's CA signs a **leaf

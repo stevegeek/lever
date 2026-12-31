@@ -149,7 +149,7 @@ func checkListeningProcess(name, pidFile, what, logFile, startFix string, status
 
 func checkBrokerAlive(st state.State, jailPort int, p doctorProbes) checkResult {
 	return checkListeningProcess("broker running", "broker.pid", "the broker", stateRel(st, st.Log()),
-		"run `lever apply` or `lever up`", func() (int, bool, bool) { return state.PIDStatus(st.PID()) }, fmt.Sprintf("127.0.0.1:%d", jailPort), p.dial)
+		"run `lever apply` or `lever start`", func() (int, bool, bool) { return state.PIDStatus(st.PID()) }, fmt.Sprintf("127.0.0.1:%d", jailPort), p.dial)
 }
 
 // remoteProbePath is the page doctor asks the proxy for; the proxy answers it
@@ -858,7 +858,7 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 	a := agentrt.FindAgent(agents, name)
 	if a == nil {
 		return checkResult{check, false, fmt.Sprintf("no record for manager %q — nothing is running this instance", name),
-			"run `lever up`"}
+			"run `lever start`"}
 	}
 	if a.Phase == agentrt.PhaseRunning {
 		if a.Activity == agentrt.ActivityStalled {
@@ -885,7 +885,7 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 		if agentrt.ActivityDead(a.Activity) {
 			return checkResult{check, false,
 				fmt.Sprintf("manager %q has a live container but its harness is %s — it is not completing turns", name, activityAge(a, now)),
-				"`lever attach` shows the harness (a stuck LLM call ends in `Request timed out`); on lima check the `guest DNS` row (lever#34), then the credential row; `lever stop` and `lever up` restart the harness"}
+				"`lever attach` shows the harness (a stuck LLM call ends in `Request timed out`); on lima check the `guest DNS` row (lever#34), then the credential row; `lever stop` and `lever start` restart the harness"}
 		}
 		return checkResult{check, true, fmt.Sprintf("%q is running (container %s; %s)", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 	}
@@ -896,11 +896,11 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 	var fix string
 	switch a.Phase {
 	case agentrt.PhaseSuspended:
-		fix = "run `lever up` to resume it on its conversation"
+		fix = "run `lever start` to resume it on its conversation"
 	case agentrt.PhaseStopped:
 		fix = stoppedResumeFix
 	case agentrt.PhaseError:
-		fix = "run `lever up`: it resumes the manager on its conversation (`lever up --fresh` discards it, after a backup)"
+		fix = "run `lever start`: it resumes the manager on its conversation (`lever start --fresh` discards it, after a backup)"
 		if lastExit != nil {
 			if code, exited, err := lastExit(ctx, name); err == nil && exited {
 				detail += fmt.Sprintf(" — its container exited with code %d", code)
@@ -910,13 +910,13 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 			}
 		}
 	default:
-		fix = "run `lever doctor` again in a minute; if it stays so, `lever up`"
+		fix = "run `lever doctor` again in a minute; if it stays so, `lever start`"
 	}
 	return checkResult{check, false, detail, fix}
 }
 
 // stoppedResumeFix: a stopped record's next start is a new claude session.
-const stoppedResumeFix = "run `lever up` — a stopped manager starts in a new claude session; the old conversation stays in the agent home: `lever attach`, then `/resume`"
+const stoppedResumeFix = "run `lever start` — a stopped manager starts in a new claude session; the old conversation stays in the agent home: `lever attach`, then `/resume`"
 
 // guestDNSProbeName is a public name that always resolves.
 const guestDNSProbeName = "api.anthropic.com"
@@ -945,7 +945,7 @@ func checkGuestDNS(ctx context.Context, closedEgress bool, jr proc.Runner) check
 	}
 	return checkResult{check, false,
 		fmt.Sprintf("the guest cannot resolve %s (%s) — an agent's model calls still work, through the broker, but whatever it fetches itself (git, packages, web pages) will time out", guestDNSProbeName, why),
-		"in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows which DROP the lookups hit; on lima the resolver path is the LIMADNS DNAT to the host alias, which `lever apply` ACCEPTs in the open posture (lever#34) — re-run `lever apply`, then `lever up`"}
+		"in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows which DROP the lookups hit; on lima the resolver path is the LIMADNS DNAT to the host alias, which `lever apply` ACCEPTs in the open posture (lever#34) — re-run `lever apply`, then `lever start`"}
 }
 
 // checkNestedVirt reports whether nested_virt reached the jail and only the
@@ -965,7 +965,7 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 				got = "missing"
 			}
 			return checkResult{check, false, "guest /dev/kvm: " + got,
-				"`lever apply` installs the rule; if /dev/kvm is missing the VM was created before nested_virt or the host nested module is off: `lever conversation backup`, `lever destroy`, `lever up`, `lever conversation restore`"}
+				"`lever apply` installs the rule; if /dev/kvm is missing the VM was created before nested_virt or the host nested module is off: `lever conversation backup`, `lever destroy`, `lever start`, `lever conversation restore`"}
 		}
 	}
 	if probe == nil || managerRef == "" {
@@ -1005,7 +1005,7 @@ func activityAge(a *agentrt.Agent, now time.Time) string {
 }
 
 // checkManagerImage compares the image in the manager's record against
-// manager.image, under the name agents run it as (imageref.Agent). lever up
+// manager.image, under the name agents run it as (imageref.Agent). lever start
 // and apply write the config into the record only at the next start, so
 // after an edit the version row (which inspects the configured image) reads
 // green while a running manager still runs the old one. Podman may qualify
@@ -1042,7 +1042,7 @@ func checkManagerImage(ctx context.Context, project, name, configured string, li
 	if len(bare) > 0 {
 		bareDetail = fmt.Sprintf("%s recorded on an unqualified image name or none, which lever never writes: podman could resolve such a name against a registry instead of the image lever loaded", strings.Join(bare, ", "))
 	}
-	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager takes manager.image at its next start (`lever stop && lever up`), a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
+	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager takes manager.image at its next start (`lever stop && lever start`), a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
 	a := agentrt.FindAgent(agents, name)
 	switch {
 	case a != nil && a.Image != "" && !jail.SameImageRef(a.Image, want) && !jail.SameImageRef(a.Image, configured):
@@ -1051,7 +1051,7 @@ func checkManagerImage(ctx context.Context, project, name, configured string, li
 			detail += "; " + bareDetail
 		}
 		return checkResult{check, false, detail,
-			"run `lever stop && lever up`: the manager takes the configured image at its next start, on its conversation"}
+			"run `lever stop && lever start`: the manager takes the configured image at its next start, on its conversation"}
 	case bareDetail != "":
 		return checkResult{check, false, bareDetail, bareFix}
 	case a == nil:
@@ -1073,7 +1073,7 @@ type netModeLister func(ctx context.Context, ref string) (string, error)
 // no loopback mapping, so a container whose mode carries its own options
 // ("pasta:--map-host-loopback,..." from a Lever 1.x agent) or that runs
 // slirp4netns (podman 4.9's default) can reach the guest's loopback. The mode
-// is fixed at create; a stop and an up recreate every container and keep
+// is fixed at create; a stop and a start recreate every container and keep
 // the conversations.
 func checkAgentNetwork(ctx context.Context, project string, agents []string, list agentLister, modes netModeLister) checkResult {
 	const check = "agent network"
@@ -1112,7 +1112,7 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, lis
 			wrong = append(wrong, name+" ("+mode+")")
 		}
 	}
-	const fix = "run `lever stop`, then `lever up`: every container is recreated with lever's pasta drop-in, and the conversations are kept"
+	const fix = "run `lever stop`, then `lever start`: every container is recreated with lever's pasta drop-in, and the conversations are kept"
 	switch {
 	case len(loopback) > 0:
 		return checkResult{check, false,
@@ -1252,7 +1252,7 @@ func managerReadOnlyGaps(ctx context.Context, check, project, name, ref, contain
 	if gaps.Empty() {
 		if !agentrt.ContainerLive(containerStatus) {
 			return warnResult(check, "the mounts are listed, but the live check did not run (the manager container is not running), so a protected directory replaced on the host would go unnoticed",
-				"bring the manager up (`lever up`) and re-run doctor")
+				"bring the manager up (`lever start`) and re-run doctor")
 		}
 		if live == nil {
 			// A warning row needs a fix to print as "!", never as a pass.
@@ -1263,7 +1263,7 @@ func managerReadOnlyGaps(ctx context.Context, check, project, name, ref, contain
 		switch {
 		case errors.Is(err, jail.ErrForeignNamespace):
 			return checkResult{check, false, fmt.Sprintf("manager %q: %v", name, err),
-				"something in the container moved its first process there to show lever a staged view of its mounts: treat the manager as compromised; back up what you need, then recreate it (`lever up --fresh`)"}
+				"something in the container moved its first process there to show lever a staged view of its mounts: treat the manager as compromised; back up what you need, then recreate it (`lever start --fresh`)"}
 		case err != nil:
 			return warnResult(check, "the mounts are listed, but the live check could not run ("+firstLine(err.Error())+"), so protection is not confirmed",
 				"re-run doctor once the manager container is up")
@@ -1563,7 +1563,7 @@ func checkDirectives(app *config.App, st state.State) checkResult {
 	}
 	if _, err := os.Stat(st.DirectiveSock()); err != nil {
 		return checkResult{name, false, fmt.Sprintf("allowed_signers: %d key(s); broker is running but the directive socket %s is absent", n, st.DirectiveSock()),
-			"restart the broker (`lever apply` or `lever up`) so it (re)creates the directive socket"}
+			"restart the broker (`lever apply` or `lever start`) so it (re)creates the directive socket"}
 	}
 	return checkResult{name, true, fmt.Sprintf("allowed_signers: %d key(s); socket present", n), ""}
 }
@@ -1613,7 +1613,7 @@ func checkAgentCert(st state.State, now time.Time) checkResult {
 		}
 		return checkResult{name, false,
 			fmt.Sprintf("broker is rejecting an agent's mTLS leaf as expired (last at %s) — brokered tools are down", latest.Format("2006-01-02 15:04:05")),
-			"run `lever up`: it stages a fresh enrolment ticket so the agent renews its expired leaf on boot (no teardown needed). If it persists, `lever destroy && lever up`"}
+			"run `lever start`: it stages a fresh enrolment ticket so the agent renews its expired leaf on boot (no teardown needed). If it persists, `lever destroy && lever start`"}
 	default:
 		return checkResult{name, true,
 			fmt.Sprintf("last expired-leaf rejection at %s (stale, not currently failing)", latest.Format("2006-01-02 15:04:05")), ""}
@@ -1714,7 +1714,7 @@ func checkClaudeVersion(imageRef, tarPath string, p doctorProbes) checkResult {
 	if v == "" {
 		return checkResult{name, true, "no claude_code_version label on " + source + " (pre-label image; rebuild to record it)", ""}
 	}
-	return checkResult{name, true, "baked " + v + " in " + source + " (a running manager keeps its image until its next start: `lever stop && lever up`; the manager image row compares the two)", ""}
+	return checkResult{name, true, "baked " + v + " in " + source + " (a running manager keeps its image until its next start: `lever stop && lever start`; the manager image row compares the two)", ""}
 }
 
 // checkLeverVersion compares the in-jail code baked into the manager image with
@@ -1730,7 +1730,7 @@ func checkClaudeVersion(imageRef, tarPath string, p doctorProbes) checkResult {
 func checkLeverVersion(imageRef, tarPath, host, hostFull string, hostABI int, p doctorProbes) checkResult {
 	const name = "agent lever version"
 	const rebuildFix = "rebuild the agent image from this lever's source (`make lever-image LEVER_IMAGE_FORCE=1`, then any instance image built FROM it), " +
-		"then `lever apply`; a running manager keeps its image until its next start (`lever stop && lever up`)"
+		"then `lever apply`; a running manager keeps its image until its next start (`lever stop && lever start`)"
 	source := imageRef
 	var v, abi string
 	var err error
@@ -1863,7 +1863,7 @@ func checkVMSize(app *config.App, vm *backend.VMSize, vmErr error) checkResult {
 	if len(diffs) > 0 {
 		return checkResult{name, false,
 			strings.Join(diffs, "; ") + ": Lima applies them only when it creates the VM",
-			"recreate the VM: `lever conversation backup`, `lever destroy`, `lever up`, then `lever conversation restore`"}
+			"recreate the VM: `lever conversation backup`, `lever destroy`, `lever start`, then `lever conversation restore`"}
 	}
 	cfg := "memory and cpus unset in lever.yaml"
 	if app.Memory != "" || app.CPUs != 0 {
@@ -1899,7 +1899,7 @@ func checkChatSandbox(app *config.App, support chatserver.SandboxStatus, mode ch
 	case last != "" && last != support.String():
 		return warnResult(name, detail+": the running chat server child does not have what this lever and kernel give: "+
 			"the broker runs from another build of lever, or a sandbox layer failed in the child",
-			"restart the broker with this lever (lever stop, then lever up; a hub: restart lever hub serve), then read chat/chat.log in the state directory")
+			"restart the broker with this lever (lever stop, then lever start; a hub: restart lever hub serve), then read chat/chat.log in the state directory")
 	case !support.Enforced():
 		fix := ""
 		if runtime.GOOS == "linux" {
@@ -1932,10 +1932,10 @@ func checkChatChild(app *config.App, st state.State, alive func(pid int) bool) c
 		return checkResult{name, true, "not started yet (the broker starts it)", ""}
 	case err != nil:
 		return checkResult{name, false, "cannot read its status: " + termsafe.Sanitize(boundedField(err.Error())),
-			"remove " + st.ChatChildStatus() + " and restart the broker (lever stop, then lever up; a hub: restart lever hub serve)"}
+			"remove " + st.ChatChildStatus() + " and restart the broker (lever stop, then lever start; a hub: restart lever hub serve)"}
 	case s.Up && (!alive(s.Parent) || !alive(s.PID)):
 		return warnResult(name, fmt.Sprintf("last seen up as process %d under process %d, and one of them is gone: the broker stopped without a word", s.PID, s.Parent),
-			"start the broker again (lever up, or the hub's service)")
+			"start the broker again (lever start, or the hub's service)")
 	case s.Up:
 		return checkResult{name, true, fmt.Sprintf("up: process %d, %d start(s), since %s", s.PID, s.Starts, s.At.Format("2006-01-02 15:04 UTC")), ""}
 	case s.Why == "stopped with the broker":
@@ -2029,7 +2029,7 @@ func lastChatSandbox(st state.State) string {
 }
 
 // checkChatState is the doctor row of the chat state format: one this version
-// does not read is refused by lever up with the same line.
+// does not read is refused by lever start with the same line.
 func checkChatState(app *config.App, st state.State) checkResult {
 	const name = "chat state"
 	if !app.IsHub() {
@@ -2040,7 +2040,7 @@ func checkChatState(app *config.App, st state.State) checkResult {
 	if err := brokerctl.CheckChatState(app, st); err != nil {
 		fix := chatStateFix(st)
 		if app.IsHub() {
-			fix = strings.TrimSuffix(fix, "lever up") + "start the hub (lever hub serve)"
+			fix = strings.TrimSuffix(fix, "lever start") + "start the hub (lever hub serve)"
 		}
 		return checkResult{name, false, err.Error(), fix}
 	}
@@ -2053,9 +2053,9 @@ func checkChatState(app *config.App, st state.State) checkResult {
 // chatStateFix is the fix column of a refused chat state.
 func chatStateFix(st state.State) string {
 	if cs := st.ReadChatState(); cs.Err != nil {
-		return "check " + filepath.Join(st.Dir, cs.Path) + ": a file or directory of yours, then lever up"
+		return "check " + filepath.Join(st.Dir, cs.Path) + ": a file or directory of yours, then lever start"
 	}
-	return "move " + st.ChatDir() + " away, then lever up"
+	return "move " + st.ChatDir() + " away, then lever start"
 }
 
 // chatRecordsReport is the chat state of an instance on its local chat

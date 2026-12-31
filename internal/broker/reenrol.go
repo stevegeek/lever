@@ -64,7 +64,7 @@ func (b *Broker) runHealer(ctx context.Context) {
 // and a resume, then its liveness gate (up to 2 minutes for claude's pane
 // and 2 for its session start); the bound leaves ample room for those and
 // the steps around them. A heal cut short after the suspend would leave the
-// manager down until `lever up`.
+// manager down until `lever start`.
 const reenrolHealTimeout = 13 * time.Minute
 
 // errHealRevoked: a revoke landed before the heal held its lock.
@@ -145,7 +145,7 @@ func (b *Broker) healLapse(ctx context.Context, cn string) {
 // suspended or stopped on purpose. Busy skips the heal without counting it.
 func (b *Broker) healLapsedManager(ctx context.Context, cn, slug string, stage func(context.Context) error) {
 	if b.ensureManager == nil {
-		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": no lifecycle of the manager is wired; run `lever up`")
+		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": no lifecycle of the manager is wired; run `lever start`")
 		return
 	}
 	hctx, cancel := context.WithTimeout(ctx, reenrolHealTimeout)
@@ -164,7 +164,7 @@ func (b *Broker) healLapsedManager(ctx context.Context, cn, slug string, stage f
 	switch {
 	case errors.Is(err, ErrManagerBusy):
 		b.uncountReenrol(cn)
-		b.audit("reenrol", cn, "error", "natural lapse: lever is changing the manager (a new conversation, a restore, up, apply, stop or reload); heal skipped, the next lapse retries")
+		b.audit("reenrol", cn, "error", "natural lapse: lever is changing the manager (a new conversation, a restore, start, apply, stop or reload); heal skipped, the next lapse retries")
 		return
 	case errors.Is(err, errHealRevoked):
 		b.audit("reenrol", cn, "deny", "revoked identity presented an expired leaf — not healing")
@@ -300,7 +300,7 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		verb = "resume"
 		err = b.resumeAgent(ctx, slug, "")
 	default:
-		b.audit("reenrol", cn, "error", "natural lapse detected but agent "+slug+" is in phase "+phase+" — not bounceable, run `lever up`")
+		b.audit("reenrol", cn, "error", "natural lapse detected but agent "+slug+" is in phase "+phase+" — not bounceable, run `lever start`")
 		return "", false
 	}
 	if err != nil {

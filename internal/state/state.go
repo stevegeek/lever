@@ -104,7 +104,7 @@ func (s State) WorkerSessions() string { return filepath.Join(s.Dir, "worker-ses
 func (s State) Sessions() string { return filepath.Join(s.Dir, "sessions.jsonl") }
 
 // ConversationLock is the flock every change to the manager's record takes
-// (lever conversation new and restore, up, apply, stop, reload, and the
+// (lever conversation new and restore, start, apply, stop, reload, and the
 // broker's heal of the manager).
 func (s State) ConversationLock() string { return filepath.Join(s.Dir, "conversation.lock") }
 
@@ -164,7 +164,7 @@ func (s State) RemoteStamp() string { return filepath.Join(s.Dir, "remote.stamp"
 
 // HWEFailStamp records that the guest_kernel hwe install failed in the jail
 // VM, keyed by its /etc/machine-id: while it names the VM and egress is
-// closed, apply and up warn instead of running apt again. Deleting it
+// closed, apply and start warn instead of running apt again. Deleting it
 // retries.
 func (s State) HWEFailStamp() string { return filepath.Join(s.Dir, "hwe-install-failed.json") }
 

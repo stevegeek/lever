@@ -7,7 +7,7 @@ Developer notes for working on lever itself. For using lever, start at the
 
 | Path | What |
 |---|---|
-| `cmd/lever` | Host control plane: provisioning and lifecycle (`up`, `apply`, `stop`, `doctor`, ...). |
+| `cmd/lever` | Host control plane: provisioning and lifecycle (`start`, `apply`, `stop`, `doctor`, ...). |
 | `cmd/lever-manager` | In-jail orchestration CLI the manager agent runs (`agent`, `msg`, `watch`). |
 | `cmd/lever-agent` | In-jail capability helper. Baked into the agent image; every agent's PID 1 (`lever-agent init`): it enrols the agent's mTLS identity, serves the capability MCP tool and runs claude in tmux. `cmd/lever-agent/toolshell/` holds the tool shell (copied into the image by `make lever-image`). |
 | `cmd/lever-tool-db` | Reference first-party capability tool (optional). |
@@ -18,7 +18,7 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/` | Shared packages for all eight binaries (listed below). |
 | `internal/agent` | In-jail lever-agent core: keypair, enrolment, capability MCP server, loopback gateway, token renewal. |
 | `internal/agentledger` | Host record of each contact message the broker authorized an agent to send. |
-| `internal/apply` | `lever apply`/`up` bring-up: the pure `Plan` and the `Run` executor. |
+| `internal/apply` | `lever apply`/`start` bring-up: the pure `Plan` and the `Run` executor. |
 | `internal/backend` | The containment `Backend` contract. `common` (shared machinery for reach-the-guest backends), `guest` (the in-guest half of provisioning: argv-prefix transport, in-guest scripts, installing what `internal/provision` built), `lima`, `orbstack`, `registry` (name → constructor, jail argv, and the `Candidates` guarantee matrix), `backendtest` (shared fakes for backend tests). |
 | `internal/buildstamp` | The build's provenance every lever binary reports: the commit (stamped with `-ldflags -X` by the Makefile and the release build, else Go's VCS stamp), dirty state and binary hash. Stdlib only. |
 | `internal/bridge` | Poll-based agent-event → events-file bridge the manager watches. |
@@ -106,7 +106,7 @@ make test-integration  # `-tags integration` tests; each skips unless its env/to
 make test-apikey-e2e   # live api-key /llm path with a fake upstream; needs OrbStack + podman
 make test-lima-e2e     # live lima backend gate; needs Lima >= 2.0
 make test-lima-stack-e2e # live whole stack (agent image, remote access); needs Lima >= 2.0
-make test-lima-chaos-e2e # live lifecycle races and faults (kill broker, lever, guest mid-up); needs IMAGE_TAR or IMAGE_CACHE
+make test-lima-chaos-e2e # live lifecycle races and faults (kill broker, lever, guest mid-start); needs IMAGE_TAR or IMAGE_CACHE
 lever acceptance       # six-check live gate against a running instance
 ```
 
@@ -130,7 +130,7 @@ time, and never on a VM whose agents you need.
    (`/etc/sysctl.d/99-lever-crash-recovery.conf`, `/etc/modprobe.d/lever-no-efi-pstore.conf`,
    `/etc/default/grub.d/99-lever-crash-recovery.cfg`), the four sysctls live, `efi_pstore` not
    loaded, apply's `jail: reboot pending:` lines, and `linux-generic-hwe-26.04` installed. Then
-   `lever stop`, `lever up`: doctor's *guest crash recovery* and *guest kernel* rows are green and
+   `lever stop`, `lever start`: doctor's *guest crash recovery* and *guest kernel* rows are green and
    `/proc/cmdline` has `efi_pstore.pstore_disable=1`.
 2. **Re-apply.** No `update-grub` and no apt run; record the time the hardening adds to apply.
 3. **Re-apply under `egress: closed` without the HWE kernel** (remove the package first): measure
@@ -140,9 +140,9 @@ time, and never on a VM whose agents you need.
 4. **A production-like VM without `nested_virt`.** No kernel change; `update-grub` succeeds on the
    Lima cloud image.
 5. **A guest panic.** `echo c > /proc/sysrq-trigger` in the guest, under qemu (and vz on a Mac if
-   possible): the VM comes back or stops (record which, per driver). Then `lever up` logs
+   possible): the VM comes back or stops (record which, per driver). Then `lever start` logs
    "suspending and resuming", the conversation is intact, and the record is not refused.
-6. **QEMU killed while the manager runs**, then `lever up`: the same checks as step 5.
+6. **QEMU killed while the manager runs**, then `lever start`: the same checks as step 5.
 7. **A crash-truncated transcript.** Truncate the last line of the manager's session JSONL, then
    resume: does `claude --continue` accept it?
 8. **Doctor on OrbStack**: both rows say not applicable.

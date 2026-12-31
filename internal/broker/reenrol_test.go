@@ -66,7 +66,7 @@ func TestHealLapsedErrorWorkerResumes(t *testing.T) {
 }
 
 // A lapsed worker in a mid-transition phase (e.g. "starting"): NOT bounceable
-// — no verb fires; the audit trail tells the operator to run `lever up`.
+// — no verb fires; the audit trail tells the operator to run `lever start`.
 func TestHealUnbounceablePhaseAuditsOnly(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "starting"}},
@@ -558,7 +558,7 @@ func TestHealManagerLifecycleOutcomes(t *testing.T) {
 }
 
 // The manager's heal never bounces it while lever holds the lifecycle lock
-// (a new conversation, a restore, up, stop): busy skips it without a ticket
+// (a new conversation, a restore, start, stop): busy skips it without a ticket
 // or a counted attempt. A revoke that lands before the lock is held wins.
 func TestHealSkipsTheManagerWhileLeverChangesIt(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{

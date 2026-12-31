@@ -1002,7 +1002,7 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 	// Only apply creates the manager's record (podmanrt.StartManager).
 	if spec.Name == b.manager || spec.Name == b.managerSlug {
 		b.audit("worker", actor, "deny", "start "+spec.Name+": the manager's name")
-		refuse(w, ReasonNotAWorker, spec.Name+" is the manager, which is never created as a worker (it is run with `lever up`)", http.StatusForbidden)
+		refuse(w, ReasonNotAWorker, spec.Name+" is the manager, which is never created as a worker (it is run with `lever start`)", http.StatusForbidden)
 		return
 	}
 	if spec.Image == "" {

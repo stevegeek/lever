@@ -139,7 +139,7 @@ func TestCheckChatStateRow(t *testing.T) {
 	if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if r := checkChatState(app, st); r.ok || !strings.Contains(r.detail, "chat/store has no format") || r.fix != "move "+st.ChatDir()+" away, then lever up" {
+	if r := checkChatState(app, st); r.ok || !strings.Contains(r.detail, "chat/store has no format") || r.fix != "move "+st.ChatDir()+" away, then lever start" {
 		t.Fatalf("no format: %+v", r)
 	}
 	// Inside the tree: no row.
@@ -262,7 +262,7 @@ func TestDoctorChatRowsCentral(t *testing.T) {
 	}
 }
 
-// lever up, apply and reload refuse chat state of another format
+// lever start, apply and reload refuse chat state of another format
 // in their checks before anything starts, with the one line.
 func TestPreBringupChecksRefuseAnotherChatFormat(t *testing.T) {
 	app, st := messageStoreFixture(t, "op@example.com")

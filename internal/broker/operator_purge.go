@@ -64,7 +64,7 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 	}
 	if name == b.manager || name == b.managerSlug {
 		b.audit("worker", operatorActor, "deny", verb+": the manager is never purged")
-		refuse(w, ReasonNotAWorker, "the manager is never purged (it is run with `lever up`)", http.StatusForbidden)
+		refuse(w, ReasonNotAWorker, "the manager is never purged (it is run with `lever start`)", http.StatusForbidden)
 		return
 	}
 	// A spawned agent is destroyed, which also revokes its name for good.

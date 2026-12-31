@@ -355,7 +355,7 @@ func applySignalContext(parent context.Context) (ctx context.Context, stop func(
 	return ctx, stop
 }
 
-// preBringupChecks is what `lever apply`, `lever up` and `lever reload` run
+// preBringupChecks is what `lever apply`, `lever start` and `lever reload` run
 // once they hold the lifecycle lock and before they change anything else:
 // restate the remote-exposure warnings, fence the remote logins (write the
 // grants, and stop the proxy when remote access is off) before anything that
@@ -897,7 +897,7 @@ func wireImageBuilds(d *apply.Deps, b backend.Backend, st state.State) {
 
 // wireManager wires the manager's lifecycle on the one podman runtime pr:
 // its verbs, its record and the ticket staged in its start directory in the
-// guest. Only lever up and apply build it,
+// guest. Only lever start and apply build it,
 // with the config in hand, so only they write the record's shape.
 func (w *applyWiring) wireManager(pr *podmanrt.Runtime) {
 	name, jr := w.app.Name, w.jr
@@ -941,8 +941,8 @@ func (l lifecycleSteps) Forget(step string) error { return l.st.ForgetStep(step)
 // convergeDigest is the config a bring-up converges on, as lever loaded it.
 func convergeDigest(app *config.App) string { return state.HashJSON(app) }
 
-// convergeNotice says, before up, what changed since the last bring-up that
-// ran the whole plan: up converges on the config as it is now, so an edit
+// convergeNotice says, before start, what changed since the last bring-up that
+// ran the whole plan: start converges on the config as it is now, so an edit
 // takes effect without an apply, and this keeps that visible. "" when
 // nothing changed, nothing is recorded, or the state directory is inside
 // the tree (where an agent could write the record).
@@ -965,7 +965,7 @@ func convergeNotice(app *config.App, st state.State) string {
 	if len(changed) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("lever: %s changed since the last bring-up (`lever %s`, %s); this up applies it",
+	return fmt.Sprintf("lever: %s changed since the last bring-up (`lever %s`, %s); this start applies it",
 		strings.Join(changed, " and "), termsafe.Sanitize(last.By), last.At.Local().Format("2006-01-02 15:04 MST"))
 }
 

@@ -399,7 +399,7 @@ func TestLogCrashesAResumeAndACrashBetweenPasses(t *testing.T) {
 	if events, err := b.events.For("rec-scratch", "", false); err != nil || len(events) != 2 {
 		t.Fatalf("events %+v, %v: want one ERROR per dead start", events, err)
 	}
-	// A broker started again (a lever up restarts it) finds the agent dead
+	// A broker started again (a lever start restarts it) finds the agent dead
 	// over a start newer than its last ERROR: a crash it has not logged.
 	t2 := time.Now()
 	b.agentWatch.phases = nil

@@ -101,7 +101,7 @@ func (b *Broker) handleOperatorAgentUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	case errors.Is(err, agentrt.ErrImageNotLoaded):
 		b.audit("agent", actor, "deny", verb+": image not loaded")
-		refuse(w, ReasonImageNotLoaded, "the template's image is not loaded in the guest: run `lever up` to load it, then try again", http.StatusConflict)
+		refuse(w, ReasonImageNotLoaded, "the template's image is not loaded in the guest: run `lever start` to load it, then try again", http.StatusConflict)
 		return
 	case err != nil:
 		b.audit("agent", actor, "error", verb+": "+firstLineOf(err.Error()))

@@ -38,7 +38,7 @@ func HostVersion(ctx context.Context, brokerURL string, client *http.Client) (wi
 // The Jail ABI decides, as in `lever doctor`: equal ABIs share the in-jail
 // contract, so a release difference needs no rebuild.
 func VersionReport(release string, host wire.VersionResponse, worker bool) string {
-	fix := "rebuild the agent image, then lever up --fresh --keep-conversation"
+	fix := "rebuild the agent image, then lever start --fresh --keep-conversation"
 	if worker {
 		fix = "ask the operator to " + fix
 	}

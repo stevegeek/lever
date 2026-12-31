@@ -138,7 +138,7 @@ fi
   systemctl stop apport.service >/dev/null 2>&1 || true
   systemctl mask apport.service >/dev/null 2>&1 || echo %s
 fi
-`, q("warn: could not disable apport; it sets its own core_pattern at boot, until lever apply or up sets lever's again"))
+`, q("warn: could not disable apport; it sets its own core_pattern at boot, until lever apply or start sets lever's again"))
 	// The pipe limit first: core_pattern then pipes dumps with the bound
 	// already in place.
 	lim := "kernel.core_pipe_limit=" + strconv.Itoa(CorePipeLimit)

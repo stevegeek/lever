@@ -219,7 +219,7 @@ func TestParkManagerOneSuspend(t *testing.T) {
 }
 
 // TestStopDoesNotClearStagedState: unlike destroy, stop keeps the staged
-// bootstrap ticket so `lever up` can resume without re-applying.
+// bootstrap ticket so `lever start` can resume without re-applying.
 func TestStopDoesNotClearStagedState(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	tree := filepath.Join(dir, "workspace")
@@ -559,7 +559,7 @@ func TestStopKeepVM(t *testing.T) {
 	}
 	waitStopped(t, proxyDone, "the remote proxy")
 	got := out.String()
-	for _, want := range []string{"left running", "keeps its memory on the host", "`lever up`"} {
+	for _, want := range []string{"left running", "keeps its memory on the host", "`lever start`"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output lacks %q:\n%s", want, got)
 		}
@@ -682,7 +682,7 @@ func TestStopEndsTheBrokersHold(t *testing.T) {
 		stopsBroker bool
 	}{
 		{"the broker's certificate heal of the manager (pid 1)", true},
-		{"`lever up` (pid 1, since 10:00:00 UTC)", false},
+		{"`lever start` (pid 1, since 10:00:00 UTC)", false},
 	} {
 		dir := writeInstance(t, managerYAML)
 		t.Chdir(dir)
@@ -715,7 +715,7 @@ func TestStopEndsTheBrokersHold(t *testing.T) {
 	}
 }
 
-// With the state directory inside the tree no agent can run (lever up
+// With the state directory inside the tree no agent can run (lever start
 // refuses to start one), so stop has nothing to suspend and says nothing.
 func TestSuspendAgentsStateInTree(t *testing.T) {
 	old := stopRuntime

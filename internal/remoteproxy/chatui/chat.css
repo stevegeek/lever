@@ -192,6 +192,7 @@ body.one #pane-list, body.one #back { display: none; }
 }
 .rooms .preview { grid-column: 2; min-width: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rooms .preview.asks { color: var(--warn); }
+.rooms .preview.refused { color: var(--bad); }
 /* A name's avatar: round for a person, square for an agent, an outline for a
    group room. An agent's state is the dot on its corner. */
 .avatar { position: relative; flex: none; display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; background: var(--who); color: var(--face); font-size: 13px; font-weight: 700; }
@@ -210,7 +211,7 @@ body.one #pane-list, body.one #back { display: none; }
 @media (prefers-reduced-motion: reduce) { .mdot.st-working { animation: none; } }
 .mdot.st-question { background: var(--warn); border-radius: 2px; }
 .mdot.st-suspended, .mdot.st-stopped, .mdot.st-unknown { background: transparent; border: 2px solid var(--muted); }
-.mdot.st-error, .mdot.st-no-record, .mdot.st-not-fresh { background: var(--bad); }
+.mdot.st-error, .mdot.st-no-record, .mdot.st-not-fresh, .mdot.st-refused { background: var(--bad); }
 /* The members of a group room: a column beside the chat from 1100px, else a
    sheet over it (chat.js syncMembers). */
 .memberpanel { flex-direction: column; gap: 12px; margin: 0; padding: 0 18px 20px; border: 0; background: var(--soft); color: var(--text); overflow-y: auto; }
@@ -275,6 +276,7 @@ h1 { margin: 0; font-size: 20px; line-height: 1.25; font-weight: 700; overflow: 
 .state.bad::before { background: var(--bad); }
 .state.bad { color: var(--bad); }
 .state.asks { color: var(--warn); }
+.state.refused { color: var(--bad); }
 /* The open room's state, under its title: it wraps, it is read whole. */
 .roomnote { margin: 2px 0 0; font-size: 13px; color: var(--warn); overflow-wrap: anywhere; }
 nav { display: flex; gap: 8px; }

@@ -38,6 +38,8 @@ func TestAgentState(t *testing.T) {
 		{AgentRecord{Phase: "running", Activity: "crashed"}, true, false, "running", ""},
 		{AgentRecord{Phase: "running", Activity: "unrecognised"}, true, false, "running", ""},
 		{AgentRecord{Phase: "running", ContainerDown: true}, true, false, "error", ""},
+		{AgentRecord{Phase: "running", Question: true, Refused: true}, true, false, "running", "refused"},
+		{AgentRecord{Phase: "suspended", Refused: true}, true, false, "suspended", ""},
 		{AgentRecord{Phase: "resumed"}, true, false, "starting", ""},
 		{AgentRecord{Phase: "provisioning"}, true, false, "starting", ""},
 		{AgentRecord{Phase: "suspended"}, true, false, "suspended", ""},

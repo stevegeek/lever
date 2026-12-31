@@ -149,6 +149,7 @@ import {
   inFrame,
   ofSite,
   QUESTION,
+  REFUSED,
   workingLine,
   errorText,
   hashAgent,
@@ -792,6 +793,7 @@ function avatar(m) {
   // Working is told apart from idle here too, for one the login may see.
   const p = presence(m, activityOf(m));
   if (p === QUESTION) a.append(span('mdot st-question', ''));
+  else if (p === REFUSED) a.append(span('mdot st-refused', ''));
   else if (m.kind === 'agent') a.append(span(`mdot st-${p === 'working' ? p : m.state}`, ''));
   else if (p) a.append(span(`mdot st-${p}`, ''));
   return a;
@@ -831,8 +833,9 @@ function roomRow(r) {
   const state = roomStateMark(r);
   if (state) head.append(span(`rstate${r.pending && !r.failed ? ' pending' : ''}`, state));
   // An agent that waits for an answer says so in place of the last message.
-  const asks = !!face && isDirect(r, roster) && presence(face, activityOf(face)) === QUESTION;
-  b.append(avatar(face), head, asks ? span('preview asks', QUESTION) : span('preview', preview(r, roster)), badge);
+  const word = face && isDirect(r, roster) ? presence(face, activityOf(face)) : '';
+  const asks = word === QUESTION || word === REFUSED;
+  b.append(avatar(face), head, asks ? span(word === REFUSED ? 'preview refused' : 'preview asks', word) : span('preview', preview(r, roster)), badge);
   // The dot's state, for a screen reader.
   if (!asks && face && face.kind === 'agent') b.append(span('sr', ` (${chipText(face)})`));
   else if (!asks && face && face.state) b.append(span('sr', ` (${face.state})`));
@@ -1666,6 +1669,7 @@ function applyView() {
     v = inputView(a, !!managerRoom(), roster && roster.tier);
     showState(chipText(a), v.input);
     if (a && a.activity === 'question') el.state.className = 'state asks';
+    if (a && a.activity === 'refused') el.state.className = 'state refused';
   } else if (r.shape === 'direct' || r.shape === 'agents') {
     // A room of two the login reads but is not in: its agents' states.
     const ag = agentsOf(r);
@@ -1690,6 +1694,8 @@ function applyView() {
   const place = far ? far.instanceName || 'another instance' : '';
   if (far && presence(far, '') === QUESTION) el.memberline.classList.add('asks');
   else el.memberline.classList.remove('asks');
+  if (far && presence(far, '') === REFUSED) el.memberline.classList.add('refused');
+  else el.memberline.classList.remove('refused');
   shown(el.memberline, far ? [place, presence(far, '')].filter(Boolean).join(' · ') : many ? stateSummary(r, activityOf) || memberLine(r, roster) : '');
   syncAvatar(r);
   // A change the chat server has not taken, or refused, or a retired room:

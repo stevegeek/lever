@@ -151,6 +151,13 @@ func (b *Broker) observeCredential(resp *http.Response) {
 	}
 }
 
+// showsRefusal reports whether agent stands for the instance's refused
+// credential on the page and in notifications: the manager alone does, so
+// one refusal is told of once.
+func (b *Broker) showsRefusal(agent string) bool {
+	return agent == b.managerSlug && b.modelRefusal() != nil
+}
+
 // modelRefusal is what the upstream says of the credential in use now.
 func (b *Broker) modelRefusal() *ModelRefusal {
 	cred := string(b.apiKey)

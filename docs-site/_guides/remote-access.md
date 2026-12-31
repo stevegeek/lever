@@ -1365,6 +1365,11 @@ on a real device yet (Linux Chrome, iPhone).
   nothing of the question, and a tap opens the chat: the room of two with the agent, else the smallest room it is in.
   One each time it starts to wait (a question that follows another at once gives no second one), at most one an agent a minute, within the 6 a minute of all rooms. What already waits when
   the proxy starts, or when a device is turned on, gives none. Contacts never get one.
+- **A refused Claude login.** An operator login gets "<agent> can't work: its Claude login was refused" when the model
+  API starts to [refuse the instance's credential](/operations/#health-is-the-instance-up). It names the instance's
+  manager, whichever agent's call was refused, while the manager runs. It goes to the same people and by the same limits
+  as a question, with `"kind":"refused"`: once when it starts, and again if the broker restarts and the credential is
+  still refused. The page shows *Claude login refused* as the manager's state. Contacts get and see neither.
 - **Turning it on.** Per device, from **Turn on notifications** in the agent list (the browser
   asks for permission then). On an iPhone, add the page to the Home Screen first and open it from
   there (iOS 16.4 or later). On Linux Chrome, the browser tab or the installed app both work.

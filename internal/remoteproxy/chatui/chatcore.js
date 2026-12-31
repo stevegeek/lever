@@ -1210,10 +1210,12 @@ export const LIST_MS = 15000;
 
 const STATES = new Set(['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']);
 // question: a question waits for an answer in the agent's terminal.
-const ACTIVITIES = new Set(['working', 'waiting', 'idle', 'question']);
+// refused: the model API refuses the credential of the agent's instance.
+const ACTIVITIES = new Set(['working', 'waiting', 'idle', 'question', 'refused']);
 export const QUESTION = 'waiting for an answer';
+export const REFUSED = 'Claude login refused';
 // The words the server gives for an agent of another instance.
-const FAR_STATES = new Set(['working', 'idle', 'question', 'asleep', 'stopped', 'unreachable']);
+const FAR_STATES = new Set(['working', 'idle', 'question', 'refused', 'asleep', 'stopped', 'unreachable']);
 const LABEL_MAX = 60;
 
 // agentList is null when body is not a list. A row needs a name and a known
@@ -1358,6 +1360,7 @@ const CHIP = {
 
 export function chipText(a) {
   const state = str(a && a.state);
+  if (state === 'running' && a.activity === 'refused') return REFUSED;
   if (state === 'running') return a.activity === 'question' ? `${QUESTION} in its terminal` : ACTIVITIES.has(str(a.activity)) ? a.activity : 'running';
   return Object.hasOwn(CHIP, state) ? CHIP[state] : 'unknown';
 }
@@ -1368,10 +1371,10 @@ export function chipText(a) {
 // is not known.
 export function presence(m, activity) {
   if (!m || m.kind === 'user') return '';
-  if (m.kind === 'remote') return m.state === 'question' ? QUESTION : m.state;
+  if (m.kind === 'remote') return m.state === 'question' ? QUESTION : m.state === 'refused' ? REFUSED : m.state;
   switch (m.state) {
     case 'running':
-      return activity === 'question' ? QUESTION : activity === 'working' ? 'working' : activity ? 'idle' : 'running';
+      return activity === 'question' ? QUESTION : activity === 'refused' ? REFUSED : activity === 'working' ? 'working' : activity ? 'idle' : 'running';
     case 'suspended':
       return 'asleep';
     case 'stopped':
@@ -1406,6 +1409,7 @@ export function presenceText(m, now) {
   const out = notJoinedText(m);
   if (out) return out;
   if (m.state === 'question') return QUESTION;
+  if (m.state === 'refused') return REFUSED;
   if (m.state !== 'unreachable') return m.state;
   const at = ago(m.seen, now);
   return at ? `unreachable, last seen ${at}` : 'unreachable';
@@ -1424,7 +1428,7 @@ export function askingText(members) {
     text: `A question is open in ${one ? 'its' : 'their'} terminal. ${kept ? 'Messages wait' : 'A message may not get there'} until it is answered.` };
 }
 
-const PRESENCE_ORDER = ['working', QUESTION, 'idle', 'running', 'asleep', 'stopped', 'unreachable'];
+const PRESENCE_ORDER = [REFUSED, 'working', QUESTION, 'idle', 'running', 'asleep', 'stopped', 'unreachable'];
 
 // agentKey is how a message's states name a member agent.
 const agentKey = (m) => (m.kind === 'remote' ? fullHandle(m) : m.name);

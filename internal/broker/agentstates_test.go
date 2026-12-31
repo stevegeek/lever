@@ -56,6 +56,18 @@ func TestAgentStatesReachTheHub(t *testing.T) {
 	if got := see(); got != chatserver.AgentQuestion {
 		t.Fatalf("with a question in its terminal it reads %q", got)
 	}
+	// The model API refuses the credential: the manager alone says so.
+	b := x.af.b
+	b.cred.observe(string(b.apiKey), time.Now(), answer(http.StatusUnauthorized, ""), time.Now())
+	if got := see(); got != chatserver.AgentQuestion {
+		t.Fatalf("an agent that is not the manager reads %q", got)
+	}
+	was := b.managerSlug
+	b.managerSlug = "worker"
+	if got := see(); got != chatserver.AgentRefused {
+		t.Fatalf("with a refused credential the manager reads %q", got)
+	}
+	b.managerSlug, b.cred.refused = was, nil
 	x.af.b.questions.set("worker", questionNone)
 	see()
 	// An instance never heard from is not away yet on a new server.

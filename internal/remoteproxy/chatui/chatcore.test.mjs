@@ -604,6 +604,7 @@ test('badges, titles, chips, drafts', () => {
   assert.equal(badgeText('5'), '');
   assert.equal(chipText({ state: 'running', activity: 'waiting' }), 'waiting');
   assert.equal(chipText({ state: 'running', activity: 'question' }), 'waiting for an answer in its terminal');
+  assert.equal(chipText({ state: 'running', activity: 'refused' }), 'Claude login refused');
   assert.equal(chipText({ state: 'running' }), 'running');
   assert.equal(chipText({ state: 'running', activity: '<b>' }), 'running');
   assert.equal(chipText({ state: 'suspended' }), 'asleep');
@@ -1237,6 +1238,9 @@ test('presence: the counts, who is at work, and what became of the newest messag
   assert.equal(presenceText({ state: 'unreachable', seen: '' }, NOW), 'unreachable');
   assert.equal(presenceText({ state: 'question' }, NOW), 'waiting for an answer');
   assert.equal(presence({ kind: 'remote', state: 'question' }, ''), 'waiting for an answer');
+  assert.equal(presenceText({ state: 'refused' }, NOW), 'Claude login refused');
+  assert.equal(presence({ kind: 'remote', state: 'refused' }, ''), 'Claude login refused');
+  assert.equal(presence({ kind: 'agent', state: 'running' }, 'refused'), 'Claude login refused');
   assert.equal(presenceText({ state: '', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined: lab offers no agent with this name');
   assert.equal(presenceText({ state: 'idle', notJoined: 'not-joined', instanceName: 'lab' }, NOW), 'not joined: lab has not let it in');
   assert.equal(presenceText({ state: 'unreachable', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined when lab was last connected');

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,12 @@ func (e *questionEnv) soon() []string {
 
 func wantPush(t *testing.T, what string, got []string, room, agent string) {
 	t.Helper()
-	want := fmt.Sprintf(`/op {"v":1,"room":"%s","agent":"%s","kind":"question"}`, room, agent)
+	wantPushKind(t, what, got, room, agent, "question")
+}
+
+func wantPushKind(t *testing.T, what string, got []string, room, agent, kind string) {
+	t.Helper()
+	want := fmt.Sprintf(`/op {"v":1,"room":"%s","agent":"%s","kind":"%s"}`, room, agent, kind)
 	if len(got) != 1 || !strings.HasSuffix(got[0], want) {
 		t.Fatalf("%s: sent %v", what, got)
 	}
@@ -142,6 +148,33 @@ func TestQuestionPushOfAnotherInstance(t *testing.T) {
 	e.pass()
 	state("question")
 	wantPush(t, "one asked while out of reach", e.pass(), farRoom, "builder")
+	state("refused")
+	wantPushKind(t, "its credential is refused", e.pass(), farRoom, "builder", "refused")
+}
+
+// One push when the model API starts to refuse the credential, and none for
+// a question it hid that was told of before.
+func TestRefusedPush(t *testing.T) {
+	e := newQuestionEnv(t)
+	is := func(question, refused bool) {
+		e.recs["w1"] = AgentRecord{Phase: "running", Question: question, Refused: refused}
+	}
+	is(false, false)
+	e.pass()
+	is(false, true)
+	wantPushKind(t, "refused", e.pass(), roomOpW1, "w1", "refused")
+	wantNone(t, "still refused", e.pass())
+	is(false, false)
+	wantNone(t, "works again", e.pass())
+	is(true, false)
+	wantPush(t, "a question", e.pass(), roomOpW1, "w1")
+	is(true, true)
+	wantPushKind(t, "refused with a question open", e.pass(), roomOpW1, "w1", "refused")
+	is(true, false)
+	wantNone(t, "the same question again", e.pass())
+	e.seen = nil
+	is(false, true)
+	wantNone(t, "a refusal from before the start", e.pass())
 }
 
 // A spawned agent with a question gets that push, not the "waiting" one too.
@@ -155,5 +188,26 @@ func TestQuestionPushReplacesTheWaitingPush(t *testing.T) {
 	seen = e.p.waitingPass(context.Background(), seen)
 	if s := e.sent(); len(s) != 0 || seen["s-abc234"].IsZero() {
 		t.Fatalf("sent %v, seen %v", s, seen)
+	}
+}
+
+// A contact is not told that the credential is refused: neither by a push,
+// nor by the agent list, nor by another instance's agent in its rooms.
+func TestContactsAreNotToldOfARefusal(t *testing.T) {
+	e := newQuestionEnv(t)
+	far := []ChatRoom{{ID: farRoom, Name: "joint", Shape: "group", Source: "hub", CanPost: true,
+		Members: []ChatMember{{Kind: "agent", Name: "builder", Instance: farInstance, State: "refused"}}}}
+	e.chat.rooms["c@x"], e.chat.rooms[chatOp] = far, slices.Clone(far)
+	far[0].Members = slices.Clone(far[0].Members)
+	for _, a := range []string{"boss", "w1", "w2"} {
+		e.recs[a] = AgentRecord{Phase: "running", Refused: true}
+	}
+	for login, told := range map[string]bool{chatOp: true, "c@x": false} {
+		for _, path := range []string{"/lever/api/agents", "/lever/api/rooms"} {
+			rw := chatDo(e.g, login, "GET", path)
+			if rw.Code != 200 || strings.Contains(rw.Body.String(), `"refused"`) != told {
+				t.Errorf("%s of %s: %d %s", path, login, rw.Code, rw.Body)
+			}
+		}
 	}
 }

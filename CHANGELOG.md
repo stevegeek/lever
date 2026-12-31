@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Upgrade a hub no later than its instances.** An older chat server refuses the new state `refused`, and then shows no
+  state for the agents of an instance whose credential is refused.
+
+### Added
+
+- **A notification when the Claude login is refused.** With `remote.push` on, an operator's devices show "<agent> can't
+  work: its Claude login was refused" once when the model API starts to refuse the instance's credential, through a hub
+  too. The chat shows *Claude login refused* as the manager's state. Contacts see neither.
+
 ### Fixed
 
 - **`lever health` and `lever doctor` fail when the model API refuses the instance's credential**, such as a revoked or

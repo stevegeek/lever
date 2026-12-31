@@ -407,6 +407,9 @@ func (g *gate) serveRooms(c *call) {
 				m.Login = ""
 			}
 			if m.Instance != "" {
+				if !operator && m.State == "refused" {
+					m.State = "idle" // contacts are not told
+				}
 				continue // another instance's: no record here is its
 			}
 			m.State = ""

@@ -32,12 +32,12 @@ const me = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 // world is what the scripted API answers from.
 const world = (tier, asks) => ({
   agents: { login: 'op@x', handle: 'op', tier, newConversation: false, terminal: tier === 'operator', peers: [],
-    agents: ['w1', 'w2'].map((name) => ({ name, role: 'worker', label: '', access: 'message', state: 'running', activity: asks && name === 'w1' ? 'question' : 'idle' })) },
+    agents: ['w1', 'w2'].map((name) => ({ name, role: 'worker', label: '', access: 'message', state: 'running', activity: asks && name === 'w1' ? asks : 'idle' })) },
   rooms: { rooms: [
     { id: rid(1), name: 'direct', shape: 'direct', canPost: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, me], last: { id: 'm1', kind: 'msg', fromKind: 'agent', from: 'w1', text: 'On it.', time: new Date().toISOString() } },
     { id: rid(2), name: 'team', shape: 'group', canPost: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w2', state: 'running' }, me] },
     { id: FAR, name: 'hub-0123456789abcdef-0123456789abcdef0123456789abcdef', shape: 'group', source: 'hub', shared: true, canPost: true,
-      members: [{ kind: 'agent', name: 'builder', instance: LAB, instanceName: 'lab', state: asks ? 'question' : 'idle' }, me] },
+      members: [{ kind: 'agent', name: 'builder', instance: LAB, instanceName: 'lab', state: asks || 'idle' }, me] },
   ] },
 });
 const messages = [{ id: 'm0', seq: 1, kind: 'msg', fromKind: 'user', from: 'op', tier: 'operator', mine: true, text: 'Please update the packages and run the tests.', time: new Date().toISOString() },
@@ -46,7 +46,7 @@ const messages = [{ id: 'm0', seq: 1, kind: 'msg', fromKind: 'user', from: 'op',
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 const errors = [];
 async function open(tier, opts) {
-  const at = { now: world(tier, true) };
+  const at = { now: world(tier, 'question') };
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, ...opts });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(e.message));
@@ -104,9 +104,18 @@ check('its button opens the Terminal tab', (await p.getAttribute('#tabterm', 'ar
 await p.click('#tabchat');
 await row(p, 'w1').click();
 check('back on w1', await until(() => p.isVisible('#askbar')));
-wide.at.now = world('operator', false);
+wide.at.now = world('operator', '');
 await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 check('once answered it all goes by itself', await until(async () => (await p.isHidden('#askbar')) && (await p.textContent('#state')) === 'idle' && !(await p.textContent('#direct')).includes('waiting'), 20000), await p.textContent('#direct'));
+
+// ---- a refused credential: the word in the list and under the name ----
+wide.at.now = world('operator', 'refused');
+await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+check('refused: under the name, with no bar', (await until(async () => (await p.textContent('#state')) === 'Claude login refused', 20000)) && (await p.isHidden('#askbar')), await p.textContent('#state'));
+for (const name of ['w1', 'builder']) {
+  check(`refused: the list marks ${name}`, (await row(p, name).textContent()).includes('Claude login refused') && (await row(p, name).locator('.mdot.st-refused').count()) === 1, await row(p, name).textContent());
+}
+await shot(p, 'refused');
 
 // ---- a phone ----
 const phone = await open('operator', { viewport: { width: 390, height: 800 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });

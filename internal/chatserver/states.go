@@ -14,6 +14,7 @@ const (
 	AgentWorking  = "working"  // a turn runs
 	AgentIdle     = "idle"     // running, at its prompt
 	AgentQuestion = "question" // running, a question waits in its terminal
+	AgentRefused  = "refused"  // running, the model API refuses its credential
 	AgentAsleep   = "asleep"   // suspended
 	AgentStopped  = "stopped"  // not running, for any other reason
 )
@@ -21,7 +22,7 @@ const (
 // ValidAgentState reports whether s is one of the words above.
 func ValidAgentState(s string) bool {
 	switch s {
-	case AgentWorking, AgentIdle, AgentQuestion, AgentAsleep, AgentStopped:
+	case AgentWorking, AgentIdle, AgentQuestion, AgentRefused, AgentAsleep, AgentStopped:
 		return true
 	}
 	return false

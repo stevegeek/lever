@@ -105,9 +105,6 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 		refuse(w, ReasonRuntimeUnavailable, "worker recycle unavailable", http.StatusBadGateway)
 		return
 	}
-	if !b.migrationReady(w, actor, verb, spec.Name) {
-		return
-	}
 	unlock, ok := b.tryLockWorker(spec.Name)
 	if !ok {
 		b.audit("worker", actor, "deny", verb+": busy (another lifecycle operation holds the worker)")

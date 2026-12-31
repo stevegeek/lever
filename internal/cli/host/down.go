@@ -86,9 +86,8 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 			cmd.Printf("jail %q destroyed\n", m)
 			if ownMachine {
 				// The VM and every agent's home went with the machine, so the
-				// agent records, the migration gate and the instructions go
-				// too, only now that the teardown succeeded. The event log
-				// stays: it is the history.
+				// agent records and the instructions go too, only now that the
+				// teardown succeeded. The event log stays: it is the history.
 				if rerr := removeRuntimeRecords(stateFor(ia.path)); rerr != nil {
 					cmd.PrintErrf("lever: warning: removing the agent records: %v\n", rerr)
 				}

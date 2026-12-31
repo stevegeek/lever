@@ -39,10 +39,6 @@ func (s State) ChatVerified() string { return filepath.Join(s.Dir, "chat-verifie
 // (sentledger): written and read by the broker only.
 func (s State) SentLedger() string { return filepath.Join(s.Dir, "sent-ledger") }
 
-// MsgStore is the broker's message store (msgstore), one log per room:
-// written and read by the broker only.
-func (s State) MsgStore() string { return filepath.Join(s.Dir, "msgstore") }
-
 // UsageLedger is the broker's record of the tokens each agent's Claude API
 // calls used (package usageledger): one JSON-lines file per UTC day.
 func (s State) UsageLedger() string { return filepath.Join(s.Dir, "usage-ledger") }

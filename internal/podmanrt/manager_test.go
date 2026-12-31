@@ -81,7 +81,7 @@ func TestStoreRefusesManagerFieldsElsewhere(t *testing.T) {
 func TestStoreTwoManagersDoNotLoad(t *testing.T) {
 	a, b := managerRecord(), managerRecord()
 	b.Name = "mgr2"
-	body, err := json.Marshal(File{Version: 1, Migration: MigrationDone, Agents: []Record{a, b}})
+	body, err := json.Marshal(File{Version: 1, Agents: []Record{a, b}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,32 +98,6 @@ func TestStoreTwoManagersDoNotLoad(t *testing.T) {
 	}
 	if err := s2.Put(b); err == nil {
 		t.Fatal("a second manager record was saved")
-	}
-}
-
-// A stage 2 file (no manager, none of the new fields) loads as it was and
-// is written back with none of them.
-func TestStoreStage2FileLoadsUnchanged(t *testing.T) {
-	const body = `{"version":1,"migration":"done","agents":[{"name":"w1","id":"0123456789abcdef0123456789abcdef",` +
-		`"kind":"worker","image":"lever.local/agent:1","workspace":"workers/w1","mounts":[],"env":{"LEVER_LLM_AUTH":"api-key"},` +
-		`"llm_auth":"api-key","desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`
-	s := testStore(t)
-	if err := os.WriteFile(s.path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := s.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(f.Agents) != 1 || f.Agents[0].TreeMounts != nil || f.Agents[0].NestedVirt || f.Agents[0].Workspace != "workers/w1" {
-		t.Fatalf("loaded %+v", f.Agents)
-	}
-	if err := s.Update(func(*File) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(s.path)
-	if strings.Contains(string(b), "tree_mounts") || strings.Contains(string(b), "nested_virt") {
-		t.Fatalf("a stage 2 record was written with the manager's fields: %s", b)
 	}
 }
 

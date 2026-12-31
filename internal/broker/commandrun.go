@@ -165,9 +165,6 @@ func (b *Broker) spawnCommandRun(ctx context.Context, w http.ResponseWriter, t T
 		Memory: spec.Resources.Memory, CPU: spec.Resources.CPU, EgressClosed: t.EgressClosed || b.jailClosed, Input: rec.Input != "", Timeout: timeout, Mounts: mounts})
 	if err != nil {
 		b.audit("worker", actor, "error", "start "+rec.Name+": "+err.Error())
-		if b.refuseMigrationErr(w, actor, "start", rec.Name, err) {
-			return
-		}
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}

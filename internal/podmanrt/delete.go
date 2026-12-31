@@ -19,7 +19,7 @@ import (
 // ErrNameTaken, and nothing is removed.
 //
 // An agent with no record is still cleaned up, so a delete that stopped
-// halfway can be run again. Delete is not held by the migration gate.
+// halfway can be run again.
 func (r *Runtime) Delete(ctx context.Context, agent, _ string) error {
 	unlock, err := r.lockAgent(ctx, agent)
 	if err != nil {

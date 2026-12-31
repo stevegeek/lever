@@ -489,12 +489,6 @@ type StartOpts struct {
 	MessageMode string
 }
 
-// ErrMigrationPending is wrapped by every agent lifecycle verb while the
-// upgrade from Lever 1.x (lever-upgrade-1x import) has not finished moving
-// the agents: a start then would make an empty home beside the one still to
-// be moved. Running the import again finishes it.
-var ErrMigrationPending = errors.New("the upgrade from Lever 1.x has not finished moving the agents; run `lever-upgrade-1x import` again to finish it")
-
 // ErrAgentBusy is wrapped by a lifecycle verb that found another host
 // process holding the agent's lifecycle lock. Nothing was changed.
 var ErrAgentBusy = errors.New("another lifecycle operation holds the agent")

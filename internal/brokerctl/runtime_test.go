@@ -34,9 +34,6 @@ func TestHostRuntime(t *testing.T) {
 	if err != nil || pr == nil {
 		t.Fatalf("outside the tree: pr=%v err=%v", pr, err)
 	}
-	if pending, err := pr.MigrationPending(); err != nil || !pending {
-		t.Fatalf("a new records file must be pending: %v %v", pending, err)
-	}
 	if got := pr.HomeDir("w1"); got != "/home/jail.linux/.lever/agents/lever/w1/home" {
 		t.Fatalf("home %q", got)
 	}
@@ -131,16 +128,13 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime == nil || d.Tickets == nil || d.AgentMigrated == nil || d.Purge == nil ||
+	if d.Runtime == nil || d.Tickets == nil || d.Purge == nil ||
 		d.BackupConversation == nil || d.DailyBackup == nil || d.Sessions.Home == nil || d.Activity == nil || d.EventDir == "" ||
 		d.EnsureManager == nil || d.CapturePane == nil {
 		t.Fatalf("the runtime is not wired: %+v", d)
 	}
 	if _, ok := d.Runtime.(broker.SpawnedStarter); !ok {
 		t.Fatal("the broker's runtime cannot start a spawned agent")
-	}
-	if ok, err := d.AgentMigrated("w1"); err != nil || ok {
-		t.Fatalf("gate: %v %v", ok, err)
 	}
 
 	var logged bytes.Buffer
@@ -152,7 +146,7 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime != nil || d.EnsureManager != nil || d.Tickets != nil || d.AgentMigrated != nil || d.Purge != nil ||
+	if d.Runtime != nil || d.EnsureManager != nil || d.Tickets != nil || d.Purge != nil ||
 		d.BackupConversation != nil || d.Sessions.Home != nil || d.Activity != nil {
 		t.Fatal("inside the tree nothing that drives an agent may be wired")
 	}

@@ -32,9 +32,6 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := refuseLever1x(stateFor(path), true); err != nil {
-				return err
-			}
 			unlock, err := lockLifecycle(cmd.Context(), app, stateFor(path), "lever up", lockWait, lockNotice(cmd))
 			if err != nil {
 				return err
@@ -53,9 +50,6 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 				return err
 			}
 			if msg := convergeNotice(app, stateFor(path)); msg != "" {
-				rep.Log(msg)
-			}
-			if msg := stage1StoreNotice(stateFor(path)); msg != "" {
 				rep.Log(msg)
 			}
 			// The bring-up runs under a signal-aware context; the attach does not, so the

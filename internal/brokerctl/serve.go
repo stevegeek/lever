@@ -374,9 +374,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		slog.Warn("containers an older lever made still hold the subscription token: start these agents again", "agents", left, "err", err)
 	}
 	cancel()
-	// The records file's gate, per agent: no verb on an agent the upgrade
-	// from 1.x (lever-upgrade-1x import) has still to move.
-	d.AgentMigrated = pr.AgentMigrated
 	// A destroy backs up the agent's conversation first.
 	d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
 	// The agents loop backs up each spawned agent's conversation daily.

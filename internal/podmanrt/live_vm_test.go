@@ -159,9 +159,6 @@ podman build --pull=never -q -t ` + image + ` "$d" >/dev/null`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Update(func(f *File) error { f.Migration = MigrationDone; return nil }); err != nil {
-		t.Fatal(err)
-	}
 	r, err := New(Config{
 		Runner: jr, Store: st, InstanceID: instance, Project: project, Tree: tree, UID: uid, GuestHome: home,
 		LockDir: t.TempDir(), InstructionsDir: t.TempDir(),

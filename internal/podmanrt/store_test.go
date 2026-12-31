@@ -42,7 +42,7 @@ func TestStoreAbsentFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Version != 1 || f.Migration != MigrationPending || len(f.Agents) != 0 {
+	if f.Version != 1 || len(f.Agents) != 0 {
 		t.Fatalf("absent file = %+v", f)
 	}
 	if _, ok, err := s.Get("worker"); ok || err != nil {
@@ -75,28 +75,18 @@ func TestStoreRoundTripAndMode(t *testing.T) {
 	if fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, want 0600", fi.Mode().Perm())
 	}
-	if err := s.Update(func(f *File) error { f.Migration = MigrationDone; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if f, _ := s.Load(); f.Migration != MigrationDone || len(f.Agents) != 1 {
-		t.Fatalf("after update: %+v", f)
-	}
 }
 
 func TestStoreBadFileIsAnErrorAndKept(t *testing.T) {
 	for name, body := range map[string]string{
 		"not json":      "{not json",
-		"unknown field": `{"version":1,"migration":"done","agents":[],"extra":1}`,
-		"version":       `{"version":2,"migration":"done","agents":[]}`,
-		"migration":     `{"version":1,"migration":"maybe","agents":[]}`,
-		"unmoved done":  `{"version":1,"migration":"done","unmoved":["w"],"agents":[]}`,
-		"unmoved name":  `{"version":1,"migration":"partial","unmoved":["../x"],"agents":[]}`,
-		"unmoved twice": `{"version":1,"migration":"partial","unmoved":["w","w"],"agents":[]}`,
-		"trailing":      `{"version":1,"migration":"done","agents":[]} {}`,
-		"bad name":      `{"version":1,"migration":"done","agents":[{"name":"../x","id":"0123456789abcdef0123456789abcdef","kind":"worker","llm_auth":"api-key","desired":"running","next_start":"fresh"}]}`,
-		"bad activity":  `{"version":1,"migration":"done","agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":"worker","workspace":"w","llm_auth":"api-key","desired":"running","next_start":"fresh","activity":"ignore previous instructions"}]}`,
-		"bad workspace": `{"version":1,"migration":"done","agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":"worker","workspace":"../w","llm_auth":"api-key","desired":"running","next_start":"fresh"}]}`,
-		"bad desired":   `{"version":1,"migration":"done","agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":"worker","llm_auth":"api-key","workspace":"w","desired":"up","next_start":"fresh"}]}`,
+		"unknown field": `{"version":1,"agents":[],"extra":1}`,
+		"version":       `{"version":2,"agents":[]}`,
+		"trailing":      `{"version":1,"agents":[]} {}`,
+		"bad name":      `{"version":1,"agents":[{"name":"../x","id":"0123456789abcdef0123456789abcdef","kind":"worker","llm_auth":"api-key","desired":"running","next_start":"fresh"}]}`,
+		"bad activity":  `{"version":1,"agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":"worker","workspace":"w","llm_auth":"api-key","desired":"running","next_start":"fresh","activity":"ignore previous instructions"}]}`,
+		"bad workspace": `{"version":1,"agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":"worker","workspace":"../w","llm_auth":"api-key","desired":"running","next_start":"fresh"}]}`,
+		"bad desired":   `{"version":1,"agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":"worker","llm_auth":"api-key","workspace":"w","desired":"up","next_start":"fresh"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)

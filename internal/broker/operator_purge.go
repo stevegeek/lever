@@ -93,9 +93,6 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		refuse(w, ReasonRuntimeUnavailable, "worker purge unavailable", http.StatusBadGateway)
 		return
 	}
-	if !b.migrationReady(w, operatorActor, verb, name) {
-		return
-	}
 	// Never queued: a purge that waited would delete a record the start it
 	// waited for had just made.
 	unlock, ok := b.tryLockWorker(name)

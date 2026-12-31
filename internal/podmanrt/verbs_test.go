@@ -454,9 +454,6 @@ func verbRuntime(t *testing.T) (*Runtime, *fakeGuest, *mountStub) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Store.Update(func(f *File) error { f.Migration = MigrationDone; return nil }); err != nil {
-		t.Fatal(err)
-	}
 	m := stubMounts(t)
 	m.guest = g
 	return r, g, m
@@ -667,110 +664,6 @@ func TestStartRefusals(t *testing.T) {
 	g.reset()
 	if err := r.Start(ctx, startOpts("worker")); !errors.Is(err, ErrExists) || len(g.calls) != 0 {
 		t.Fatalf("second Start = %v, calls %q", err, g.steps())
-	}
-}
-
-func TestVerbsWaitForTheMigration(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	ctx := context.Background()
-	putSuspended(t, r, "old")
-	if err := r.c.Store.Update(func(f *File) error { f.Migration = MigrationPending; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	for name, err := range map[string]error{
-		"Start":   r.Start(ctx, startOpts("worker")),
-		"Resume":  r.Resume(ctx, "old", ""),
-		"Stop":    r.Stop(ctx, "old", ""),
-		"Suspend": r.Suspend(ctx, "old", ""),
-	} {
-		if !errors.Is(err, ErrMigrationPending) {
-			t.Errorf("%s = %v", name, err)
-		}
-	}
-	if len(g.calls) != 0 {
-		t.Fatalf("calls %q", g.steps())
-	}
-	// The migration's own write is not held.
-	putSuspended(t, r, "other")
-}
-
-// The gate is per agent: once a migration has read the hub, only the
-// agents it has still to move wait, adopted or not. Adopt leaves an agent
-// waiting (its hub record is still there); ReleaseMigrated, after the hub's
-// delete, takes it off the list; done opens every agent.
-func TestMigrationGateIsPerAgent(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	ctx := context.Background()
-	if err := r.c.Store.Update(func(f *File) error { f.Migration = MigrationPending; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := r.AgentMigrated(""); err != nil || ok {
-		t.Fatalf("pending: a new agent migrated = %v, %v", ok, err)
-	}
-	putSuspended(t, r, "moved")
-	if err := r.BeginMigration([]string{"stuck", "moved", "old", "stuck"}); err != nil {
-		t.Fatal(err)
-	}
-	f, err := r.c.Store.Load()
-	if err != nil || f.Migration != MigrationPartial || fmt.Sprint(f.Unmoved) != "[moved old stuck]" {
-		t.Fatalf("after begin: %+v, %v", f, err)
-	}
-	putSuspended(t, r, "old")
-	// Adopted, but the hub record is not confirmed gone: still waiting.
-	if ok, err := r.AgentMigrated("old"); err != nil || ok {
-		t.Fatalf("AgentMigrated(old) after Adopt = %v, %v; want waiting", ok, err)
-	}
-	if err := r.Resume(ctx, "old", ""); !errors.Is(err, ErrMigrationPending) {
-		t.Fatalf("Resume(old) before the release = %v", err)
-	}
-	for _, n := range []string{"moved", "old"} {
-		if err := r.ReleaseMigrated(n); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, err := r.Unmoved(); err != nil || fmt.Sprint(got) != "[stuck]" {
-		t.Fatalf("Unmoved = %v, %v", got, err)
-	}
-	for agent, want := range map[string]bool{"": true, "moved": true, "old": true, "worker": true, "stuck": false} {
-		if ok, err := r.AgentMigrated(agent); err != nil || ok != want {
-			t.Errorf("AgentMigrated(%q) = %v, %v; want %v", agent, ok, err, want)
-		}
-	}
-	err = r.Start(ctx, startOpts("stuck"))
-	if !errors.Is(err, ErrMigrationPending) || !strings.Contains(err.Error(), `"stuck"`) {
-		t.Fatalf("Start(stuck) = %v; want the gate naming the agent", err)
-	}
-	if len(g.calls) != 0 {
-		t.Fatalf("a refused start ran podman: %q", g.steps())
-	}
-	if err := r.Start(ctx, startOpts("worker")); err != nil {
-		t.Fatalf("Start(worker) with only stuck waiting: %v", err)
-	}
-	if err := r.Suspend(ctx, "old", ""); err != nil {
-		t.Fatalf("Suspend(old), adopted: %v", err)
-	}
-	// A bad name is refused before anything is written.
-	if err := r.BeginMigration([]string{"../x"}); err == nil {
-		t.Fatal("BeginMigration took a bad name")
-	}
-	if err := r.SetMigrationDone(); err != nil {
-		t.Fatal(err)
-	}
-	if ok, _ := r.AgentMigrated("stuck"); !ok {
-		t.Fatal("done left stuck waiting")
-	}
-	// A done gate is never reopened.
-	if err := r.BeginMigration([]string{"stuck"}); err != nil {
-		t.Fatal(err)
-	}
-	if f, _ := r.c.Store.Load(); f.Migration != MigrationDone || len(f.Unmoved) != 0 {
-		t.Fatalf("begin after done: %+v", f)
-	}
-	if got, err := r.Unmoved(); err != nil || len(got) != 0 {
-		t.Fatalf("Unmoved after done = %v, %v", got, err)
-	}
-	if err := r.ReleaseMigrated("../x"); err == nil {
-		t.Fatal("ReleaseMigrated took a bad name")
 	}
 }
 
@@ -1287,38 +1180,43 @@ func TestTreePlan(t *testing.T) {
 	}
 }
 
-// A record of an older lever that says the container holds the subscription
-// token starts through the broker at its next start, its conversation kept,
-// and is written back without the mode.
-func TestOldSubscriptionRecordResumesThroughTheBroker(t *testing.T) {
-	for kind, shape := range map[string]string{
-		KindManager: `"workspace":".","tree_mounts":[{"rel":"kb","read_only":true}]`,
-		KindWorker:  `"workspace":"workers/w"`,
-		KindSpawned: `"workspace":"sessions/w"`,
+// A records file of 2.0.0-beta.1 loads whatever its own keys hold, its agents
+// start on their conversations, and it is written back without those keys.
+func TestBeta1RecordsFile(t *testing.T) {
+	for gate, keys := range map[string]string{
+		"done":    `"migration":"done"`,
+		"partial": `"migration":"partial","unmoved":["w"]`,
 	} {
-		t.Run(kind, func(t *testing.T) {
+		t.Run(gate, func(t *testing.T) {
 			r, g, _ := verbRuntime(t)
-			raw := fmt.Sprintf(`{"version":1,"migration":"done","agents":[{"name":"w","id":"0123456789abcdef0123456789abcdef","kind":%q,`+
-				`"image":"lever.local/agent:1",%s,"mounts":[],"env":{"LEVER_BOOTSTRAP":"/run/lever/bootstrap.json","LEVER_START":"/run/lever/start.json",`+
-				`"LEVER_LLM_AUTH":"subscription","CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS":"0"},"llm_auth":"subscription",`+
-				`"desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`, kind, shape)
-			if err := writeRaw(r.c.Store, raw); err != nil {
+			rec := func(name, rest string) string {
+				return fmt.Sprintf(`{"name":%q,"id":"0123456789abcdef0123456789abcdef","image":"lever.local/agent:1","mounts":[],`+
+					`"env":{"LEVER_BOOTSTRAP":"/run/lever/bootstrap.json","LEVER_START":"/run/lever/start.json","LEVER_LLM_AUTH":"subscription",`+
+					`"CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS":"0"},"llm_auth":"subscription",`+
+					`"desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z",%s}`, name, rest)
+			}
+			if err := writeRaw(r.c.Store, `{"version":1,`+keys+`,"agents":[`+
+				rec("mgr", `"kind":"manager","workspace":".","tree_mounts":[{"rel":"kb","read_only":true}],"hub_delete_pending":true`)+`,`+
+				rec("w", `"kind":"worker","workspace":"workers/w"`)+`,`+
+				rec("s", `"kind":"spawned","workspace":"sessions/s"`)+`]}`); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.Resume(context.Background(), "w", ""); err != nil {
-				t.Fatal(err)
-			}
-			if st := lastStart(t, g); st.Mode != ModeContinue {
-				t.Fatalf("start = %+v, want the conversation continued", st)
-			}
-			run := g.callsOf("create")[0].argv
-			if !slices.Contains(run, "LEVER_LLM_AUTH=api-key") || slices.Contains(run, "LEVER_LLM_AUTH=subscription") ||
-				!slices.Contains(run, "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=0") {
-				t.Fatalf("run argv = %q", run)
+			for _, name := range []string{"mgr", "w", "s"} {
+				if err := r.Resume(context.Background(), name, ""); err != nil {
+					t.Fatal(err)
+				}
+				if st := lastStart(t, g); st.Mode != ModeContinue {
+					t.Fatalf("%s: start = %+v, want the conversation continued", name, st)
+				}
 			}
 			b, err := os.ReadFile(r.c.Store.path)
-			if err != nil || strings.Contains(string(b), "subscription") || strings.Contains(string(b), "llm_auth") {
-				t.Fatalf("records after the start (%v): %s", err, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"migration", "unmoved", "hub_delete_pending", "llm_auth", "LEVER_LLM_AUTH"} {
+				if strings.Contains(string(b), `"`+key+`"`) {
+					t.Errorf("%s was written back: %s", key, b)
+				}
 			}
 		})
 	}

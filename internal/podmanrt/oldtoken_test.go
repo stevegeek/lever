@@ -19,7 +19,7 @@ func TestSweepOldToken(t *testing.T) {
 			`"llm_auth":"subscription","desired":"running","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}`, n, id, n))
 	}
 	recs = append(recs, strings.NewReplacer(`"gone"`, `"key"`, "workers/gone", "workers/key", "subscription", "api-key").Replace(recs[2]))
-	if err := writeRaw(r.c.Store, `{"version":1,"migration":"done","agents":[`+strings.Join(recs, ",")+`]}`); err != nil {
+	if err := writeRaw(r.c.Store, `{"version":1,"agents":[`+strings.Join(recs, ",")+`]}`); err != nil {
 		t.Fatal(err)
 	}
 	for n, state := range map[string]string{"runs": "running", "exited": "exited"} {

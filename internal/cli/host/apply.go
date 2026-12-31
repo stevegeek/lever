@@ -398,9 +398,6 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := refuseLever1x(stateFor(path), !dryRun); err != nil {
-				return err
-			}
 			if dryRun {
 				if p, ok := registry.ProfileFor(app.Backend); ok {
 					cmd.Printf("backend: %s\n", p.Summary())
@@ -434,9 +431,6 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 			defer run.finishOnReturn(&err)
 			if err := preBringupChecks(cmd, app, stateFor(path)); err != nil {
 				return err
-			}
-			if msg := stage1StoreNotice(stateFor(path)); msg != "" {
-				run.rep.Log(msg)
 			}
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
@@ -687,11 +681,6 @@ type applyOpts struct {
 // first so the run user and uid are known before the jail runner is built;
 // that is why the plan has no jail-up step.
 func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf BackendFactory, opts applyOpts) (*applyWiring, error) {
-	// Every command that converges (up, apply, reload, the conversation and
-	// manager verbs) refuses a 1.x install before the jail is touched.
-	if err := refuseLever1x(stateFor(configPath), true); err != nil {
-		return nil, err
-	}
 	// The manager's record would be manager-writable inside the tree: refuse
 	// before the jail is touched.
 	if !opts.BrokerOnly {
@@ -704,10 +693,6 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 		return nil, err
 	}
 	jr := b.JailRunner()
-	if err := refuseLever1xGuest(ctx, jr); err != nil {
-		return nil, err
-	}
-
 	st := stateFor(configPath)
 	w := &applyWiring{b: b, app: app, jr: jr, state: st, cmd: opts.Cmd, rep: opts.Rep}
 	if w.instanceID, err = st.EnsureInstanceID(); err != nil {

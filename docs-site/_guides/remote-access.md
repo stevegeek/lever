@@ -529,7 +529,7 @@ does not wait for the agent: a long post to a busy agent cannot time the page ou
 again with the same idempotency key returns the first record and is not delivered twice.
 
 **Requests.** Each login may have 32 writes and 64 reads of rooms and history under way at once, and
-1200 such reads a minute (the page makes at most 80 a minute in each open tab, and 8 when nothing
+1800 such reads a minute (the page makes at most 80 a minute in each open tab, 120 with a [chat hook](/chat-hooks/), and 8 when nothing
 happens). Past either the answer is 429 `rate`. A request's body has 30 seconds to arrive; then the
 answer is 408 `timeout`. File uploads and dictation have their own limits.
 

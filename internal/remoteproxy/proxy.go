@@ -112,6 +112,8 @@ type Config struct {
 	// HubTyping lets a page of HubOrigins type in the framed terminal
 	// (remote.hub_typing); without it that terminal is watch only.
 	HubTyping bool
+	// Hooks are the services that add links to messages (chat.hooks).
+	Hooks []ChatHook
 	// Workers is every configured worker name in config order.
 	Workers []string
 	// Spawned lists the broker's registry of agents spawned from templates

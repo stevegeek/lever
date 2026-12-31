@@ -237,6 +237,7 @@ func loadInstance(path string, b []byte, lever1x bool) (*App, error) {
 	for i := range app.Chat.Instances {
 		app.Chat.Instances[i].Card = resolvePath(app.Chat.Instances[i].Card, app.dir)
 	}
+	app.resolveHookSockets()
 	inputRoots := make([]string, len(app.Templates))
 	for i := range app.Templates {
 		t := &app.Templates[i]

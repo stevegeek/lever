@@ -29,6 +29,10 @@ func TestRoomAdminInChromium(t *testing.T) { runPageInChromium(t, "roomadmin.bro
 // message opens only through the "leaves Lever" dialog.
 func TestChatLinksInChromium(t *testing.T) { runPageInChromium(t, "links.browser.mjs") }
 
+// TestChatNotesInChromium runs chatui/notes.browser.mjs: the links a chat
+// hook adds to messages.
+func TestChatNotesInChromium(t *testing.T) { runPageInChromium(t, "notes.browser.mjs") }
+
 // TestChatReconnectInChromium runs chatui/reconnect.browser.mjs: the chat
 // page loses its server, reconnects and sends a kept message once.
 func TestChatReconnectInChromium(t *testing.T) { runPageInChromium(t, "reconnect.browser.mjs") }

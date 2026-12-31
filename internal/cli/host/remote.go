@@ -167,6 +167,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		Push:            push,
 		Files:           remoteFiles(app),
 		Voice:           remoteVoiceConfig(app),
+		Hooks:           remoteHooks(app, warn),
 		// Page rooms and starting an agent (remote_roomadmin.go).
 		RoomAdmin: remoteRoomAdmin(remoteAdmin(app, st)),
 		Spawner:   remoteSpawner(app, remoteAdmin(app, st)),

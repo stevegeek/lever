@@ -156,6 +156,10 @@ import {
   makeCoalescer,
   dropBefore,
   mergeMessages,
+  mergeNotes,
+  noteParts,
+  notesAnswer,
+  notesPath,
   messageLength,
   externalLink,
   peerFor,
@@ -176,6 +180,7 @@ import { waitingFiles } from './attach.js';
 import { downloadLink, drawParts, fileCard, picture, showFile } from './fileview.js';
 
 const PAGE = 50; // messages per history request
+const NOTES_AGAIN_MS = 30 * 1000; // after a request for notes that failed
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
 const RETRY_MS = 5000; // between attempts to start while the broker is away
 const STATE_MS = 3000;
@@ -350,6 +355,13 @@ let chat = null;
 const lastMarked = new Map(); // room id → message id marked read
 
 const messages = new Map();
+// notes: message id → what the chat hooks add to it, for the room shown.
+// They come after the messages, and never hold them up.
+const notes = new Map();
+const notesAsked = new Set(); // the messages of the newest page asked about
+let notesDue = 0; // when to ask about them again
+let notesFor = null; // the open room (chat) a request for notes is under way for
+let notesMissed = false; // a message came during it
 let generation = 0; // counts restarts of the message list
 // chat.unsent: {text, files, key, at} for a send under way or without an answer
 // that it was stored, written before the post and kept per login and room
@@ -620,7 +632,7 @@ function noteActivity(a) {
 function messageBody(m) {
   const body = document.createElement('div');
   body.className = 'body';
-  const parts = segments(messageText(m), new Set(m.to.map((t) => t.toLowerCase())));
+  const parts = noteParts(segments(messageText(m), new Set(m.to.map((t) => t.toLowerCase()))), notes.get(m.id));
   const drawn = new Set(parts.filter((p) => p.kind === 'mention').map((p) => p.name));
   const mark = toMark(m, chat ? chat.room : null, drawn);
   if (parts.length === 1 && parts[0].kind === 'text' && !mark) {
@@ -1420,6 +1432,7 @@ function applyHistory(res) {
   // An answer from before a clear may come after the list that says so.
   const dropped = dropBefore(messages, chat.room.starts);
   if (merged || dropped || restart || lateCount() !== lateShown) render(first);
+  void readNotes(items);
   queueReplies(chat, fresh);
 }
 
@@ -1447,6 +1460,45 @@ function lateCount() {
 function oldestSeq() {
   const first = sortedMessages(messages)[0];
   return first ? first.seq : 0;
+}
+
+// readNotes asks for what the hooks add to the newest page of messages,
+// when it holds one not asked about, or their notes are due again.
+async function readNotes(items) {
+  const c = chat;
+  if (!c || !c.room.notes || (Date.now() < notesDue && items.every((m) => notesAsked.has(m.id)))) return;
+  if (notesFor === c) {
+    notesMissed = true;
+    return;
+  }
+  notesFor = c;
+  notesMissed = false;
+  notesDue = Date.now() + NOTES_AGAIN_MS;
+  for (const m of items) notesAsked.add(m.id);
+  const got = await askNotes(c, 0);
+  if (notesFor !== c) return;
+  notesFor = null;
+  if (chat !== c) return;
+  if (got) notesDue = Date.now() + got.next;
+  if (notesMissed) refreshSoon();
+}
+
+// readOlderNotes asks for those of an earlier page, and again a few times
+// for the messages no answer came for.
+async function readOlderNotes(c, before, items, tries) {
+  if (chat !== c || !c.room.notes) return;
+  const got = await askNotes(c, before);
+  const open = items.some((m) => messageText(m) && classify(m) !== 'system' && !notes.has(m.id));
+  if (open && tries > 1) setTimeout(() => void readOlderNotes(c, before, items, tries - 1), got ? got.next : NOTES_AGAIN_MS);
+}
+
+// askNotes takes the notes of the page before a sequence number into the
+// open room c.
+async function askNotes(c, before) {
+  const res = await api(notesPath(c.id, before, PAGE));
+  const got = res.ok ? notesAnswer(res.body) : null;
+  if (got && chat === c && mergeNotes(notes, got.notes)) render(false);
+  return got;
 }
 
 async function loadOlder() {
@@ -1477,6 +1529,7 @@ async function loadOlder() {
   render(false);
   el.scroll.scrollTop += el.scroll.scrollHeight - height;
   pinned = nearBottom();
+  void readOlderNotes(c, before, items, 4);
 }
 
 // readList reads the agent list and the room list together: {roster, rooms,
@@ -2574,6 +2627,9 @@ function resetHistory() {
   speakButtons.clear();
   el.readhint.hidden = true;
   messages.clear();
+  notes.clear();
+  notesAsked.clear();
+  notesDue = 0;
   blocks.clear();
   generation++;
   olderMore = false;

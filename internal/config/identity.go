@@ -30,6 +30,8 @@ type Chat struct {
 	// Serve makes a hub run the central chat server for the instances it
 	// lists (hub: only).
 	Serve *ChatServe `yaml:"serve"`
+	// Hooks are the operator's own services that add links to messages.
+	Hooks []ChatHook `yaml:"hooks"`
 }
 
 // ChatInstancePin is one `chat.instances` entry: an instance id (lever
@@ -173,7 +175,7 @@ type ChatServer struct {
 const ChatServerLocal = "local"
 
 var (
-	chatKeys         = []string{"server", "instances", "serve"}
+	chatKeys         = []string{"server", "instances", "serve", "hooks"}
 	chatServerKeys   = []string{"url", "card", "fingerprint"}
 	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join", "url", "frames"}
 	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
@@ -271,6 +273,9 @@ func (c Chat) Central() bool { return c.Server.URL != "" }
 func (a *App) validateIdentity() error {
 	if err := identity.CheckText("description", a.Description, identity.MaxDescription); err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+	if err := a.validateChatHooks(); err != nil {
+		return err
 	}
 	if a.Chat.Serve != nil {
 		if !a.IsHub() {

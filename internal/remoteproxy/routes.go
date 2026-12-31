@@ -222,6 +222,7 @@ func routeRows() []route {
 		}},
 		{method: "GET", pattern: "/lever/api/rooms", act: ActChat, chatRead: true, serve: (*gate).serveRooms},
 		{method: "GET", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, chatRead: true, serve: (*gate).serveRoomHistory},
+		{method: "GET", pattern: "/lever/api/rooms/{room}/notes", act: ActChat, chatRead: true, on: (*gate).hooksOn, serve: (*gate).serveRoomNotes},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, rule: ruleJSON, maxBody: chatPostLimit, serve: (*gate).serveRoomPost},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/read", act: ActChat, rule: ruleJSON, serve: (*gate).serveRoomRead},
 

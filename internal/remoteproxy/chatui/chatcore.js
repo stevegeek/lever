@@ -225,6 +225,8 @@ export function roomList(body) {
       // Nothing from before it is shown: the room was made, or cleared, then.
       starts: Number.isNaN(Date.parse(str(r.starts))) ? '' : r.starts,
       contacts: r.contacts === true,
+      // A chat hook reads the room: notesPath has what it adds.
+      notes: r.notes === true,
       // pending: the room's latest change is saved on this instance and the
       // chat server has not taken it yet (it heals); failed: see FAILED.
       pending: r.pending === true,
@@ -246,6 +248,73 @@ export function historyPath(id, before, limit) {
   const q = new URLSearchParams({ limit: String(limit) });
   if (Number.isInteger(before) && before > 0) q.set('before', String(before));
   return `${roomPath(id)}/messages?${q}`;
+}
+
+// notesPath asks what the chat hooks add to the same page of messages.
+export function notesPath(id, before, limit) {
+  return historyPath(id, before, limit).replace(/[/]messages[?]/, '/notes?');
+}
+
+// notesAnswer is the notes route's answer: {notes: Map of message id → its
+// notes, next: when to ask again, in ms}; null when it is none.
+export function notesAnswer(body) {
+  if (!body || typeof body !== 'object' || !body.notes || typeof body.notes !== 'object') return null;
+  const notes = new Map();
+  for (const [id, of] of Object.entries(body.notes)) {
+    const good = (Array.isArray(of) ? of : []).filter((n) => n && str(n.match) && externalLink(n.href));
+    notes.set(id, good.map((n) => ({ match: n.match, href: externalLink(n.href).href, title: oneLine(n.title, 200) })));
+  }
+  const s = Number(body.next);
+  return { notes, next: Math.min(Math.max(Number.isFinite(s) ? s : 300, 5), 3600) * 1000 };
+}
+
+const sameNote = (a, b) => ['match', 'href', 'title'].every((k) => a[k] === b[k]);
+
+// mergeNotes takes the notes of an answer into held; true when one changed.
+export function mergeNotes(held, notes) {
+  let changed = false;
+  for (const [id, now] of notes) {
+    const was = held.get(id) || [];
+    if (was.length !== now.length || now.some((n, i) => !sameNote(n, was[i]))) changed = true;
+    held.set(id, now);
+  }
+  return changed;
+}
+
+// noteParts cuts the plain text among a message's parts (segments) where a
+// note's words stand as whole words (no letter, digit or "_" beside them):
+// {kind: 'note', text, href, title}. The first place wins, then the longest
+// words. Code, mentions and web addresses stay as they are. An agent writes
+// the text, so it is one pass over it, with at most NOTE_LINKS links.
+const NOTE_LINKS = 200;
+const WORD = /[\p{L}\p{N}_]/u;
+export function noteParts(parts, notes) {
+  if (!notes || !notes.length) return parts;
+  const of = new Map(notes.map((n) => [n.match, n]));
+  const words = [...of.keys()].sort((a, b) => b.length - a.length).map((w) => w.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'));
+  const find = new RegExp(`(?:${words.join('|')})(?![\\p{L}\\p{N}_])`, 'gu');
+  let left = NOTE_LINKS;
+  return parts.flatMap((p) => {
+    if (p.kind !== 'text') return [p];
+    const out = [];
+    const t = p.text;
+    let from = 0;
+    find.lastIndex = 0;
+    for (let m = find.exec(t); m && left > 0; m = find.exec(t)) {
+      const at = m.index;
+      if (at > 0 && WORD.test(charBefore(t, at))) {
+        find.lastIndex = at + [...m[0]][0].length; // never inside a character of two units
+        continue;
+      }
+      if (at > from) out.push({ kind: 'text', text: t.slice(from, at) });
+      const note = of.get(m[0]);
+      out.push({ kind: 'note', text: m[0], href: note.href, title: note.title });
+      from = at + m[0].length;
+      left--;
+    }
+    if (from < t.length) out.push({ kind: 'text', text: t.slice(from) });
+    return out;
+  });
 }
 
 // isMe: m is the reading login. An operator's list names people by login;

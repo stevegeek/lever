@@ -228,7 +228,7 @@ func TestChatReadRateFitsThePage(t *testing.T) {
 		t.Fatal("chat.js has no REFRESH_GAP_MS")
 	}
 	gap, _ := strconv.Atoi(string(m[1]))
-	if need := 15 * 2 * 60000 / gap; need > chatReadsMinute {
+	if need := 15 * 3 * 60000 / gap; need > chatReadsMinute {
 		t.Fatalf("15 busy tabs read %d times a minute; the cap is %d", need, chatReadsMinute)
 	}
 }

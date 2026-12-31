@@ -242,6 +242,7 @@ func loadHub(path string, b []byte, fi os.FileInfo) (*App, error) {
 		rawPins = append(rawPins, app.Chat.Instances[i].Card)
 		app.Chat.Instances[i].Card = resolvePath(app.Chat.Instances[i].Card, app.dir)
 	}
+	app.resolveHookSockets()
 	if err := app.Validate(); err != nil {
 		return nil, err
 	}

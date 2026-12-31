@@ -49,6 +49,7 @@ func TestHubRouteTable(t *testing.T) {
 		"GET " + chatEventsPath,
 		"GET /lever/api/rooms",
 		"GET /lever/api/rooms/{room}/messages",
+		"GET /lever/api/rooms/{room}/notes",
 		"POST /lever/api/rooms/{room}/messages",
 		"POST /lever/api/rooms/{room}/read",
 		"POST /lever/api/rooms",

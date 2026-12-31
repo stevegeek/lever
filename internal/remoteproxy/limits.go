@@ -17,10 +17,12 @@ import (
 // events arrive, and one of each at a time; with nothing happening, a
 // visible tab reads each once every 15 s. So a tab makes 80 chat reads a
 // minute at the most, and 8 when quiet, and holds two at once, three while
-// it loads earlier messages. chatReadsMinute is 15 tabs at that most, or 150
-// quiet ones; chatReadsAtOnce is 21 tabs loading earlier messages together.
+// it loads earlier messages. In a room a chat hook reads it also asks for the
+// links after a read with a new message (readNotes): 120 a minute at the
+// most, and one or two more at once. chatReadsMinute is 15 tabs at that most, or 150
+// quiet ones; chatReadsAtOnce is 12 tabs loading earlier messages together.
 const (
-	chatReadsMinute = 1200
+	chatReadsMinute = 1800
 	chatReadsAtOnce = 64
 	// writesAtOnce is one login's JSON writes under way, whatever they wait
 	// for. A tab has a few at the most: a send, a read mark, a verb.

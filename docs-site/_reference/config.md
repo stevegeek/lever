@@ -395,6 +395,12 @@ chat:
 | `serve.instances[].url` | string | no | - | As `instances[].url`: the hub page links that instance's agents to its own page. |
 | `serve.instances[].frames` | bool | no | `false` | As `instances[].frames`. |
 | `serve.instances[].quota` | object | no | defaults | `posts` (an hour, 2000), `bytes_mib` (an hour, 16), `store_mib` (256), `rooms` (512), `files_store_mib` (the files in the instance's rooms, 2048), `files_bytes_mib` (the files it sends in an hour, 1024). 0 or left out is the default. `rooms` bounds the instance's own rooms that are not deleted, live and retired together: a record that would add one more is refused (507 `full`); a new revision of a room it has is accepted, and a deletion frees a place. The cap of 512 live and retired records still applies. |
+| `hooks` | list | no | `[]` | Your own services that add links to messages on the chat page ([chat hooks](/chat-hooks/)). At most 4. Needs `remote.enabled`. Also on a hub. |
+| `hooks[].name` | string | **yes** | - | The hook's name, sent with each call. Each once. |
+| `hooks[].socket` | path | **yes** | - | The Unix socket the service listens on, outside the tree, at most 103 bytes. It must belong to the user Lever runs as or to root, in a directory only they can write to; checked at each call. |
+| `hooks[].rooms` | list | **yes** | - | The rooms it reads, 1 to 64: the name of a room of this instance (`rooms` or one made on the page), or a room id. A room of two or of another instance is named by its id. |
+| `hooks[].links` | list | **yes** | - | The addresses its links may start with, 1 to 16: `http` or `https`, ending in `/`. |
+| `hooks[].contacts` | bool | no | `false` | Let it read a room while the room holds a contact, who then sees its links too. |
 
 **Removed keys.** The keys of an earlier pre-release's shared rooms, hub joins and standalone server
 are refused at load, each in one line that names the key, its line and its replacement: make the room
@@ -428,7 +434,7 @@ remote:
 | `hub` | `{}` only. `hub:` with no value, a scalar or any key under it fails the load, with the form to write. |
 | top level | Only `name`, `description`, `hub`, `chat` and `remote`. Any other key fails the load, naming it and its line. |
 | `name` | Required, as for any instance; it is the name on the hub's identity card, not an agent. |
-| `chat` | Exactly one of `serve` and a central `server`. With `serve`, `chat.instances` is refused. Cards are absolute after resolution (relative to `lever.yaml`), with no `..`, and not symbolic links. |
+| `chat` | Exactly one of `serve` and a central `server`. With `serve`, `chat.instances` is refused. `hooks` as on an instance. Cards are absolute after resolution (relative to `lever.yaml`), with no `..`, and not symbolic links. |
 | `chat.serve.instances[].wake` | Optional: `command`, a list of a program by its absolute path and its arguments (no shell), and `min_interval`, `1m` to `24h`, default `5m`. The hub runs it when a message waits for an agent of an instance that is not connected ([waking an instance](/hub/#waking-an-instance-that-sleeps)). |
 | `chat.instances[].join` | Refused: a hub has no agents. |
 | `remote.enabled` | Must be `true`. |

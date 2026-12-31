@@ -863,8 +863,8 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 .extdlg { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); overflow: auto; }
 .extdlg h2 { margin: 0 0 12px; font-size: 18px; }
 .extaddr { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; word-break: break-all; }
-a.extlink { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.msg.mine .body a.extlink { color: inherit; }
+a.extlink, a.notelink { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.msg.mine .body :is(a.extlink, a.notelink) { color: inherit; }
 .dlg h3 { margin: 0 0 6px; font-size: 14px; color: var(--muted); }
 .dlgbody { display: flex; flex-direction: column; gap: 12px; }
 .dlgfield { display: flex; flex-direction: column; gap: 4px; }

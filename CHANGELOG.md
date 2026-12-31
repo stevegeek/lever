@@ -30,6 +30,11 @@ version bump moves the block under the new version heading.
 
 - **Chat: a key hit together with Enter no longer leaves the sent message in the message box.** Only what was typed after
   the message stays.
+### Fixed
+
+- **GitHub tool: a refused title, body or comment says why.** `pr_open`, `pr_edit`, `issue_comment` and `issue_close`
+  answered a bare `forbidden` when the text was too long, held a hidden character, a team mention or an issue-closing
+  keyword. The agent now reads which rule it broke. A repository or branch the tool does not allow stays `forbidden`.
 
 ## [2.0.0-beta.2] - 2026-12-31
 

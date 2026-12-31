@@ -11,7 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// An instance that was never brought up reports the six rows, each failed
+// An instance that was never brought up reports the seven rows, each failed
 // or informational, never a missing one; the report is not healthy, and it
 // reads the run user first.
 func TestHealthReportsEveryCheck(t *testing.T) {
@@ -21,7 +21,7 @@ func TestHealthReportsEveryCheck(t *testing.T) {
 	if !sb.resolvedRunUser {
 		t.Fatal("the run user was not read")
 	}
-	if len(rep.Checks) != 6 {
+	if len(rep.Checks) != 7 {
 		t.Fatalf("%d rows: %+v", len(rep.Checks), rep.Checks)
 	}
 	if rep.OK {

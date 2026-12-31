@@ -10,7 +10,10 @@
 // headers a subscription's responses carry (5h at 0.18, 7d at 0.63, each
 // resetting ahead of now), for the status line's gateway file.
 //
-// Usage: fakeupstream -addr 127.0.0.1:8098 -log /path/to/requests.log [-ratelimits]
+// With -revoked FILE it refuses a bearer token that FILE holds, as the real
+// API refuses a revoked one; while there is no such file it refuses none.
+//
+// Usage: fakeupstream -addr 127.0.0.1:8098 -log /path/to/requests.log [-ratelimits] [-revoked FILE]
 package main
 
 import (
@@ -22,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -30,6 +34,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8098", "listen address")
 	logPath := flag.String("log", "", "append a one-line record per request here (also stdout)")
 	rateLimits := flag.Bool("ratelimits", false, "answer with the unified rate-limit headers")
+	revoked := flag.String("revoked", "", "refuse the bearer token this file holds")
 	flag.Parse()
 
 	var mu sync.Mutex
@@ -52,6 +57,12 @@ func main() {
 		record(fmt.Sprintf("HIT %s %s | authorization=%q | x-api-key=%q | anthropic-version=%q | anthropic-beta=%q",
 			r.Method, r.URL.RequestURI(),
 			r.Header.Get("Authorization"), r.Header.Get("x-api-key"), r.Header.Get("anthropic-version"), r.Header.Get("anthropic-beta")))
+		if tok, err := os.ReadFile(*revoked); err == nil && r.Header.Get("Authorization") == "Bearer "+strings.TrimSpace(string(tok)) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"type":"error","error":{"type":"permission_error","message":"OAuth token has been revoked."}}`)
+			return
+		}
 		// A request whose max_tokens is 100 or more is answered with that many
 		// input tokens, so a test can spend a budget in a few calls.
 		input := 1

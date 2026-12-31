@@ -59,6 +59,26 @@ func zramHelper(p profilePaths) string {
 	return fmt.Sprintf(`#!/bin/sh
 # Written by lever (guest_profile: small, lever#193). Do not edit: lever apply rewrites it.
 set -eu
+LC_ALL=C
+export LC_ALL
+# setup <zramctl flags>: sets dev to a new device. One the kernel has just
+# added can be held open for a moment by whatever probes new disks, and
+# zramctl then finds it busy: try again, for up to 10 seconds.
+setup() {
+  tries=0
+  until out=$(zramctl --find --size "$size" "$@" 2>&1); do
+    tries=$((tries + 1))
+    case "$out" in
+    *busy*) [ "$tries" -lt 50 ] || break ;;
+    *) break ;;
+    esac
+    sleep 0.2
+  done
+  dev=$(printf '%%s\n' "$out" | grep '^/dev/zram' | tail -n 1)
+  [ -n "$dev" ] && return 0
+  echo "lever-zram-swap: $out" >&2
+  return 1
+}
 case "${1:-}" in
 start)
   modprobe zram 2>/dev/null || true
@@ -68,11 +88,12 @@ start)
   fi
   kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
   size="$((kb / 2))KiB"
-  if ! dev=$(zramctl --find --size "$size" --algorithm zstd 2>/dev/null); then
-    # A device zramctl added before the algorithm failed is left unused
-    # (it holds no memory); the fallback takes the next one.
-    dev=$(zramctl --find --size "$size")
-  fi
+  # A device zramctl added before the algorithm failed is left unused (it
+  # holds no memory); the fallback takes the next one.
+  setup --algorithm zstd || case "$out" in
+  *busy*) exit 1 ;;
+  *) setup ;;
+  esac
   echo "$dev" > %[1]s
   trap 'swapoff "$dev" 2>/dev/null || true; zramctl --reset "$dev" 2>/dev/null || true; rm -f %[1]s' EXIT
   mkswap -L lever-zram "$dev" >/dev/null

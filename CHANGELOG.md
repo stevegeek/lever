@@ -7,6 +7,15 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`lever health` and `lever doctor` fail when the model API refuses the instance's credential**, such as a revoked or
+  expired token. Until now every agent's turn could fail for weeks with both green. The *model credential* row, new in
+  `lever health`, says since when no call has worked and how to replace the credential.
+- **`guest_profile: small`: the zram swap starts on a new VM's first boot too.** Setting up the new device could fail
+  with *Device or resource busy*, and the guest then ran without swap until its next boot. Lever now tries again while
+  the device is busy, and `lever doctor` has a *guest swap* row that warns when the swap is not on.
+
 ## [2.0.0-beta.2] - 2026-12-31
 
 ### Upgrade

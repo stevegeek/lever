@@ -387,9 +387,13 @@ doctor_run() { doctor_out=$(cd "$INST" && timeout 900 "$LEVER" doctor 2>&1); }
 doctor_row() { printf '%s\n' "$doctor_out" | grep -E "^(✓|✗|!|-) $1" | head -1; }
 row_ok() { local r; r=$(doctor_row "$1"); echo "      | ${r:-(no row)}" | cut -c1-300; [[ "$r" == ✓* ]]; }
 # The manager runs on a fake API key, so its turns end on an auth error,
-# which its hooks may report as a failed turn, and doctor fails on. That one
-# failure is expected here; any other manager failure is not.
-fake_key_row() { [[ "$1" == "✗ manager agent "* && "$1" == *"its last turn ended on a model, API or auth error"* ]]; }
+# which its hooks may report as a failed turn, and doctor fails on, and so
+# does the model credential row once the broker saw the refusal. Those two
+# failures are expected here; any other failure of either row is not.
+fake_key_row() {
+	[[ "$1" == "✗ manager agent "* && "$1" == *"its last turn ended on a model, API or auth error"* ]] ||
+		[[ "$1" == "✗ model credential "* && "$1" == *"the model API refuses the API key in "* ]]
+}
 manager_ok() { local r; r=$(doctor_row "manager agent"); echo "      | ${r:-(no row)}" | cut -c1-300; [[ "$r" == ✓* ]] || fake_key_row "$r"; }
 no_failed_row() { local l; while IFS= read -r l; do [[ "$l" == "✗ "* ]] && ! fake_key_row "$l" && return 1; done <<<"$doctor_out"; return 0; }
 # up runs `lever apply`: `lever start` ends by attaching, which needs a terminal.
@@ -1949,7 +1953,7 @@ say "the subscription token stays on the host (broker.oauth_token_file, T2012)"
 FP=$(pick)
 # -ratelimits: its answers carry the unified rate-limit headers, for the
 # gateway's status line file (T2086).
-"$WORK/bin/fakeupstream" -addr "127.0.0.1:$FP" -log "$WORK/fake-up.log" -ratelimits > /dev/null 2>&1 &
+"$WORK/bin/fakeupstream" -addr "127.0.0.1:$FP" -log "$WORK/fake-up.log" -ratelimits -revoked "$WORK/revoked" > /dev/null 2>&1 &
 FAKE_UP=$!
 OTOK="sk-ant-oat01-FAKE-stack-$$"
 (umask 077 && printf '%s' "$OTOK" > "$INST/oauth-token")
@@ -1969,6 +1973,7 @@ curl -s -o /dev/null -w "      | fake upstream answers: %{http_code}\n" "http://
 # settings.json inside the container and never printed. A turn of the
 # manager's Claude Code is not relied on: after the earlier fake-key 401 it
 # may not call again.
+mcall() {
 P exec --user lever "lever--$NAME" python3 -c '
 import json, urllib.request
 env = json.load(open("/home/lever/.claude/settings.json"))["env"]
@@ -1979,6 +1984,8 @@ req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messag
 r = urllib.request.urlopen(req, timeout=60)
 print("      | the call through /llm answered", r.status)
 ' 2>&1 | tail -1
+}
+mcall
 for _ in $(seq 1 30); do grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null && break; sleep 2; done
 if ! grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null; then
 	echo "      | (diagnostics) up:"; tail -6 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      |   /'
@@ -2018,6 +2025,29 @@ penv=$(WK sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || 
 checkx "PID 1's environment names no model credential" 'printf "%s\n" "$penv" | grep -qx HOME && ! printf "%s\n" "$penv" | grep -q -e "^ANTHROPIC_API_KEY$" -e "^CLAUDE_CODE_OAUTH_TOKEN$"'
 checkx "the token is in no file of the worker's home" '[ "$(WK sh -c "grep -rl -- \"$OTOK\" /home/lever 2>/dev/null | wc -l")" = 0 ]'
 checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up.log" "$WORK/up-oauth.log" "$INST/.lever-state/runtime/agents.json"'
+# The token is revoked: the first refused call fails health and doctor, by
+# name, and a new token clears both.
+crow() { (cd "$INST" && "$LEVER" health --json 2>/dev/null) | python3 -c 'import json, sys
+r = [c for c in json.load(sys.stdin)["checks"] if c["name"] == "model credential"][0]
+print("ok" if r["ok"] else "refused", r["detail"])'; }
+row=$(crow)
+checkx "the model credential row passes while calls work" '[[ "$row" == ok* ]]'
+(umask 077 && printf '%s' "$OTOK" > "$WORK/revoked")
+echo "      | the call with a revoked token: $(mcall)"
+row=$(crow)
+echo "      | $row"
+checkx "a revoked token fails lever health" '[[ "$row" == refused*revoked* ]] && ! (cd "$INST" && "$LEVER" health > /dev/null 2>&1)'
+doctor_run
+checkx "and lever doctor names it" '[[ "$(doctor_row "model credential")" == "✗ "*"the model API refuses the token in "* ]]'
+checkx "the row does not hold the token" '[[ "$row" != *"$OTOK"* ]]'
+(umask 077 && printf '%s' "$OTOK-new" > "$INST/oauth-token")
+row=$(crow)
+checkx "a new token clears it" '[[ "$row" == ok* ]]'
+rm -f "$WORK/revoked"
+(umask 077 && printf '%s' "$OTOK" > "$INST/oauth-token")
+echo "      | the first token again:$(mcall)"
+row=$(crow)
+checkx "and so does a call that works" '[[ "$row" == ok* ]]'
 # A token budget (T2027), with the same fake upstream: a session agent spawned
 # with --budget 1000 makes calls that report 900 tokens each. The broker
 # counts what the upstream reports, so the third call is refused before it
@@ -2206,7 +2236,7 @@ A0=$(printf '%s' "$ARCH0" | cut -d' ' -f1)
 checkx "a destroyed agent's archive restores into the new VM ($A0)" '[ -n "$A0" ] && LA restore "$A0" --json | grep -q "\"ok\": *true"'
 hj=$(cd "$INST" && "$LEVER" health --json 2>/dev/null)
 echo "      | $(printf '%s' "$hj" | cut -c1-300)"
-checkx "lever health --json names its six checks, and the broker's is ok" 'printf "%s" "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); c={x[\"name\"]: x for x in d[\"checks\"]}; sys.exit(0 if len(c) == 6 and any(v[\"ok\"] for k, v in c.items() if \"broker\" in k) else 1)"'
+checkx "lever health --json names its seven checks, and the broker's is ok" 'printf "%s" "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); c={x[\"name\"]: x for x in d[\"checks\"]}; sys.exit(0 if len(c) == 7 and any(v[\"ok\"] for k, v in c.items() if \"broker\" in k) else 1)"'
 
 fi # FOCUS
 say "teardown"
@@ -2240,6 +2270,7 @@ memory: 4GiB
 egress: open
 nested_virt: true
 guest_kernel: ga
+guest_profile: small
 tree: workspace
 manager:
   image: $IMAGE
@@ -2261,6 +2292,10 @@ EOF
 	(cd "$NV" && timeout 3600 "$LEVER" apply > "$WORK/nv-up.log" 2>&1); rc=$?
 	tail -3 "$WORK/nv-up.log" | mask_secrets | sed 's/^/      | /'
 	checkx "an instance with nested_virt comes up ($rc)" '[ "$rc" = 0 ]'
+	checkx "guest_profile small has its zram swap on the first boot" 'limactl shell --workdir / "$NV_VM" -- grep -q "^/dev/zram" /proc/swaps'
+	nv_doctor=$(cd "$NV" && timeout 900 "$LEVER" doctor 2>&1) || :
+	checkx "lever doctor reports it" 'grep "guest swap" <<<"$nv_doctor" | grep -q "zram swap is on"'
+	limactl shell --workdir / "$NV_VM" -- sudo journalctl -b -u lever-zram-swap.service --no-pager 2>/dev/null | tail -4 | sed 's/^/      | /'
 	check "the guest has /dev/kvm" limactl shell --workdir / "$NV_VM" -- test -c /dev/kvm
 	checkx "the manager sees /dev/kvm as a character device" 'NVP exec --user lever "lever--$NVNAME" test -c /dev/kvm'
 	(cd "$NV" && timeout 900 "$LEVER" worker start worker > "$WORK/nv-worker.log" 2>&1); rc=$?

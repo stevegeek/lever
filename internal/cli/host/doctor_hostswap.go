@@ -203,6 +203,33 @@ func readAsyncPFProbe(ctx context.Context, jr proc.Runner) (asyncPFProbe, error)
 	return parseAsyncPFProbe(res.Stdout), nil
 }
 
+// checkGuestSwap warns when guest_profile: small runs without the zram swap
+// its sizing counts on. The other profile has no swap of lever's.
+func checkGuestSwap(ctx context.Context, app *config.App, jr proc.Runner) checkResult {
+	const name = "guest swap"
+	if app.Backend != config.BackendLima || app.EffectiveGuestProfile() != config.GuestProfileSmall {
+		return checkResult{name, true, "not applicable (only guest_profile: small adds swap)", ""}
+	}
+	ctx, cancel := context.WithTimeout(ctx, asyncPFProbeTimeout)
+	defer cancel()
+	res, err := jr.Run(ctx, nil, "cat", "/proc/swaps")
+	if err == nil && !strings.HasPrefix(res.Stdout, "Filename") {
+		err = errors.New("/proc/swaps could not be read")
+	}
+	if err != nil {
+		return checkResult{name, true, "not checked (" + firstLine(err.Error()) + ")", ""}
+	}
+	for line := range strings.Lines(res.Stdout) {
+		if f := strings.Fields(line); len(f) >= 3 && strings.HasPrefix(f[0], "/dev/zram") {
+			if kib, err := strconv.ParseInt(f[2], 10, 64); err == nil {
+				return checkResult{name, true, fmt.Sprintf("zram swap is on (%d MiB)", kib>>10), ""}
+			}
+		}
+	}
+	return checkResult{name, true, "guest_profile: small, but the guest has no zram swap: agents reach the memory limit sooner",
+		"run `lever apply`, which starts it again; if it still fails, read `journalctl -u " + guest.ZramUnitName + "` in the guest"}
+}
+
 const asyncPFFix = "the stuck tasks do not recover: `lever stop` (or `limactl stop -f <vm>` if it hangs), then `lever start`. That reboot also applies no-kvmapf when `lever apply` reported it pending; keep the VM out of host swap (row \"VM host swap\")"
 
 // checkGuestAsyncPF warns when guest tasks are stuck waiting for the host to

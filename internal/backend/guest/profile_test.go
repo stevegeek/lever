@@ -325,3 +325,65 @@ func TestZramHelperSyntax(t *testing.T) {
 		t.Fatalf("stop with no device: %v\n%s", err, out)
 	}
 }
+
+// A device the kernel just added can be busy: the helper tries it again with
+// the same algorithm, takes the fallback only when zstd itself is refused,
+// and fails with zramctl's own words.
+func TestZramHelperStart(t *testing.T) {
+	for _, c := range []struct {
+		name, zramctl string
+		want          string // the arguments of the last zramctl call
+		fails         bool
+	}{
+		{"busy twice", `[ "$n" -gt 2 ] || { echo "zramctl: /dev/zram0: failed to reset: Device or resource busy" >&2; exit 1; }`, "--algorithm zstd", false},
+		{"no zstd", `case "$*" in *zstd*) echo "zramctl: /dev/zram0: failed to set algorithm: Invalid argument" >&2; exit 1 ;; esac`, "", false},
+		{"always busy", `echo "zramctl: no free zram device found: busy" >&2; exit 1`, "", true},
+		{"no device", `echo "zramctl: no free zram device found" >&2; exit 1`, "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.Mkdir(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			calls := filepath.Join(dir, "calls")
+			for name, body := range map[string]string{
+				"zramctl": `echo "$*" >> "` + calls + `"; n=$(grep -c . "` + calls + `"); ` + c.zramctl + "\necho /dev/zram0",
+				"mkswap":  "true", "swapon": `echo "$*" > "` + dir + `/swapon"`, "swapoff": "true", "modprobe": "true", "sleep": "true",
+			} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := realProfilePaths
+			p.ZramDev = filepath.Join(dir, "dev")
+			script := strings.ReplaceAll(zramHelper(p), "/sys/class/zram-control", dir)
+			cmd := exec.Command("sh", "-c", script, "sh", "start")
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != c.fails {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if c.fails {
+				if got, _ := os.ReadFile(calls); strings.Count(string(got), "\n") > 50 {
+					t.Fatalf("tried %d times", strings.Count(string(got), "\n"))
+				}
+				if !strings.Contains(string(out), "no free zram device") {
+					t.Fatalf("the reason is missing: %s", out)
+				}
+				return
+			}
+			got, _ := os.ReadFile(calls)
+			lines := strings.Split(strings.TrimSpace(string(got)), "\n")
+			if last := lines[len(lines)-1]; strings.Contains(last, "--algorithm zstd") != (c.want != "") {
+				t.Fatalf("last call %q of %d", last, len(lines))
+			}
+			if on, _ := os.ReadFile(filepath.Join(dir, "swapon")); strings.TrimSpace(string(on)) != "-p 100 /dev/zram0" {
+				t.Fatalf("swapon %q", on)
+			}
+			if dev, _ := os.ReadFile(p.ZramDev); strings.TrimSpace(string(dev)) != "/dev/zram0" {
+				t.Fatalf("recorded %q", dev)
+			}
+		})
+	}
+}

@@ -157,7 +157,8 @@ What each part does:
 - **`guest_profile: small`** disables the guest services a jail does not use (snapd, unattended
   upgrades and the apt timers, multipathd, ModemManager), which saves memory and keeps apt from
   competing with a bring-up for CPU and the dpkg lock. It adds zram swap, half of the VM's memory
-  compressed in RAM, so a short memory spike swaps instead of the kernel killing an agent. The
+  compressed in RAM, so a short memory spike swaps instead of the kernel killing an agent.
+  `lever doctor`'s *guest swap* row warns when that swap is not on. The
   guest then no longer installs security updates by itself: update it now and then
   (`limactl shell lever-<name> sudo apt-get update` and `... apt-get upgrade`) or recreate the
   VM. Switching back to `standard` restores what lever disabled. See the

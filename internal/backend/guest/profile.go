@@ -90,7 +90,10 @@ start)
   size="$((kb / 2))KiB"
   # A device zramctl added before the algorithm failed is left unused (it
   # holds no memory); the fallback takes the next one.
-  setup --algorithm zstd || setup
+  setup --algorithm zstd || case "$out" in
+  *busy*) exit 1 ;;
+  *) setup ;;
+  esac
   echo "$dev" > %[1]s
   trap 'swapoff "$dev" 2>/dev/null || true; zramctl --reset "$dev" 2>/dev/null || true; rm -f %[1]s' EXIT
   mkswap -L lever-zram "$dev" >/dev/null

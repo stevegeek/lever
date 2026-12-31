@@ -20,8 +20,8 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"

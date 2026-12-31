@@ -387,9 +387,13 @@ doctor_run() { doctor_out=$(cd "$INST" && timeout 900 "$LEVER" doctor 2>&1); }
 doctor_row() { printf '%s\n' "$doctor_out" | grep -E "^(✓|✗|!|-) $1" | head -1; }
 row_ok() { local r; r=$(doctor_row "$1"); echo "      | ${r:-(no row)}" | cut -c1-300; [[ "$r" == ✓* ]]; }
 # The manager runs on a fake API key, so its turns end on an auth error,
-# which its hooks may report as a failed turn, and doctor fails on. That one
-# failure is expected here; any other manager failure is not.
-fake_key_row() { [[ "$1" == "✗ manager agent "* && "$1" == *"its last turn ended on a model, API or auth error"* ]]; }
+# which its hooks may report as a failed turn, and doctor fails on, and so
+# does the model credential row once the broker saw the refusal. Those two
+# failures are expected here; any other failure of either row is not.
+fake_key_row() {
+	[[ "$1" == "✗ manager agent "* && "$1" == *"its last turn ended on a model, API or auth error"* ]] ||
+		[[ "$1" == "✗ model credential "* && "$1" == *"the model API refuses the API key in "* ]]
+}
 manager_ok() { local r; r=$(doctor_row "manager agent"); echo "      | ${r:-(no row)}" | cut -c1-300; [[ "$r" == ✓* ]] || fake_key_row "$r"; }
 no_failed_row() { local l; while IFS= read -r l; do [[ "$l" == "✗ "* ]] && ! fake_key_row "$l" && return 1; done <<<"$doctor_out"; return 0; }
 # up runs `lever apply`: `lever start` ends by attaching, which needs a terminal.
@@ -2033,7 +2037,8 @@ echo "      | the call with a revoked token: $(mcall)"
 row=$(crow)
 echo "      | $row"
 checkx "a revoked token fails lever health" '[[ "$row" == refused*revoked* ]] && ! (cd "$INST" && "$LEVER" health > /dev/null 2>&1)'
-checkx "and lever doctor names it" '(cd "$INST" && "$LEVER" doctor 2>&1) | grep -q "the model API refuses the token in"'
+doctor_run
+checkx "and lever doctor names it" '[[ "$(doctor_row "model credential")" == "✗ "*"the model API refuses the token in "* ]]'
 checkx "the row does not hold the token" '[[ "$row" != *"$OTOK"* ]]'
 (umask 077 && printf '%s' "$OTOK-new" > "$INST/oauth-token")
 row=$(crow)
@@ -2288,7 +2293,8 @@ EOF
 	tail -3 "$WORK/nv-up.log" | mask_secrets | sed 's/^/      | /'
 	checkx "an instance with nested_virt comes up ($rc)" '[ "$rc" = 0 ]'
 	checkx "guest_profile small has its zram swap on the first boot" 'limactl shell --workdir / "$NV_VM" -- grep -q "^/dev/zram" /proc/swaps'
-	checkx "lever doctor reports it" '(cd "$NV" && "$LEVER" doctor 2>&1) | grep "guest swap" | grep -q "zram swap is on"'
+	nv_doctor=$(cd "$NV" && timeout 900 "$LEVER" doctor 2>&1) || :
+	checkx "lever doctor reports it" 'grep "guest swap" <<<"$nv_doctor" | grep -q "zram swap is on"'
 	limactl shell --workdir / "$NV_VM" -- sudo journalctl -b -u lever-zram-swap.service --no-pager 2>/dev/null | tail -4 | sed 's/^/      | /'
 	check "the guest has /dev/kvm" limactl shell --workdir / "$NV_VM" -- test -c /dev/kvm
 	checkx "the manager sees /dev/kvm as a character device" 'NVP exec --user lever "lever--$NVNAME" test -c /dev/kvm'

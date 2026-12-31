@@ -2283,14 +2283,12 @@ DNS (open egress only: a public name resolves), the VM size (the VM's real memor
 an error that only its own terminal shows. The broker sees the refusal: `lever health` and `lever doctor` then fail
 their *model credential* row, with the time since which no call has worked, from the first refused call on. The row
 passes again after a new credential is in place, or a call works. The broker keeps this in memory, so after it
-restarts the row passes until the next refused call. A 403 that does not say the credential was revoked counts
-only when no call worked in the 5 minutes before: an agent that asks for a model the account may not use
-gets one too.
+restarts the row passes until the next refused call. A 403 counts only when its message is about the credential:
+an agent that asks for a model the account may not use gets one too.
 
- A
-program on another machine asks the broker's own, narrower view over ssh: the remote-verb
+A program on another machine asks the broker's own, narrower view over ssh: the remote-verb
 `health` prints one JSON line (`ok`, the manager's phase, how many other agents run, are suspended
-or are otherwise, and the memory budget, and `model_refused` while the model API refuses the credential) and exits
+or are otherwise, the memory budget, and `model_refused` while the model API refuses the credential) and exits
 non-zero when the manager is not running or the credential is refused. It
 names no agent. Its counts, and the memory budget it reports, are of the whole instance, not of the
 key: like `list`, it shows an ssh key how loaded the instance is.

@@ -337,6 +337,7 @@ func TestZramHelperStart(t *testing.T) {
 	}{
 		{"busy twice", `[ "$n" -gt 2 ] || { echo "zramctl: /dev/zram0: failed to reset: Device or resource busy" >&2; exit 1; }`, "--algorithm zstd", false},
 		{"no zstd", `case "$*" in *zstd*) echo "zramctl: /dev/zram0: failed to set algorithm: Invalid argument" >&2; exit 1 ;; esac`, "", false},
+		{"always busy", `echo "zramctl: no free zram device found: busy" >&2; exit 1`, "", true},
 		{"no device", `echo "zramctl: no free zram device found" >&2; exit 1`, "", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -348,7 +349,7 @@ func TestZramHelperStart(t *testing.T) {
 			calls := filepath.Join(dir, "calls")
 			for name, body := range map[string]string{
 				"zramctl": `echo "$*" >> "` + calls + `"; n=$(grep -c . "` + calls + `"); ` + c.zramctl + "\necho /dev/zram0",
-				"mkswap":  "true", "swapon": `echo "$*" > "` + dir + `/swapon"`, "swapoff": "true", "modprobe": "true",
+				"mkswap":  "true", "swapon": `echo "$*" > "` + dir + `/swapon"`, "swapoff": "true", "modprobe": "true", "sleep": "true",
 			} {
 				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 					t.Fatal(err)
@@ -364,6 +365,9 @@ func TestZramHelperStart(t *testing.T) {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			if c.fails {
+				if got, _ := os.ReadFile(calls); strings.Count(string(got), "\n") > 50 {
+					t.Fatalf("tried %d times", strings.Count(string(got), "\n"))
+				}
 				if !strings.Contains(string(out), "no free zram device") {
 					t.Fatalf("the reason is missing: %s", out)
 				}

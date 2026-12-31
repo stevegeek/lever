@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
@@ -21,8 +22,7 @@ type credWatch struct {
 	mu      sync.Mutex
 	refused *ModelRefusal
 	cred    [sha256.Size]byte // the credential refused
-	okCred  [sha256.Size]byte // the last one that worked, at okAt
-	okAt    time.Time
+	sent    time.Time         // when the call that started the refusal was sent
 }
 
 // ModelRefusal is the run of refused model calls since the last that worked.
@@ -34,42 +34,45 @@ type ModelRefusal struct {
 	Calls   int       `json:"calls"`
 }
 
-// credOKFor is how long after a call that worked a 403 is taken as the
-// answer to that request and not to the credential: a model the account may
-// not use gives one too, and one agent asking for it must not mark the
-// credential refused.
-const credOKFor = 5 * time.Minute
-
 // maxRefusalBody bounds what is read of a refusal to find its cause.
 const maxRefusalBody = 4 << 10
 
-// observe takes one answer of the Messages API to a call sent with cred. It
-// returns the refusal the answer starts, nil when it starts none.
-func (c *credWatch) observe(cred string, resp *http.Response, now time.Time) *ModelRefusal {
+// observe takes one answer of the Messages API to a call sent with cred at
+// sent. It returns the refusal the answer starts, nil when it starts none.
+//
+// Any 401 counts. A 403 counts only when its message is about the
+// credential: a model the account may not use gives one too, and one agent
+// asking for it must not mark the credential refused.
+func (c *credWatch) observe(cred string, sent time.Time, resp *http.Response, now time.Time) *ModelRefusal {
 	revoked := false
 	switch s := resp.StatusCode; {
 	case s >= 200 && s < 300:
 	case s == http.StatusUnauthorized, s == http.StatusForbidden:
-		revoked = saysRevoked(resp)
+		msg := refusalMessage(resp)
+		revoked = strings.HasPrefix(msg, "oauth token has been revoked")
+		if s == http.StatusForbidden && !revoked && !strings.HasPrefix(msg, "oauth authentication is currently not allowed") {
+			return nil
+		}
 	default: // overload, a rate limit or a bad request says nothing of it
 		return nil
 	}
 	sum := sha256.Sum256([]byte(cred))
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	same := c.refused != nil && c.cred == sum
 	if resp.StatusCode < 300 {
-		c.okCred, c.okAt = sum, now
-		if c.cred == sum {
+		// One sent before the last refusal can have passed before the
+		// credential was revoked.
+		if same && sent.After(c.refused.Last) {
 			c.refused = nil
 		}
 		return nil
 	}
-	same := c.refused != nil && c.cred == sum
-	if !same && resp.StatusCode == http.StatusForbidden && !revoked && c.okCred == sum && now.Sub(c.okAt) < credOKFor {
-		return nil
-	}
 	if !same {
-		c.refused, c.cred = &ModelRefusal{Since: now}, sum
+		if c.refused != nil && sent.Before(c.sent) {
+			return nil // a late answer to the credential used before this one
+		}
+		c.refused, c.cred, c.sent = &ModelRefusal{Since: now}, sum, sent
 	}
 	c.refused.Status, c.refused.Revoked, c.refused.Last = resp.StatusCode, revoked, now
 	c.refused.Calls++
@@ -92,8 +95,9 @@ func (c *credWatch) current(cred string) *ModelRefusal {
 	return &r
 }
 
-// saysRevoked reads the start of the answer's body and puts it back.
-func saysRevoked(resp *http.Response) bool {
+// refusalMessage is the message of an error answer in lower case, "" when it
+// has none. It reads the start of the body and puts it back.
+func refusalMessage(resp *http.Response) string {
 	head, err := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody))
 	rest := io.Reader(resp.Body)
 	if err != nil {
@@ -103,18 +107,29 @@ func saysRevoked(resp *http.Response) bool {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(head), rest), resp.Body}
-	return strings.Contains(strings.ToLower(string(head)), "revoked")
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.NewDecoder(bytes.NewReader(head)).Decode(&e) != nil {
+		return ""
+	}
+	return strings.ToLower(e.Error.Message)
 }
 
 type errReader struct{ err error }
 
 func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
-// credCallKey carries a model call's caller and credential from the handler
-// to ModifyResponse.
+// credCallKey carries a model call's caller, credential and time from the
+// handler to ModifyResponse.
 type credCallKey struct{}
 
-type credCall struct{ agent, cred string }
+type credCall struct {
+	agent, cred string
+	sent        time.Time
+}
 
 // withCredCall marks a call to the Messages API. The other paths the proxy
 // lets through (the model list) are left out: a subscription token may not
@@ -123,7 +138,7 @@ func withCredCall(r *http.Request, agent, cred string) *http.Request {
 	if !meteredPath(r.Method, r.URL.EscapedPath()) {
 		return r
 	}
-	return r.WithContext(context.WithValue(r.Context(), credCallKey{}, credCall{agent, cred}))
+	return r.WithContext(context.WithValue(r.Context(), credCallKey{}, credCall{agent, cred, time.Now()}))
 }
 
 func (b *Broker) observeCredential(resp *http.Response) {
@@ -131,7 +146,7 @@ func (b *Broker) observeCredential(resp *http.Response) {
 	if !ok {
 		return
 	}
-	if r := b.cred.observe(c.cred, resp, time.Now()); r != nil {
+	if r := b.cred.observe(c.cred, c.sent, resp, time.Now()); r != nil {
 		b.audit("llm", c.agent, "error", "the model API refuses the instance's credential (HTTP "+strconv.Itoa(r.Status)+")")
 	}
 }

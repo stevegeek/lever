@@ -21,12 +21,15 @@ func answer(status int, body string) *http.Response {
 
 func TestCredWatch(t *testing.T) {
 	t0 := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
-	other := `{"error":{"type":"permission_error","message":"no access to this model"}}`
+	at := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Second) }
+	msg := func(m string) string {
+		return `{"type":"error","error":{"type":"permission_error","message":"` + m + `"}}`
+	}
 	type call struct {
-		cred   string
-		status int
-		body   string
-		after  time.Duration // since t0
+		cred       string
+		status     int
+		body       string
+		sent, back int // seconds since t0
 	}
 	for _, c := range []struct {
 		name  string
@@ -34,23 +37,29 @@ func TestCredWatch(t *testing.T) {
 		want  *ModelRefusal
 	}{
 		{"nothing seen", nil, nil},
-		{"a 401", []call{{"a", 401, "", 0}}, &ModelRefusal{Status: 401, Since: t0, Last: t0, Calls: 1}},
-		{"a 401 right after a call that worked", []call{{"a", 200, "", 0}, {"a", 401, "", time.Second}},
-			&ModelRefusal{Status: 401, Since: t0.Add(time.Second), Last: t0.Add(time.Second), Calls: 1}},
-		{"revoked, right after a call that worked", []call{{"a", 200, "", 0}, {"a", 403, revokedBody, time.Second}},
-			&ModelRefusal{Status: 403, Revoked: true, Since: t0.Add(time.Second), Last: t0.Add(time.Second), Calls: 1}},
-		{"another 403 right after a call that worked", []call{{"a", 200, "", 0}, {"a", 403, other, time.Second}}, nil},
-		{"another 403 with no call that worked lately", []call{{"a", 200, "", 0}, {"a", 403, other, credOKFor}},
-			&ModelRefusal{Status: 403, Since: t0.Add(credOKFor), Last: t0.Add(credOKFor), Calls: 1}},
-		{"counts, and other errors change nothing", []call{{"a", 401, "", 0}, {"a", 529, "", 1}, {"a", 400, "", 2}, {"a", 401, "", time.Minute}},
-			&ModelRefusal{Status: 401, Since: t0, Last: t0.Add(time.Minute), Calls: 2}},
-		{"works again", []call{{"a", 401, "", 0}, {"a", 200, "", 1}}, nil},
-		{"replaced and not tried", []call{{"b", 401, "", 0}}, nil},
-		{"a late answer to the old one does not clear the new", []call{{"a", 401, "", 0}, {"b", 200, "", 1}}, &ModelRefusal{Status: 401, Since: t0, Last: t0, Calls: 1}},
+		{"a 401", []call{{"a", 401, "", 0, 1}}, &ModelRefusal{Status: 401, Since: at(1), Last: at(1), Calls: 1}},
+		{"revoked, right after a call that worked", []call{{"a", 200, "", 0, 1}, {"a", 403, revokedBody, 2, 3}},
+			&ModelRefusal{Status: 403, Revoked: true, Since: at(3), Last: at(3), Calls: 1}},
+		{"not allowed for the organization", []call{{"a", 403, msg("OAuth authentication is currently not allowed for this organization."), 0, 1}},
+			&ModelRefusal{Status: 403, Since: at(1), Last: at(1), Calls: 1}},
+		{"a 403 about a model", []call{{"a", 403, msg("no access to model oauth token has been revoked"), 0, 1}}, nil},
+		{"a 403 that is no JSON", []call{{"a", 403, "<html>revoked</html>", 0, 1}}, nil},
+		{"counts, and other errors change nothing", []call{{"a", 401, "", 0, 1}, {"a", 529, "", 2, 3}, {"a", 400, "", 4, 5}, {"a", 401, "", 6, 7}},
+			&ModelRefusal{Status: 401, Since: at(1), Last: at(7), Calls: 2}},
+		{"works again", []call{{"a", 401, "", 0, 1}, {"a", 200, "", 2, 3}}, nil},
+		{"a call sent before the refusal does not clear it", []call{{"a", 401, "", 1, 2}, {"a", 200, "", 0, 3}},
+			&ModelRefusal{Status: 401, Since: at(2), Last: at(2), Calls: 1}},
+		{"replaced and not tried", []call{{"b", 401, "", 0, 1}}, nil},
+		{"another credential's success does not clear it", []call{{"a", 401, "", 0, 1}, {"b", 200, "", 2, 3}},
+			&ModelRefusal{Status: 401, Since: at(1), Last: at(1), Calls: 1}},
+		{"a late refusal of the old one does not hide it", []call{{"a", 401, "", 1, 2}, {"b", 401, "", 0, 3}},
+			&ModelRefusal{Status: 401, Since: at(2), Last: at(2), Calls: 1}},
+		{"the new one is refused too", []call{{"b", 401, "", 0, 1}, {"a", 401, "", 2, 3}},
+			&ModelRefusal{Status: 401, Since: at(3), Last: at(3), Calls: 1}},
 	} {
 		var w credWatch
 		for _, k := range c.calls {
-			w.observe(k.cred, answer(k.status, k.body), t0.Add(k.after))
+			w.observe(k.cred, at(k.sent), answer(k.status, k.body), at(k.back))
 		}
 		got := w.current("a")
 		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
@@ -72,7 +81,6 @@ func TestHealthSaysTheCredentialIsRefused(t *testing.T) {
 		var out io.Writer = w
 		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			w.Header().Set("Content-Encoding", "gzip")
-
 			z := gzip.NewWriter(w)
 			defer z.Close()
 			out = z

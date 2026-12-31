@@ -820,8 +820,9 @@ say "doctor"
 doctor_out=$(cd "$INST" && timeout 900 "$LEVER" doctor 2>&1)
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
 # The manager runs on a fake API key, so its turns can end on an auth error
-# and doctor fails that row; any other failed row counts.
-checkx "doctor: no failed row" '! printf "%s\n" "$doctor_out" | grep "^✗ " | grep -vq "^✗ manager agent .*its last turn ended on a model, API or auth error"'
+# and doctor fails that row, and the model credential row with it; any other
+# failed row counts.
+checkx "doctor: no failed row" '! printf "%s\n" "$doctor_out" | grep "^✗ " | grep -vqE "^✗ (manager agent .*its last turn ended on a model, API or auth error|model credential .*the model API refuses the API key in )"'
 
 say "teardown"
 (cd "$INST" && timeout 900 "$LEVER" destroy 2>&1 | mask_secrets | tail -1)

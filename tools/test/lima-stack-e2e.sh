@@ -1644,7 +1644,7 @@ if [ -n "${OPDM:-}" ] && [ -n "${AMDM:-}" ] && [ -n "${MR:-}" ]; then
 	checkx "the operator's history of the manager's room reads from its first post" 'h=$(rhist "$OPERATOR" "$OPDM" | s4 hist_ids); grep -qx "$M0" <<<"$h" && grep -qx "$MR" <<<"$h"'
 	checkx "the manager's chat_history still returns the post from before the stop (no bound reset)" 'ahist "$NAME" "$AMDM" | s4 hist_ids | grep -qx "$MR"'
 fi
-checkx "the queued message was sent, not dropped" 'grep "queued send->agent:worker" "$INST/.lever-state/broker.log" | grep -q "decision=allow"'
+checkx "the queued message was sent, not dropped" 'grep -q "decision=allow .*queued send->agent:worker\"" "$INST/.lever-state/broker.log"'
 checkx "no queued message was dropped" '! grep -q "queue->agent:worker: dropped" "$INST/.lever-state/broker.log"'
 doctor_run
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'

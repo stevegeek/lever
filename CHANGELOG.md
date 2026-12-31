@@ -26,6 +26,10 @@ version bump moves the block under the new version heading.
 - **`guest_profile: small`: the zram swap starts on a new VM's first boot too.** Setting up the new device could fail
   with *Device or resource busy*, and the guest then ran without swap until its next boot. Lever now tries again while
   the device is busy, and `lever doctor` has a *guest swap* row that warns when the swap is not on.
+### Fixed
+
+- **Chat: a key hit together with Enter no longer leaves the sent message in the message box.** Only what was typed after
+  the message stays.
 
 ## [2.0.0-beta.2] - 2026-12-31
 

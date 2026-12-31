@@ -1210,7 +1210,8 @@ test('nextRetry goes by the wall clock: a sleep starts the window again, a slow 
 test('leftover keeps what was typed after the sent text', () => {
   assert.equal(leftover('  hello ', 'hello'), '');
   assert.equal(leftover('hello\nmore ', 'hello'), 'more ');
-  assert.equal(leftover('hello, more', 'hello'), 'hello, more', 'an edit, not an addition');
+  assert.equal(leftover('hello]', 'hello'), ']', 'a key hit with Enter');
+  assert.equal(leftover('well, hello', 'hello'), 'well, hello', 'an edit, not an addition');
   assert.equal(leftover('other', 'hello'), 'other');
   assert.equal(leftover('', 'hello'), '');
 });

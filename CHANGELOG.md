@@ -17,6 +17,9 @@ version bump moves the block under the new version heading.
 - **A notification when the Claude login is refused.** With `remote.push` on, an operator's devices show "<agent> can't
   work: its Claude login was refused" once when the model API starts to refuse the instance's credential, through a hub
   too. The chat shows *Claude login refused* as the manager's state. Contacts see neither.
+- **Chat: a message with hidden characters can be sent without them.** Copied text can carry characters nobody sees, such
+  as text-direction marks, which Lever refuses. The page now shows the message without them, and where they were, and
+  sends it once you confirm.
 
 ### Fixed
 
@@ -26,20 +29,11 @@ version bump moves the block under the new version heading.
 - **`guest_profile: small`: the zram swap starts on a new VM's first boot too.** Setting up the new device could fail
   with *Device or resource busy*, and the guest then ran without swap until its next boot. Lever now tries again while
   the device is busy, and `lever doctor` has a *guest swap* row that warns when the swap is not on.
-### Fixed
-
 - **Chat: a key hit together with Enter no longer leaves the sent message in the message box.** Only what was typed after
   the message stays.
-### Fixed
-
 - **GitHub tool: a refused title, body or comment says why.** `pr_open`, `pr_edit`, `issue_comment` and `issue_close`
   answered a bare `forbidden` when the text was too long, held a hidden character, a team mention or an issue-closing
   keyword. The agent now reads which rule it broke. A repository or branch the tool does not allow stays `forbidden`.
-### Added
-
-- **Chat: a message with hidden characters can be sent without them.** Copied text can carry characters nobody sees, such
-  as text-direction marks, which Lever refuses. The page now shows the message without them, and where they were, and
-  sends it once you confirm.
 
 ## [2.0.0-beta.2] - 2026-12-31
 

@@ -35,6 +35,11 @@ version bump moves the block under the new version heading.
 - **GitHub tool: a refused title, body or comment says why.** `pr_open`, `pr_edit`, `issue_comment` and `issue_close`
   answered a bare `forbidden` when the text was too long, held a hidden character, a team mention or an issue-closing
   keyword. The agent now reads which rule it broke. A repository or branch the tool does not allow stays `forbidden`.
+### Added
+
+- **Chat: a message with hidden characters can be sent without them.** Copied text can carry characters nobody sees, such
+  as text-direction marks, which Lever refuses. The page now shows the message without them, and where they were, and
+  sends it once you confirm.
 
 ## [2.0.0-beta.2] - 2026-12-31
 

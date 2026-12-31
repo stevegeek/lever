@@ -45,6 +45,10 @@ func TestChatOnAPhoneInChromium(t *testing.T) { runPageInChromium(t, "phone.brow
 // waits for an answer in its terminal, in the list, the header and the bar.
 func TestAskingAgentInChromium(t *testing.T) { runPageInChromium(t, "asking.browser.mjs") }
 
+// TestHiddenCharactersInChromium runs chatui/hidden.browser.mjs: a message
+// with characters nobody sees is shown without them before it is sent.
+func TestHiddenCharactersInChromium(t *testing.T) { runPageInChromium(t, "hidden.browser.mjs") }
+
 // TestChatFilesInChromium runs chatui/files.browser.mjs: files put in the
 // message box, shown in the conversation and opened.
 func TestChatFilesInChromium(t *testing.T) { runPageInChromium(t, "files.browser.mjs") }

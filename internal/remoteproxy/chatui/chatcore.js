@@ -109,6 +109,37 @@ export function nextRetry(prev, began, now, wait = 0, random = Math.random()) {
   return { since, attempt, at: Math.max(Math.min(at, end), now + wait), notBefore: now + wait };
 }
 
+// HIDDEN is what the server refuses in a message (msgstore.CheckText): control
+// characters but a new line and a tab, and characters that show nothing. The
+// joiners stay: emoji and some scripts need them. LEAD is what a message may
+// not start with besides.
+const HIDDEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u3164\uffa0]/gu;
+const LEAD = /^(?:\s|[\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}])+/u;
+
+// hiddenParts splits a message at what cannot be sent: {parts, count, clean}.
+// parts are strings, and null for each hidden character; clean is the text
+// without them.
+export function hiddenParts(text) {
+  const lead = (LEAD.exec(text) || [''])[0];
+  const parts = [];
+  let count = 0;
+  let from = 0;
+  const cut = (at, length) => {
+    if (at > from) parts.push(text.slice(from, at));
+    parts.push(null);
+    from = at + length;
+    count++;
+  };
+  let at = 0;
+  for (const c of lead) {
+    if (!/\s/.test(c) || c.search(HIDDEN) === 0) cut(at, c.length);
+    at += c.length;
+  }
+  for (const m of text.slice(lead.length).matchAll(HIDDEN)) cut(lead.length + m.index, m[0].length);
+  if (from < text.length) parts.push(text.slice(from));
+  return { parts, count, clean: count ? parts.filter((p) => p !== null).join('').trim() : text };
+}
+
 // leftover is what stays in the message box once text was sent from it:
 // what was typed after it, even right against it (a key hit with Enter). A
 // box that holds something else stays.

@@ -8,6 +8,7 @@ import {
   RETRY_WINDOW_MS,
   connectionState,
   connectionText,
+  hiddenParts,
   leftover,
   nextRetry,
   retryAfterMs,
@@ -604,6 +605,7 @@ test('badges, titles, chips, drafts', () => {
   assert.equal(badgeText('5'), '');
   assert.equal(chipText({ state: 'running', activity: 'waiting' }), 'waiting');
   assert.equal(chipText({ state: 'running', activity: 'question' }), 'waiting for an answer in its terminal');
+  assert.equal(chipText({ state: 'running', activity: 'refused' }), 'Claude login refused');
   assert.equal(chipText({ state: 'running' }), 'running');
   assert.equal(chipText({ state: 'running', activity: '<b>' }), 'running');
   assert.equal(chipText({ state: 'suspended' }), 'asleep');
@@ -1206,10 +1208,31 @@ test('nextRetry goes by the wall clock: a sleep starts the window again, a slow 
   assert.equal(nextRetry({ ...plan, since: 5000, at: 6000 }, 1000, 1000).since, 1000, 'the clock was set back');
 });
 
+test('hiddenParts finds what the server refuses in a message, and nothing else', () => {
+  const said = 'Il totale è €1.250,00, venerdì? 👩‍👩‍👧 ❤️ नमस्ते\n\tfine';
+  assert.deepEqual(hiddenParts(said), { parts: [said], count: 0, clean: said });
+  assert.deepEqual(hiddenParts('a \u202a€5\u202c b'), { parts: ['a ', null, '€5', null, ' b'], count: 2, clean: 'a €5 b' });
+  assert.deepEqual(hiddenParts('\u200ehi'), { parts: [null, 'hi'], count: 1, clean: 'hi' });
+  for (const c of ['\u00ad', '\u061c', '\u200b', '\u200f', '\u2028', '\u2066', '\ufeff', '\u3164', '\u0007', '\u0085', '\u{e0041}']) {
+    assert.equal(hiddenParts(`x${c}y`).clean, 'xy', c.codePointAt(0).toString(16));
+  }
+  // Fine inside a message, not at its start.
+  for (const c of ['\u200d', '\ufe0f', '\u0301', '\u034f']) {
+    assert.equal(hiddenParts(`x${c}y`).count, 0, c.codePointAt(0).toString(16));
+    assert.equal(hiddenParts(`${c} y`).clean, 'y', c.codePointAt(0).toString(16));
+  }
+  assert.equal(hiddenParts('\u200b\u200b').clean, '');
+  // What is left can be sent as it is.
+  for (const s of ['\u0007\u0301x', '\u0085\u200dhi', '\u200b\u0007\ufe0fok', '\ufeffHello', ' \n\u2028a']) assert.equal(hiddenParts(hiddenParts(s).clean).count, 0, escape(s));
+  assert.equal(hiddenParts('\ufeffHello').count, 1);
+  assert.equal(hiddenParts('\u0007\ufe0f').clean, '');
+});
+
 test('leftover keeps what was typed after the sent text', () => {
   assert.equal(leftover('  hello ', 'hello'), '');
   assert.equal(leftover('hello\nmore ', 'hello'), 'more ');
-  assert.equal(leftover('hello, more', 'hello'), 'hello, more', 'an edit, not an addition');
+  assert.equal(leftover('hello]', 'hello'), ']', 'a key hit with Enter');
+  assert.equal(leftover('well, hello', 'hello'), 'well, hello', 'an edit, not an addition');
   assert.equal(leftover('other', 'hello'), 'other');
   assert.equal(leftover('', 'hello'), '');
 });
@@ -1237,6 +1260,9 @@ test('presence: the counts, who is at work, and what became of the newest messag
   assert.equal(presenceText({ state: 'unreachable', seen: '' }, NOW), 'unreachable');
   assert.equal(presenceText({ state: 'question' }, NOW), 'waiting for an answer');
   assert.equal(presence({ kind: 'remote', state: 'question' }, ''), 'waiting for an answer');
+  assert.equal(presenceText({ state: 'refused' }, NOW), 'Claude login refused');
+  assert.equal(presence({ kind: 'remote', state: 'refused' }, ''), 'Claude login refused');
+  assert.equal(presence({ kind: 'agent', state: 'running' }, 'refused'), 'Claude login refused');
   assert.equal(presenceText({ state: '', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined: lab offers no agent with this name');
   assert.equal(presenceText({ state: 'idle', notJoined: 'not-joined', instanceName: 'lab' }, NOW), 'not joined: lab has not let it in');
   assert.equal(presenceText({ state: 'unreachable', notJoined: 'no-agent', instanceName: 'lab' }, NOW), 'not joined when lab was last connected');

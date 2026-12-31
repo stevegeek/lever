@@ -2285,6 +2285,7 @@ their *model credential* row, with the time since which no call has worked, from
 passes again after a new credential is in place, or a call works. The broker keeps this in memory, so after it
 restarts the row passes until the next refused call. A 403 counts only when its message is about the credential:
 an agent that asks for a model the account may not use gets one too.
+With notifications on, an operator's devices [are told](/remote-access/#notifications) when it starts.
 
 A program on another machine asks the broker's own, narrower view over ssh: the remote-verb
 `health` prints one JSON line (`ok`, the manager's phase, how many other agents run, are suspended

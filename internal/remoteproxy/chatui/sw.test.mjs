@@ -105,6 +105,17 @@ test('a question push names an agent of a listed room, and nothing of the questi
   assert.equal(down.shown[0].title, 'An agent is waiting for an answer in its terminal');
 });
 
+test('a refused credential is told of beside a question', async () => {
+  const env = await loadSW();
+  await env.push(`{"v":1,"room":"${R1}","agent":"w1","kind":"question"}`);
+  await env.push(`{"v":1,"room":"${R1}","agent":"w1","kind":"refused"}`);
+  await env.push(`{"v":1,"room":"${R1}","agent":"nobody","kind":"refused"}`);
+  assert.deepEqual(env.shown.slice(1).map((s) => s.title), ['w1 can’t work: its Claude login was refused', 'An agent can’t work: its Claude login was refused']);
+  assert.deepEqual(env.shown[1].o.data, { room: R1 });
+  assert.notEqual(env.shown[1].o.tag, env.shown[0].o.tag);
+  assert.equal(env.shown[1].o.body, undefined);
+});
+
 test('a tap focuses an open chat or opens one', async () => {
   let env = await loadSW({ windows: ['https://mac.ts.net/lever/chat'] });
   assert.equal(await env.click({ room: R1 }), true);

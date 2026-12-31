@@ -334,7 +334,7 @@ remote:
 ```
 
 Restart the service after a change. A hub's page tells a login about messages in its rooms, and about an
-agent there that waits for an answer in its terminal. There is no "waiting for you" notification, since a hub has no
+agent there that waits for an answer in its terminal or whose Claude login is refused. There is no "waiting for you" notification, since a hub has no
 agents of its own. Most rooms on a hub belong to another
 instance, and such a room notifies once before the login first opens it.
 

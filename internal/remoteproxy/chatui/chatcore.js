@@ -109,12 +109,44 @@ export function nextRetry(prev, began, now, wait = 0, random = Math.random()) {
   return { since, attempt, at: Math.max(Math.min(at, end), now + wait), notBefore: now + wait };
 }
 
+// HIDDEN is what the server refuses in a message (msgstore.CheckText): control
+// characters but a new line and a tab, and characters that show nothing. The
+// joiners stay: emoji and some scripts need them. LEAD is what a message may
+// not start with besides; a browser newer than the server may know more of
+// these.
+const HIDDEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}\u2028\u2029\u115f\u1160\u3164\uffa0]/gu;
+const LEAD = /^(?:\s|[\p{Cc}\p{Cf}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}])+/u;
+
+// hiddenParts splits a message at what cannot be sent: {parts, count, clean}.
+// parts are strings, and null for each hidden character; clean is the text
+// without them.
+export function hiddenParts(text) {
+  const lead = (LEAD.exec(text) || [''])[0];
+  const parts = [];
+  let count = 0;
+  let from = 0;
+  const cut = (at, length) => {
+    if (at > from) parts.push(text.slice(from, at));
+    parts.push(null);
+    from = at + length;
+    count++;
+  };
+  let at = 0;
+  for (const c of lead) {
+    if (!/\s/.test(c) || c.search(HIDDEN) === 0) cut(at, c.length);
+    at += c.length;
+  }
+  for (const m of text.slice(lead.length).matchAll(HIDDEN)) cut(lead.length + m.index, m[0].length);
+  if (from < text.length) parts.push(text.slice(from));
+  return { parts, count, clean: count ? parts.filter((p) => p !== null).join('').trim() : text };
+}
+
 // leftover is what stays in the message box once text was sent from it:
-// what was typed after it. A box that holds something else stays.
+// what was typed after it, even right against it (a key hit with Enter). A
+// box that holds something else stays.
 export function leftover(box, text) {
   const b = box.trimStart();
-  if (b.trimEnd() === text) return '';
-  return b.startsWith(text) && /^\s/.test(b.slice(text.length)) ? b.slice(text.length).trimStart() : box;
+  return b.startsWith(text) ? b.slice(text.length).trimStart() : box;
 }
 
 // connectionText is the line over the message box: {text, retry}. held: the
@@ -1210,10 +1242,12 @@ export const LIST_MS = 15000;
 
 const STATES = new Set(['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']);
 // question: a question waits for an answer in the agent's terminal.
-const ACTIVITIES = new Set(['working', 'waiting', 'idle', 'question']);
+// refused: the model API refuses the credential of the agent's instance.
+const ACTIVITIES = new Set(['working', 'waiting', 'idle', 'question', 'refused']);
 export const QUESTION = 'waiting for an answer';
+export const REFUSED = 'Claude login refused';
 // The words the server gives for an agent of another instance.
-const FAR_STATES = new Set(['working', 'idle', 'question', 'asleep', 'stopped', 'unreachable']);
+const FAR_STATES = new Set(['working', 'idle', 'question', 'refused', 'asleep', 'stopped', 'unreachable']);
 const LABEL_MAX = 60;
 
 // agentList is null when body is not a list. A row needs a name and a known
@@ -1358,6 +1392,7 @@ const CHIP = {
 
 export function chipText(a) {
   const state = str(a && a.state);
+  if (state === 'running' && a.activity === 'refused') return REFUSED;
   if (state === 'running') return a.activity === 'question' ? `${QUESTION} in its terminal` : ACTIVITIES.has(str(a.activity)) ? a.activity : 'running';
   return Object.hasOwn(CHIP, state) ? CHIP[state] : 'unknown';
 }
@@ -1368,10 +1403,10 @@ export function chipText(a) {
 // is not known.
 export function presence(m, activity) {
   if (!m || m.kind === 'user') return '';
-  if (m.kind === 'remote') return m.state === 'question' ? QUESTION : m.state;
+  if (m.kind === 'remote') return m.state === 'question' ? QUESTION : m.state === 'refused' ? REFUSED : m.state;
   switch (m.state) {
     case 'running':
-      return activity === 'question' ? QUESTION : activity === 'working' ? 'working' : activity ? 'idle' : 'running';
+      return activity === 'question' ? QUESTION : activity === 'refused' ? REFUSED : activity === 'working' ? 'working' : activity ? 'idle' : 'running';
     case 'suspended':
       return 'asleep';
     case 'stopped':
@@ -1406,6 +1441,7 @@ export function presenceText(m, now) {
   const out = notJoinedText(m);
   if (out) return out;
   if (m.state === 'question') return QUESTION;
+  if (m.state === 'refused') return REFUSED;
   if (m.state !== 'unreachable') return m.state;
   const at = ago(m.seen, now);
   return at ? `unreachable, last seen ${at}` : 'unreachable';
@@ -1424,7 +1460,7 @@ export function askingText(members) {
     text: `A question is open in ${one ? 'its' : 'their'} terminal. ${kept ? 'Messages wait' : 'A message may not get there'} until it is answered.` };
 }
 
-const PRESENCE_ORDER = ['working', QUESTION, 'idle', 'running', 'asleep', 'stopped', 'unreachable'];
+const PRESENCE_ORDER = [REFUSED, 'working', QUESTION, 'idle', 'running', 'asleep', 'stopped', 'unreachable'];
 
 // agentKey is how a message's states name a member agent.
 const agentKey = (m) => (m.kind === 'remote' ? fullHandle(m) : m.name);

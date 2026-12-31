@@ -25,6 +25,9 @@ type AgentState struct {
 	// Question: a question waits for an answer in its terminal, and messages
 	// to it are queued.
 	Question bool `json:"question,omitempty"`
+	// Refused: the model API refuses the instance's credential (the manager
+	// only).
+	Refused bool `json:"refused,omitempty"`
 	// ContainerCreated: the record says running over a container that was
 	// created and never started (a manager after a guest kill); the
 	// proxy shows it down once it stays so.
@@ -50,6 +53,7 @@ func (b *Broker) handleOperatorAgentsState(w http.ResponseWriter, r *http.Reques
 		}
 		s := agentStateOf(a)
 		s.Question = s.Phase == agentrt.PhaseRunning && b.questions.state(a.Slug) == questionOpen
+		s.Refused = s.Phase == agentrt.PhaseRunning && b.showsRefusal(a.Slug)
 		out = append(out, s)
 	}
 	writeJSON(w, out)

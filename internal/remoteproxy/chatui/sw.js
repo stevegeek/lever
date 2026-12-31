@@ -4,7 +4,8 @@
 // a message in a room, or {"v":1,"agent":"<name>","kind":"waiting"} when an
 // agent waits at its prompt, or {"v":1,"room":"<id>","agent":"<name>",
 // "kind":"question"} when an agent of the room waits for an answer in its
-// terminal; "new":true marks a room this login never opened,
+// terminal, or the same with "kind":"refused" when the model API refuses the
+// credential of the agent's instance; "new":true marks a room this login never opened,
 // whose name another instance chose: it is not shown. A name is shown only if this login's own room
 // list (or agent list) holds that room (or lets it message that agent).
 
@@ -12,6 +13,11 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const ROOM = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.r[0-9a-f]{32}$/;
 const ROOM_NAME = /^[a-z0-9][a-z0-9 -]{0,80}$/;
 const LIST_MS = 5000;
+// What a push of a room's agent says after its name, by kind.
+const ABOUT = {
+  question: 'is waiting for an answer in its terminal',
+  refused: 'can’t work: its Claude login was refused',
+};
 
 function parsePush(data) {
   let v = null;
@@ -23,7 +29,7 @@ function parsePush(data) {
   const ok = !!v && v.v === 1;
   const room = ok && typeof v.room === 'string' && ROOM.test(v.room) ? v.room : '';
   const agent = ok && typeof v.agent === 'string' && NAME.test(v.agent) ? v.agent : '';
-  return { room, unopened: v !== null && v.new === true, agent, waiting: !room && !!agent && v.kind === 'waiting', question: !!room && !!agent && v.kind === 'question' };
+  return { room, unopened: v !== null && v.new === true, agent, waiting: !room && !!agent && v.kind === 'waiting', about: room && agent && Object.hasOwn(ABOUT, v.kind) ? v.kind : '' };
 }
 
 async function getList(path) {
@@ -61,11 +67,11 @@ async function roomTitle(room) {
   return typeof r.name === 'string' && ROOM_NAME.test(r.name) ? `New message in ${r.name}` : 'New message';
 }
 
-// questionTitle names the agent when the login's room list holds it in room.
-async function questionTitle(room, agent) {
+// aboutTitle names the agent when the login's room list holds it in room.
+async function aboutTitle(room, agent, kind) {
   const r = await listedRoom(room);
   const known = !!r && Array.isArray(r.members) && r.members.some((m) => m && m.kind === 'agent' && m.name === agent);
-  return `${known ? agent : 'An agent'} is waiting for an answer in its terminal`;
+  return `${known ? agent : 'An agent'} ${ABOUT[kind]}`;
 }
 
 self.addEventListener('push', (event) => {
@@ -74,10 +80,10 @@ self.addEventListener('push', (event) => {
     let title = 'New message';
     let data = {};
     let tag = '';
-    if (p.question) {
-      title = await questionTitle(p.room, p.agent);
+    if (p.about) {
+      title = await aboutTitle(p.room, p.agent, p.about);
       data = { room: p.room };
-      tag = `${p.room}?${p.agent}`; // beside a message's, not in its place
+      tag = `${p.room}?${p.agent}?${p.about}`; // beside a message's, not in its place
     } else if (p.room) {
       title = p.unopened ? 'New message in a room you have not opened' : await roomTitle(p.room);
       data = { room: p.room };

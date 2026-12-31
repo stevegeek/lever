@@ -525,7 +525,7 @@ func cachedAgentRecords(list func(context.Context) ([]broker.AgentState, error),
 // they pass the same check again here.
 func agentRecordOf(a broker.AgentState) remoteproxy.AgentRecord {
 	return remoteproxy.AgentRecord{Phase: agentrt.PhaseLabel(a.Phase),
-		Activity: agentrt.ActivityLabel(a.Activity), ContainerDown: a.ContainerDown, Question: a.Question}
+		Activity: agentrt.ActivityLabel(a.Activity), ContainerDown: a.ContainerDown, Question: a.Question, Refused: a.Refused}
 }
 
 // remoteWake asks the broker's 0600 operator socket, the host user's own

@@ -238,6 +238,7 @@ func (g *gate) serveLifecycle(w http.ResponseWriter, r *http.Request, line *Audi
 	}
 	recs, err := g.records(r.Context())
 	rec, found := recs[agent]
+	rec.Refused = false // a turn it has begun still asks before it is cut off
 	state, activity := agentState(rec, found, err != nil)
 	var run func(ctx context.Context) (string, error)
 	if manager {

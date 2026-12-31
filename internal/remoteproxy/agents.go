@@ -28,6 +28,9 @@ type AgentRecord struct {
 	ContainerDown bool
 	// Question: a question waits for an answer in its terminal.
 	Question bool
+	// Refused: the model API refuses the instance's credential. Contacts are
+	// not told.
+	Refused bool
 }
 
 type viewer struct {
@@ -112,6 +115,9 @@ func agentState(rec AgentRecord, found, recordsUnknown bool) (string, string) {
 	case "running":
 		if rec.ContainerDown {
 			return "error", ""
+		}
+		if rec.Refused {
+			return "running", "refused"
 		}
 		if rec.Question {
 			return "running", "question"
@@ -211,6 +217,7 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, recordsU
 			e.Role = "manager"
 		}
 		rec, found := recs[name]
+		rec.Refused = rec.Refused && v.tier == config.TierOperator
 		e.State, e.Activity = agentState(rec, found, recordsUnknown)
 		if access == accessSee {
 			e.Activity = ""

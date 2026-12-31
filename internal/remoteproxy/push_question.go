@@ -14,10 +14,11 @@ import (
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
-// The question push: when an agent starts to wait for an answer in its
-// terminal, every operator login with a push subscription that is a member of
+// The question push and the refusal push: when an agent starts to wait for an
+// answer in its terminal, or the model API starts to refuse the credential of
+// its instance (its manager stands for it), every operator login with a push subscription that is a member of
 // a room with it gets one push, which names the room and the agent and holds
-// nothing of the question. The agent may be another instance's: its state is
+// nothing else. The agent may be another instance's: its state is
 // that instance's word, so its pushes are bounded as messages are
 // (takeRoomSlot), and a room of another owner that the login has not opened
 // gives none.
@@ -25,11 +26,15 @@ import (
 // pushQuestionEvery is how often the states are read with no event.
 const pushQuestionEvery = 30 * time.Second
 
-const pushKindQuestion = "question"
+const (
+	pushKindQuestion = "question"
+	pushKindRefused  = "refused"
+)
 
 // asking is what one read says of an agent, and the room its push opens.
 type asking struct {
 	name, room string
+	kind       string // pushKindQuestion or pushKindRefused
 	word       askWord
 	rank       int // the best room has the lowest
 }
@@ -38,8 +43,9 @@ type askWord int
 
 const (
 	askOpen    askWord = iota
-	askNone            // it waits for no answer
-	askUnknown         // its instance says nothing of it
+	askNone            // not so
+	askAway            // the manager does not run: a refusal stays as it was
+	askUnknown         // not known: nothing is said of it
 )
 
 func (p *Push) watchQuestions(ctx context.Context) {
@@ -64,7 +70,7 @@ func (p *Push) watchQuestions(ctx context.Context) {
 }
 
 // questionPass is one read for each login. seen holds, by login, each agent
-// read, true when its question was told of. The first read of a login, and
+// read with each kind, true when it was told of. The first read of a login, and
 // the first word of an agent whose state was not known, only teach what
 // already waits, so a proxy that starts again pushes nothing twice.
 func (p *Push) questionPass(ctx context.Context, seen map[string]map[string]bool) map[string]map[string]bool {
@@ -100,11 +106,13 @@ func (p *Push) questionPass(ctx context.Context, seen map[string]map[string]bool
 			switch a := agents[k]; a.word {
 			case askNone:
 				now[k] = false
+			case askAway:
+				now[k] = told
 			case askUnknown:
 				now[k] = told || !known
 			case askOpen:
 				if had && !told {
-					if wait, _ := p.takeRoomSlot(login, "question\x00"+k); wait > 0 {
+					if wait, _ := p.takeRoomSlot(login, k); wait > 0 {
 						now[k] = false // a later pass tells it
 						continue
 					}
@@ -128,7 +136,8 @@ func keepSeen(next, seen map[string]map[string]bool) map[string]map[string]bool 
 	return next
 }
 
-// askingAgents is the agents of login's own rooms, by instance and name. A
+// askingAgents is the agents of login's own rooms, by kind, instance and
+// name. A
 // room of another owner counts once the login opened it, by this list and
 // not by p.foreign, which may be of an older one.
 func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]AgentRecord) map[string]asking {
@@ -146,21 +155,31 @@ func (p *Push) askingAgents(login string, list []ChatRoom, recs map[string]Agent
 			if m.Kind != "agent" || !agentNameRE.MatchString(m.Name) {
 				continue
 			}
-			k := m.Instance + "/" + m.Name
 			state := m.State
 			if m.Instance == "" {
 				rec, ok := recs[m.Name]
-				_, state = agentState(rec, ok, false)
+				var phase string
+				if phase, state = agentState(rec, ok, false); phase != "running" {
+					state = phase
+				}
 			}
-			a := asking{name: m.Name, room: r.ID, word: askNone, rank: rank}
-			switch {
-			case state == "question":
-				a.word = askOpen
-			case m.Instance != "" && (state == "" || state == "unreachable"):
-				a.word = askUnknown
-			}
-			if had, ok := out[k]; !ok || cmp.Or(cmp.Compare(a.word, had.word), cmp.Compare(rank, had.rank), strings.Compare(r.ID, had.room)) < 0 {
-				out[k] = a
+			unknown := m.Instance != "" && (state == "" || state == "unreachable")
+			for _, kind := range []string{pushKindQuestion, pushKindRefused} {
+				a := asking{name: m.Name, room: r.ID, kind: kind, word: askNone, rank: rank}
+				switch {
+				case state == kind:
+					a.word = askOpen
+				case unknown, state == pushKindRefused: // which hides a question
+					a.word = askUnknown
+				case kind == pushKindRefused && !slices.Contains([]string{"running", "working", "waiting", "idle", "question"}, cmp.Or(state, "running")):
+					// Its instance says so only while it runs, so a manager
+					// that starts again is not refused anew.
+					a.word = askAway
+				}
+				k := kind + "\x00" + m.Instance + "/" + m.Name
+				if had, ok := out[k]; !ok || cmp.Or(cmp.Compare(a.word, had.word), cmp.Compare(rank, had.rank), strings.Compare(r.ID, had.room)) < 0 {
+					out[k] = a
+				}
 			}
 		}
 	}
@@ -173,6 +192,6 @@ func (p *Push) notifyQuestion(ctx context.Context, login string, a asking) {
 		Room  string `json:"room"`
 		Agent string `json:"agent"`
 		Kind  string `json:"kind"`
-	}{1, a.room, a.name, pushKindQuestion})
+	}{1, a.room, a.name, a.kind})
 	p.sendAll(ctx, login, a.room, payload)
 }

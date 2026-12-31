@@ -201,6 +201,9 @@ func (b *Broker) ownStates(ctx context.Context, feed []feedRoom) map[string]stri
 			if (w == chatserver.AgentWorking || w == chatserver.AgentIdle) && b.questions.state(a.Slug) == questionOpen {
 				w = chatserver.AgentQuestion
 			}
+			if (w == chatserver.AgentWorking || w == chatserver.AgentIdle || w == chatserver.AgentQuestion) && b.showsRefusal(a.Slug) {
+				w = chatserver.AgentRefused
+			}
 			out[a.Slug] = w
 		}
 	}

@@ -188,6 +188,14 @@
   <p id="warntext"></p>
   <div class="acts"><a id="warnget" class="verb">Download</a><button id="warncancel" class="verb" type="button">Cancel</button></div>
 </dialog>
+<dialog id="hiddenask" class="extdlg" aria-labelledby="hiddentitle">
+  <h2 id="hiddentitle"></h2>
+  <p>Copied text can carry characters you can’t see. Lever doesn’t send them.</p>
+  <p class="hiddenlabel">This will be sent:</p>
+  <div id="hiddentext" class="hiddentext" tabindex="0" role="group" aria-label="The message"></div>
+  <div class="setrow check"><input id="hiddenshow" type="checkbox"><label for="hiddenshow">Show where they were</label></div>
+  <div class="acts"><button id="hiddensend" class="verb" type="button">Remove and send</button><button id="hiddencancel" class="verb" type="button">Go back</button></div>
+</dialog>
 <noscript><p class="notice">This page needs JavaScript.</p></noscript>
 </body>
 </html>

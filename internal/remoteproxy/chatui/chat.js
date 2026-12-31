@@ -130,6 +130,7 @@ import {
   ASLEEP_MS,
   connectionState,
   connectionText,
+  hiddenParts,
   leftover,
   nextRetry,
   retryAfterMs,
@@ -149,6 +150,7 @@ import {
   inFrame,
   ofSite,
   QUESTION,
+  REFUSED,
   workingLine,
   errorText,
   hashAgent,
@@ -792,6 +794,7 @@ function avatar(m) {
   // Working is told apart from idle here too, for one the login may see.
   const p = presence(m, activityOf(m));
   if (p === QUESTION) a.append(span('mdot st-question', ''));
+  else if (p === REFUSED) a.append(span('mdot st-refused', ''));
   else if (m.kind === 'agent') a.append(span(`mdot st-${p === 'working' ? p : m.state}`, ''));
   else if (p) a.append(span(`mdot st-${p}`, ''));
   return a;
@@ -831,8 +834,9 @@ function roomRow(r) {
   const state = roomStateMark(r);
   if (state) head.append(span(`rstate${r.pending && !r.failed ? ' pending' : ''}`, state));
   // An agent that waits for an answer says so in place of the last message.
-  const asks = !!face && isDirect(r, roster) && presence(face, activityOf(face)) === QUESTION;
-  b.append(avatar(face), head, asks ? span('preview asks', QUESTION) : span('preview', preview(r, roster)), badge);
+  const word = face && isDirect(r, roster) ? presence(face, activityOf(face)) : '';
+  const asks = word === QUESTION || word === REFUSED;
+  b.append(avatar(face), head, asks ? span(word === REFUSED ? 'preview refused' : 'preview asks', word) : span('preview', preview(r, roster)), badge);
   // The dot's state, for a screen reader.
   if (!asks && face && face.kind === 'agent') b.append(span('sr', ` (${chipText(face)})`));
   else if (!asks && face && face.state) b.append(span('sr', ` (${face.state})`));
@@ -1666,6 +1670,7 @@ function applyView() {
     v = inputView(a, !!managerRoom(), roster && roster.tier);
     showState(chipText(a), v.input);
     if (a && a.activity === 'question') el.state.className = 'state asks';
+    if (a && a.activity === 'refused') el.state.className = 'state refused';
   } else if (r.shape === 'direct' || r.shape === 'agents') {
     // A room of two the login reads but is not in: its agents' states.
     const ag = agentsOf(r);
@@ -1690,6 +1695,8 @@ function applyView() {
   const place = far ? far.instanceName || 'another instance' : '';
   if (far && presence(far, '') === QUESTION) el.memberline.classList.add('asks');
   else el.memberline.classList.remove('asks');
+  if (far && presence(far, '') === REFUSED) el.memberline.classList.add('refused');
+  else el.memberline.classList.remove('refused');
   shown(el.memberline, far ? [place, presence(far, '')].filter(Boolean).join(' · ') : many ? stateSummary(r, activityOf) || memberLine(r, roster) : '');
   syncAvatar(r);
   // A change the chat server has not taken, or refused, or a retired room:
@@ -2674,6 +2681,7 @@ function fullTitle(r) {
 }
 
 function openRoom(id) {
+  if (hid.d.open) hid.d.close();
   cancelDictation();
   const r = roomById(id);
   if (!r) {
@@ -2755,6 +2763,7 @@ function openOne() {
 }
 
 function closeChat() {
+  if (hid.d.open) hid.d.close();
   openWant = null;
   cancelDictation();
   closeMenu(false);
@@ -3014,6 +3023,11 @@ function send(asked = Date.now()) {
   if (!c || busy(c) || box.block(c.id)) return;
   const files = box.ready(c.id);
   if (!text && !files.length) return;
+  const found = hiddenParts(el.text.value); // trim takes some of them
+  if (found.count) {
+    askHidden(c, el.text.value, found);
+    return;
+  }
   const length = messageLength(text);
   if (length > MAX_MESSAGE) {
     showError(`The message is ${length} characters; the limit is ${MAX_MESSAGE}.`);
@@ -3033,6 +3047,46 @@ function send(asked = Date.now()) {
   void run(job, true);
 }
 
+// The question before a message with characters that cannot be sent: what
+// goes without them, and where they were. Nothing is taken out unasked.
+const hid = { d: $('hiddenask'), title: $('hiddentitle'), text: $('hiddentext'), show: $('hiddenshow'), send: $('hiddensend'), cancel: $('hiddencancel'), of: null };
+
+function askHidden(c, text, found) {
+  if (!found.clean) {
+    showError('The message holds only characters that cannot be seen. Clear the box and write it again.');
+    return;
+  }
+  hid.of = { c, text, found };
+  setText(hid.title, `This message has ${found.count} hidden character${found.count === 1 ? '' : 's'}`);
+  hid.show.checked = false;
+  drawHidden();
+  if (!hid.d.open) hid.d.showModal();
+  hid.cancel.focus(); // an Enter held down, or hit twice, sends nothing unread
+}
+
+function drawHidden() {
+  const { found } = hid.of;
+  if (!hid.show.checked) {
+    setText(hid.text, found.clean);
+    return;
+  }
+  hid.text.replaceChildren(...found.parts.map((p) => span(p === null ? 'hiddenmark' : '', p === null ? 'hidden' : p)));
+}
+
+hid.show.addEventListener('change', drawHidden);
+hid.cancel.addEventListener('click', () => hid.d.close());
+hid.send.addEventListener('click', () => {
+  const { c, text, found } = hid.of;
+  hid.d.close();
+  if (chat !== c || el.text.value !== text) {
+    showError('Not sent: the message box changed. Press Send again.');
+    return;
+  }
+  setBox(c, found.clean);
+  send();
+});
+hid.d.addEventListener('close', () => el.text.focus());
+
 // soon runs a waiting job again shortly, but not before a Retry-After.
 function soon(job) {
   if (job.phase === 'waiting') arm(job, Math.max(job.plan.notBefore - Date.now(), SPREAD_MS * Math.random()));
@@ -3046,7 +3100,8 @@ function arm(job, ms) {
 // giveUp stops trying: Retry (or Send) sends the message again under its
 // key. What was typed besides it stays in the box; the line then quotes it.
 function giveUp(job, lead) {
-  setBox(job.c, leftover(boxText(job.c), job.text) || job.text);
+  // Once apart, the box is another message, which may start with the same words.
+  setBox(job.c, (job.apart ? boxText(job.c).trim() && boxText(job.c) : leftover(boxText(job.c), job.text)) || job.text);
   job.apart = boxText(job.c).trim() !== job.text;
   Object.assign(job, { phase: 'failed', plan: null, next: null, lead });
   keepJob(job, 'failed');
@@ -3060,6 +3115,7 @@ function resumeHeld(c) {
   const job = { ...newJob(c, u.text, u.files || [], Number.isFinite(u.asked) ? u.asked : u.at), trying: true };
   outbox.set(c.id, job);
   if (u.held === 'failed' || stale(job)) {
+    job.apart = u.held === 'failed' && boxText(c).trim() !== job.text;
     giveUp(job, u.held === 'failed' ? '' : STALE_NOTE);
     return;
   }
@@ -3138,7 +3194,7 @@ async function run(job, byHand) {
     // Stored. Only this answer clears the draft, and only the text that was
     // sent: text typed while the send was under way stays.
     dropUnsent(c);
-    setBox(c, leftover(boxText(c), text));
+    if (!job.apart || boxText(c).trim() === text) setBox(c, leftover(boxText(c), text));
     box.sent(c.id, job.files);
     c.sent = unresolvedNote(res.body);
     if (chat === c) applyView();

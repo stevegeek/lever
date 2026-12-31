@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-beta.2] - 2026-12-31
+
 ### Upgrade
 
 - **Be on 2.0.0-beta.1 first.** This version reads only what 2.0.0-beta.1 writes. From an earlier 2.0 pre-release or
@@ -27,8 +29,8 @@ version bump moves the block under the new version heading.
   you want to keep.
 - **To go back to 2.0.0-beta.1, restore `.lever-state` from a copy** made before the upgrade: it refuses the agent
   records file this version writes.
-- **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 43. Then restart each
-  instance (`lever stop && lever start`).
+- **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 43, from 42 in
+  2.0.0-beta.1. Then restart each instance (`lever stop && lever start`) and each hub's service.
 - **Upgrade a hub no later than its instances.** A chat server of 2.0.0-beta.1 refuses the new state `question`, and then
   shows no state for the agents of the instance that sent it.
 - **`lever up` is now `lever start`.** `lever up` still works and prints a warning; a later release removes it. After
@@ -74,8 +76,7 @@ version bump moves the block under the new version heading.
 - The messages that said what replaced a removed setting (`llm_auth`, `credential_file`, `landing`, `worker_to_worker`,
   `shared` and others). Each is now refused as an unknown key.
 - `lever down`. It was another name for `lever destroy`, which deletes the VM; `lever stop` keeps it.
-- Workspace archives named `<name>.tar.gz`, and the clean-up of the podman drop-in
-  `20-lever-kvm.conf`.
+- Workspace archives named `<name>.tar.gz`, and the clean-up of the podman drop-in `20-lever-kvm.conf`.
 
 ## [2.0.0-beta.1] - 2026-12-30
 

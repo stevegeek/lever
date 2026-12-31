@@ -115,11 +115,9 @@ cleanup() {
 	if [ "${KEEP:-0}" = 1 ]; then echo "KEEP=1: leaving $VM and $WORK"; return; fi
 	# By the run's path, not the binary's name: LEVER may name a binary not
 	# called lever, and a daemon left behind keeps any lock this run holds.
-	# $WORK/, not $INST/: the legacy instance's broker is under $WORK/lg.
 	pkill -f "(broker|remote) serve .*$WORK/" 2>/dev/null
 	pkill -f "$WORK/bin/fakeupstream" 2>/dev/null
 	[ "$slate" = 1 ] && limactl delete --force "$VM" >/dev/null 2>&1
-	[ -n "${LG_VM:-}" ] && limactl delete --force "$LG_VM" >/dev/null 2>&1
 	[ -n "${NV_VM:-}" ] && limactl delete --force "$NV_VM" >/dev/null 2>&1
 	rm -rf "$WORK"
 	exit $rc

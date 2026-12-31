@@ -54,6 +54,7 @@ var hubWalkArgs = map[string][]string{
 	"agent archive-delete": {"x", "--force"},
 	"agent destroy":        {"x", "--force"},
 	"agent gc":             {"--force"},
+	"agent rebind":         {"x", "--force"},
 	"agent remote-verb":    {"--as", "x", "--templates", "x"},
 	"directive send":       {"x", "--instruction", "x"},
 	"manager restart":      {"--by", "chat"},

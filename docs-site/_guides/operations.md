@@ -289,6 +289,13 @@ and tokens can never name another agent.
   in the same template only. Either way it gets only its template's grants. Relative links that stay
   inside the workspace are kept (`node_modules/.bin`); the rest are skipped and counted. Note that the transcripts are then in
   the tree, where the manager can read them, like the rest of the workspace.
+- **An agent refused with "its filesystem's id changed".** A spawned agent's record names the
+  directory spawn created for it, by its filesystem's id and its inode, so that a workspace the manager
+  swaps for another is refused. A restored snapshot changes that id, and on some filesystems a
+  renumbered disk or a new mount does. The agent is then refused although its directory is the same, and
+  its destroy keeps the workspace too. Check the directory is the agent's own (a real directory, whose
+  birth time, `stat -c %w`, matches its creation in `lever agent list`), then run
+  `lever agent rebind NAME --force`. Rebind refuses a link or a directory with another inode.
 - **Clearing out destroyed agents.** `lever agent gc --older 30d --force` deletes the archives,
   conversation backups and stored worker sessions of agents destroyed at least 30 days ago and drops their records, keeping
   only their names so they are never used again (`--dry-run` lists what would go);

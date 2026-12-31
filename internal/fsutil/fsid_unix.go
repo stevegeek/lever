@@ -9,7 +9,7 @@ import (
 )
 
 // FSID is the id statfs gives f's filesystem (f_fsid), or 0 when it has
-// none. Unlike st_dev it survives a reboot: btrfs gives each subvolume an
+// none. Unlike st_dev it survives a reboot on most filesystems: btrfs gives each subvolume an
 // anonymous st_dev drawn at mount time, while its f_fsid comes from the
 // filesystem's UUID and the subvolume's id.
 func FSID(f *os.File) (uint64, error) {

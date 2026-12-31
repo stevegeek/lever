@@ -64,14 +64,12 @@ func TestSpawnRecordsARebootProofIdentity(t *testing.T) {
 	}
 }
 
-// Another inode, or the same inode on another filesystem, is another
-// directory, and so is an identity with no filesystem: the agent does not
-// run in it.
+// Another inode is another directory: the agent does not run in it.
 func TestAnotherIdentityIsASwap(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	name, ino := suspendedSpawn(t, e)
 	rec, _ := e.b.workers.record(name)
-	for _, id := range []string{fmt.Sprintf("fs:%016x:%d", 0xdead, ino), rec.DirID + "0", fmt.Sprintf("1:%d", ino)} {
+	for _, id := range []string{rec.DirID + "0", fmt.Sprintf("fs:%016x:%d", 0xdead, ino+1)} {
 		setDirID(t, e, name, id)
 		if code, reason, body := resume(t, e, name); code != http.StatusForbidden || reason != ReasonWorkspaceUnsafe || passedChecks(e, name) {
 			t.Fatalf("%s: resume: %d %q %s", id, code, reason, body)

@@ -17,11 +17,10 @@ version bump moves the block under the new version heading.
 - **Before you upgrade, check with 2.0.0-beta.1**, in each instance's directory:
   - `lever doctor`'s *model credential* row names no agent. An agent it names still has an old token in its container:
     recreate it as the row says. This version does not look for them.
-  - In `.lever-state/agents.json`, the `dir_id` of every agent that is not destroyed starts with `fs:` or `dev:`. For
-    one that does not, `lever worker resume NAME` records it anew, and `lever agent rebind NAME --force` does when the
-    resume is refused with "its device number changed". This version refuses such an agent and has no rebind.
+  - In `.lever-state/runtime/agents.json`, `migration` is `done`. If not, finish the upgrade from 1.x with that
+    version's `lever-upgrade-1x import`: this version ignores it, and would start agents that were not moved.
 - You can delete these from `.lever-state/` by hand, since nothing reads them any more: `msgstore/`, `rooms/`,
-  `controller.pat`, `hub-identity.json` and `upgrade/`. On a hub, delete `rooms/` before you start it. Also unread now:
+  `controller.pat`, `hub-identity.json` and `upgrade/`. Also unread now:
   `agent-archives/<name>.tar.gz`, the workspace of an agent destroyed before archives had a directory each; unpack what
   you want to keep.
 - **To go back to 2.0.0-beta.1, restore `.lever-state` from a copy** made before the upgrade: it refuses the agent
@@ -52,6 +51,8 @@ version bump moves the block under the new version heading.
 - Messages that waited for a question in the terminal go out as soon as the agent goes on, not only at the next look
   30 seconds later.
 - `lever-manager msg list` no longer marks Lever's own events as an agent's words.
+- `lever agent rebind` now helps whenever the id of an agent's filesystem changed, and the refusal names it. An agent
+  last used before 2.0.0-alpha.3 needs it once.
 
 ### Removed
 
@@ -62,7 +63,7 @@ version bump moves the block under the new version heading.
 - The upgrade help between 2.0 pre-releases: the refusal of a `rooms/` directory, the drop of messages queued by an
   older version, and the `lever chat` commands that named their replacement. A chat store of another format is still
   refused.
-- `lever agent rebind`, workspace archives named `<name>.tar.gz`, and the clean-up of the podman drop-in
+- Workspace archives named `<name>.tar.gz`, and the clean-up of the podman drop-in
   `20-lever-kvm.conf`.
 
 ## [2.0.0-beta.1] - 2026-12-30

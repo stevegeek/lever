@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,9 +27,16 @@ import (
 // errDirSwapped: the workspace is not the directory spawn created.
 var errDirSwapped = errors.New("the workspace is not the directory spawn created (replaced, moved or a link)")
 
+// errDirFilesystemChanged: the workspace has the inode spawn recorded, on
+// a filesystem with another id. A restored snapshot changes the id, and on some
+// filesystems a renumbered disk or a new mount does. It is refused like a
+// swap until the operator checks it and runs `lever agent rebind`.
+var errDirFilesystemChanged = errors.New("the workspace has the inode spawn recorded but its filesystem's id changed; if it is the agent's own directory, run `lever agent rebind`")
+
 // dirIdentity is the identity spawn records for the directory name in
 // parent, whose Lstat is fi: "fs:<f_fsid>:<ino>", or "dev:<st_dev>:<ino>"
-// on a filesystem with no f_fsid. Unlike st_dev, f_fsid survives a reboot.
+// on a filesystem with no f_fsid. Unlike st_dev, f_fsid survives a
+// reboot on most filesystems.
 func dirIdentity(parent *os.Root, name string, fi fs.FileInfo) (string, error) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
@@ -50,6 +58,16 @@ func dirIdentity(parent *os.Root, name string, fi fs.FileInfo) (string, error) {
 		return fmt.Sprintf("dev:%d:%d", st.Dev, st.Ino), nil
 	}
 	return fmt.Sprintf("fs:%016x:%d", fsid, st.Ino), nil
+}
+
+// dirIDInode is the inode an identity records.
+func dirIDInode(id string) (uint64, bool) {
+	i := strings.LastIndexByte(id, ':')
+	if i < 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(id[i+1:], 10, 64)
+	return n, err == nil
 }
 
 func splitAgentDir(rel string) (root, name string) {
@@ -171,6 +189,10 @@ func checkDirIdentity(rec AgentRecord, parent *os.Root, name string, fi fs.FileI
 		return fmt.Errorf("%w: %w", errDirSwapped, err)
 	case id == rec.DirID:
 		return nil
+	}
+	want, ok := dirIDInode(rec.DirID)
+	if got, gok := dirIDInode(id); ok && gok && got == want {
+		return errDirFilesystemChanged
 	}
 	return errDirSwapped
 }

@@ -2275,12 +2275,23 @@ lever health            # a row for each check; exit 0 when all pass
 lever health --json     # {"ok": true, "checks": [{"name", "ok", "detail", "fix"}]}
 ```
 
-The six rows are the broker (it answers on its port), the manager (its container runs and its last
+The seven rows are the broker (it answers on its port), the manager (its container runs and its last
 turn did not end in an error), the manager's image (its record runs the configured one), the VM's
-DNS (open egress only: a public name resolves), the VM size (the VM's real memory and CPUs beside `lever.yaml`'s; Lima only) and the memory budget. Nothing is changed. A
+DNS (open egress only: a public name resolves), the VM size (the VM's real memory and CPUs beside `lever.yaml`'s; Lima only), the memory budget and the model credential (its file, and that the model API takes it). Nothing is changed.
+
+**A credential the model API refuses.** When a token or key expires or is revoked, every agent's turn ends in
+an error that only its own terminal shows. The broker sees the refusal: `lever health` and `lever doctor` then fail
+their *model credential* row, with the time since which no call has worked, from the first refused call on. The row
+passes again after a new credential is in place, or a call works. The broker keeps this in memory, so after it
+restarts the row passes until the next refused call. A 403 that does not say the credential was revoked counts
+only when no call worked in the 5 minutes before: an agent that asks for a model the account may not use
+gets one too.
+
+ A
 program on another machine asks the broker's own, narrower view over ssh: the remote-verb
 `health` prints one JSON line (`ok`, the manager's phase, how many other agents run, are suspended
-or are otherwise, and the memory budget) and exits non-zero when the manager is not running. It
+or are otherwise, and the memory budget, and `model_refused` while the model API refuses the credential) and exits
+non-zero when the manager is not running or the credential is refused. It
 names no agent. Its counts, and the memory budget it reports, are of the whole instance, not of the
 key: like `list`, it shows an ssh key how loaded the instance is.
 

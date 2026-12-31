@@ -382,6 +382,8 @@ type Broker struct {
 	apiKey      []byte
 	oauthFile   string
 	llmUpstream *url.URL
+	// cred is whether the upstream refuses the credential.
+	cred credWatch
 	// usage records each Messages API call's tokens; nil records nothing.
 	usage *usageMeter
 	// sessions is the workers' named sessions; nil while they are off.

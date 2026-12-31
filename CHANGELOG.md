@@ -7,6 +7,12 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`lever health` and `lever doctor` fail when the model API refuses the instance's credential**, such as a revoked or
+  expired token. Until now every agent's turn could fail for weeks with both green. The *model credential* row, new in
+  `lever health`, says since when no call has worked and how to replace the credential.
+
 ## [2.0.0-beta.2] - 2026-12-31
 
 ### Upgrade

@@ -37,8 +37,8 @@ func (b *Broker) llmProxyHandler() http.Handler {
 		if pr.Out.Header.Get("anthropic-version") == "" {
 			pr.Out.Header.Set("anthropic-version", "2023-06-01")
 		}
-		if _, metered := callOf(pr.In.Context()); metered {
-			// No encoding the meter cannot read: with none asked for, the
+		if pr.In.Context().Value(credCallKey{}) != nil {
+			// No encoding the meter or the credential watch cannot read: with none asked for, the
 			// transport asks for gzip itself and hands back the plain body.
 			pr.Out.Header.Del("Accept-Encoding")
 		}
@@ -52,6 +52,7 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			// Trailers are copied after the body, past this allowlist.
 			resp.Trailer = nil
 		}
+		b.observeCredential(resp)
 		b.usage.meter(resp)
 		return nil
 	}
@@ -110,6 +111,7 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			}
 			r = r2
 		}
+		cred := string(b.apiKey)
 		if b.oauthFile != "" {
 			tok, err := ReadOAuthToken(b.oauthFile)
 			if err != nil {
@@ -119,6 +121,7 @@ func (b *Broker) llmProxyHandler() http.Handler {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), oauthTokenKey{}, tok))
+			cred = tok
 		}
 		if meteredPath(r.Method, r.URL.EscapedPath()) && b.budgetSpent(caller) {
 			b.audit("llm", caller, "deny", "token budget spent", "id", tokID)
@@ -126,7 +129,7 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			return
 		}
 		b.audit("llm", caller, "allow", "", "id", tokID)
-		rp.ServeHTTP(w, b.usage.withCall(r, caller))
+		rp.ServeHTTP(w, b.usage.withCall(withCredCall(r, caller, cred), caller))
 	})
 }
 

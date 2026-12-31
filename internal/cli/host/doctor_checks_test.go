@@ -21,6 +21,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
@@ -1419,5 +1420,39 @@ func TestCheckMemoryBudget(t *testing.T) {
 		if !r.ok || !strings.Contains(r.detail, c.want) {
 			t.Errorf("%+v: %+v, want %q", c.app.Memory, r, c.want)
 		}
+	}
+}
+
+// The model credential row fails when the broker saw the model API refuse
+// the credential, and names the file and the way out, never the content.
+func TestModelCredentialRefused(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(p, []byte("s3cret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := &broker.ModelRefusal{Status: 403, Revoked: true, Since: time.Now(), Calls: 3}
+	read := func(r *broker.ModelRefusal, err error) refusalReader {
+		return func(context.Context) (*broker.ModelRefusal, error) { return r, err }
+	}
+	ctx := context.Background()
+	oauth := checkModelCredentialAccepted(ctx, "", p, read(ref, nil))
+	if oauth.ok || !strings.Contains(oauth.detail, "revoked") || !strings.Contains(oauth.detail, p) || !strings.Contains(oauth.fix, "setup-token") {
+		t.Errorf("oauth: %+v", oauth)
+	}
+	key := checkModelCredentialAccepted(ctx, p, "", read(&broker.ModelRefusal{Status: 401, Calls: 1}, nil))
+	if key.ok || !strings.Contains(key.detail, "HTTP 401") || !strings.Contains(key.fix, "lever reload") {
+		t.Errorf("api key: %+v", key)
+	}
+	if strings.Contains(oauth.detail+oauth.fix+key.detail+key.fix, "s3cret") {
+		t.Error("a row holds the credential")
+	}
+	if r := checkModelCredentialAccepted(ctx, "", p, read(nil, nil)); !r.ok {
+		t.Errorf("not refused: %+v", r)
+	}
+	if r := checkModelCredentialAccepted(ctx, "", p, read(nil, errors.New("no socket"))); !r.ok || !strings.Contains(r.detail, "not asked") {
+		t.Errorf("no broker: %+v", r)
+	}
+	if r := checkModelCredentialAccepted(ctx, "", p+"-missing", read(ref, nil)); r.ok || !strings.Contains(r.detail, "missing") {
+		t.Errorf("missing file: %+v", r)
 	}
 }

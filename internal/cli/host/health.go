@@ -30,21 +30,21 @@ type healthReport struct {
 }
 
 // newHealthCmd is `lever health`: the essentials of `lever doctor`, for a
-// program that asks whether the instance is up. It runs six of doctor's
-// checks (the broker, the manager, the manager's image, the VM's DNS, the VM's
-// size and the memory budget) and exits non-zero when one fails, with --json for a
+// program that asks whether the instance is up. It runs seven of
+// doctor's checks (the broker, the manager, the manager's image, the VM's DNS, the
+// VM's size, the memory budget and the model credential) and exits non-zero when one fails, with --json for a
 // parser. Nothing is changed.
 func newHealthCmd(factory BackendFactory) *cobra.Command {
 	var machine, backendFlag *string
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:          "health",
-		Short:        "Say whether the instance is up: the broker, the manager, its image, the network and the memory budget",
+		Short:        "Say whether the instance is up: the broker, the manager, its image, the network, the memory budget and the model credential",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		Long: "Run the essential checks of `lever doctor` and print a row each: the broker answers, the manager runs,\n" +
-			"the manager's container runs the configured image, the VM resolves a public name (open egress), and\n" +
-			"the memory budget. The exit status is non-zero when one fails. With --json one object is printed:\n" +
+			"the manager's container runs the configured image, the VM resolves a public name (open egress),\n" +
+			"the VM size, the memory budget, and that the model API takes the credential. The exit status is non-zero when one fails. With --json one object is printed:\n" +
 			"{\"ok\": bool, \"checks\": [{\"name\", \"ok\", \"detail\", \"fix\"}]}. Over ssh a key asks the broker's own\n" +
 			"view with the remote-verb `health`.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -95,7 +95,7 @@ func newHealthCmd(factory BackendFactory) *cobra.Command {
 // monitor that asks.
 const healthTimeout = 60 * time.Second
 
-// runHealthChecks runs the six checks. A check whose own machinery fails
+// runHealthChecks runs the seven checks. A check whose own machinery fails
 // (the VM is down) is a failed row, never a missing one.
 func runHealthChecks(ctx context.Context, app *config.App, st state.State, b backend.Backend, probes doctorProbes) healthReport {
 	_ = b.ResolveRunUser(ctx)
@@ -124,6 +124,7 @@ func runHealthChecks(ctx context.Context, app *config.App, st state.State, b bac
 		checkGuestDNS(ctx, app.ClosedInternetEgress(), b.JailRunner()),
 		checkVMSize(app, vm, vmErr),
 		checkMemoryBudget(app, vm),
+		checkModelCredentialAccepted(ctx, app.Broker.APIKeyFile, app.Broker.OAuthTokenFile, operatorRefusalReader(st)),
 	}
 	// The manager and image rows say "not checked" when the agents cannot be
 	// listed (the VM is down): for a health check that is a failure.

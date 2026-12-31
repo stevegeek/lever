@@ -1419,6 +1419,46 @@ func checkModelCredential(apiKeyFile, oauthTokenFile string) checkResult {
 	return checkResult{name, true, detail, ""}
 }
 
+// refusalReader asks the running broker whether the model API refuses the
+// instance's credential.
+type refusalReader func(context.Context) (*broker.ModelRefusal, error)
+
+func operatorRefusalReader(st state.State) refusalReader {
+	return func(ctx context.Context) (*broker.ModelRefusal, error) {
+		var h broker.HealthResponse
+		err := operatorGet(ctx, st.OperatorSock(), broker.PathOperatorHealth, &h)
+		return h.ModelRefused, err
+	}
+}
+
+// checkModelCredentialAccepted is checkModelCredential and then what the
+// broker saw of the model API's answers. A broker that does not answer is
+// another row's failure.
+func checkModelCredentialAccepted(ctx context.Context, apiKeyFile, oauthTokenFile string, refused refusalReader) checkResult {
+	r := checkModelCredential(apiKeyFile, oauthTokenFile)
+	if !r.ok {
+		return r
+	}
+	ref, err := refused(ctx)
+	if err != nil {
+		r.detail += "; not asked whether the model API takes it: the broker did not answer"
+		return r
+	}
+	if ref == nil {
+		return r
+	}
+	what, fix := "the API key in "+apiKeyFile, "write a working Console key into it, then run `lever reload`"
+	if oauthTokenFile != "" {
+		what, fix = "the token in "+oauthTokenFile, "mint a new one with `claude setup-token` and write it alone into the file; the next call uses it"
+	}
+	why := "it may have expired or been revoked"
+	if ref.Revoked {
+		why = "it was revoked"
+	}
+	return checkResult{r.name, false, fmt.Sprintf("the model API refuses %s (HTTP %d): %s. No model call has worked since %s (%d refused), so no agent can answer",
+		what, ref.Status, why, ref.Since.Local().Format("2006-01-02 15:04 MST"), ref.Calls), fix}
+}
+
 // checkMcpJsonInTree flags any .mcp.json under the host tree: Claude loads it
 // as project scope in every jailed agent, where its endpoints collide with the
 // brokered user-scope tools lever-agent registers. Unreadable directories are

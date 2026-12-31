@@ -830,7 +830,8 @@ func runRemoteVerb(cmd *cobra.Command, bf BackendFactory, templates []string, as
 		return withAttachExitCode(attachChild(argv, os.Stdin, os.Stdout, os.Stderr))
 	case "health":
 		// What the broker sees, with no agent named in it. The exit status
-		// says whether the manager runs.
+		// says whether the manager runs and the model API takes the
+		// instance's credential.
 		var h broker.HealthResponse
 		if err := operatorGet(ctx, sock, broker.PathOperatorHealth, &h); err != nil {
 			return brokerFail(err, broker.PathOperatorHealth)
@@ -838,7 +839,11 @@ func runRemoteVerb(cmd *cobra.Command, bf BackendFactory, templates []string, as
 		h.Manager = cmp.Or(safeToken(h.Manager), "unknown")
 		printJSONLine(cmd, h)
 		if !h.OK {
-			return cli.WithExitCode(errors.New("agent remote-verb: health: the manager is not running"), 1)
+			why := "the manager is not running"
+			if h.ModelRefused != nil {
+				why = "the model API refuses the instance's credential"
+			}
+			return cli.WithExitCode(errors.New("agent remote-verb: health: "+why), 1)
 		}
 		return nil
 	case "update":

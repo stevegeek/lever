@@ -14,7 +14,8 @@ import (
 // PathOperatorHealth is remote-verb `health` on the operator socket (GET).
 const PathOperatorHealth = "/operator/health"
 
-// HealthResponse answers PathOperatorHealth. OK is that the manager runs.
+// HealthResponse answers PathOperatorHealth. OK is that the manager runs
+// and that the model API does not refuse the credential.
 type HealthResponse struct {
 	OK      bool   `json:"ok"`
 	Manager string `json:"manager"` // its phase: running, suspended, stopped, ...
@@ -23,6 +24,9 @@ type HealthResponse struct {
 		Suspended int `json:"suspended"`
 		Other     int `json:"other"`
 	} `json:"agents"`
+	// ModelRefused is set while the model API refuses the instance's
+	// credential: no agent gets an answer.
+	ModelRefused *ModelRefusal `json:"model_refused,omitempty"`
 	// Memory is the budget for running agents and its use; absent with no
 	// budget.
 	Memory *MemoryTotals `json:"memory,omitempty"`
@@ -60,5 +64,8 @@ func (b *Broker) handleOperatorHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Memory = b.memoryTotals(agents)
+	if out.ModelRefused = b.modelRefusal(); out.ModelRefused != nil {
+		out.OK = false
+	}
 	writeJSON(w, out)
 }

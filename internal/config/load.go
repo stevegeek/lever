@@ -127,9 +127,6 @@ func LoadNoHostChecks(path string) (*App, error) {
 // loadInstance loads b, the config of an instance with a jail, read from
 // path.
 func loadInstance(path string, b []byte) (*App, error) {
-	if err := refuseRemovedKeys(b); err != nil {
-		return nil, err
-	}
 	var app App
 	if err := yaml.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -140,7 +137,7 @@ func loadInstance(path string, b []byte) (*App, error) {
 	if err := refuseUnknownTopKeys(b); err != nil {
 		return nil, err
 	}
-	if err := refuseUnknownAgentKeys(b); err != nil {
+	if err := refuseUnknownBlockKeys(b); err != nil {
 		return nil, err
 	}
 	app.dir = filepath.Dir(path)

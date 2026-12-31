@@ -271,7 +271,7 @@ stop_broker() {
 
 # run_acceptance brings up the current-posture instance and runs the checks,
 # leaving the broker running. A re-run against that broker exercises the
-# idempotent bootstrap latch; a posture switch uses an explicit `lever down`
+# idempotent bootstrap latch; a posture switch uses an explicit `lever destroy`
 # first.
 run_acceptance() {
   if ( cd "$INST" && "$LEVER" acceptance ); then
@@ -602,11 +602,11 @@ kill "$supp_pid" 2>/dev/null || true
 limactl shell "$MACHINE" -- sh -c "pkill -f 'python3 -' 2>/dev/null" 2>/dev/null || true
 
 # 3. Switch to closed posture. Changing egress on a live instance is
-#    unsupported (it would briefly reopen egress), so `lever down` then a
+#    unsupported (it would briefly reopen egress), so `lever destroy` then a
 #    fresh bring-up; the persisted broker CA is reused. Under closed egress
 #    guest DNS is dropped and agents reach the broker by alias IP.
-say "switch posture: lever down (open) then bring up CLOSED"
-( cd "$INST" && "$LEVER" down ) || bad "lever down (open) failed"
+say "switch posture: lever destroy (open) then bring up CLOSED"
+( cd "$INST" && "$LEVER" destroy ) || bad "lever destroy (open) failed"
 write_config closed
 if run_acceptance; then ok "acceptance PASSED (closed egress)"; else bad "acceptance FAILED (closed egress)"; fi
 if egress_closed_in_guest; then ok "LEVER_EGRESS chain is closed (catch-all DROP present)"; else bad "closed posture did not install the catch-all DROP"; fi
@@ -722,16 +722,16 @@ rm -f "$TREE/sub"
 
 say "teardown"
 pkill -f "lever broker serve.*$INST" 2>/dev/null
-if ( cd "$INST" && "$LEVER" down ); then
+if ( cd "$INST" && "$LEVER" destroy ); then
   if limactl list --format '{{.Name}} {{.Status}}' | grep -q "^$MACHINE "; then
-    bad "VM $MACHINE still present after lever down"
+    bad "VM $MACHINE still present after lever destroy"
   else
     ok "VM torn down"
   fi
   ntree="$( cd "$INST" && "$LEVER" tree list 2>/dev/null | grep -c '^[0-9]\{8\}T' )"
-  [ "$ntree" = "3" ] && ok "lever down added a destroy snapshot (3 listed)" || bad "tree list shows $ntree snapshots after lever down, want 3"
+  [ "$ntree" = "3" ] && ok "lever destroy added a destroy snapshot (3 listed)" || bad "tree list shows $ntree snapshots after lever destroy, want 3"
 else
-  bad "lever down failed"
+  bad "lever destroy failed"
 fi
 
 end_phase; phase_name=""

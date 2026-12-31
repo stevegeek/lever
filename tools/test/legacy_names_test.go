@@ -18,9 +18,6 @@ var legacyName = regexp.MustCompile(`(?i)scion`)
 // legacyNameFiles are the files and directories (a trailing "/") the name
 // may appear in.
 var legacyNameFiles = []string{
-	// The refusal of a 1.x config block, and its test.
-	"internal/config/removedkeys.go",
-	"internal/config/removedkeys_test.go",
 	// The changelog and this test.
 	"CHANGELOG.md",
 	"tools/test/legacy_names_test.go",

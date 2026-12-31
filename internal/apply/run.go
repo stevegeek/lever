@@ -593,7 +593,7 @@ func (r *run) mintManagerBootstrap(ctx context.Context, s Step) error {
 		if _, statErr := os.Stat(staged); statErr == nil {
 			return nil
 		}
-		return fmt.Errorf("broker /bootstrap latch already consumed but no bootstrap ticket is staged at %s; a stale broker is likely still running — run `lever down` then retry", staged)
+		return fmt.Errorf("broker /bootstrap latch already consumed but no bootstrap ticket is staged at %s; a stale broker is likely still running — run `lever destroy` then retry", staged)
 	}
 	if err := r.stageTicket(ctx, s.Target, m); err != nil {
 		return err

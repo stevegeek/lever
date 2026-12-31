@@ -167,9 +167,7 @@ printf 'sk-ant-FAKE-stack-%s' "$$" > "$INST/console-api-key"; chmod 600 "$INST/c
 # empty: none), CREW_PEOPLE crew's people (the same), SESSION_ROOMS the
 # session template's rooms, W3MEM worker3's memory. op2 is a second operator
 # (handle op2) and contact3 a contact not on room_contacts. worker2 and
-# worker3 only need to exist and run, so their memory is capped small. There
-# is no landing: and no worker_to_worker: both keys are removed and fail the
-# load.
+# worker3 only need to exist and run, so their memory is capped small. 
 PAIR=1
 BROKER_EXTRA=""
 CONTACT3=contact3@example.com
@@ -1286,10 +1284,10 @@ checkx "with pair removed, worker to worker2 is refused" '[[ "$(wmsg worker work
 write_config "$IMAGE_LINE"
 (cd "$INST" && timeout 900 "$LEVER" reload 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
 checkx "with pair restored, worker to worker2 is sent again" 'sent "$(wmsg worker worker2 stack-e2e-pair)"'
-BROKER_EXTRA=$'  messaging:\n    worker_to_worker: true' write_config "$IMAGE_LINE"
-w2w=$(cd "$INST" && timeout 600 "$LEVER" apply 2>&1); w2w_rc=$?
-echo "      | $(printf '%s' "$w2w" | grep -m1 worker_to_worker | cut -c1-250)"
-checkx "a config with broker.messaging.worker_to_worker fails apply, naming rooms: ($w2w_rc)" '[ "$w2w_rc" != 0 ] && [[ "$w2w" == *"rooms:"* ]]'
+BROKER_EXTRA='  llm_auth: subscription' write_config "$IMAGE_LINE"
+unk=$(cd "$INST" && timeout 600 "$LEVER" apply 2>&1); unk_rc=$?
+echo "      | $(printf '%s' "$unk" | grep -m1 llm_auth | cut -c1-250)"
+checkx "a config with an unknown key under broker: fails apply, naming it ($unk_rc)" '[ "$unk_rc" != 0 ] && [[ "$unk" == *"unknown key \"llm_auth\""* ]]'
 write_config "$IMAGE_LINE"
 # They only had to exist and run: stop them to give the memory back.
 mgr agent stop worker2 | tail -1 | sed 's/^/      | /'

@@ -219,7 +219,7 @@ func TestRunSpentLatchRearmsBeforeTheResume(t *testing.T) {
 
 // TestRunBrokerOnlyLatchedWithoutStagedBootstrapFails: in the broker-only
 // plan a spent latch with no ticket in the tree means a stale broker is
-// being reused, so the mint step fails and points at `lever down`.
+// being reused, so the mint step fails and points at `lever destroy`.
 func TestRunBrokerOnlyLatchedWithoutStagedBootstrapFails(t *testing.T) {
 	tree := t.TempDir() // nothing staged
 	app := &config.App{Name: "demo", Backend: "orbstack", Tree: tree, Manager: config.Manager{Image: "img"}}
@@ -229,7 +229,7 @@ func TestRunBrokerOnlyLatchedWithoutStagedBootstrapFails(t *testing.T) {
 		},
 	}
 	err := Run(context.Background(), app, fillDeps(deps), PlanOpts{BrokerOnly: true})
-	testutil.WantErrContaining(t, err, "lever down")
+	testutil.WantErrContaining(t, err, "lever destroy")
 	if err := StageBootstrapMaterial(tree, BootstrapMaterial{Ticket: "x"}); err != nil {
 		t.Fatal(err)
 	}

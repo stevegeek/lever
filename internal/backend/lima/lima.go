@@ -345,7 +345,7 @@ func (l *Lima) verifyRealizedConfig(ctx context.Context, projectTree string) (re
 		return inst, fmt.Errorf("parse realized config for %q: %w", l.Machine(), err)
 	}
 	if !inst.matchesContainment(projectTree) {
-		return inst, fmt.Errorf("lima VM %q exists with a mismatched containment config (mounts/port-forwards/containerd drifted from the lever template); run 'lever down' then 'lever up' to recreate", l.Machine())
+		return inst, fmt.Errorf("lima VM %q exists with a mismatched containment config (mounts/port-forwards/containerd drifted from the lever template); run 'lever destroy' then 'lever up' to recreate", l.Machine())
 	}
 	return inst, nil
 }

@@ -754,8 +754,7 @@ load error. Sizes take a number of bytes or a unit (`KiB`, `MiB`, `GiB`, `TiB`, 
 ## Conventions & derived values
 
 - **Machine name:** `lever-<name>`. `up`/`apply`/`stop`/`destroy`/`doctor` all agree on this, derived
-  from the config (override on `stop`/`destroy`/`doctor` with `--machine`). `lever down` is a
-  deprecated alias of `destroy`.
+  from the config (override on `stop`/`destroy`/`doctor` with `--machine`).
 - **Worker model inheritance:** a worker with no `model:` runs on `manager.model`; with neither
   set, it runs on lever's default, `claude-opus-5-6`. The model is fixed when
   an agent's record is created, so editing it only affects agents created afterwards. The broker resolves the inheritance once, when it starts, and the hash that

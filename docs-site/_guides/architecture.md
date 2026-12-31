@@ -292,7 +292,7 @@ Three lifecycle verbs, at increasing cost:
   conversation.
 - **`lever destroy`** — delete the jail machine, with every agent home, and remove the agent
   records (`.lever-state/runtime/agents.json`) and the manager's instructions file; `lever up` fully
-  re-provisions. (`lever down` is a deprecated alias.)
+  re-provisions.
 
 ## 6. Agent image & runtime provisioning
 

@@ -214,9 +214,6 @@ func readConfigOnce(path string) ([]byte, os.FileInfo, error) {
 // material, template, image or credential steps of loadInstance apply, nor
 // CheckHost.
 func loadHub(path string, b []byte, fi os.FileInfo) (*App, error) {
-	if err := refuseRemovedKeys(b); err != nil {
-		return nil, err
-	}
 	if err := checkHubTopKeys(b); err != nil {
 		return nil, err
 	}

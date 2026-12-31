@@ -14,6 +14,8 @@ version bump moves the block under the new version heading.
 - **An instance that came from 1.x must have run `lever-upgrade-1x convert-chat` with 2.0.0-beta.1.** Messages imported
   from 1.x that were not converted no longer show, on the page or anywhere else, and this version has no tool to
   convert them.
+- **An unknown key under `broker:` or `manager:` in `lever.yaml` now stops the load**, as elsewhere in the file. It was
+  ignored before. The message names the key and its line: correct or delete it.
 - **Before you upgrade, check with 2.0.0-beta.1**, in each instance's directory:
   - `lever doctor`'s *model credential* row names no agent. An agent it names still has an old token in its container:
     recreate it as the row says. This version does not look for them.
@@ -57,12 +59,15 @@ version bump moves the block under the new version heading.
 ### Removed
 
 - The 1.x upgrade tool, `lever-upgrade-1x`, and the refusal to start an instance that 1.x left. A `scion:` block in
-  `lever.yaml` is still refused.
+  `lever.yaml` is still refused, as an unknown key.
 - The *imported from the old chat* mark, and messages in the form imported from 1.x.
 - The handling of the subscription tokens that older agents held in their containers.
 - The upgrade help between 2.0 pre-releases: the refusal of a `rooms/` directory, the drop of messages queued by an
   older version, and the `lever chat` commands that named their replacement. A chat store of another format is still
   refused.
+- The messages that said what replaced a removed setting (`llm_auth`, `credential_file`, `landing`, `worker_to_worker`,
+  `shared` and others). Each is now refused as an unknown key.
+- `lever down`. It was another name for `lever destroy`, which deletes the VM; `lever stop` keeps it.
 - Workspace archives named `<name>.tar.gz`, and the clean-up of the podman drop-in
   `20-lever-kvm.conf`.
 

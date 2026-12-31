@@ -1504,10 +1504,9 @@ func TestValidateReservesTheOperatorName(t *testing.T) {
 	}
 }
 
-// remote.landing was removed: the key fails the load, enabled or not.
-func TestRemoteLandingRemoved(t *testing.T) {
-	rejectNoHost(t, remoteOn+"  landing: chat\n", "remote.landing was removed")
-	rejectNoHost(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1)+"  landing: console\n", "remote.landing was removed")
+// An unknown key under remote: fails the load, enabled or not.
+func TestRemoteUnknownKey(t *testing.T) {
+	rejectNoHost(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1)+"  landing: console\n", `unknown key "landing"`)
 	rejectNoHost(t, remoteOn+"  landign: chat\n", `unknown key "landign"`)
 }
 

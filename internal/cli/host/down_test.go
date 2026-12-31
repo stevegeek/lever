@@ -96,13 +96,8 @@ func TestDestroyAlsoStopsRemoteProxy(t *testing.T) {
 	}
 }
 
-func TestDestroyCallsTeardown(t *testing.T) { wantTeardownVia(t, "destroy") }
-
-// TestDownAliasCallsTeardown: `lever down` must keep working as a hidden alias
-// of `destroy`.
-func TestDownAliasCallsTeardown(t *testing.T) { wantTeardownVia(t, "down") }
-
-func wantTeardownVia(t *testing.T, verb string) {
+func TestDestroyCallsTeardown(t *testing.T) {
+	const verb = "destroy"
 	t.Helper()
 	sb := &stubBackend{}
 	if _, err := clitest.Exec(t, stubRoot(sb), verb, "--machine", "lever-x"); err != nil {

@@ -160,7 +160,7 @@ tier `contact` and reaches only a running agent whose session started fresh on t
 - **Ids.** One package builds and validates every id, with anchored expressions and fixed lengths.
   Store directories are hashes of ids.
 - **One key, several uses.** Each signed byte string starts with its own line (`lever-card-v1`,
-  `lever-msg-v1`, `lever-msg-v2`, `lever-import-v1`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
+  `lever-msg-v1`, `lever-msg-v2`, `lever-roomrec-v1`), and TLS 1.3 signs its own prefixed
   transcript.
 
 ### 12.4 Rooms with other instances
@@ -291,7 +291,7 @@ keeps the instance local.
 - **Handles.** A derived handle that collides is dropped; an explicit duplicate fails the load. The
   broker refuses to spawn an agent with a person's handle.
 - **History.** An agent reads only rooms it is in, only messages newer than its own life and than
-  its joining of the room, and never an imported row. History is information: only a delivery into
+  its joining of the room. History is information: only a delivery into
   its session that verifies carries authority, and an agent cannot make another agent's ref verify.
 - **Forged first lines and Lever's lines.** Verification is by ref from the sent ledger, to the
   recipient, once. Only the broker writes Lever's own lines, as their own kind, signed; the page

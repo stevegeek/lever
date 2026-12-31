@@ -70,7 +70,7 @@ func wantClass(t *testing.T, name string, v msgVerdict, class identity.Class) {
 	if v.Class != class {
 		t.Errorf("%s: class %v (%s), want %v", name, v.Class, v.Why, class)
 	}
-	if v.forAgents() != (class == identity.ClassCurrent && !v.Imported) {
+	if v.forAgents() != (class == identity.ClassCurrent) {
 		t.Errorf("%s: forAgents %v for class %v", name, v.forAgents(), class)
 	}
 	if v.shown() != (class != identity.ClassDropped) || v.unverifiedMark() != (class == identity.ClassUnverified) {
@@ -370,47 +370,37 @@ func TestVerifyMessageSystemRows(t *testing.T) {
 	wantClass(t, "system row with a tier", verifyMsg(f.alone(t), f.trust(), signedRow(t, f.o, f.id, systemP(o), msgstore.KindSystem, rooms.TierOperator, at)), identity.ClassDropped)
 }
 
-// Imported rows verify as past against the importer's record.
-func TestVerifyMessageImported(t *testing.T) {
+// Rows far older than the record's own time: one a retired key signed is
+// past, and one the key in use signed, over a span that reaches back to it,
+// is current.
+func TestVerifyMessageOldRows(t *testing.T) {
 	old, dir, inst := rcIdentity(t)
 	cur := rotated(t, dir, inst)
 	u := cur.ID()
 	id := ids.Room(u, ids.DirectSlot("dev", "op@x"))
 	oldest := rcT0.Add(-48 * time.Hour)
 	rot := rcT0
-	r := identity.Record{ID: id, Rev: 1, Time: rcAt(time.Hour), Cut: oldest, Members: []identity.Member{{
-		Instance: u, Span: identity.Span{Since: oldest},
-		Keys:   []identity.KeySpan{keySpan(old.PublicKey(), oldest, rot), keySpan(cur.PublicKey(), rot, time.Time{})},
-		Agents: []identity.PartySpan{party("dev", oldest, time.Time{})},
-		People: []identity.PartySpan{party("op@x", oldest, time.Time{})},
-	}}}
+	record := func(trust identity.Trust, keys ...identity.KeySpan) *identity.Record {
+		return signVerified(t, cur, identity.Record{ID: id, Rev: 1, Time: rcAt(time.Hour), Cut: oldest, Members: []identity.Member{{
+			Instance: u, Span: identity.Span{Since: oldest}, Keys: keys,
+			Agents: []identity.PartySpan{party("dev", oldest, time.Time{})},
+			People: []identity.PartySpan{party("op@x", oldest, time.Time{})},
+		}}}, trust, rcAt(time.Hour))
+	}
+	row := func(by *identity.Identity, from ids.Party, at time.Time) msgstore.Message {
+		return signedRow(t, by, id, from, msgstore.KindMsg, "", at)
+	}
 	retired, _ := identity.RetiredKeys{}.Add(old.PublicKey(), oldest, rot, false)
 	trust := identity.Trust{Self: u, SelfKey: cur.PublicKey(), Retired: retired}
-	rec := signVerified(t, cur, r, trust, rcAt(time.Hour))
+	rec := record(trust, keySpan(old.PublicKey(), oldest, rot), keySpan(cur.PublicKey(), rot, time.Time{}))
+	wantClass(t, "by the retired key", verifyMsg(rec, trust, row(old, userP(u, "op@x"), oldest.Add(time.Hour))), identity.ClassPast)
+	wantClass(t, "by the current key", verifyMsg(rec, trust, row(cur, agentP(u, "dev"), rcAt(time.Minute))), identity.ClassCurrent)
+	wantClass(t, "before cut", verifyMsg(rec, trust, row(old, userP(u, "op@x"), oldest.Add(-time.Hour))), identity.ClassDropped)
+	wantClass(t, "by no party", verifyMsg(rec, trust, row(old, userP(u, "nobody@x"), oldest.Add(time.Hour))), identity.ClassDropped)
 
-	v := verifyMsg(rec, trust, importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour)))
-	wantClass(t, "imported by the retired key", v, identity.ClassPast)
-	if !v.Imported || v.forAgents() {
-		t.Errorf("imported: %+v", v)
-	}
-	wantClass(t, "imported by the current key", verifyMsg(rec, trust, importedRow(t, cur, id, agentP(u, "dev"), rcAt(time.Minute))), identity.ClassPast)
-	wantClass(t, "imported before cut", verifyMsg(rec, trust, importedRow(t, old, id, userP(u, "op@x"), oldest.Add(-time.Hour))), identity.ClassDropped)
-	wantClass(t, "imported by no party", verifyMsg(rec, trust, importedRow(t, old, id, userP(u, "nobody@x"), oldest.Add(time.Hour))), identity.ClassDropped)
-	bad := importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour))
-	bad.Tier = rooms.TierOperator
-	wantClass(t, "imported with a tier", verifyMsg(rec, trust, bad), identity.ClassDropped)
-	bad = importedRow(t, old, id, userP(u, "op@x"), oldest.Add(time.Hour))
-	bad.Files = []msgstore.File{{Name: "a.pdf", Size: 3, SHA256: strings.Repeat("a", 64)}}
-	wantClass(t, "imported with a file its signature does not cover", verifyMsg(rec, trust, bad), identity.ClassDropped)
-
-	// In a room the reader does not own, an import is dropped.
-	f := newVfx(t)
-	pTrust := identity.Trust{Self: f.p.ID(), SelfKey: f.p.PublicKey(), Pins: map[string]ed25519.PublicKey{f.o.ID(): f.o.PublicKey()}}
-	shared := identity.Record{ID: f.id, Rev: 1, Time: rcAt(time.Hour), Cut: rcT0, Members: sortMembers([]identity.Member{
-		f.ownEntry(), f.entry(f.p, f.p.PublicKey(), "rev", ""),
-	})}
-	srec := signVerified(t, f.o, shared, pTrust, rcAt(time.Hour))
-	wantClass(t, "import in another owner's room", verifyMsg(srec, pTrust, importedRow(t, f.p, f.id, agentP(f.p.ID(), "rev"), rcAt(time.Minute))), identity.ClassDropped)
+	trust.Retired = identity.RetiredKeys{}
+	rec = record(trust, keySpan(cur.PublicKey(), oldest, time.Time{}))
+	wantClass(t, "one key since the oldest row", verifyMsg(rec, trust, row(cur, userP(u, "op@x"), oldest.Add(time.Hour))), identity.ClassCurrent)
 }
 
 // After a tombstone and a reopen no old row verifies; a span dropped
@@ -501,6 +491,4 @@ func TestVerifyMessageFuture(t *testing.T) {
 	if v.Why != "future" {
 		t.Errorf("why = %q", v.Why)
 	}
-	imp := importedRow(t, f.o, f.id, agentP(o, "dev"), now.Add(time.Hour))
-	wantClass(t, "an imported row from the future", verifyMessage(rec, f.trust(), imp, now), identity.ClassDropped)
 }

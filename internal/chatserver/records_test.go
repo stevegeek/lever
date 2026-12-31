@@ -213,33 +213,6 @@ func TestPostChecks(t *testing.T) {
 	}
 }
 
-// TestImportedRows (2.4): only the owner imports, from a party with a span
-// that holds the row's time, signed in the import form.
-func TestImportedRows(t *testing.T) {
-	f := newRFix(t, nil)
-	f.clock = rt0.Add(48 * time.Hour)
-	f.mustPut(f.o, sign(t, f.o, f.room, 1, f.clock, rt0, ent(f.o, rt0, time.Time{}, "alpha", "op@example.com"),
-		ent(f.m, f.clock, time.Time{}, "beta")))
-	imp := func(by *identity.Identity, from string, at time.Time) msgstore.Message {
-		f.seq++
-		m := msgstore.Message{ID: msgID(by.ID(), f.seq), Room: f.room, From: from, Text: "old", Time: at, Imported: true}
-		m.Sig = by.SignImport(identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text})
-		return m
-	}
-	if a := f.post(f.o, imp(f.o, userP(f.o, "op@example.com"), rt0.Add(time.Hour))); a.code != 200 {
-		t.Fatalf("import = %d %s", a.code, a.body)
-	}
-	if a := f.post(f.m, imp(f.m, agentP(f.m, "beta"), f.clock)); a.code != 403 {
-		t.Fatalf("a member's import = %d %s", a.code, a.body)
-	}
-	if a := f.post(f.o, imp(f.o, userP(f.o, "op@example.com"), rt0.Add(-time.Hour))); a.code != 400 {
-		t.Fatalf("an import before cut = %d %s", a.code, a.body)
-	}
-	if a := f.post(f.o, imp(f.o, agentP(f.o, "nobody"), rt0.Add(time.Hour))); a.code != 403 {
-		t.Fatalf("an import from no span = %d %s", a.code, a.body)
-	}
-}
-
 // TestTombstoneAndReopen: a tombstone drops the room's rows, refuses
 // posts, and is what a member removed by it is served; a reopen at a
 // higher rev, its cut not below the tombstone's, shows no old row.

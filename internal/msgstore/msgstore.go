@@ -93,10 +93,9 @@ type Message struct {
 	To []string `json:"to,omitempty"`
 	// Seq is the store's number for the message in its room: 1, 2, 3 in the
 	// order the room's messages were written, kept across rotation. It is
-	// not signed. Rows written before sequence numbers existed have none
-	// (0).
+	// not signed.
 	Seq uint64 `json:"seq,omitempty"`
-	// Kind is KindMsg or KindSystem; "" on an imported row.
+	// Kind is KindMsg or KindSystem.
 	Kind string    `json:"kind,omitempty"`
 	Text string    `json:"text"`
 	Time time.Time `json:"time"`
@@ -111,11 +110,6 @@ type Message struct {
 	// recipient party. Post takes the first states; SetState moves them.
 	// Server state, not signed.
 	States map[string]string `json:"states,omitempty"`
-	// Imported marks history copied in from the old hub chat by the
-	// upgrade: numbered like any row, signed in the import form (package
-	// identity), with no kind, tier, key, addressees, states or files. It is shown
-	// and never verifies as a delivery or reaches an agent.
-	Imported bool `json:"imported,omitempty"`
 	// Files are the files of a KindMsg message, signed with it (CheckFiles).
 	// Their bytes are the chat server's, never this store's.
 	Files []File `json:"files,omitempty"`
@@ -139,10 +133,10 @@ type Stamp struct {
 
 // Summary is one reader's view of a room.
 type Summary struct {
-	Unread        int         // messages from others after the reader's mark, not imported, at most 99
+	Unread        int         // messages from others after the reader's mark, at most 99
 	Read          string      // the reader's mark
-	LastOwn       *Stamp      // newest message from the reader, not imported
-	LastOther     *Stamp      // newest message from anyone else, not imported
+	LastOwn       *Stamp      // newest message from the reader
+	LastOther     *Stamp      // newest message from anyone else
 	OtherSinceOwn []time.Time // others' messages after LastOwn (all of them when LastOwn is nil)
 }
 
@@ -335,32 +329,31 @@ func TextReason(text string, max int) string {
 // was written, so the next number survives a rotation that leaves no msg
 // line in either file.
 type line struct {
-	K        string            `json:"k"`
-	Room     string            `json:"room"`
-	ID       string            `json:"id,omitempty"`
-	From     string            `json:"from,omitempty"`
-	To       []string          `json:"to,omitempty"`
-	Seq      uint64            `json:"seq,omitempty"`
-	Top      uint64            `json:"top,omitempty"`
-	Kind     string            `json:"kind,omitempty"`
-	Text     string            `json:"text,omitempty"`
-	Time     *time.Time        `json:"time,omitempty"`
-	Tier     string            `json:"tier,omitempty"`
-	Sig      string            `json:"sig,omitempty"`
-	Key      string            `json:"key,omitempty"`
-	Imported bool              `json:"imported,omitempty"`
-	Files    []File            `json:"files,omitempty"`
-	States   map[string]string `json:"states,omitempty"` // msg: the first state of each recipient
-	Party    string            `json:"party,omitempty"`  // delivery: the recipient whose state moves
-	State    string            `json:"state,omitempty"`  // delivery: a State* of Party
-	By       string            `json:"by,omitempty"`     // read: the reader
-	Upto     string            `json:"upto,omitempty"`   // read: the newest message read
+	K      string            `json:"k"`
+	Room   string            `json:"room"`
+	ID     string            `json:"id,omitempty"`
+	From   string            `json:"from,omitempty"`
+	To     []string          `json:"to,omitempty"`
+	Seq    uint64            `json:"seq,omitempty"`
+	Top    uint64            `json:"top,omitempty"`
+	Kind   string            `json:"kind,omitempty"`
+	Text   string            `json:"text,omitempty"`
+	Time   *time.Time        `json:"time,omitempty"`
+	Tier   string            `json:"tier,omitempty"`
+	Sig    string            `json:"sig,omitempty"`
+	Key    string            `json:"key,omitempty"`
+	Files  []File            `json:"files,omitempty"`
+	States map[string]string `json:"states,omitempty"` // msg: the first state of each recipient
+	Party  string            `json:"party,omitempty"`  // delivery: the recipient whose state moves
+	State  string            `json:"state,omitempty"`  // delivery: a State* of Party
+	By     string            `json:"by,omitempty"`     // read: the reader
+	Upto   string            `json:"upto,omitempty"`   // read: the newest message read
 }
 
 func msgLine(m Message) line {
 	t := m.Time
 	return line{K: "msg", Room: m.Room, ID: m.ID, From: m.From, To: m.To, Seq: m.Seq, Kind: m.Kind,
-		Text: m.Text, Time: &t, Tier: m.Tier, Sig: m.Sig, Key: m.Key, Imported: m.Imported, Files: m.Files, States: m.States}
+		Text: m.Text, Time: &t, Tier: m.Tier, Sig: m.Sig, Key: m.Key, Files: m.Files, States: m.States}
 }
 
 // checkPosted checks the fields Post adds: the kind, To, the states, that
@@ -389,20 +382,6 @@ func checkPosted(kind string, to []string, states map[string]string, files []Fil
 		if !validName(p) || !ValidState(st) {
 			return fmt.Errorf("%w: recipient state", ErrInvalid)
 		}
-	}
-	return nil
-}
-
-// checkImported checks what an imported row may carry: no kind, tier, key,
-// addressees, states or files, and a signature of the right shape.
-func checkImported(kind, tier, key string, to []string, states map[string]string, files []File, sig string) error {
-	switch {
-	case kind != "":
-		return fmt.Errorf("%w: an imported row has no kind", ErrInvalid)
-	case tier != "" || key != "" || len(to) != 0 || len(states) != 0 || len(files) != 0:
-		return fmt.Errorf("%w: an imported row has no tier, key, addressees, states or files", ErrInvalid)
-	case sig == "" || len(sig) > maxSig || !sigRE.MatchString(sig):
-		return fmt.Errorf("%w: signature", ErrInvalid)
 	}
 	return nil
 }
@@ -534,57 +513,31 @@ func (rs *roomState) apply(room string, l line) {
 			CheckBody(l.Text, l.Files) != nil || (l.Tier != "" && !tierRE.MatchString(l.Tier)) {
 			return
 		}
-		// A sequence number is new and only grows; a line that breaks the
-		// order is not the store's and is skipped. Stage 1 rows have none.
-		if l.Seq != 0 && l.Seq <= prevTop {
+		// A sequence number is new and only grows; a line with none, or one
+		// that breaks the order, is not the store's and is skipped.
+		if l.Seq <= prevTop || checkPosted(l.Kind, l.To, l.States, l.Files, l.Sig) != nil {
 			return
-		}
-		// An unnumbered row only comes before every numbered one (stage 1
-		// wrote them; Post numbers every row), so numbers never step back
-		// through msgs.
-		if l.Seq == 0 && prevTop != 0 {
-			return
-		}
-		posted := l.Kind != ""
-		switch {
-		case l.Imported:
-			if l.Seq == 0 || checkImported(l.Kind, l.Tier, l.Key, l.To, l.States, l.Files, l.Sig) != nil {
-				return
-			}
-		case posted:
-			if l.Seq == 0 || checkPosted(l.Kind, l.To, l.States, l.Files, l.Sig) != nil {
-				return
-			}
 		}
 		if _, dup := rs.index[l.ID]; dup {
 			return // the first line for an id wins
 		}
 		m := Message{ID: l.ID, Room: rs.name(room), From: rs.name(l.From), Seq: l.Seq, Text: l.Text, Time: l.Time.UTC(),
-			Tier: rs.name(l.Tier), Imported: l.Imported}
-		if l.Imported {
-			m.Sig = l.Sig
+			Tier: rs.name(l.Tier), Kind: rs.name(l.Kind), Sig: l.Sig, Files: l.Files,
+			States: make(map[string]string, len(l.States))}
+		for _, f := range l.Files {
+			rs.mem += int64(len(f.Name)) + fileMem
 		}
-		if posted {
-			m.Kind, m.Sig, m.Files = rs.name(l.Kind), l.Sig, l.Files
-			for _, f := range l.Files {
-				rs.mem += int64(len(f.Name)) + fileMem
-			}
-			for _, p := range l.To {
-				m.To = append(m.To, rs.name(p))
-			}
-			m.States = make(map[string]string, len(l.States))
-			for p, st := range l.States {
-				m.States[rs.name(p)] = rs.name(st)
-			}
+		for _, p := range l.To {
+			m.To = append(m.To, rs.name(p))
 		}
-		if !l.Imported && l.Key != "" {
+		for p, st := range l.States {
+			m.States[rs.name(p)] = rs.name(st)
+		}
+		if l.Key != "" {
 			if !ValidKey(l.Key) {
 				return
 			}
-			k := l.Key
-			if posted {
-				k = postKey(l.From, l.Key)
-			}
+			k := postKey(l.From, l.Key)
 			if _, dup := rs.keys[k]; dup {
 				return
 			}
@@ -1053,9 +1006,7 @@ func (s *Store) appendLine(room, d string, rs *roomState, l line) error {
 // with the same content (every field but Seq and States) answers the
 // stored message, and with other content ErrConflict. A key the room holds
 // the same sender used on another id is ErrKeyReused, answered with the
-// message that holds it; keys are per sender. An imported row (Imported
-// set) is posted the same way and numbered the same way; it carries no
-// kind, tier, key, addressees, states or files.
+// message that holds it; keys are per sender.
 //
 // The store checks shapes only: the id, the room, the parties and the
 // signature are opaque here. The chat server checks whose they are and,
@@ -1064,12 +1015,8 @@ func (s *Store) Post(m Message) (Message, error) {
 	if err := CheckBody(m.Text, m.Files); err != nil {
 		return Message{}, err
 	}
-	check := checkPosted(m.Kind, m.To, m.States, m.Files, m.Sig)
-	if m.Imported {
-		check = checkImported(m.Kind, m.Tier, m.Key, m.To, m.States, m.Files, m.Sig)
-	}
-	if check != nil {
-		return Message{}, check
+	if err := checkPosted(m.Kind, m.To, m.States, m.Files, m.Sig); err != nil {
+		return Message{}, err
 	}
 	switch {
 	case !ValidRoom(m.Room):
@@ -1095,7 +1042,7 @@ func (s *Store) Post(m Message) (Message, error) {
 	m.To = slices.Clone(m.To)
 	m.Files = slices.Clone(m.Files)
 	m.States = maps.Clone(m.States)
-	if m.States == nil && !m.Imported {
+	if m.States == nil {
 		m.States = map[string]string{}
 	}
 	var out Message
@@ -1132,7 +1079,7 @@ func (s *Store) Post(m Message) (Message, error) {
 func samePost(a, b Message) bool {
 	return a.ID == b.ID && a.Room == b.Room && a.From == b.From && slices.Equal(a.To, b.To) &&
 		a.Kind == b.Kind && a.Text == b.Text && a.Time.Equal(b.Time) && a.Tier == b.Tier &&
-		a.Sig == b.Sig && a.Key == b.Key && a.Imported == b.Imported && slices.Equal(a.Files, b.Files)
+		a.Sig == b.Sig && a.Key == b.Key && slices.Equal(a.Files, b.Files)
 }
 
 // clone is m with its own To, Files and States, so a caller cannot change the
@@ -1191,9 +1138,7 @@ func (s *Store) SetState(room, id, party, state string) error {
 // numbered over after, and more says newer ones exist. Otherwise it reads
 // back: the newest messages numbered under before (every message when
 // before is 0) and over after, and more says older ones exist in that
-// range. Messages with no number (rows written before numbers existed) are
-// not paged: no cursor could reach past them. Imported rows are numbered
-// like any other.
+// range.
 func (s *Store) Page(room string, before, after uint64, limit int) ([]Message, bool, error) {
 	if limit <= 0 || limit > maxHistory {
 		limit = maxHistory
@@ -1207,8 +1152,7 @@ func (s *Store) Page(room string, before, after uint64, limit int) ([]Message, b
 	if err != nil {
 		return nil, false, err
 	}
-	// Numbers only grow through msgs, unnumbered rows first, so a search
-	// finds each end, and lo is past every unnumbered row.
+	// Numbers only grow through msgs, so a search finds each end.
 	lo := sort.Search(len(rs.msgs), func(i int) bool { return rs.msgs[i].Seq > after })
 	hi := len(rs.msgs)
 	if before != 0 {
@@ -1263,7 +1207,7 @@ func (s *Store) MarkRead(room, reader, id string) error {
 }
 
 // Summary is reader's view of room: what it has not read, and the newest
-// message on each side. Imported rows count for none of it.
+// message on each side.
 func (s *Store) Summary(room, reader string) (Summary, error) {
 	return s.SummaryWhere(room, reader, nil)
 }
@@ -1291,7 +1235,7 @@ func (s *Store) SummaryWhere(room, reader string, keep func(Message) bool) (Summ
 		sum.Read = rs.msgs[mark].ID
 	}
 	for i, m := range rs.msgs {
-		if m.Imported || keep != nil && !keep(m) {
+		if keep != nil && !keep(m) {
 			continue
 		}
 		if m.From == reader {

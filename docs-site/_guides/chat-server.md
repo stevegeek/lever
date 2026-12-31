@@ -774,7 +774,7 @@ start on it. **The operator moves the old state away and starts again**, and the
 | `message store` | the store directory is yours and not writable by group or others |
 | `chat state` | the format of the chat state, or the refusal line of an earlier pre-release's state |
 | `chat rooms` | own rooms: live, retired, made on the page, deleted, not on the server yet; an own record that does not read, or a server ahead of the local records, fails; a warning at 80 percent of the retired cap |
-| `chat messages` | of the newest rows of each room: current, past (imported), unverified and dropped |
+| `chat messages` | of the newest rows of each room: current, past, unverified and dropped |
 | `message queue` | what waits; messages an earlier pre-release queued; messages for a room this instance does not have |
 | `chat` | whether the running broker has chat on, when the server last answered, messages that failed their checks by room, and per pinned owner the rooms listed, joined and shown, refusals by reason, the fetch budget and an owner whose key is not known yet |
 | `operator record` | `.lever-state/chat-operator-seen.json` is a regular 0600 file of yours |

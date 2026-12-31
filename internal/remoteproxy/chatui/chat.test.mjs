@@ -329,17 +329,6 @@ test('a pending message older than 2 minutes says delivery not confirmed, once i
   assert.deepEqual(notes(), ['fail late: delivery not confirmed', 'fail late: delivery not confirmed', '']);
 });
 
-test('an imported row shows its mark and no read-aloud', async () => {
-  const env = await loadChat(hubWith({ agents: readAloudAgents, history: () => ({ status: 200, body: { messages: [
-    msg(1, { imported: true, text: 'old reply' }), msg(2, { ...MINE, imported: true, text: 'old question', states: { boss: 'failed' } }), msg(3, { text: 'new reply' })] } }) }), { speech: { voices: [{ voiceURI: 'v', name: 'V', lang: 'en', localService: true }] } });
-  const rows = env.els.list.children;
-  assert.equal(rows[0].className, 'msg agent imported c0');
-  assert.deepEqual(rows[0].children.map((c) => c.className), ['meta', 'body', 'mark imported']);
-  assert.equal(rows[0].children[2].textContent, 'imported from the old chat');
-  assert.deepEqual(rows[1].children.map((c) => c.className), ['meta', 'body', 'mark imported'], 'an imported row has no delivery note');
-  assert.deepEqual(rows[2].children.map((c) => c.className), ['meta', 'body', 'speak']);
-});
-
 test('the manager with no hub record: the chat is read, the composer stays off until it runs', async () => {
   const hub = hubWith({ agents: () => roster([BOSS({ state: 'no-record', terminal: undefined, activity: undefined })]), history: () => ({ status: 200, body: { messages: [msg(1)] } }) });
   const env = await loadChat(hub);

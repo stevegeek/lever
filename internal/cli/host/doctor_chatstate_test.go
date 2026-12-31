@@ -176,7 +176,7 @@ func TestDoctorChatRowsPass(t *testing.T) {
 	if !rooms.ok || rooms.fix != "" || !strings.Contains(rooms.detail, "1 live, 0 retired") || !strings.Contains(rooms.detail, "1 not on the chat server yet") {
 		t.Fatalf("chat rooms: %+v", rooms)
 	}
-	if !msgs.ok || msgs.fix != "" || !strings.Contains(msgs.detail, "2 current, 0 past (0 imported), 0 unverified, 0 dropped") {
+	if !msgs.ok || msgs.fix != "" || !strings.Contains(msgs.detail, "2 current, 0 past, 0 unverified, 0 dropped") {
 		t.Fatalf("chat messages: %+v", msgs)
 	}
 	if !queue.ok || queue.fix != "" || queue.detail != "2 waiting (1 room posts, 1 notes)" {

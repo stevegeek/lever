@@ -284,35 +284,6 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the message is older than the room's cut")
 		return
 	}
-	if m.Imported {
-		// 2.4: imported rows only in a room the caller owns, from one of
-		// its parties with a span that holds the row's time.
-		if rv.v != viewOwner {
-			refuse(w, http.StatusForbidden, WordForbidden, "only the room's owner imports")
-			return
-		}
-		if !party(w, who, m.From, "the sender", ids.KindAgent, ids.KindUser) {
-			return
-		}
-		if p, _ := ids.ParseParty(m.From); !rec.PartyAt(p, m.Time) {
-			refuse(w, http.StatusForbidden, WordForbidden, "the sender has no span that holds the row's time")
-			return
-		}
-		if m.Time.After(s.now().Add(identity.RecordSkew)) {
-			refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row is not dated ahead of the server's clock")
-			return
-		}
-		if m.Kind != "" || m.Tier != "" || m.Key != "" || len(m.To) != 0 || len(m.States) != 0 || len(m.Files) != 0 {
-			refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row has no kind, tier, key, addressees, states or files")
-			return
-		}
-		if !identity.VerifyImport(key, identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text}, m.Sig) {
-			refuse(w, http.StatusForbidden, WordForbidden, "the signature does not verify")
-			return
-		}
-		s.storePost(w, rv, who, ten, m, size)
-		return
-	}
 	if d := s.now().Sub(m.Time); d > identity.RecordSkew || d < -identity.RecordSkew {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the message's time is outside the server's clock skew")
 		return

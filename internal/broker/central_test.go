@@ -165,8 +165,7 @@ func TestCentralTwoInstances(t *testing.T) {
 }
 
 // TestCentralHostileStore: what the server's operator writes into an
-// instance's store (a changed text, tier or kind, an unsigned imported
-// row, a message signed by another pinned instance) is dropped and
+// instance's store (a changed text, tier or kind, a message signed by another pinned instance) is dropped and
 // counted; the read path never delivers, however often a message is shown.
 func TestCentralHostileStore(t *testing.T) {
 	w := centralBrokers(t)
@@ -198,12 +197,6 @@ func TestCentralHostileStore(t *testing.T) {
 		m.Text = "signed by B"
 		m.Sig = w.idb.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
 	})
-	imp, _ := ids.NewMessage(w.ida.ID())
-	// An imported row whose signature is not in the import form: planted
-	// by the server, it must be dropped like the rest.
-	if _, err := st.Post(msgstore.Message{ID: imp, Room: id, From: orig.From, Text: "old hub line", Time: orig.Time.Add(-time.Hour), Imported: true, Sig: orig.Sig}); err != nil {
-		t.Fatal(err)
-	}
 	sends := len(w.a.rt.sends())
 	for range 3 {
 		hist, code := w.a.history(t, opLogin, room)
@@ -215,8 +208,8 @@ func TestCentralHostileStore(t *testing.T) {
 	if n := len(w.a.rt.sends()); n != sends {
 		t.Fatalf("reading history sent %d messages", n-sends)
 	}
-	if n := w.a.b.dropped.all()[id]; n < 5 {
-		t.Fatalf("dropped %d, want at least 5", n)
+	if n := w.a.b.dropped.all()[id]; n < 4 {
+		t.Fatalf("dropped %d, want at least 4", n)
 	}
 }
 

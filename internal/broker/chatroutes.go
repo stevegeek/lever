@@ -151,7 +151,7 @@ type ChatReadRequest struct {
 type ChatMessage struct {
 	ID       string `json:"id"`
 	Seq      uint64 `json:"seq,omitempty"`
-	Kind     string `json:"kind,omitempty"` // msg | system; "" for an imported row
+	Kind     string `json:"kind,omitempty"` // msg | system
 	FromKind string `json:"from_kind"`      // agent | user | system | remote
 	// Instance is, for a remote message, the name its instance gives itself:
 	// that instance's own word, shown as text.
@@ -168,8 +168,7 @@ type ChatMessage struct {
 	Time   time.Time `json:"time"`
 	// States is each recipient agent's delivery state: the chat server's
 	// record, information only.
-	States   map[string]string `json:"states,omitempty"`
-	Imported bool              `json:"imported,omitempty"`
+	States map[string]string `json:"states,omitempty"`
 	// Unverified marks a remote message whose sender instance this
 	// instance's config does not vouch for: chat.instances does not pin it,
 	// or the key the server gives it is not the pinned one (and it is not
@@ -365,7 +364,7 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
-	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
+	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time}
 	if len(m.Files) > 0 {
 		v.Files, v.PreviewsOff = b.viewFiles(m)
 		b.places.put(m)

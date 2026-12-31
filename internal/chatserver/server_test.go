@@ -249,7 +249,6 @@ func TestPostRefusals(t *testing.T) {
 		{"recipient a person", rm, func(m *msgstore.Message) { m.States = map[string]string{op: msgstore.StatePending} }, 400},
 		{"bad state", rm, func(m *msgstore.Message) { m.States = map[string]string{alpha: "ok"} }, 400},
 		{"seq set", rm, func(m *msgstore.Message) { m.Seq = 5 }, 400},
-		{"imported", rm, func(m *msgstore.Message) { m.Imported = true }, 400},
 		{"no sig", rm, func(m *msgstore.Message) { m.Sig = "" }, 403},
 		{"bad text", rm, func(m *msgstore.Message) { m.Text = "a‮b" }, 400},
 		{"too long", rm, func(m *msgstore.Message) { m.Text = strings.Repeat("a", msgstore.MaxText+1) }, 400},
@@ -315,61 +314,6 @@ func TestStrictBodies(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != 400 {
 		t.Fatalf("text/plain = %d", rec.Code)
-	}
-}
-
-// TestPostImported: an imported row is an ordinary post by the room's
-// owner: numbered, signed in the import form (the message form is
-// refused), from a user or an agent of the caller, with nothing a message
-// adds.
-func TestPostImported(t *testing.T) {
-	s := handlerServer(t)
-	idn, who, room, from := instID(), local, rm, alpha
-	row := msgstore.Message{ID: msgID(idn.ID(), 1), Room: room, From: from, Text: "an old answer", Time: t0.Add(-time.Minute), Imported: true}
-	importSig := func(m msgstore.Message) string {
-		return idn.SignImport(identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text})
-	}
-	asMessage := row
-	asMessage.Sig = idn.SignMessage(identity.MessageFields{ID: row.ID, Room: row.Room, From: row.From, Time: row.Time, Text: row.Text})
-	if a := do(t, s, who, "POST", postPath(room), asMessage); a.code != 403 {
-		t.Fatalf("message-form signature = %d %s", a.code, a.body)
-	}
-	row.Sig = importSig(row)
-	// The import form does not pass as a message.
-	live := row
-	live.Imported, live.Kind = false, msgstore.KindMsg
-	if a := do(t, s, who, "POST", postPath(room), live); a.code != 403 {
-		t.Fatalf("import-form signature on a message = %d %s", a.code, a.body)
-	}
-	for name, c := range map[string]struct {
-		change func(*msgstore.Message)
-		code   int
-	}{
-		"kind":     {func(m *msgstore.Message) { m.Kind = msgstore.KindMsg }, 400},
-		"tier":     {func(m *msgstore.Message) { m.Tier = "operator" }, 400},
-		"key":      {func(m *msgstore.Message) { m.Key = "k1" }, 400},
-		"to":       {func(m *msgstore.Message) { m.To = []string{from} }, 400},
-		"states":   {func(m *msgstore.Message) { m.States = map[string]string{from: msgstore.StatePending} }, 400},
-		"system":   {func(m *msgstore.Message) { m.From = "system:" + idn.ID() }, 400},
-		"other":    {func(m *msgstore.Message) { m.From = "agent:" + other + "/alpha" }, 403},
-		"tampered": {func(m *msgstore.Message) { m.Text = "another text" }, 403},
-	} {
-		bad := row
-		c.change(&bad)
-		if a := do(t, s, who, "POST", postPath(room), bad); a.code != c.code {
-			t.Errorf("%s = %d %s, want %d", name, a.code, a.body, c.code)
-		}
-	}
-	if a := do(t, s, who, "POST", postPath(room), row); a.code != 200 || !strings.Contains(string(a.body), `"seq":1`) {
-		t.Fatalf("import = %d %s", a.code, a.body)
-	}
-	// Run again: the same row answers its number, nothing is stored twice.
-	if a := do(t, s, who, "POST", postPath(room), row); a.code != 200 || !strings.Contains(string(a.body), `"seq":1`) {
-		t.Fatalf("import again = %d %s", a.code, a.body)
-	}
-	ms, _, _ := s.tenants[who.Instance].store.Page(room, 0, 0, 0)
-	if len(ms) != 1 || !ms[0].Imported || ms[0].Seq != 1 {
-		t.Fatalf("stored = %+v", ms)
 	}
 }
 

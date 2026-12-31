@@ -28,14 +28,8 @@ func testMessage() MessageFields {
 	}
 }
 
-func testImport() ImportFields {
-	m := testMessage()
-	return ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text}
-}
-
 func TestSignedBytesGolden(t *testing.T) {
 	golden(t, "message.golden", MessageBytes(testMessage()))
-	golden(t, "import.golden", ImportBytes(testImport()))
 	m := testMessage()
 	sum := sha256.Sum256([]byte(m.Text))
 	files := sha256.Sum256([]byte("2\n10:report.pdf\n4096\n64:" + strings.Repeat("ab", 32) + "\n0\n" +
@@ -44,10 +38,6 @@ func TestSignedBytesGolden(t *testing.T) {
 		"\nmsg\noperator\n2026-12-13T10:20:30.123456789Z\n" + hex.EncodeToString(sum[:]) + "\n" + hex.EncodeToString(files[:])
 	if got := string(MessageBytes(m)); got != want {
 		t.Fatalf("MessageBytes = %q, want %q", got, want)
-	}
-	wantImp := "lever-import-v1\n" + m.ID + "\n" + m.Room + "\n" + m.From + "\n2026-12-13T10:20:30.123456789Z\n" + hex.EncodeToString(sum[:])
-	if got := string(ImportBytes(testImport())); got != wantImp {
-		t.Fatalf("ImportBytes = %q, want %q", got, wantImp)
 	}
 }
 
@@ -161,41 +151,19 @@ func TestSignMessage(t *testing.T) {
 	}
 }
 
-// One key signs cards, messages and imported rows; no signature passes for
-// another use.
+// One key signs cards and messages; no signature passes for the other use.
 func TestDomainSeparation(t *testing.T) {
 	id := fixedIdentity(t, 1, testUUID)
 	m := testMessage()
-	im := testImport()
 	msgSig := id.SignMessage(m)
-	impSig := id.SignImport(im)
-	if !VerifyImport(id.PublicKey(), im, impSig) {
-		t.Fatal("a signed import does not verify")
-	}
-	if VerifyImport(id.PublicKey(), im, msgSig) {
-		t.Error("a message signature verified as an import")
-	}
-	if VerifyMessage(id.PublicKey(), m, impSig) {
-		t.Error("an import signature verified as a message")
-	}
 	c := id.Card(KindInstance, "home-lab", "")
 	if Verify(id.PublicKey(), MessageBytes(m), c.Sig) || Verify(id.PublicKey(), c.canonical(), msgSig) {
 		t.Error("a card signature and a message signature are interchangeable")
 	}
-	for _, b := range [][]byte{MessageBytes(m), ImportBytes(im), c.canonical()} {
+	for _, b := range [][]byte{MessageBytes(m), c.canonical()} {
 		if !strings.HasPrefix(string(b), "lever-") {
 			t.Errorf("signed bytes %q do not start with their own line", b)
 		}
-	}
-	changed := im
-	changed.Text = "other"
-	if VerifyImport(id.PublicKey(), changed, impSig) {
-		t.Error("a changed import verifies")
-	}
-	changed = im
-	changed.Room = changed.Room + "\nx"
-	if VerifyImport(id.PublicKey(), changed, impSig) {
-		t.Error("an import with a newline verifies")
 	}
 }
 

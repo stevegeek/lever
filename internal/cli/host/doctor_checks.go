@@ -2192,9 +2192,8 @@ func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string, l
 }
 
 // checkChatMessages is the doctor row of the rows of the rooms with a
-// record: how many of the newest rows are current, past
-// (imported among them), unverified or dropped; rows of a room with no
-// record fail.
+// record: how many of the newest rows are current, past, unverified or
+// dropped; rows of a room with no record fail.
 func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResult {
 	const name = "chat messages"
 	if rep == nil {
@@ -2204,8 +2203,8 @@ func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResul
 		return checkResult{name, false, "the chat store cannot be read: " + termsafe.Sanitize(boundedField(rep.StoreError)), "check " + st.ChatStore()}
 	}
 	r := rep.Rows
-	detail := fmt.Sprintf("of the newest %d rows of each room: %d current, %d past (%d imported), %d unverified, %d dropped",
-		doctorChatRows, r[identity.ClassCurrent], r[identity.ClassPast], rep.Imported, r[identity.ClassUnverified], r[identity.ClassDropped])
+	detail := fmt.Sprintf("of the newest %d rows of each room: %d current, %d past, %d unverified, %d dropped",
+		doctorChatRows, r[identity.ClassCurrent], r[identity.ClassPast], r[identity.ClassUnverified], r[identity.ClassDropped])
 	if rep.Orphans > 0 {
 		return checkResult{name, false, fmt.Sprintf("%d room(s) in the chat store have rows and no record here, so no one is shown them; %s", rep.Orphans, detail),
 			"if " + stateRel(st, st.ChatStore()) + "/ is not this state directory's, move " + st.ChatDir() + " away"}

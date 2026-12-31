@@ -368,8 +368,7 @@ func TestChatHistoryJoinBound(t *testing.T) {
 }
 
 // Each message carries its sender's kind and a person's tier, people are
-// named by handle and never by login in any tool answer, an imported row is
-// never returned, and the note says history is information.
+// named by handle and never by login in any tool answer, and the note says history is information.
 func TestChatHistoryKindsTiersAndNoLogin(t *testing.T) {
 	f := chatBroker(t, withNamed(rooms.Named{Name: "docs", Members: []string{"assistant", "scratch", "worker"}, People: []string{opLogin, contactLogin}}))
 	now := time.Now()
@@ -378,19 +377,6 @@ func TestChatHistoryKindsTiersAndNoLogin(t *testing.T) {
 	seedMsg(t, f.b, "room:docs", rooms.Agent("worker"), now.Add(-2*time.Minute), "@op done", rooms.User(opLogin))
 	if err := f.b.postSystem(context.Background(), "room:docs", "op added scratch"); err != nil {
 		t.Fatal(err)
-	}
-	// An imported row, signed as an import: the page may show it, no tool.
-	f.chat.mu.Lock()
-	f.chat.tamper = func(msgs []msgstore.Message) []msgstore.Message {
-		id, _ := ids.NewMessage(testID.ID())
-		imp := msgstore.Message{ID: id, Room: f.id("room:docs"), From: f.b.fullParty(rooms.User(opLogin)), Text: "an old hub row",
-			Time: now.Add(-time.Minute).UTC(), Imported: true}
-		imp.Sig = testID.SignImport(identity.ImportFields{ID: imp.ID, Room: imp.Room, From: imp.From, Time: imp.Time, Text: imp.Text})
-		return append(slices.Clone(msgs), imp)
-	}
-	f.chat.mu.Unlock()
-	if op, _ := f.history(t, opLogin, "room:docs"); !slices.ContainsFunc(op.Messages, func(m ChatMessage) bool { return m.Imported }) {
-		t.Fatal("the fixture's imported row does not pass acceptMessage")
 	}
 	h, raw := historyAs(t, f.b, "scratch", wire.ChatHistoryRequest{Room: "docs"})
 	want := []wire.ChatHistoryMessage{
@@ -433,8 +419,8 @@ func TestChatHistoryKindsTiersAndNoLogin(t *testing.T) {
 		t.Fatalf("verify %s", verify)
 	}
 	for name, body := range map[string]string{"history": raw, "rooms": roomsRaw, "send": string(sent), "verify": verify} {
-		if strings.Contains(body, "@example") || strings.Contains(body, "an old hub row") {
-			t.Errorf("%s answer holds a login or an imported row: %s", name, body)
+		if strings.Contains(body, "@example") {
+			t.Errorf("%s answer holds a login: %s", name, body)
 		}
 	}
 	if !strings.Contains(string(sent), `"handles":[`) {
@@ -649,18 +635,6 @@ func TestChatHistoryUnreadAfterAShortRead(t *testing.T) {
 	}
 }
 
-// seedImported stores an imported row from p in the room key at at.
-func seedImported(t *testing.T, b *Broker, key string, p rooms.Party, at time.Time, text string) {
-	t.Helper()
-	recordSince(t, b, key, at)
-	id, _ := ids.NewMessage(testID.ID())
-	m := msgstore.Message{ID: id, Room: b.roomID(key), From: b.fullParty(p), Text: text, Time: at.UTC(), Imported: true}
-	m.Sig = testID.SignImport(identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text})
-	if _, err := chatOf(t, b).st.Post(m); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // pages reads the room as scratch with limit until more is false.
 func pages(t *testing.T, f *chatFixture, key string, limit int) [][]string {
 	t.Helper()
@@ -678,33 +652,34 @@ func pages(t *testing.T, f *chatFixture, key string, limit int) [][]string {
 	return nil
 }
 
-// Imported rows are never shown, and paging goes on across them: a newest
-// page of imported rows only, and imported rows numbered before every post.
-func TestChatHistoryPagesAcrossImportedRows(t *testing.T) {
-	f := chatBroker(t)
+// A contact's posts are not shown while fenced, and paging goes on across
+// them: a newest page of them only, and some numbered before every other.
+func TestChatHistoryPagesAcrossFencedPosts(t *testing.T) {
+	f := chatBroker(t, withNamed(
+		rooms.Named{Name: "newest", Members: []string{"scratch"}, People: []string{opLogin, contactLogin}},
+		rooms.Named{Name: "low", Members: []string{"scratch"}, People: []string{opLogin, contactLogin}}))
+	f.b.contactSession = func(string) error { return errors.New("stale") }
 	base := time.Now().Add(-time.Hour)
-	// Imported rows numbered after the posts: the first three server pages
-	// hold nothing the agent may read.
-	newest := rooms.DirectKey("scratch", opLogin)
+	// The fenced posts come last: the first three server pages hold nothing
+	// the agent may read.
+	const newest, low = "room:newest", "room:low"
 	for i := range 5 {
 		seedMsg(t, f.b, newest, rooms.User(opLogin), base.Add(time.Duration(i)*time.Second), fmt.Sprint("l", i))
 	}
 	for i := range 11 {
-		seedImported(t, f.b, newest, rooms.User(opLogin), base.Add(time.Minute+time.Duration(i)*time.Second), "imported")
+		seedMsg(t, f.b, newest, rooms.User(contactLogin), base.Add(time.Minute+time.Duration(i)*time.Second), "fenced")
 	}
 	if got := pages(t, f, newest, 3); fmt.Sprint(got) != "[[l4 l3 l2] [l1 l0]]" {
-		t.Fatalf("newest imported: %v", got)
+		t.Fatalf("fenced last: %v", got)
 	}
-	// Imported rows numbered first, as an upgrade leaves them.
-	low := rooms.DirectKey("scratch", contactLogin)
 	for i := range 3 {
-		seedImported(t, f.b, low, rooms.User(contactLogin), base.Add(time.Duration(i)*time.Second), "imported")
+		seedMsg(t, f.b, low, rooms.User(contactLogin), base.Add(time.Duration(i)*time.Second), "fenced")
 	}
 	for i := range 5 {
-		seedMsg(t, f.b, low, rooms.User(contactLogin), base.Add(time.Minute+time.Duration(i)*time.Second), fmt.Sprint("p", i))
+		seedMsg(t, f.b, low, rooms.User(opLogin), base.Add(time.Minute+time.Duration(i)*time.Second), fmt.Sprint("p", i))
 	}
 	if got := pages(t, f, low, 2); fmt.Sprint(got) != "[[p4 p3] [p2 p1] [p0]]" {
-		t.Fatalf("imported first: %v", got)
+		t.Fatalf("fenced first: %v", got)
 	}
 	// Paging back moves no read mark; a newest page that holds every
 	// message does.

@@ -365,7 +365,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 	case v.Class != identity.ClassCurrent:
 		f.drop(fr.id, v.Class.String()) // page-only, never for an agent
 		return
-	case v.System || v.Imported || m.Kind != msgstore.KindMsg:
+	case v.System || m.Kind != msgstore.KindMsg:
 		return
 	case !v.SpanOpen:
 		f.drop(fr.id, "sender left")

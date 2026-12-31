@@ -1229,9 +1229,9 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 			// there is no page before this one for it. This takes sequence
 			// order for time order, which holds for this instance's own
 			// rows only (this broker signs a post just before the server
-			// numbers it); an imported row (an old time, a new number)
-			// breaks it, but rows are imported only into rooms of two,
-			// which have no join bound.
+			// numbers it). A row carried over from 1.x may break it (an old
+			// time, a new number), but only rooms of two hold such rows,
+			// and they have no join bound.
 			cut, more = true, false
 			continue
 		}

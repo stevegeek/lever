@@ -992,7 +992,7 @@ const (
 // accept checks one row of the room id (own, or of another owner) against
 // its record (verifyMessage) and returns it in its local form, and whether
 // an agent may see it as a row of the room (class current, of this
-// instance, not imported). A room with no record has no row.
+// instance). A room with no record has no row.
 //
 // A row of another instance is shown to people only here: its sender is
 // "remote:<instance>/<agent>" or the person's remote kind (as this

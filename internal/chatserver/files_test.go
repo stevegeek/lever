@@ -159,12 +159,6 @@ func TestFilePostRefusals(t *testing.T) {
 	if a := f.post(f.m, m); a.code != 403 {
 		t.Errorf("a list changed after the signature = %d %s", a.code, a.body)
 	}
-	imp := msgstore.Message{ID: msgID(f.o.ID(), 900), Room: f.room, From: agentP(f.o, "alpha"), Text: "old", Time: f.clock, Imported: true,
-		Files: []msgstore.File{ref("a.txt", other)}}
-	imp.Sig = f.o.SignImport(identity.ImportFields{ID: imp.ID, Room: imp.Room, From: imp.From, Time: imp.Time, Text: imp.Text})
-	if a := f.post(f.o, imp); a.code != 400 {
-		t.Errorf("an imported row with files = %d %s", a.code, a.body)
-	}
 	if texts, _ := f.history(f.o, f.room); len(texts) != 0 {
 		t.Fatalf("a refused post was stored: %q", texts)
 	}

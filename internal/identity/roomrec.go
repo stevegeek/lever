@@ -26,7 +26,7 @@ import (
 )
 
 // roomRecDomain starts a record's signed bytes. It is distinct from every
-// other signed or hashed domain (lever-msg-v1, lever-msg-v2, lever-import-v1,
+// other signed or hashed domain (lever-msg-v1, lever-msg-v2,
 // lever-card-v1, and the room id hash lever-room-v1).
 const roomRecDomain = "lever-roomrec-v1\n"
 

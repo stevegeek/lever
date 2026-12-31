@@ -94,8 +94,7 @@ func TestPostRefusesFiles(t *testing.T) {
 	white.Files = []File{good}
 	system := posted(1, "started")
 	system.Kind, system.Tier, system.Files = KindSystem, "", []File{good}
-	imported := Message{ID: msgID(1), Room: pRoom, From: pOp, Text: "old", Time: t0, Sig: sig, Imported: true, Files: []File{good}}
-	for name, m := range map[string]Message{"white space for a text": white, "a system message": system, "an imported row": imported} {
+	for name, m := range map[string]Message{"white space for a text": white, "a system message": system} {
 		if _, err := s.Post(m); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v, want ErrInvalid", name, err)
 		}

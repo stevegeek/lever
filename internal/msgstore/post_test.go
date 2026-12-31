@@ -131,7 +131,6 @@ func TestPostRefuses(t *testing.T) {
 		"bad state":       func(m *Message) { m.States = map[string]string{pA: "ok"} },
 		"seq set":         func(m *Message) { m.Seq = 9 },
 		"zero time":       func(m *Message) { m.Time = time.Time{} },
-		"imported":        func(m *Message) { m.Imported = true },
 		"bad id":          func(m *Message) { m.ID = "x" },
 		"empty text":      func(m *Message) { m.Text = " " },
 		"control in text": func(m *Message) { m.Text = "a\x1b[201~b" },
@@ -347,52 +346,6 @@ func TestQueuedNeverPending(t *testing.T) {
 	}
 	if err := s.SetState(pRoom, m.ID, pA, StateQueued); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestPageSkipsUnnumbered: stage 1 rows have no number and are not paged,
-// so no page reports more it cannot reach; a numbered page after them is
-// whole.
-func TestPageSkipsUnnumbered(t *testing.T) {
-	s := open(t)
-	if err := os.MkdirAll(hashDir(s, pRoom), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(hashDir(s, pRoom), roomFile), []byte(pRoom+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tm := t0
-	b, _ := json.Marshal(line{K: "msg", Room: pRoom, ID: msgID(900), From: pOp, Text: "old", Time: &tm})
-	if err := os.WriteFile(filepath.Join(hashDir(s, pRoom), logFile), append(b, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	post(t, s, posted(1, "one"))
-	post(t, s, posted(2, "two"))
-	for _, c := range []struct{ before, after uint64 }{{0, 0}, {3, 0}, {0, 0}} {
-		ms, more, err := s.Page(pRoom, c.before, c.after, 2)
-		if err != nil || more || strings.Join(texts(ms), ",") != "one,two" {
-			t.Fatalf("Page(%d, %d) = %q, %v, %v", c.before, c.after, texts(ms), more, err)
-		}
-	}
-	if ms, _, _ := historyOf(s, pRoom); len(ms) != 3 {
-		t.Fatalf("History lost the stage 1 row: %d", len(ms))
-	}
-}
-
-// TestUnnumberedAfterNumberedSkipped: an unnumbered log row after a
-// numbered one is not the store's, and is skipped on load.
-func TestUnnumberedAfterNumberedSkipped(t *testing.T) {
-	s := open(t)
-	post(t, s, posted(1, "one"))
-	p := filepath.Join(hashDir(s, pRoom), logFile)
-	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-	tm := t0
-	b, _ := json.Marshal(line{K: "msg", Room: pRoom, ID: msgID(2), From: pOp, Text: "late", Time: &tm})
-	f.Write(append(b, '\n'))
-	f.Close()
-	s2, _ := Open(s.dir)
-	if ms, _, _ := historyOf(s2, pRoom); strings.Join(texts(ms), ",") != "one" {
-		t.Fatalf("texts = %q", texts(ms))
 	}
 }
 

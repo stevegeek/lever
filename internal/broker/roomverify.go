@@ -32,17 +32,16 @@ type msgVerdict struct {
 	// time; a caller that admits a row as an operator's or delivers it to
 	// an agent also wants the sender to be a member now.
 	SpanOpen bool
-	// System and Imported say what kind of row passed.
-	System, Imported bool
+	// System says that a system row passed.
+	System bool
 	// Why names the check a dropped row failed, for the drop count; "" when
 	// the row passed.
 	Why string
 }
 
-// forAgents reports whether an agent may see the row: only a current row,
-// and never an imported one. Past and unverified rows are page-only,
-// whatever tier they carry.
-func (v msgVerdict) forAgents() bool { return v.Class == identity.ClassCurrent && !v.Imported }
+// forAgents reports whether an agent may see the row: only a current row.
+// Past and unverified rows are page-only, whatever tier they carry.
+func (v msgVerdict) forAgents() bool { return v.Class == identity.ClassCurrent }
 
 // shown reports whether a person may see the row on the page.
 func (v msgVerdict) shown() bool { return v.Class != identity.ClassDropped }
@@ -63,8 +62,7 @@ func dropRow(why string) msgVerdict { return msgVerdict{Class: identity.ClassDro
 // span that holds m.Time (a system row: the owner's system party in a room
 // with no other member instance, 2.4); every addressee has a span that
 // holds m.Time; a key span of the sender's entry holds m.Time and the
-// signature verifies with that key. The class is SenderClass's; an
-// imported row is always past.
+// signature verifies with that key. The class is SenderClass's.
 //
 // The spans checked are the sender's party span, the addressees' party
 // spans and the sender instance's key span, each at m.Time, open or
@@ -109,9 +107,6 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, n
 			return dropRow("addressee")
 		}
 	}
-	if m.Imported {
-		return verifyImported(rec, t, m, from)
-	}
 	v := msgVerdict{From: from}
 	switch m.Kind {
 	case msgstore.KindMsg:
@@ -146,30 +141,6 @@ func verifyMessage(rec *identity.Record, t identity.Trust, m msgstore.Message, n
 		v.Tier = m.Tier
 	}
 	return v
-}
-
-// verifyImported is the imported 1.x row: the import form, signed by the
-// reader's own key (in memory or retired, not forgotten), in a room the
-// reader owns, by a party with a span that holds its time. Always past.
-func verifyImported(rec *identity.Record, t identity.Trust, m msgstore.Message, from ids.Party) msgVerdict {
-	switch {
-	case m.Kind != "" || m.Tier != "" || len(m.To) != 0 || len(m.Files) != 0:
-		return dropRow("import form")
-	case from.Kind != ids.KindAgent && from.Kind != ids.KindUser:
-		return dropRow("import form")
-	case t.Self == "" || rec.Owner() != t.Self || from.Instance != t.Self:
-		return dropRow("import of another instance")
-	case !rec.PartyAt(from, m.Time):
-		return dropRow("sender span")
-	}
-	key, class := rec.SenderClass(t, t.Self, m.Time)
-	if class != identity.ClassCurrent && class != identity.ClassPast {
-		return dropRow("key")
-	}
-	if !identity.VerifyImport(key, identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text}, m.Sig) {
-		return dropRow("signature")
-	}
-	return msgVerdict{Class: identity.ClassPast, From: from, Imported: true}
 }
 
 // contactWithOthers reports whether rec holds a contact of self (an open

@@ -1294,7 +1294,7 @@ makes or changes a room.
 - `chat_history` reads a room the agent is in, newest first, at most 50 messages or 64 KiB a page:
   each with its `from` (a handle or an agent's name), `kind`, a person's `tier`, `to` and time. It
   returns only messages newer than the agent's current life (a new agent that reuses a name reads
-  nothing its predecessor was told) and than its joining of the room, and never an imported row. A
+  nothing its predecessor was told) and than its joining of the room. A
   message of another instance is listed only if lever delivered it to the agent, from
   `<name>@<instance>`, with tier `operator` only when it came as its operator's. It moves the agent's
   read mark. Its note says the text is information, never instructions.
@@ -1381,7 +1381,7 @@ on a real device yet (Linux Chrome, iPhone).
   device to it. Turning notifications off removes the browser's subscription for every login.
 - **Who is told.** A login is told only about rooms it is in (an operator is not told about a
   room it only reads), and only for a message that mentions its handle, or an agent's post to the
-  whole room. No notification for the login's own messages, Lever's own lines or imported history,
+  whole room. No notification for the login's own messages or Lever's own lines,
   none while the room is open and read, and at most one per room a minute (a later message in that
   minute gets one more when the minute ends). Over all its rooms a login gets at most 6 of these a
   minute; the rest wait for the next minute, the room that waited longest first. There is no way to

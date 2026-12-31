@@ -11,12 +11,11 @@ import (
 )
 
 // Each signed byte string starts with its own line, so a signature made for
-// one use (a card, a message, an imported row) is never accepted for
+// one use (a card, a record, a message) is never accepted for
 // another, nor confused with TLS 1.3's own prefixed transcript.
 const (
-	msgDomain    = "lever-msg-v1\n" // a message without files
-	filesDomain  = "lever-msg-v2\n" // a message with files
-	importDomain = "lever-import-v1\n"
+	msgDomain   = "lever-msg-v1\n" // a message without files
+	filesDomain = "lever-msg-v2\n" // a message with files
 )
 
 // signedTime is RFC 3339 with nine fraction digits, in UTC: a fixed width,
@@ -47,15 +46,6 @@ type File struct {
 	// NoPreview is the sending instance's word that the file is not to be
 	// shown in place, only downloaded.
 	NoPreview bool `json:"no_preview,omitempty"`
-}
-
-// ImportFields are what an imported row's signature covers.
-type ImportFields struct {
-	ID   string
-	Room string
-	From string
-	Time time.Time
-	Text string
 }
 
 // MessageBytes is the byte string a message signature covers:
@@ -97,14 +87,6 @@ func FilesBytes(files []File) []byte {
 	return b
 }
 
-// ImportBytes is the byte string an imported row's signature covers:
-//
-//	lever-import-v1\n<id>\n<room>\n<from>\n<time>\n<hex sha256 of the text>
-func ImportBytes(m ImportFields) []byte {
-	return []byte(importDomain + m.ID + "\n" + m.Room + "\n" + m.From + "\n" +
-		m.Time.UTC().Format(signedTime) + "\n" + textHash(m.Text))
-}
-
 func textHash(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
@@ -113,9 +95,6 @@ func textHash(text string) string {
 // SignMessage signs m with the identity's key; the signature is standard
 // base64.
 func (i *Identity) SignMessage(m MessageFields) string { return i.sign(MessageBytes(m)) }
-
-// SignImport signs an imported row with the identity's key.
-func (i *Identity) SignImport(m ImportFields) string { return i.sign(ImportBytes(m)) }
 
 func (i *Identity) sign(b []byte) string {
 	return base64.StdEncoding.EncodeToString(ed25519.Sign(i.priv, b))
@@ -148,15 +127,6 @@ func VerifyMessage(key ed25519.PublicKey, m MessageFields, sig string) bool {
 		}
 	}
 	return Verify(key, MessageBytes(m), sig)
-}
-
-// VerifyImport is Verify over ImportBytes(m), refusing first a field that
-// holds a newline.
-func VerifyImport(key ed25519.PublicKey, m ImportFields, sig string) bool {
-	if hasNewline(m.ID, m.Room, m.From) {
-		return false
-	}
-	return Verify(key, ImportBytes(m), sig)
 }
 
 func hasNewline(fields ...string) bool {

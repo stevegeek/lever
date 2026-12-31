@@ -9,6 +9,23 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **Be on 2.0.0-beta.1 first.** This version reads only what 2.0.0-beta.1 writes. From an earlier 2.0 pre-release or
+  from 1.x, upgrade to 2.0.0-beta.1 and run it once, then upgrade to this version.
+- **An instance that came from 1.x must have run `lever-upgrade-1x convert-chat` with 2.0.0-beta.1.** Messages imported
+  from 1.x that were not converted no longer show, on the page or anywhere else, and this version has no tool to
+  convert them.
+- **Before you upgrade, check with 2.0.0-beta.1**, in each instance's directory:
+  - `lever doctor`'s *model credential* row names no agent. An agent it names still has an old token in its container:
+    recreate it as the row says. This version does not look for them.
+  - In `.lever-state/agents.json`, the `dir_id` of every agent that is not destroyed starts with `fs:` or `dev:`. For
+    one that does not, `lever worker resume NAME` records it anew, and `lever agent rebind NAME --force` does when the
+    resume is refused with "its device number changed". This version refuses such an agent and has no rebind.
+- You can delete these from `.lever-state/` by hand, since nothing reads them any more: `msgstore/`, `rooms/`,
+  `controller.pat`, `hub-identity.json` and `upgrade/`. On a hub, delete `rooms/` before you start it. Also unread now:
+  `agent-archives/<name>.tar.gz`, the workspace of an agent destroyed before archives had a directory each; unpack what
+  you want to keep.
+- **To go back to 2.0.0-beta.1, restore `.lever-state` from a copy** made before the upgrade: it refuses the agent
+  records file this version writes.
 - **Every instance must rebuild its agent image** (`make lever-image`): the jail ABI is now 43. Then restart each
   instance (`lever stop && lever up`).
 - **Upgrade a hub no later than its instances.** A chat server of 2.0.0-beta.1 refuses the new state `question`, and then
@@ -34,6 +51,19 @@ version bump moves the block under the new version heading.
 
 - Messages that waited for a question in the terminal go out as soon as the agent goes on, not only at the next look
   30 seconds later.
+- `lever-manager msg list` no longer marks Lever's own events as an agent's words.
+
+### Removed
+
+- The 1.x upgrade tool, `lever-upgrade-1x`, and the refusal to start an instance that 1.x left. A `scion:` block in
+  `lever.yaml` is still refused.
+- The *imported from the old chat* mark, and messages in the form imported from 1.x.
+- The handling of the subscription tokens that older agents held in their containers.
+- The upgrade help between 2.0 pre-releases: the refusal of a `rooms/` directory, the drop of messages queued by an
+  older version, and the `lever chat` commands that named their replacement. A chat store of another format is still
+  refused.
+- `lever agent rebind`, workspace archives named `<name>.tar.gz`, and the clean-up of the podman drop-in
+  `20-lever-kvm.conf`.
 
 ## [2.0.0-beta.1] - 2026-12-30
 

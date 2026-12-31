@@ -7,10 +7,14 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-beta.3] - 2026-12-31
+
 ### Upgrade
 
-- **Upgrade a hub no later than its instances.** An older chat server refuses the new state `refused`, and then shows no
-  state for the agents of an instance whose credential is refused.
+- **No agent image rebuild from 2.0.0-beta.2:** the jail ABI is still 43. Restart each instance
+  (`lever stop && lever start`) and each hub's service.
+- **Upgrade a hub no later than its instances.** A chat server of 2.0.0-beta.2 refuses the new state `refused`, and then
+  shows no state for the agents of an instance whose credential is refused.
 
 ### Added
 

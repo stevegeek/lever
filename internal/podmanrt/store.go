@@ -26,18 +26,6 @@ import (
 // FileVersion is the only records file version this code reads or writes.
 const FileVersion = 1
 
-// Migration gate values (File.Migration). The gate is per agent:
-//
-//   - pending: no migration has read the hub yet. Every agent waits.
-//   - partial: a migration read the hub. Only the agents in File.Unmoved
-//     wait; every other agent works.
-//   - done: no agent waits.
-const (
-	MigrationPending = "pending"
-	MigrationPartial = "partial"
-	MigrationDone    = "done"
-)
-
 // Record kinds.
 const (
 	KindWorker  = "worker"
@@ -67,13 +55,18 @@ const (
 
 // File is the whole records file, <state>/runtime/agents.json.
 type File struct {
-	Version   int    `json:"version"`
-	Migration string `json:"migration"`
-	// Unmoved are the agents the hub still holds that the migration has not
-	// adopted. Only a partial gate has any.
-	Unmoved []string `json:"unmoved,omitempty"`
+	Version int      `json:"version"`
 	Agents  []Record `json:"agents"`
+
+	Migration ignored `json:"migration,omitzero"`
+	Unmoved   ignored `json:"unmoved,omitzero"`
 }
+
+// ignored is a key only 2.0.0-beta.1 writes: it loads whatever it holds,
+// means nothing and is never written.
+type ignored struct{}
+
+func (*ignored) UnmarshalJSON([]byte) error { return nil }
 
 // Record is one agent's desired state. Everything that shapes a worker's or
 // a spawned agent's container (image, workspace, mounts, env, limits, model)
@@ -114,19 +107,12 @@ type Record struct {
 	// Input (a spawned agent's only): its workspace's InputDir is the input
 	// its spawner named, bound over itself read-only at every start.
 	Input bool `json:"input,omitempty"`
-	// HubDeletePending (manager only): lever-upgrade-1x import adopted this
-	// record while the 1.x install still holds the manager's, and with it a
-	// credential that works. No start is made until the import confirms
-	// that record gone and clears it (ReleaseManagerHold).
-	HubDeletePending bool `json:"hub_delete_pending,omitempty"`
 	// Command and Run are a command run's (KindCommand) only.
 	Command []string `json:"command,omitempty"`
 	Run     *Run     `json:"run,omitempty"`
-	// OldLLMAuth is the auth mode in a record from an older lever. It has no
-	// effect on a start. Load keeps only oldTokenMode, which put the
-	// subscription token in the container: it stays until that container is
-	// gone (oldtoken.go).
-	OldLLMAuth string `json:"llm_auth,omitempty"`
+
+	LLMAuth          ignored `json:"llm_auth,omitzero"`
+	HubDeletePending ignored `json:"hub_delete_pending,omitzero"`
 }
 
 // Run is a command run's own state.
@@ -162,11 +148,10 @@ type Mount struct {
 }
 
 var (
-	ErrNoRecord         = errors.New("podmanrt: no record")
-	ErrExists           = errors.New("podmanrt: the agent already has a record")
-	ErrBusy             = fmt.Errorf("podmanrt: %w", agentrt.ErrAgentBusy)
-	ErrNameTaken        = errors.New("podmanrt: a container lever did not make has the agent's name")
-	ErrMigrationPending = fmt.Errorf("podmanrt: %w", agentrt.ErrMigrationPending)
+	ErrNoRecord  = errors.New("podmanrt: no record")
+	ErrExists    = errors.New("podmanrt: the agent already has a record")
+	ErrBusy      = fmt.Errorf("podmanrt: %w", agentrt.ErrAgentBusy)
+	ErrNameTaken = errors.New("podmanrt: a container lever did not make has the agent's name")
 )
 
 // maxFileBytes caps a read of the records file. A few hundred agents fit in
@@ -211,14 +196,13 @@ func OpenStore(path, lockPath string) (*Store, error) {
 	return &Store{path: path, lockPath: lockPath}, nil
 }
 
-// Load reads the file. An absent file is Version 1 with the migration
-// pending. A file that does not parse or check is an error, and nothing ever
-// replaces it with an empty one: losing the records would lose track of
-// running agents.
+// Load reads the file. An absent file is Version 1 with no agents. A
+// file that does not parse or check is an error, and nothing ever replaces it with an empty one: losing the records would lose track of running
+// agents.
 func (s *Store) Load() (File, error) {
 	b, err := fsutil.ReadRegularFile(s.path, maxFileBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return File{Version: FileVersion, Migration: MigrationPending, Agents: []Record{}}, nil
+		return File{Version: FileVersion, Agents: []Record{}}, nil
 	}
 	if err != nil {
 		return File{}, fmt.Errorf("podmanrt: read agent records: %w", err)
@@ -233,10 +217,7 @@ func (s *Store) Load() (File, error) {
 		return File{}, fmt.Errorf("podmanrt: parse agent records %s: data after the object", s.path)
 	}
 	for i := range f.Agents {
-		if f.Agents[i].OldLLMAuth != oldTokenMode {
-			f.Agents[i].OldLLMAuth = ""
-		}
-		delete(f.Agents[i].Env, llmAuthEnv)
+		delete(f.Agents[i].Env, "LEVER_LLM_AUTH") // ignored too
 	}
 	if err := f.check(); err != nil {
 		return File{}, fmt.Errorf("podmanrt: agent records %s: %w", s.path, err)
@@ -253,20 +234,6 @@ func (s *Store) Load() (File, error) {
 func (f File) check() error {
 	if f.Version != FileVersion {
 		return fmt.Errorf("version %d, want %d", f.Version, FileVersion)
-	}
-	if !slices.Contains([]string{MigrationPending, MigrationPartial, MigrationDone}, f.Migration) {
-		return fmt.Errorf("migration %q is not %q, %q or %q", f.Migration, MigrationPending, MigrationPartial, MigrationDone)
-	}
-	if f.Migration != MigrationPartial && len(f.Unmoved) > 0 {
-		return fmt.Errorf("unmoved agents with the migration %q", f.Migration)
-	}
-	for i, n := range f.Unmoved {
-		if err := CheckName(n); err != nil {
-			return fmt.Errorf("unmoved: %w", err)
-		}
-		if slices.Contains(f.Unmoved[:i], n) {
-			return fmt.Errorf("unmoved agent %q listed twice", n)
-		}
 	}
 	seen := map[string]bool{}
 	manager := ""
@@ -353,8 +320,6 @@ func (r Record) checkManagerFields() error {
 			return fmt.Errorf("agent %q: only the manager has tree mounts", r.Name)
 		case r.NestedVirt:
 			return fmt.Errorf("agent %q: only the manager has nested virtualization", r.Name)
-		case r.HubDeletePending:
-			return fmt.Errorf("agent %q: only the manager is held for its hub record's delete", r.Name)
 		}
 		return nil
 	}

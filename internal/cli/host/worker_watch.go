@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -121,7 +120,7 @@ func runWorkerWatch(cmd *cobra.Command, name string, asJSON bool, idle time.Dura
 		return resp, err
 	}
 	refused := func(err error) error {
-		if ref, ok := operatorFailure(err, broker.PathOperatorWorkerEvents); ok {
+		if ref, ok := operatorFailure(err); ok {
 			return end(ref, ref.Reason, workerVerbExit(ref.Reason))
 		}
 		return end(err, "", 1)
@@ -181,14 +180,10 @@ func runWorkerWatch(cmd *cobra.Command, name string, asJSON bool, idle time.Dura
 }
 
 // watchTransient is a failure that can pass while the watch goes on: a
-// broker restarting (no socket, no answer) or a record read that failed. A
-// broker with no such route is not.
+// broker restarting (no socket, no answer) or a record read that failed.
 func watchTransient(err error) bool {
-	ref, ok := operatorFailure(err, broker.PathOperatorWorkerEvents)
+	ref, ok := operatorFailure(err)
 	if !ok {
-		return false
-	}
-	if ref.Status == http.StatusNotFound {
 		return false
 	}
 	return ref.Reason == reasonNoOperatorSocket || ref.Reason == broker.ReasonRuntimeError || errors.Is(err, context.DeadlineExceeded)

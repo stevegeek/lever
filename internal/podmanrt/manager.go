@@ -4,17 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // The manager is one record of kind manager. Only apply makes it
-// (StartManager, or AdoptManager in lever-upgrade-1x import) and only apply
-// writes its shape (Reshape), with the config in hand; every other caller
-// resumes the record as stored. Its workspace is the whole tree, mounted
-// read-write, with the manager.read_only plan bound over it and, under
-// nested virtualization, /dev/kvm.
+// (StartManager) and only apply writes its shape (Reshape), with the config
+// in hand; every other caller resumes the record as stored. Its workspace is
+// the whole tree, mounted read-write, with the manager.read_only plan bound
+// over it and, under nested virtualization, /dev/kvm.
 
 // ManagerOpts is the manager's container shape, built from the config.
 type ManagerOpts struct {
@@ -154,49 +152,6 @@ func (r *Runtime) Reshape(ctx context.Context, o ManagerOpts) error {
 		return errors.Join(err, r.writeInstructions(o.Name, oldInstr))
 	}
 	return nil
-}
-
-// AdoptManager writes the record lever-upgrade-1x import builds: desired is
-// DesiredSuspended or DesiredStopped, next NextContinue or NextFresh. It
-// refuses an existing record. The record is held (HubDeletePending): no
-// start is made until ReleaseManagerHold, which the import calls once the
-// 1.x install's own record of the manager is gone.
-func (r *Runtime) AdoptManager(o ManagerOpts, desired, next string) error {
-	if next != NextContinue && next != NextFresh {
-		return fmt.Errorf("podmanrt: adopt manager %q: next start must be %s or %s", o.Name, NextContinue, NextFresh)
-	}
-	rec, err := r.managerShape(o)
-	if err != nil {
-		return err
-	}
-	rec.Desired, rec.NextStart = desired, next
-	rec.StartID, rec.StartedAt = "", time.Time{}
-	rec.HubDeletePending = true
-	rec, err = r.prepareAdopt(rec)
-	if err != nil {
-		return err
-	}
-	return r.adopt(rec, o.Instructions)
-}
-
-// ReleaseManagerHold clears the hold AdoptManager put on the manager's
-// record. The import calls it only once the 1.x install's record of the
-// manager, and every credential it held, is gone. No record, or one not
-// held, is left as it is.
-func (r *Runtime) ReleaseManagerHold(name string) error {
-	if err := CheckName(name); err != nil {
-		return err
-	}
-	// Every bring-up calls it: a record not held is not written.
-	if rec, ok, err := r.c.Store.Get(name); err != nil || !ok || !rec.HubDeletePending {
-		return err
-	}
-	return r.c.Store.Update(func(f *File) error {
-		if i := f.index(name); i >= 0 && f.Agents[i].Kind == KindManager {
-			f.Agents[i].HubDeletePending = false
-		}
-		return nil
-	})
 }
 
 // LastExit reports the exit code of agent's container when podman lists it

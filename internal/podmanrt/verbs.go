@@ -104,17 +104,6 @@ func newHexID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// checkGate refuses agent's lifecycle verbs while lever-upgrade-1x import
-// has still to move it, so no start makes an empty home beside one still to be
-// moved.
-func (r *Runtime) checkGate(agent string) error {
-	f, err := r.c.Store.Load()
-	if err != nil {
-		return err
-	}
-	return f.gate(agent)
-}
-
 // memoryRE is the memory notation the broker passes (config.Resources.Limits,
 // or config's own spelling): mebibytes or gibibytes.
 var memoryRE = regexp.MustCompile(`^([0-9]{1,9})(Mi|Gi|MiB|GiB)$`)
@@ -346,9 +335,6 @@ func (r *Runtime) create(ctx context.Context, rec Record, start func() error) er
 	}
 	defer unlock()
 	err = r.c.Store.Update(func(f *File) error {
-		if err := f.gate(rec.Name); err != nil {
-			return err
-		}
 		if f.index(rec.Name) >= 0 {
 			return fmt.Errorf("%w: %q", ErrExists, rec.Name)
 		}
@@ -396,9 +382,6 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 		return err
 	}
 	defer unlock()
-	if err := r.checkGate(agent); err != nil {
-		return err
-	}
 	old, ok, err := r.c.Store.Get(agent)
 	if err != nil {
 		return err
@@ -408,11 +391,6 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 	}
 	if old.Kind == KindCommand {
 		return fmt.Errorf("%w (agent %q)", ErrRunsOnce, agent)
-	}
-	if old.HubDeletePending {
-		// The hub still holds the manager's record and a credential that
-		// works: nothing starts it until the migration confirms the delete.
-		return fmt.Errorf("%w (agent %q: the hub's delete of its record is not confirmed yet)", ErrMigrationPending, agent)
 	}
 	row, err := r.containerByName(ctx, agent)
 	if err != nil {
@@ -480,9 +458,6 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 		return err
 	}
 	if err := r.clearLeftover(ctx, rec); err != nil {
-		return err
-	}
-	if err := r.oldTokenGone(rec.Name); err != nil {
 		return err
 	}
 	ws, err := jail.ResolveInTree(ctx, r.c.Runner, r.c.Tree, rec.Workspace)
@@ -655,9 +630,6 @@ func (r *Runtime) halt(ctx context.Context, agent, desired, next string) error {
 		return err
 	}
 	defer unlock()
-	if err := r.checkGate(agent); err != nil {
-		return err
-	}
 	if _, err := r.c.Store.Change(agent, func(rec *Record) error {
 		if rec.Kind == KindCommand {
 			return fmt.Errorf("%w (agent %q)", ErrRunsOnce, agent)
@@ -679,7 +651,7 @@ func (r *Runtime) stopContainer(ctx context.Context, agent string) error {
 		return err
 	}
 	if !r.ours(row) {
-		return r.oldTokenGone(agent)
+		return nil
 	}
 	if _, err := r.podman(ctx, stopCmdTimeout, agent, "stop", "--time", stopTimeout, row.ID); err != nil && !noSuchContainer(err) {
 		return err
@@ -694,7 +666,7 @@ func (r *Runtime) stopContainer(ctx context.Context, agent string) error {
 	if r.ours(again) {
 		return fmt.Errorf("podmanrt: the container of %q is still there after it was stopped and removed", agent)
 	}
-	return r.oldTokenGone(agent)
+	return nil
 }
 
 // noSuchContainer is a podman error for a container already gone. It reads
@@ -727,101 +699,6 @@ func (r *Runtime) Record(agent string) (Record, bool, error) {
 		return Record{}, false, err
 	}
 	return r.c.Store.Get(agent)
-}
-
-// Adopt writes a record lever-upgrade-1x import built, with its instructions.
-// It refuses an existing record and a record that would start running: an
-// adopted agent is suspended or stopped until someone resumes it. It is not
-// held by the gate; it is the import's own write. The agent stays on the
-// gate's unmoved list: only ReleaseMigrated, once the 1.x install's record
-// of it is gone, takes it off, so an agent whose 1.x record (and with it its
-// credentials) is still there never starts.
-func (r *Runtime) Adopt(rec Record, instructions string) error {
-	if rec.Kind == KindManager {
-		return fmt.Errorf("podmanrt: adopt %q: the manager is adopted with AdoptManager", rec.Name)
-	}
-	rec, err := r.prepareAdopt(rec)
-	if err != nil {
-		return err
-	}
-	return r.adopt(rec, instructions)
-}
-
-// adopt writes the prepared record rec and its instructions, then takes the
-// agent off the gate's unmoved list.
-func (r *Runtime) adopt(rec Record, instructions string) error {
-	if len(instructions) > agentrt.MaxInstructionsBytes {
-		return fmt.Errorf("podmanrt: adopt %q: instructions over %d bytes", rec.Name, agentrt.MaxInstructionsBytes)
-	}
-	unlock, err := r.lockAgent(context.Background(), rec.Name)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := r.c.Store.Update(func(f *File) error {
-		if f.index(rec.Name) >= 0 {
-			return fmt.Errorf("%w: %q", ErrExists, rec.Name)
-		}
-		f.Agents = append(f.Agents, rec)
-		return nil
-	}); err != nil {
-		return err
-	}
-	if err := r.writeInstructions(rec.Name, instructions); err != nil {
-		return errors.Join(err, r.c.Store.Remove(rec.Name))
-	}
-	return nil
-}
-
-// prepareAdopt fills rec's defaults and checks it as Adopt writes it: a
-// record that would start running is refused, and every value a start
-// would check is checked now.
-func (r *Runtime) prepareAdopt(rec Record) (Record, error) {
-	if err := CheckName(rec.Name); err != nil {
-		return Record{}, err
-	}
-	if rec.Kind == KindCommand {
-		return Record{}, fmt.Errorf("podmanrt: adopt %q: a command run is never adopted", rec.Name)
-	}
-	if rec.Desired != DesiredSuspended && rec.Desired != DesiredStopped {
-		return Record{}, fmt.Errorf("podmanrt: adopt %q: desired must be %s or %s", rec.Name, DesiredSuspended, DesiredStopped)
-	}
-	if rec.ID == "" {
-		id, err := newHexID()
-		if err != nil {
-			return Record{}, err
-		}
-		rec.ID = id
-	}
-	if rec.CreatedAt.IsZero() {
-		rec.CreatedAt = r.c.Now()
-	}
-	if rec.Env == nil {
-		rec.Env = fixedEnv("0")
-	}
-	if err := rec.check(); err != nil {
-		return Record{}, fmt.Errorf("podmanrt: adopt: %w", err)
-	}
-	if err := r.checkStartable(rec); err != nil {
-		return Record{}, err
-	}
-	return rec, nil
-}
-
-// AdoptRecord is the record lever-upgrade-1x import adopts an agent with: the
-// one a create from o would make (kind KindWorker or KindSpawned, every
-// value checked as a start checks it), but desired (DesiredSuspended or
-// DesiredStopped) with next (NextContinue or NextFresh) and no start. It
-// writes nothing, so the migration checks an agent's record before it moves
-// anything.
-func (r *Runtime) AdoptRecord(o agentrt.StartOpts, kind, desired, next string) (Record, error) {
-	rec, err := r.newRecord(o, kind)
-	if err != nil {
-		return Record{}, err
-	}
-	rec.Desired, rec.NextStart = desired, next
-	rec.StartID, rec.StartedAt = "", time.Time{}
-	return r.prepareAdopt(rec)
 }
 
 // reportableActivities are the activities an agent may report.

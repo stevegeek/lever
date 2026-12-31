@@ -37,14 +37,6 @@ func TestHostRootHasProvisioningOnly(t *testing.T) {
 		!verbs["archives"] || !verbs["restore"] || !verbs["archive-delete"] {
 		t.Errorf("host agent verbs: %v", verbs)
 	}
-	// "down" is a deprecated alias of "destroy", not its own top-level Name().
-	if n["down"] {
-		t.Error(`host root should not list "down" as a command name (it's an alias of "destroy")`)
-	}
-	destroy, _, err := NewRoot().Find([]string{"down"})
-	if err != nil || destroy.Name() != "destroy" {
-		t.Fatalf(`"down" must resolve to the "destroy" command via cobra Aliases; got %v, err %v`, destroy, err)
-	}
 }
 
 // TestHostRootLeavesErrorPrintingToExecute: cobra's `Error: <err>` would relay

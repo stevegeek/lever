@@ -53,7 +53,7 @@ func TestHubLoads(t *testing.T) {
 func TestLoadRefusesHub(t *testing.T) {
 	p := writeHub(t, "hub: {}\n", "", hubRemote)
 	for name, load := range map[string]func(string) (*App, error){
-		"Load": Load, "LoadNoHostChecks": LoadNoHostChecks, "LoadLever1x": LoadLever1x,
+		"Load": Load, "LoadNoHostChecks": LoadNoHostChecks,
 	} {
 		if _, err := load(p); !errors.Is(err, ErrHubConfig) {
 			t.Errorf("%s: %v, want ErrHubConfig", name, err)
@@ -343,7 +343,7 @@ func TestMalformedHubIsAHub(t *testing.T) {
 	for _, hub := range []string{"hub:\n", "hub: true\n", "hub: {x: 1}\n"} {
 		p := writeHub(t, hub, "", hubRemote)
 		for name, load := range map[string]func(string) (*App, error){
-			"Load": Load, "LoadNoHostChecks": LoadNoHostChecks, "LoadLever1x": LoadLever1x, "LoadHubAware": LoadHubAware,
+			"Load": Load, "LoadNoHostChecks": LoadNoHostChecks, "LoadHubAware": LoadHubAware,
 		} {
 			if _, err := load(p); !errors.Is(err, ErrHubConfig) || !strings.Contains(err.Error(), `write "hub: {}"`) {
 				t.Errorf("%q %s: %v", hub, name, err)

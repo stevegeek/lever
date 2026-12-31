@@ -345,13 +345,9 @@ func (b *Broker) workerSem(name string) chan struct{} {
 	return sem
 }
 
-// lockWorkerOrRefuse takes name's lifecycle lock for a lifecycle verb, and
-// refuses while the upgrade from 1.x (lever-upgrade-1x import) still has
-// the agent to move (migrationReady).
+// lockWorkerOrRefuse takes name's lifecycle lock for a lifecycle verb, or
+// answers w that it is busy.
 func (b *Broker) lockWorkerOrRefuse(w http.ResponseWriter, ctx context.Context, actor, verb, name string) (func(), bool) {
-	if !b.migrationReady(w, actor, verb, name) {
-		return nil, false
-	}
 	unlock, err := b.lockWorker(ctx, name)
 	if err != nil {
 		b.audit("worker", actor, "error", verb+" "+name+": gave up waiting for another start/resume of it: "+err.Error())
@@ -538,9 +534,9 @@ func (b *Broker) ensureWorkspaceDir(spec WorkerSpec) error {
 	return b.verifyStrictWorkspace(spec)
 }
 
-// dirIdentityChangedText is the refusal for errDirIdentityChanged.
-func dirIdentityChangedText(name string) string {
-	return "agent " + name + "'s workspace has the inode spawn recorded, but its device number changed, as a host reboot on btrfs does; the record was kept. " +
+// dirFilesystemChangedText is the refusal for errDirFilesystemChanged.
+func dirFilesystemChangedText(name string) string {
+	return "agent " + name + "'s workspace has the inode spawn recorded, but its filesystem's id changed; the record was kept. " +
 		"If the directory is the agent's own (a real directory whose birth time matches the agent's creation), the operator runs `lever agent rebind " + name + " --force`"
 }
 
@@ -877,9 +873,6 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		b.audit("worker", actor, "error", "resume "+spec.Name+" (phase "+phase+"): "+err.Error())
 		// Generic wire bodies: a runtime error's text stays in the audit
 		// log.
-		if b.refuseMigrationErr(w, actor, "resume", spec.Name, err) {
-			return
-		}
 		if errors.Is(err, agentrt.ErrTaskNotApplied) {
 			// Something else started the worker after the last read: it runs
 			// its old session, and the new one never began.
@@ -948,9 +941,9 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err)+"; the record was kept", http.StatusForbidden)
 			return false
 		}
-		if errors.Is(err, errDirIdentityChanged) {
+		if errors.Is(err, errDirFilesystemChanged) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, dirIdentityChangedText(spec.Name), http.StatusConflict)
+			refuse(w, ReasonWorkspaceUnsafe, dirFilesystemChangedText(spec.Name), http.StatusConflict)
 			return false
 		}
 		if errors.Is(err, fsutil.ErrEscapesTree) || errors.Is(err, ErrReadOnlyOverlap) {
@@ -1058,9 +1051,9 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err), http.StatusForbidden)
 			return
 		}
-		if errors.Is(err, errDirIdentityChanged) {
+		if errors.Is(err, errDirFilesystemChanged) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, dirIdentityChangedText(spec.Name), http.StatusConflict)
+			refuse(w, ReasonWorkspaceUnsafe, dirFilesystemChangedText(spec.Name), http.StatusConflict)
 			return
 		}
 		if errors.Is(err, fsutil.ErrEscapesTree) {
@@ -1098,9 +1091,6 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 	}
 	if err := b.startAgent(ctx, spec, opts); err != nil {
 		b.audit("worker", actor, "error", "start "+spec.Name+": "+err.Error())
-		if b.refuseMigrationErr(w, actor, "start", spec.Name, err) {
-			return
-		}
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}

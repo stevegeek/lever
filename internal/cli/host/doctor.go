@@ -112,7 +112,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	var listAgents agentLister
 	var lastExit exitReader
 	var recordVolumes recordVolumeReader
-	oldToken := func() ([]string, error) { return nil, nil }
 	var egressState egressStateReader
 	if rt, pr, err := hostRuntime(b, app, state); err != nil {
 		listAgents = failingLister(err)
@@ -121,7 +120,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		if pr != nil {
 			lastExit = pr.LastExit
 			recordVolumes = recordVolumesOf(pr)
-			oldToken, egressState = pr.OldTokenAgents, pr.EgressState
+			egressState = pr.EgressState
 		}
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {
@@ -230,7 +229,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkManagerImage(ctx, b.MountDest(), app.Name, app.ManagerImage(), listAgents)
 		},
 		func() checkResult {
-			return checkModelCredential(app.Broker.APIKeyFile, app.Broker.OAuthTokenFile, oldToken)
+			return checkModelCredential(app.Broker.APIKeyFile, app.Broker.OAuthTokenFile)
 		},
 		func() checkResult { return checkMcpJsonInTree(app.Tree) },
 		func() checkResult { return checkTreeBackup(app, state, time.Now()) },

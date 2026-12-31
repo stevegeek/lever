@@ -119,7 +119,7 @@ func parseClaudeDelivered(out string) (ClaudeDelivered, error) {
 	// Of any shape: the status line is read, not validated.
 	if sl, ok := f.StatusLine.(map[string]any); ok {
 		c, _ := sl["command"].(string)
-		d.StatusLine = wire.IsStatusLineCommand(c)
+		d.StatusLine = c == wire.StatusLineCommand
 	}
 	for _, g := range f.Hooks.SessionStart {
 		for _, h := range g.Hooks {

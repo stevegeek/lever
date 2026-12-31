@@ -35,8 +35,6 @@ var removedNames = []*regexp.Regexp{
 // refusals of the removed config keys, and this test.
 var removedNamesAllowed = []string{
 	"CHANGELOG.md",
-	"internal/config/removedkeys.go",
-	"internal/config/removedkeys_test.go",
 	"tools/test/removed_names_test.go",
 }
 

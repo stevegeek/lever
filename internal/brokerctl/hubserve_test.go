@@ -108,8 +108,7 @@ func TestCheckHubState(t *testing.T) {
 	// Anything else is refused: what an instance with agents leaves, and a
 	// file no version writes.
 	for _, p := range []string{st.CAKey(), st.BrokerKey(), st.RuntimeAgents(), st.DirectiveSock(), st.Agents(),
-		filepath.Join(st.PushDir(), "vapid.json"), filepath.Join(st.MsgStore(), "x"),
-		filepath.Join(st.MessageQueue(), "x"), st.Revocation(), filepath.Join(st.Dir, ".tmp-1")} {
+		filepath.Join(st.PushDir(), "vapid.json"), filepath.Join(st.MessageQueue(), "x"), st.Revocation(), filepath.Join(st.Dir, ".tmp-1")} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -132,17 +131,6 @@ func TestCheckHubState(t *testing.T) {
 	}
 	if err := CheckHubState(st, false, false, uid); err == nil || !strings.Contains(err.Error(), "is not something a hub keeps") {
 		t.Fatalf("chat/ without chat.serve: %v", err)
-	}
-	// The rooms made on the page are records (on any server): a room
-	// book is not a hub's, and is named as an earlier pre-release's.
-	if err := os.MkdirAll(st.RoomBook(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckHubState(st, true, false, uid); err == nil || !strings.Contains(err.Error(), "rooms is the room book of an earlier 2.0 pre-release") {
-		t.Fatalf("a room book: %v", err)
-	}
-	if err := os.Remove(st.RoomBook()); err != nil {
-		t.Fatal(err)
 	}
 	if err := os.MkdirAll(st.ChatRecords(), 0o700); err != nil {
 		t.Fatal(err)

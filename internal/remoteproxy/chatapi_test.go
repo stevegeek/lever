@@ -294,7 +294,7 @@ func TestChatRefusalWords(t *testing.T) {
 		{&ChatError{Status: 400, Word: "<script>"}, 400, "bad-request"},
 		{&ChatError{Status: 403, Word: "import-off"}, 403, "not-allowed"},
 		{&ChatError{Status: 409, Word: "key-reused"}, 409, "key-reused"},
-		{&ChatError{Status: 409, Word: "imported"}, 409, "conflict"},
+		{&ChatError{Status: 409, Word: "other"}, 409, "conflict"},
 		{&ChatError{Status: 429, Word: "rate"}, 429, "rate"},
 		{&ChatError{Status: 429, Word: "<b>"}, 429, "rate"},
 		{&ChatError{Status: 503, Word: "unavailable"}, 503, "unavailable"},
@@ -347,7 +347,7 @@ func TestRoomPostUnknownMention(t *testing.T) {
 // plan sections list.)
 func TestPageJSONIsCamelCase(t *testing.T) {
 	msg := ChatMessage{ID: "m", Seq: 1, Kind: "msg", FromKind: "user", From: "op", Tier: "operator", Mine: true, To: []string{"w1"}, Text: "x",
-		Time: t0, States: map[string]string{"w1": "pending"}, Imported: true}
+		Time: t0, States: map[string]string{"w1": "pending"}}
 	for name, v := range map[string]any{
 		"ChatRoom": ChatRoom{ID: "r", Name: "n", Shape: "group", Source: "page", CanPost: true, CanChange: true, Contacts: true,
 			Members: []ChatMember{{Kind: "user", Name: "a", Handle: "h", Tier: "operator", Login: "l", State: "running"}}, Unread: 1, Last: &msg},

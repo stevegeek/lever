@@ -24,11 +24,6 @@ func decodeMsgEvents(raw json.RawMessage) ([]agentrt.Event, error) {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, fmt.Errorf("decode /msg/list response: %w", err)
 	}
-	// The broker already marks each event; marking again is a no-op and covers an
-	// older broker.
-	for i, e := range res.Events {
-		res.Events[i] = agentrt.WorkerReported(e)
-	}
 	return res.Events, nil
 }
 

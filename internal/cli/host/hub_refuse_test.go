@@ -169,7 +169,7 @@ func lifecycleRefusesAHub(t *testing.T, form string) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	for _, args := range [][]string{{"up"}, {"apply"}, {"reload"}, {"stop"}, {"destroy"}, {"down"}, {"stop", "--machine", "lever-x"},
+	for _, args := range [][]string{{"up"}, {"apply"}, {"reload"}, {"stop"}, {"destroy"}, {"stop", "--machine", "lever-x"},
 		{"destroy", "--machine", "lever-x", "--force"}, {"health"}, {"provision", "--tree", "x"}} {
 		root := newRootWith(func(string, string) (backend.Backend, error) {
 			t.Errorf("lever %v built a backend", args)
@@ -183,7 +183,7 @@ func lifecycleRefusesAHub(t *testing.T, form string) {
 			t.Errorf("lever %v: %v", args, err)
 			continue
 		}
-		if args[0] == "stop" || args[0] == "destroy" || args[0] == "down" {
+		if args[0] == "stop" || args[0] == "destroy" {
 			if !strings.Contains(err.Error(), "lever hub serve") || !strings.Contains(err.Error(), "systemctl stop") {
 				t.Errorf("lever %v: %v", args, err)
 			}

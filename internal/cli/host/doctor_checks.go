@@ -948,14 +948,9 @@ func checkGuestDNS(ctx context.Context, closedEgress bool, jr proc.Runner) check
 		"in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows which DROP the lookups hit; on lima the resolver path is the LIMADNS DNAT to the host alias, which `lever apply` ACCEPTs in the open posture (lever#34) — re-run `lever apply`, then `lever up`"}
 }
 
-// legacyKVMDropInTest is true while a legacy podman drop-in that put /dev/kvm
-// in every container is still in the guest.
-const legacyKVMDropInTest = `test -e "$HOME/.config/containers/containers.conf.d/20-lever-kvm.conf"`
-
 // checkNestedVirt reports whether nested_virt reached the jail and only the
 // manager: on, /dev/kvm in the guest with mode 0666 and in the manager's
-// container (only the exit code of `test -c` is read); on or off, no legacy
-// drop-in giving every container the device. Off, a Lima manager created while
+// container (only the exit code of `test -c` is read). Off, a Lima manager created while
 // it was on still holds the device. Not applicable off Lima.
 func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, managerRef string, probe func(context.Context, string, string) (bool, error)) checkResult {
 	const check = "nested virt"
@@ -972,10 +967,6 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 			return checkResult{check, false, "guest /dev/kvm: " + got,
 				"`lever apply` installs the rule; if /dev/kvm is missing the VM was created before nested_virt or the host nested module is off: `lever conversation backup`, `lever destroy`, `lever up`, `lever conversation restore`"}
 		}
-	}
-	if res, err := jr.Run(ctx, nil, "sh", "-c", legacyKVMDropInTest); err == nil && res.Code == 0 {
-		return checkResult{check, false, "the legacy podman drop-in that gives every container in the guest /dev/kvm (workers too) is present",
-			"run `lever apply` (removes it); workers created while it was there keep /dev/kvm until they are recreated"}
 	}
 	if probe == nil || managerRef == "" {
 		if !on {
@@ -998,7 +989,7 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 	case !has:
 		return checkResult{check, false, "the manager container has no /dev/kvm (created before nested_virt)", apply.NestedVirtRecreateFix}
 	}
-	return checkResult{check, true, "guest /dev/kvm 0666, manager has /dev/kvm, no legacy drop-in", ""}
+	return checkResult{check, true, "guest /dev/kvm 0666, manager has /dev/kvm", ""}
 }
 
 func activityAge(a *agentrt.Agent, now time.Time) string {
@@ -1404,7 +1395,7 @@ func backendHostPort(backend string) string {
 
 // checkModelCredential verifies the file the broker pays for every agent's
 // model calls with. The detail reports size and mode only, never contents.
-func checkModelCredential(apiKeyFile, oauthTokenFile string, oldToken func() ([]string, error)) checkResult {
+func checkModelCredential(apiKeyFile, oauthTokenFile string) checkResult {
 	const name = "model credential"
 	path, mint := apiKeyFile, "write the Console key into it, then chmod 600 it"
 	read := func(p string) error { _, err := state.ReadRequiredSecret(p, "api_key_file"); return err }
@@ -1425,13 +1416,6 @@ func checkModelCredential(apiKeyFile, oauthTokenFile string, oldToken func() ([]
 		return checkResult{name, false, err.Error(), mint}
 	}
 	detail := fmt.Sprintf("%s (%d bytes, mode %04o; only the broker reads it)", path, fi.Size(), fi.Mode().Perm())
-	switch old, err := oldToken(); {
-	case err != nil:
-		detail += "; not checked for containers with an older lever's token: " + firstLine(err.Error())
-	case len(old) > 0:
-		return warnResult(name, detail+"; made by an older lever and still holding the subscription token: "+strings.Join(old, ", "),
-			"start each one again (`lever stop && lever up` for the manager, `lever worker suspend NAME` then `resume` for another agent)")
-	}
 	return checkResult{name, true, detail, ""}
 }
 
@@ -2044,9 +2028,8 @@ func lastChatSandbox(st state.State) string {
 	return ""
 }
 
-// checkChatState is the doctor row of the chat state format: chat state of an
-// earlier 2.0 pre-release, or a format file of another format, which lever
-// up refuses with the same line.
+// checkChatState is the doctor row of the chat state format: one this version
+// does not read is refused by lever up with the same line.
 func checkChatState(app *config.App, st state.State) checkResult {
 	const name = "chat state"
 	if !app.IsHub() {
@@ -2061,34 +2044,18 @@ func checkChatState(app *config.App, st state.State) checkResult {
 		}
 		return checkResult{name, false, err.Error(), fix}
 	}
-	if st.ReadChatState(true).Kind == state.ChatStateCurrent {
+	if st.ReadChatState().Kind == state.ChatStateCurrent {
 		return checkResult{name, true, "format " + state.ChatFormatVersion + " (" + stateRel(st, st.ChatFormat()) + ")", ""}
 	}
 	return checkResult{name, true, "no chat state yet", ""}
 }
 
-// chatStateFix is the fix column of a refused chat state: what to move away
-// is what the refusal found. Only rooms/ when the store is this version's
-// (moving chat/ would move a current store aside), else each of chat/ and
-// rooms/ that is there.
+// chatStateFix is the fix column of a refused chat state.
 func chatStateFix(st state.State) string {
-	cs := st.ReadChatState(true)
-	if cs.Kind == state.ChatStateOther && cs.Err != nil {
+	if cs := st.ReadChatState(); cs.Err != nil {
 		return "check " + filepath.Join(st.Dir, cs.Path) + ": a file or directory of yours, then lever up"
 	}
-	if st.ReadChatState(false).Kind == state.ChatStateCurrent {
-		return "move " + st.RoomBook() + " away, then lever up"
-	}
-	var move []string
-	for _, p := range []string{st.ChatDir(), st.RoomBook()} {
-		if _, err := os.Lstat(p); err == nil {
-			move = append(move, p)
-		}
-	}
-	if len(move) == 0 {
-		move = []string{st.ChatDir()}
-	}
-	return "move " + strings.Join(move, " and ") + " away, then lever up"
+	return "move " + st.ChatDir() + " away, then lever up"
 }
 
 // chatRecordsReport is the chat state of an instance on its local chat
@@ -2199,9 +2166,8 @@ func checkChatRooms(st state.State, rep *broker.ChatRecordsReport, why string, l
 }
 
 // checkChatMessages is the doctor row of the rows of the rooms with a
-// record: how many of the newest rows are current, past
-// (imported among them), unverified or dropped; rows of a room with no
-// record fail.
+// record: how many of the newest rows are current, past, unverified or
+// dropped; rows of a room with no record fail.
 func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResult {
 	const name = "chat messages"
 	if rep == nil {
@@ -2211,8 +2177,8 @@ func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResul
 		return checkResult{name, false, "the chat store cannot be read: " + termsafe.Sanitize(boundedField(rep.StoreError)), "check " + st.ChatStore()}
 	}
 	r := rep.Rows
-	detail := fmt.Sprintf("of the newest %d rows of each room: %d current, %d past (%d imported), %d unverified, %d dropped",
-		doctorChatRows, r[identity.ClassCurrent], r[identity.ClassPast], rep.Imported, r[identity.ClassUnverified], r[identity.ClassDropped])
+	detail := fmt.Sprintf("of the newest %d rows of each room: %d current, %d past, %d unverified, %d dropped",
+		doctorChatRows, r[identity.ClassCurrent], r[identity.ClassPast], r[identity.ClassUnverified], r[identity.ClassDropped])
 	if rep.Orphans > 0 {
 		return checkResult{name, false, fmt.Sprintf("%d room(s) in the chat store have rows and no record here, so no one is shown them; %s", rep.Orphans, detail),
 			"if " + stateRel(st, st.ChatStore()) + "/ is not this state directory's, move " + st.ChatDir() + " away"}
@@ -2224,10 +2190,9 @@ func checkChatMessages(st state.State, rep *broker.ChatRecordsReport) checkResul
 	return checkResult{name, true, detail, ""}
 }
 
-// checkQueuedMessages is the doctor row of the persisted message queue
-// what waits, the room posts an earlier 2.0 pre-release
-// queued (dropped at the next start), and posts for a room this instance
-// does not have (dropped at delivery), which fail.
+// checkQueuedMessages is the doctor row of the persisted message queue: what
+// waits, and posts for a room this instance does not have (dropped at
+// delivery), which fail.
 func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecordsReport) checkResult {
 	const name = "message queue"
 	if inside, _, _ := stateInTree(app, st); inside {
@@ -2244,7 +2209,7 @@ func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecord
 			continue
 		}
 		posts++
-		if rep != nil && !e.Earlier && !rep.Known[e.Room] {
+		if rep != nil && !rep.Known[e.Room] {
 			unknown++
 			if first == "" {
 				first = fmt.Sprintf("to %s, queued %s", e.Agent, e.QueuedAt.UTC().Format(time.RFC3339))
@@ -2256,8 +2221,6 @@ func checkQueuedMessages(app *config.App, st state.State, rep *broker.ChatRecord
 	case unknown > 0:
 		return checkResult{name, false, fmt.Sprintf("%s; %d for a room this instance does not have (%s): they are dropped at delivery", detail, unknown, termsafe.Sanitize(first)),
 			"nothing to do: the broker drops them, with an audit line, when the agent next runs"}
-	case q.Earlier() > 0:
-		return warnResult(name, fmt.Sprintf("%s; %d queued by an earlier 2.0 pre-release for its rooms: the broker drops them at its next start, with an audit line each", detail, q.Earlier()), "")
 	case q.Unreadable > 0:
 		return warnResult(name, fmt.Sprintf("%s; %d file(s) could not be read", detail, q.Unreadable), "check "+st.MessageQueue())
 	}

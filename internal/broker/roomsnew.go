@@ -34,9 +34,7 @@ package broker
 //  3. lever identity records (recverbs.go, cli/host/identity_records.go);
 //     doctor's rows over FailedRooms, RoomsOff and JoinedRooms read the
 //     dropped route.
-//  4. Upgrade: the refusal of an earlier pre-release's chat state, and
-//     the 1.x importer's records (recimport.go).
-//  5. A key rotation needs the identity lock, which the broker's process
+//  4. A key rotation needs the identity lock, which the broker's process
 //     holds for its whole life (brokerctl.startChat), so it never runs
 //     under a running broker: the trust built at start holds, and only a
 //     fingerprint pin's resolution adds to it (pins.go).
@@ -195,21 +193,6 @@ func CheckStandingRooms(c rooms.Config, joins map[string]JoinPolicy) error {
 	}
 	_, err = rooms.Standing(sc, nil)
 	return err
-}
-
-// StandingRooms is the standing set of config c for the instance self,
-// with no spawned agent and no remote/ room: the importer's (upgrade1x)
-// answer to whether a direct room exists and a login's tier, with no rooms
-// table. A hub has no standing rooms: nil.
-func StandingRooms(self string, c rooms.Config) (*rooms.StandingSet, error) {
-	if c.NoManager {
-		return nil, nil
-	}
-	sc, err := standingConfig(self, c, nil)
-	if err != nil {
-		return nil, err
-	}
-	return rooms.Standing(sc, nil)
 }
 
 // newRecordRooms builds the rooms of a broker with records: the config
@@ -1007,7 +990,7 @@ const (
 // accept checks one row of the room id (own, or of another owner) against
 // its record (verifyMessage) and returns it in its local form, and whether
 // an agent may see it as a row of the room (class current, of this
-// instance, not imported). A room with no record has no row.
+// instance). A room with no record has no row.
 //
 // A row of another instance is shown to people only here: its sender is
 // "remote:<instance>/<agent>" or the person's remote kind (as this

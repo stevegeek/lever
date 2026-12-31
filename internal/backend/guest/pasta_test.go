@@ -159,7 +159,7 @@ func TestPastaDropInIgnoresSlirp(t *testing.T) {
 	}
 }
 
-// The old drop-in (before 2.0) mapped 169.254.1.2 to the guest's loopback.
+// A drop-in that maps 169.254.1.2 to the guest's loopback.
 const oldLoopbackDropIn = "[network]\ndefault_rootless_network_cmd = \"pasta\"\npasta_options = [\"--map-host-loopback\", \"169.254.1.2\"]\n"
 
 // A changed drop-in while containers run would leave them on the old

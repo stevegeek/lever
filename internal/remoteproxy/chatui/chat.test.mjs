@@ -329,17 +329,6 @@ test('a pending message older than 2 minutes says delivery not confirmed, once i
   assert.deepEqual(notes(), ['fail late: delivery not confirmed', 'fail late: delivery not confirmed', '']);
 });
 
-test('an imported row shows its mark and no read-aloud', async () => {
-  const env = await loadChat(hubWith({ agents: readAloudAgents, history: () => ({ status: 200, body: { messages: [
-    msg(1, { imported: true, text: 'old reply' }), msg(2, { ...MINE, imported: true, text: 'old question', states: { boss: 'failed' } }), msg(3, { text: 'new reply' })] } }) }), { speech: { voices: [{ voiceURI: 'v', name: 'V', lang: 'en', localService: true }] } });
-  const rows = env.els.list.children;
-  assert.equal(rows[0].className, 'msg agent imported c0');
-  assert.deepEqual(rows[0].children.map((c) => c.className), ['meta', 'body', 'mark imported']);
-  assert.equal(rows[0].children[2].textContent, 'imported from the old chat');
-  assert.deepEqual(rows[1].children.map((c) => c.className), ['meta', 'body', 'mark imported'], 'an imported row has no delivery note');
-  assert.deepEqual(rows[2].children.map((c) => c.className), ['meta', 'body', 'speak']);
-});
-
 test('the manager with no hub record: the chat is read, the composer stays off until it runs', async () => {
   const hub = hubWith({ agents: () => roster([BOSS({ state: 'no-record', terminal: undefined, activity: undefined })]), history: () => ({ status: 200, body: { messages: [msg(1)] } }) });
   const env = await loadChat(hub);
@@ -597,20 +586,6 @@ test('a draft survives a reload', async () => {
   const env = await loadChat(hubWith(), { store: { [DRAFT('boss')]: 'half a thought' } });
   assert.equal(env.els.text.value, 'half a thought');
 });
-
-// A tab whose keys are of another format, or of
-// none (a page before the key), starts with every lever-chat-* key cleared.
-for (const format of [null, '1']) {
-  test(`keys of format ${format} are cleared at start`, async () => {
-    // undefined: no key (the fake's store reads it as absent).
-    const store = { [DRAFT('boss')]: 'an old draft', 'lever-chat-unsent:x:y': '{}', 'other-key': 'kept', 'lever-chat-format': format ?? undefined };
-    const env = await loadChat(hubWith(), { store });
-    assert.equal(env.store['lever-chat-format'], '2');
-    assert.equal(env.store['other-key'], 'kept');
-    assert.equal(env.store['lever-chat-unsent:x:y'], undefined);
-    assert.equal(env.els.text.value, '');
-  });
-}
 
 test('the stream coming back after an error reads the history again', async () => {
   const env = await loadChat(hubWith());
@@ -3712,7 +3687,7 @@ test('S2: drafts and unsent records are kept by login and room; another login cl
   const store = { ...env.store };
   const other = await load(hubWith({ agents: () => roster([BOSS()], { login: 'op2@x', handle: 'op2' }) }), { store });
   assert.equal(other.els.text.value, '');
-  assert.equal(Object.keys(other.store).filter((k) => k.startsWith('lever-chat-') && k !== 'lever-chat-login' && k !== 'lever-chat-open' && k !== 'lever-chat-format').length, 0, JSON.stringify(other.store));
+  assert.equal(Object.keys(other.store).filter((k) => k.startsWith('lever-chat-') && k !== 'lever-chat-login' && k !== 'lever-chat-open').length, 0, JSON.stringify(other.store));
   assert.equal(other.store['lever-chat-login'], 'op2@x');
   // The same login keeps them.
   const same = await load(hubWith(), { store: { ...env.store } });

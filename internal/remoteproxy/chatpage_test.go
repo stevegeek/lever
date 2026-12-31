@@ -390,8 +390,8 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        26,
-		`createElement\('div'\)`: 9, // a row, its meta, body, files and marks; the thinking dots' row, meta and body
+		`createElement\(`:        25,
+		`createElement\('div'\)`: 8, // a row, its meta, body, files and marks; the thinking dots' row, meta and body
 		`createElement\('li'\)`:  5, // a room row, a member, a group of members, a completion, a file
 		`createElement\('a'\)`:   1, // a member's link to its own instance's page (peerLinks; extlink: the href is only "#", the address is data-ext, opened through the "leaves Lever" dialog)
 		// A room row's button, a member's Chat, Terminal or Details, a

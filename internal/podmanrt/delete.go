@@ -9,9 +9,9 @@ import (
 )
 
 // Delete removes agent entirely: its container (if this instance made one),
-// its home, its start directory and env file, then its record and
-// instructions. The home's path is computed from the name and the config,
-// never read from the record. The removal of the container is confirmed with
+// its home, its start directory, then its record and instructions. The
+// home's path is computed from the name and the config, never read from the
+// record. The removal of the container is confirmed with
 // podman ps; an unconfirmed one is agentrt.ErrDeleteUnconfirmed and keeps
 // the record, as does any failed step, so a retry can finish.
 //
@@ -19,7 +19,7 @@ import (
 // ErrNameTaken, and nothing is removed.
 //
 // An agent with no record is still cleaned up, so a delete that stopped
-// halfway can be run again. Delete is not held by the migration gate.
+// halfway can be run again.
 func (r *Runtime) Delete(ctx context.Context, agent, _ string) error {
 	unlock, err := r.lockAgent(ctx, agent)
 	if err != nil {

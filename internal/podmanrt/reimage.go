@@ -44,9 +44,6 @@ func (r *Runtime) Reimage(ctx context.Context, agent, image string) (agentrt.Rei
 		return res, err
 	}
 	defer unlock()
-	if err := r.checkGate(agent); err != nil {
-		return res, err
-	}
 	old, ok, err := r.c.Store.Get(agent)
 	if err != nil {
 		return res, err

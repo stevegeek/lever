@@ -3,19 +3,18 @@ package state
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 )
 
 func TestChatStateNewThenCurrent(t *testing.T) {
 	s := State{Dir: t.TempDir()}
-	if got := s.ReadChatState(true); got.Kind != ChatStateNew {
+	if got := s.ReadChatState(); got.Kind != ChatStateNew {
 		t.Fatalf("empty: %+v", got)
 	}
 	if err := s.WriteChatFormat(); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.ReadChatState(true); got.Kind != ChatStateCurrent {
+	if got := s.ReadChatState(); got.Kind != ChatStateCurrent {
 		t.Fatalf("after write: %+v", got)
 	}
 	b, err := os.ReadFile(s.ChatFormat())
@@ -39,61 +38,29 @@ func TestChatStateNewThenCurrent(t *testing.T) {
 	if err := os.MkdirAll(s.ChatStore(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.ReadChatState(true); got.Kind != ChatStateCurrent {
+	if got := s.ReadChatState(); got.Kind != ChatStateCurrent {
 		t.Fatalf("with store: %+v", got)
 	}
 	if err := s.WriteChatFormat(); err != nil {
 		t.Fatalf("again: %v", err)
 	}
-	// A room book is an earlier pre-release's even beside the format file:
-	// this version keeps no room book (page rooms are records).
-	if err := os.MkdirAll(s.RoomBook(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.ReadChatState(true); got.Kind != ChatStateEarlier || !slices.Equal(got.Found, []string{"rooms/"}) {
-		t.Fatalf("with a room book: %+v", got)
-	}
-	// A hub on another's server still reads its book.
-	if got := s.ReadChatState(false); got.Kind != ChatStateCurrent {
-		t.Fatalf("a hub on another's server: %+v", got)
-	}
 }
 
-func TestChatStateEarlier(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		make     func(s State) string
-		withBook bool
-		want     ChatStateKind
-		found    []string
-	}{
-		{"store", func(s State) string { return s.ChatStore() }, true, ChatStateEarlier, []string{"chat/store"}},
-		{"book", func(s State) string { return s.RoomBook() }, true, ChatStateEarlier, []string{"rooms/"}},
-		{"book of a hub on another's server", func(s State) string { return s.RoomBook() }, false, ChatStateNew, nil},
-		{"chat dir only", func(s State) string { return s.ChatDir() }, true, ChatStateNew, nil},
-		{"store and book", func(s State) string {
-			_ = os.MkdirAll(s.ChatStore(), 0o700)
-			return s.RoomBook()
-		}, true, ChatStateEarlier, []string{"chat/store", "rooms/"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			s := State{Dir: t.TempDir()}
-			if err := os.MkdirAll(c.make(s), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			got := s.ReadChatState(c.withBook)
-			if got.Kind != c.want || !slices.Equal(got.Found, c.found) {
-				t.Fatalf("%+v", got)
-			}
-			if c.want == ChatStateEarlier && c.found[0] == "chat/store" {
-				if err := s.WriteChatFormat(); err == nil {
-					t.Fatal("an earlier store was marked as this format")
-				}
-				if _, err := os.Lstat(s.ChatFormat()); err == nil {
-					t.Fatal("format file written")
-				}
-			}
-		})
+// A store with no format file is of no format this version knows: it is
+// never marked as this one.
+func TestChatStateStoreWithoutFormat(t *testing.T) {
+	s := State{Dir: t.TempDir()}
+	if err := os.MkdirAll(s.ChatStore(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ReadChatState(); got != (ChatState{Kind: ChatStateOther}) {
+		t.Fatalf("%+v", got)
+	}
+	if err := s.WriteChatFormat(); err == nil {
+		t.Fatal("the store was marked as this format")
+	}
+	if _, err := os.Lstat(s.ChatFormat()); err == nil {
+		t.Fatal("format file written")
 	}
 }
 
@@ -105,7 +72,7 @@ func TestChatStateOtherFormat(t *testing.T) {
 	if err := os.WriteFile(s.ChatFormat(), []byte("3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := s.ReadChatState(true)
+	got := s.ReadChatState()
 	if got.Kind != ChatStateOther || got.Format != "3" {
 		t.Fatalf("%+v", got)
 	}
@@ -129,14 +96,14 @@ func TestChatFormatCrashPoints(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.ChatDir(), ".tmp-1"), []byte("2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.ReadChatState(true); got.Kind != ChatStateNew {
+	if got := s.ReadChatState(); got.Kind != ChatStateNew {
 		t.Fatalf("after chat/: %+v", got)
 	}
 	if err := s.WriteChatFormat(); err != nil {
 		t.Fatal(err)
 	}
 	// After the format file, before the store.
-	if got := s.ReadChatState(true); got.Kind != ChatStateCurrent {
+	if got := s.ReadChatState(); got.Kind != ChatStateCurrent {
 		t.Fatalf("after the format: %+v", got)
 	}
 	if _, err := os.Lstat(s.ChatStore()); err == nil {

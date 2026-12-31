@@ -81,7 +81,7 @@ func TestStoreRefusesManagerFieldsElsewhere(t *testing.T) {
 func TestStoreTwoManagersDoNotLoad(t *testing.T) {
 	a, b := managerRecord(), managerRecord()
 	b.Name = "mgr2"
-	body, err := json.Marshal(File{Version: 1, Migration: MigrationDone, Agents: []Record{a, b}})
+	body, err := json.Marshal(File{Version: 1, Agents: []Record{a, b}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,32 +98,6 @@ func TestStoreTwoManagersDoNotLoad(t *testing.T) {
 	}
 	if err := s2.Put(b); err == nil {
 		t.Fatal("a second manager record was saved")
-	}
-}
-
-// A stage 2 file (no manager, none of the new fields) loads as it was and
-// is written back with none of them.
-func TestStoreStage2FileLoadsUnchanged(t *testing.T) {
-	const body = `{"version":1,"migration":"done","agents":[{"name":"w1","id":"0123456789abcdef0123456789abcdef",` +
-		`"kind":"worker","image":"lever.local/agent:1","workspace":"workers/w1","mounts":[],"env":{"LEVER_LLM_AUTH":"api-key"},` +
-		`"llm_auth":"api-key","desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`
-	s := testStore(t)
-	if err := os.WriteFile(s.path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := s.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(f.Agents) != 1 || f.Agents[0].TreeMounts != nil || f.Agents[0].NestedVirt || f.Agents[0].Workspace != "workers/w1" {
-		t.Fatalf("loaded %+v", f.Agents)
-	}
-	if err := s.Update(func(*File) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(s.path)
-	if strings.Contains(string(b), "tree_mounts") || strings.Contains(string(b), "nested_virt") {
-		t.Fatalf("a stage 2 record was written with the manager's fields: %s", b)
 	}
 }
 
@@ -555,97 +529,6 @@ func TestReshapeRefusals(t *testing.T) {
 	}
 	if instr, _ := r.readInstructions("mgr"); instr != "be the manager" {
 		t.Fatalf("a refused reshape changed the instructions: %q", instr)
-	}
-}
-
-func TestAdoptManager(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	if err := r.AdoptManager(managerOpts(), DesiredSuspended, NextContinue); err != nil {
-		t.Fatal(err)
-	}
-	rec, ok, _ := r.Record("mgr")
-	if !ok || rec.Kind != KindManager || rec.Desired != DesiredSuspended || rec.NextStart != NextContinue || rec.StartID != "" || len(rec.TreeMounts) != 1 {
-		t.Fatalf("record %+v", rec)
-	}
-	if instr, _ := r.readInstructions("mgr"); instr != "be the manager" {
-		t.Fatalf("instructions %q", instr)
-	}
-	if len(g.calls) != 0 {
-		t.Fatalf("adopt ran guest commands: %q", g.steps())
-	}
-	if err := r.AdoptManager(managerOpts(), DesiredStopped, NextFresh); !errors.Is(err, ErrExists) {
-		t.Fatalf("second AdoptManager = %v", err)
-	}
-	r2, _, _ := verbRuntime(t)
-	for _, c := range [][2]string{{DesiredRunning, NextContinue}, {DesiredSuspended, "later"}, {"", NextFresh}} {
-		if err := r2.AdoptManager(managerOpts(), c[0], c[1]); err == nil {
-			t.Errorf("%q accepted", c)
-		}
-	}
-	if err := r2.AdoptManager(managerOpts(), DesiredStopped, NextFresh); err != nil {
-		t.Fatal(err)
-	}
-	// Adopt (the workers' path) does not write a manager record.
-	r3, _, _ := verbRuntime(t)
-	if err := r3.Adopt(managerRecord(), ""); err == nil {
-		t.Fatal("Adopt wrote a manager record")
-	}
-}
-
-// An adopted manager is held while the hub still holds its record (and a
-// hub credential that works): no resume starts it, a suspend, a stop and a
-// reshape keep the hold, and only ReleaseManagerHold lets it start.
-func TestAdoptedManagerHeldUntilReleased(t *testing.T) {
-	r, g, _ := verbRuntime(t)
-	ctx := context.Background()
-	if err := r.AdoptManager(managerOpts(), DesiredSuspended, NextContinue); err != nil {
-		t.Fatal(err)
-	}
-	if rec := mustRecord(t, r, "mgr"); !rec.HubDeletePending {
-		t.Fatalf("adopted without the hold: %+v", rec)
-	}
-	if err := r.Resume(ctx, "mgr", ""); !errors.Is(err, ErrMigrationPending) {
-		t.Fatalf("resume while held = %v", err)
-	}
-	if err := r.ResumeTask(ctx, "mgr", "", "task"); !errors.Is(err, ErrMigrationPending) {
-		t.Fatalf("resume with a task while held = %v", err)
-	}
-	if err := r.Reshape(ctx, managerOpts()); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Stop(ctx, "mgr", ""); err != nil {
-		t.Fatal(err)
-	}
-	if rec := mustRecord(t, r, "mgr"); !rec.HubDeletePending {
-		t.Fatalf("a reshape or a stop dropped the hold: %+v", rec)
-	}
-	if slices.Contains(g.steps(), "run") {
-		t.Fatalf("a held manager was started: %q", g.steps())
-	}
-	if err := r.ReleaseManagerHold("mgr"); err != nil {
-		t.Fatal(err)
-	}
-	if rec := mustRecord(t, r, "mgr"); rec.HubDeletePending {
-		t.Fatalf("still held: %+v", rec)
-	}
-	if err := r.Resume(ctx, "mgr", ""); err != nil {
-		t.Fatalf("resume after the release = %v", err)
-	}
-	// Nothing to release is not an error.
-	if err := r.ReleaseManagerHold("mgr"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.ReleaseManagerHold("nobody"); err != nil {
-		t.Fatal(err)
-	}
-	// A worker's record never carries the hold.
-	w := testRecord("w1")
-	if err := w.check(); err != nil {
-		t.Fatal(err)
-	}
-	w.HubDeletePending = true
-	if err := w.check(); err == nil {
-		t.Fatal("a worker record held for the hub delete passed its check")
 	}
 }
 

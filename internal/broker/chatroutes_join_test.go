@@ -11,7 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
-// joinsAt is a room book that says one party joined one room at one time.
+// joinsAt says that one party joined one room at one time.
 type joinsAt struct {
 	room  string
 	party rooms.Party

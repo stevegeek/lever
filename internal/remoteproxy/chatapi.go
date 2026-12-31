@@ -43,7 +43,7 @@ import (
 //	             only), state
 //	ChatPage:    messages: [ChatMessage] (oldest first), more, read, unread
 //	ChatMessage: id, seq, kind, fromKind, from, tier, mine, to, text, time,
-//	             states, imported, files: [ChatFile], previewsOff
+//	             states, files: [ChatFile], previewsOff
 //	ChatFile:    n, name, size, kind, preview
 //	ChatUpload:  id, name, size
 //	ChatSent:    message, unresolved, replay (201 new, 200 replay)
@@ -112,7 +112,7 @@ type ChatMember struct {
 type ChatMessage struct {
 	ID       string `json:"id"`
 	Seq      uint64 `json:"seq,omitempty"`
-	Kind     string `json:"kind,omitempty"` // msg | system; "" for an imported row
+	Kind     string `json:"kind,omitempty"` // msg | system
 	FromKind string `json:"fromKind"`       // agent | user | system | remote
 	From     string `json:"from,omitempty"` // an agent's name or a person's handle
 	// Instance names, for a remote message, the instance its agent is of, as
@@ -127,8 +127,7 @@ type ChatMessage struct {
 	Text   string    `json:"text"`
 	Time   time.Time `json:"time"`
 	// States is each recipient agent's delivery state, by name.
-	States   map[string]string `json:"states,omitempty"`
-	Imported bool              `json:"imported,omitempty"`
+	States map[string]string `json:"states,omitempty"`
 	// Unverified: a remote message whose instance chat.instances pins, sent
 	// with a key the server gives that is not the pinned one.
 	Unverified bool `json:"unverified,omitempty"`

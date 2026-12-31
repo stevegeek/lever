@@ -525,8 +525,8 @@ func TestDirectiveSelftestFailureExitsNonZero(t *testing.T) {
 }
 
 // TestDirectiveSendUndeliveredIsAnError: a directive whose notice did not
-// reach the agent is not a success, whether the broker refuses it or an older
-// broker answers delivered=false.
+// reach the agent is not a success, whether the broker refuses it or
+// answers delivered=false.
 func TestDirectiveSendUndeliveredIsAnError(t *testing.T) {
 	for name, send := range map[string]canned{
 		"refused, not stored": {status: http.StatusConflict, body: "worker worker1 is not running (phase suspended). The directive was not stored"},

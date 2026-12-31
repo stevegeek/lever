@@ -245,7 +245,7 @@ func (b *Broker) contactThread(ctx context.Context, room, slug string, peer *roo
 	// a server can move or replay posts, but not re-sign them.
 	var th contactThread
 	for _, m := range msgs {
-		if m.Imported || m.Kind != msgstore.KindMsg {
+		if m.Kind != msgstore.KindMsg {
 			continue
 		}
 		if peer != nil && m.From == peer.String() ||
@@ -259,7 +259,7 @@ func (b *Broker) contactThread(ctx context.Context, room, slug string, peer *roo
 	after := func(t time.Time) bool { return th.lastOwn == nil || t.After(*th.lastOwn) }
 	seen := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
-		if m.Imported || m.Kind != msgstore.KindMsg || m.From != agent.String() || seen[m.ID] {
+		if m.Kind != msgstore.KindMsg || m.From != agent.String() || seen[m.ID] {
 			continue
 		}
 		seen[m.ID] = true

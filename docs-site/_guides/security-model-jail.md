@@ -234,7 +234,7 @@ so a containment posture is never silently substituted.
   this surface reaches VM root, not the host, consistent with the [§8](/security-model/compromise/) "containing runtime authority
   inside the jail" stance (in-jail privilege escalation is accepted; the jail's own bound is not).
 - **The jail VM survives host reboots, and also `lever stop`.** It is destroyed only by `lever
-  destroy` (`limactl delete --force`; `lever down` is a deprecated alias); there is no
+  destroy` (`limactl delete --force`); there is no
   reboot-triggered teardown. `lever stop` (`limactl stop`) merely powers the VM off — its disk is
   preserved, and the next `lever up` resumes it. "Throwaway guest" therefore means per-`lever
   destroy`, not per-boot and not per-`lever stop` — a long-lived instance keeps the same guest state

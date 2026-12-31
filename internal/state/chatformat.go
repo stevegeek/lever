@@ -12,9 +12,7 @@ import (
 )
 
 // ChatFormatVersion is the chat state format this version writes and
-// reads: rooms on owner-signed records. Chat state of an
-// earlier 2.0 pre-release (the room model of chat/store before records,
-// with no format file; the room book in rooms/, at any time) is not read.
+// reads: rooms on owner-signed records.
 const ChatFormatVersion = "2"
 
 // chatFormatMax bounds the read of the format file.
@@ -30,17 +28,12 @@ func (s State) ChatFormat() string { return filepath.Join(s.ChatDir(), "format")
 type ChatStateKind int
 
 const (
-	// ChatStateNew: no chat state yet (no format file, no chat/store, no
-	// rooms/).
+	// ChatStateNew: no chat state yet (no format file, no chat/store).
 	ChatStateNew ChatStateKind = iota
 	// ChatStateCurrent: the format file holds ChatFormatVersion.
 	ChatStateCurrent
-	// ChatStateEarlier: chat/store with no format file, or rooms/ (the room
-	// book, which this version never makes), left by an earlier 2.0
-	// pre-release.
-	ChatStateEarlier
-	// ChatStateOther: the format file holds another value, or cannot be
-	// read.
+	// ChatStateOther: the format file holds another value, cannot be read,
+	// or is missing beside a chat/store.
 	ChatStateOther
 )
 
@@ -48,32 +41,19 @@ const (
 // it.
 type ChatState struct {
 	Kind ChatStateKind
-	// Format is the format file's first line (ChatStateOther), cut short.
+	// Format is the format file's first line (ChatStateOther), cut short;
+	// "" for a store with no format file.
 	Format string
-	// Found lists what ChatStateEarlier found, relative to the state
-	// directory: "chat/store", "rooms/".
-	Found []string
 	// Err is why the format file or a path could not be read
 	// (ChatStateOther), and Path names it, relative to the state
-	// directory: "rooms/", "chat/format" or "chat/store".
+	// directory: "chat/format" or "chat/store".
 	Err  error
 	Path string
 }
 
-// ReadChatState says which chat state the directory holds. withBook says
-// whether rooms/ counts as chat state (it always does now; false asks
-// about chat/ alone). This version keeps no room book (rooms made on the
-// page are records), so rooms/ is an earlier pre-release's whether or not
-// the format file is there. It reads and writes nothing else.
-func (s State) ReadChatState(withBook bool) ChatState {
-	if withBook {
-		switch _, err := os.Lstat(s.RoomBook()); {
-		case err == nil:
-			return ChatState{Kind: ChatStateEarlier, Found: s.earlierFound()}
-		case !errors.Is(err, fs.ErrNotExist):
-			return ChatState{Kind: ChatStateOther, Err: err, Path: "rooms/"}
-		}
-	}
+// ReadChatState says which chat state the directory holds. It writes
+// nothing.
+func (s State) ReadChatState() ChatState {
 	b, err := fsutil.ReadRegularFile(s.ChatFormat(), chatFormatMax+1)
 	switch {
 	case err == nil:
@@ -90,22 +70,11 @@ func (s State) ReadChatState(withBook bool) ChatState {
 	}
 	switch _, err := os.Lstat(s.ChatStore()); {
 	case err == nil:
-		return ChatState{Kind: ChatStateEarlier, Found: []string{"chat/store"}}
+		return ChatState{Kind: ChatStateOther}
 	case !errors.Is(err, fs.ErrNotExist):
 		return ChatState{Kind: ChatStateOther, Err: err, Path: "chat/store"}
 	}
 	return ChatState{Kind: ChatStateNew}
-}
-
-// earlierFound is what ReadChatState names when rooms/ is there: rooms/,
-// after chat/store when a store with no format file is there too.
-func (s State) earlierFound() []string {
-	if _, err := os.Lstat(s.ChatFormat()); errors.Is(err, fs.ErrNotExist) {
-		if _, err := os.Lstat(s.ChatStore()); err == nil {
-			return []string{"chat/store", "rooms/"}
-		}
-	}
-	return []string{"rooms/"}
 }
 
 // WriteChatFormat makes chat/ (0700) and writes the format file by rename
@@ -129,13 +98,11 @@ func (s State) WriteChatFormat() error {
 	if !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("state: %s is not a private directory (want a directory, mode 0700)", s.ChatDir())
 	}
-	switch cs := s.ReadChatState(false); cs.Kind {
+	switch cs := s.ReadChatState(); cs.Kind {
 	case ChatStateCurrent:
 		return nil
-	case ChatStateEarlier:
-		// Never mark a store of an earlier pre-release as this format.
-		return fmt.Errorf("state: %s holds a chat store with no format file", s.ChatDir())
 	case ChatStateOther:
+		// A store of another format, or of none, is never marked as this one.
 		return fmt.Errorf("state: the chat format file %s does not hold format %s", s.ChatFormat(), ChatFormatVersion)
 	}
 	if err := fsutil.WriteFileAtomic(s.ChatFormat(), []byte(ChatFormatVersion+"\n"), 0o600); err != nil {

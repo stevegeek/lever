@@ -593,7 +593,7 @@ func (r *run) mintManagerBootstrap(ctx context.Context, s Step) error {
 		if _, statErr := os.Stat(staged); statErr == nil {
 			return nil
 		}
-		return fmt.Errorf("broker /bootstrap latch already consumed but no bootstrap ticket is staged at %s; a stale broker is likely still running — run `lever down` then retry", staged)
+		return fmt.Errorf("broker /bootstrap latch already consumed but no bootstrap ticket is staged at %s; a stale broker is likely still running — run `lever destroy` then retry", staged)
 	}
 	if err := r.stageTicket(ctx, s.Target, m); err != nil {
 		return err
@@ -656,17 +656,6 @@ func ManagerTask(app *config.App) (string, error) {
 // the runtime writes it to the host instructions file, and init into the
 // managed block of the manager's CLAUDE.md.
 func (r *run) managerInstructions() (string, error) { return managerInstructionsOf(r.app) }
-
-// ManagerSpecFor is the manager's container shape from the config, with its
-// instructions read as a start reads them. jp is the tree's mount point in
-// the guest.
-func ManagerSpecFor(app *config.App, jp string) (ManagerSpec, error) {
-	instructions, err := managerInstructionsOf(app)
-	if err != nil {
-		return ManagerSpec{}, err
-	}
-	return managerSpec(app, jp, instructions), nil
-}
 
 func managerInstructionsOf(app *config.App) (string, error) {
 	p := app.ManagerInstructionsPath()

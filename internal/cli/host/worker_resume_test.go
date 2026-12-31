@@ -216,14 +216,3 @@ func TestWorkerResumeJSONIsOnStdout(t *testing.T) {
 		t.Fatalf("JSON on stderr: %q", stderr.String())
 	}
 }
-
-// A broker older than this lever has no route: 404 with no reason.
-func TestWorkerResumeOlderBroker(t *testing.T) {
-	dir := msgDir(t)
-	t.Chdir(dir)
-	startResumeUDS(t, dir, map[string]canned{"/other": {}})
-	_, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "worker", "resume", "scratch")
-	if exitCodeOf(err) != 11 || !strings.Contains(err.Error(), "lever reload") {
-		t.Fatalf("%v (exit %d)", err, exitCodeOf(err))
-	}
-}

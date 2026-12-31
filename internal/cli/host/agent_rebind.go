@@ -16,12 +16,12 @@ func newAgentRebindCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "rebind NAME",
 		Args:  cobra.ExactArgs(1),
-		Short: "Record a spawned agent's workspace again after its device number changed",
-		Long: "A spawned agent's record names the directory spawn created for it. A record from before 2.0.0-alpha.3\n" +
-			"names it by device and inode, and on btrfs a host reboot changes the device number, so the agent is\n" +
-			"refused (\"its device number changed\") although its directory is the same. rebind records the\n" +
-			"directory again, in a form a reboot does not change. It refuses anything but a real directory, reached\n" +
-			"with no symbolic link, that has the inode spawn recorded.\n\n" +
+		Short: "Record a spawned agent's workspace again after its filesystem's id changed",
+		Long: "A spawned agent's record names the directory spawn created for it, by its filesystem's id\n" +
+			"and its inode. A restored snapshot changes that id, and on some filesystems a renumbered disk or a new\n" +
+			"mount does, so the agent is refused (\"its filesystem's id changed\") although its directory is the same.\n" +
+			"rebind records the directory again. It refuses anything but a real directory, reached with no symbolic\n" +
+			"link, that has the inode spawn recorded.\n\n" +
 			"The manager can write to the tree, so check first that the directory is the agent's own: run\n" +
 			"`stat -c '%w %n' TREE/DIR` and compare its birth time with the agent's creation (`lever agent list`).\n" +
 			"Then re-run with --force.",
@@ -45,7 +45,7 @@ func newAgentRebindCmd() *cobra.Command {
 			}
 			var resp broker.RebindResponse
 			err = operatorPost(cmd.Context(), sock, broker.PathOperatorAgentRebind, broker.RebindRequest{Name: args[0]}, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorAgentRebind); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, agentExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)

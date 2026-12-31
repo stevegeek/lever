@@ -112,9 +112,6 @@ func Serve(ctx context.Context, app *config.App, st state.State, version string,
 	chat := startChat(ctx, app, st, env)
 	defer chat.stop()
 	chat.cfg.UsedPath, chat.cfg.SentLedgerDir = cfg.Chat.UsedPath, cfg.Chat.SentLedgerDir
-	// No room book: rooms made on the page are room records, on the
-	// instance's own server or on a central one alike; a rooms/ directory
-	// is an earlier pre-release's (CheckChatState).
 	cfg.Chat = chat.cfg
 
 	b := broker.New(cfg)
@@ -364,19 +361,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.Tickets = jailTicketStager{jr}
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
-	// Nothing stages an env file: one in the guest is an older lever's and
-	// holds the subscription token, so it goes.
-	sweepCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	if err := pr.SweepEnvFiles(sweepCtx); err != nil {
-		slog.Warn("leftover agent env files not swept", "err", err)
-	}
-	if left, err := pr.SweepOldToken(sweepCtx); err != nil || len(left) > 0 {
-		slog.Warn("containers an older lever made still hold the subscription token: start these agents again", "agents", left, "err", err)
-	}
-	cancel()
-	// The records file's gate, per agent: no verb on an agent the upgrade
-	// from 1.x (lever-upgrade-1x import) has still to move.
-	d.AgentMigrated = pr.AgentMigrated
 	// A destroy backs up the agent's conversation first.
 	d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
 	// The agents loop backs up each spawned agent's conversation daily.

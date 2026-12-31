@@ -194,11 +194,10 @@ func cmdVersion(ctx context.Context, args []string, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	host, err := agent.HostVersion(ctx, bURL, client)
-	report, err := agent.VersionReport(agent.Version, host, err, os.Getenv("LEVER_BOOTSTRAP") != "")
 	if err != nil {
 		return fmt.Errorf("version: %w", err)
 	}
-	fmt.Fprintln(stdout, report)
+	fmt.Fprintln(stdout, agent.VersionReport(agent.Version, host, os.Getenv("LEVER_BOOTSTRAP") != ""))
 	return nil
 }
 

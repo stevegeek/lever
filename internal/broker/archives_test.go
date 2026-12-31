@@ -173,9 +173,6 @@ func TestDestroyArchiveRestore(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(convs, old)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the separate backups are kept: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(e.archives, old+".tar.gz")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("an old-format archive was written: %v", err)
-	}
 
 	list := e.archiveList(t)
 	if len(list) != 1 || list[0].Name != old || list[0].Format != "combined" || !list[0].Restorable || list[0].WorkspaceBytes == 0 ||
@@ -243,25 +240,25 @@ func TestDestroyArchiveRestore(t *testing.T) {
 	}
 }
 
-// An archive from before the combined layout (<name>.tar.gz and the
-// conversation backups apart) is listed and restored.
-func TestRestoreOldSplitArchive(t *testing.T) {
+// An archive whose conversation backup was kept apart is listed and
+// restored with it.
+func TestRestoreWithTheConversationApart(t *testing.T) {
 	saved := AgentsState{Agents: []AgentRecord{{Name: "s-oldold", Template: "session", Label: "old", CreatedBy: "ssh:scheduler", State: AgentDestroyed,
 		Dir: "sessions/s-oldold", DestroyedAt: time.Now().Add(-time.Hour), Transcript: "20261101T120000Z"}}}
 	e := newSpawnEnv(t, saved)
 	convs := withConversations(t, e)
-	if err := os.MkdirAll(e.archives, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(e.archives, "s-oldold"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ws := makeTarGz(t, tarEnt{name: "notes/", typ: tar.TypeDir}, tarEnt{name: "notes/todo.md", body: "finish it"})
-	if err := os.WriteFile(filepath.Join(e.archives, "s-oldold.tar.gz"), ws, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.archives, "s-oldold", archiveWorkspaceFile), ws, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.b.backupConversation(context.Background(), "s-oldold"); err != nil {
 		t.Fatal(err)
 	}
 	list := e.archiveList(t)
-	if len(list) != 1 || list[0].Format != "split" || !list[0].Restorable || list[0].WorkspaceBytes != int64(len(ws)) || list[0].TranscriptBytes == 0 {
+	if len(list) != 1 || list[0].Format != "combined" || !list[0].Restorable || list[0].WorkspaceBytes != int64(len(ws)) || list[0].TranscriptBytes == 0 {
 		t.Fatalf("%+v", list)
 	}
 	// A remote caller restores only its own.
@@ -284,14 +281,14 @@ func TestRestoreOldSplitArchive(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 	}
-	// archive-delete takes the old file and the backups.
+	// archive-delete takes the archive and the backups.
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentArchiveDelete, `{"name":"s-oldold","by":"ssh:other"}`); rec.Code != http.StatusNotFound {
 		t.Fatalf("another caller's delete: %d", rec.Code)
 	}
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentArchiveDelete, `{"name":"s-oldold","by":"ssh:scheduler"}`); rec.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
-	for _, p := range []string{filepath.Join(e.archives, "s-oldold.tar.gz"), filepath.Join(convs, "s-oldold")} {
+	for _, p := range []string{filepath.Join(e.archives, "s-oldold"), filepath.Join(convs, "s-oldold")} {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s left: %v", p, err)
 		}

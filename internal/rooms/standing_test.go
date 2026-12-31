@@ -193,20 +193,6 @@ func TestStandingJoinPatterns(t *testing.T) {
 	}
 }
 
-func TestStandingIDsAreNew(t *testing.T) {
-	s := mustStanding(t, standingFixture(), fixtureRegistry())
-	for _, r := range s.Rooms() {
-		for _, key := range []string{"dm:", "agent:", "room:", "page:"} {
-			if strings.HasPrefix(r.Slot, key) {
-				t.Errorf("slot %s has an alpha.6 form", r.Slot)
-			}
-		}
-		if owner, _ := ids.RoomOwner(r.ID); r.ID != ids.Room(selfUUID, r.Slot) || owner != selfUUID {
-			t.Errorf("%s: id %s", r.Slot, r.ID)
-		}
-	}
-}
-
 func TestStandingRefuses(t *testing.T) {
 	bad := []func(c *StandingConfig){
 		func(c *StandingConfig) { c.Self = "nope" },
@@ -274,5 +260,14 @@ func TestStandingPartiesBound(t *testing.T) {
 	}
 	if !slices.Contains(m, ag("s1")) || slices.Contains(m, ag("s2")) || slices.Contains(m, ag("s3")) {
 		t.Errorf("spawned members past the bound: %v", m)
+	}
+}
+
+func TestStandingIDsNameTheirSlots(t *testing.T) {
+	s := mustStanding(t, standingFixture(), fixtureRegistry())
+	for _, r := range s.Rooms() {
+		if owner, _ := ids.RoomOwner(r.ID); r.ID != ids.Room(selfUUID, r.Slot) || owner != selfUUID {
+			t.Errorf("%s: id %s", r.Slot, r.ID)
+		}
 	}
 }

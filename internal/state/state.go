@@ -39,10 +39,6 @@ func (s State) ChatVerified() string { return filepath.Join(s.Dir, "chat-verifie
 // (sentledger): written and read by the broker only.
 func (s State) SentLedger() string { return filepath.Join(s.Dir, "sent-ledger") }
 
-// MsgStore is the broker's message store (msgstore), one log per room:
-// written and read by the broker only.
-func (s State) MsgStore() string { return filepath.Join(s.Dir, "msgstore") }
-
 // UsageLedger is the broker's record of the tokens each agent's Claude API
 // calls used (package usageledger): one JSON-lines file per UTC day.
 func (s State) UsageLedger() string { return filepath.Join(s.Dir, "usage-ledger") }
@@ -126,10 +122,6 @@ func (s State) ChatDir() string  { return filepath.Join(s.Dir, "chat") }
 // 0600 in 0700 directories, outside the chat server's directory, written
 // only by the broker.
 func (s State) ChatRecords() string { return filepath.Join(s.Dir, "chat-records") }
-
-// RoomBook is the room book's directory of an earlier 2.0 pre-release. No
-// code writes it any more: its presence is refused at start.
-func (s State) RoomBook() string { return filepath.Join(s.Dir, "rooms") }
 
 // ChatStore is the local chat server's message store (package msgstore):
 // the chat server child's working directory, the one place it may write.

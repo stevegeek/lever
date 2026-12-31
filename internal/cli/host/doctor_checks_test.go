@@ -219,7 +219,6 @@ func TestHubProjectKeyMatchesTheTokenMintKey(t *testing.T) {
 }
 
 func TestCheckModelCredential(t *testing.T) {
-	noOld := func() ([]string, error) { return nil, nil }
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good")
 	if err := os.WriteFile(good, []byte("s3cret"), 0o600); err != nil {
@@ -253,7 +252,7 @@ func TestCheckModelCredential(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for key, got := range map[string]checkResult{
-				"api_key_file": checkModelCredential(tc.path, "", noOld), "oauth_token_file": checkModelCredential("", tc.path, noOld)} {
+				"api_key_file": checkModelCredential(tc.path, ""), "oauth_token_file": checkModelCredential("", tc.path)} {
 				if got.ok != tc.ok {
 					t.Fatalf("%s: ok = %v (detail: %s), want %v", key, got.ok, got.detail, tc.ok)
 				}
@@ -262,20 +261,6 @@ func TestCheckModelCredential(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestCheckModelCredentialNamesOldContainers(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "tok")
-	if err := os.WriteFile(p, []byte("s3cret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := checkModelCredential("", p, func() ([]string, error) { return []string{"w", "x"}, nil })
-	if !r.ok || !strings.Contains(r.detail, "still holding the subscription token: w, x") || r.fix == "" {
-		t.Fatalf("%+v", r)
-	}
-	if r := checkModelCredential("", p, func() ([]string, error) { return nil, errors.New("no file") }); !strings.Contains(r.detail, "not checked for containers") {
-		t.Fatalf("%+v", r)
 	}
 }
 
@@ -1376,11 +1361,9 @@ func TestCheckNestedVirt(t *testing.T) {
 	if r := checkNestedVirt(ctx, false, false, nil, "", nil); !r.ok || !strings.Contains(r.detail, "not applicable") {
 		t.Fatalf("off, not lima: %+v", r)
 	}
-	// guestOK answers the legacy drop-in test with exit 1 (absent).
 	guestOK := func() *proc.FakeRunner {
 		f := proc.NewFakeRunner()
 		f.Script("stat -c %F %a /dev/kvm", proc.Result{Stdout: "character special file 666\n"})
-		f.Script("sh -c", proc.Result{Code: 1})
 		return f
 	}
 	has := func(ctx context.Context, ref, p string) (bool, error) { return true, nil }
@@ -1397,21 +1380,12 @@ func TestCheckNestedVirt(t *testing.T) {
 	if r := checkNestedVirt(ctx, true, true, bad, "p--m", has); r.ok || !strings.Contains(r.detail, "660") {
 		t.Fatalf("wrong mode: %+v", r)
 	}
-	legacy := guestOK()
-	legacy.Script("sh -c", proc.Result{})
-	if r := checkNestedVirt(ctx, true, true, legacy, "p--m", has); r.ok || !strings.Contains(r.detail, "legacy") || !strings.Contains(r.fix, "lever apply") {
-		t.Fatalf("legacy drop-in: %+v", r)
-	}
-
 	// Off on Lima: the manager created while it was on keeps the device.
 	if r := checkNestedVirt(ctx, false, true, guestOK(), "p--m", has); r.ok || !strings.Contains(r.detail, "still has /dev/kvm") || !strings.Contains(r.fix, "lever stop && lever up") {
 		t.Fatalf("off, manager has kvm: %+v", r)
 	}
 	if r := checkNestedVirt(ctx, false, true, guestOK(), "p--m", lacks); !r.ok {
 		t.Fatalf("off, manager lacks kvm: %+v", r)
-	}
-	if r := checkNestedVirt(ctx, false, true, legacy, "p--m", lacks); r.ok || !strings.Contains(r.detail, "legacy") {
-		t.Fatalf("off, legacy drop-in: %+v", r)
 	}
 }
 

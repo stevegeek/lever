@@ -72,15 +72,6 @@ func signedRow(t *testing.T, signer *identity.Identity, room string, from ids.Pa
 	return m
 }
 
-// importedRow is an imported 1.x row signed in the import form.
-func importedRow(t *testing.T, signer *identity.Identity, room string, from ids.Party, at time.Time) msgstore.Message {
-	t.Helper()
-	m := msgstore.Message{ID: ids.ImportedMessage(from.Instance, room, at.String()), Room: room, From: from.String(),
-		Time: at, Text: "old", Imported: true}
-	m.Sig = signer.SignImport(identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text})
-	return m
-}
-
 // signVerified signs r with owner and verifies it as reader trust sees it
 // at now.
 func signVerified(t *testing.T, owner *identity.Identity, r identity.Record, trust identity.Trust, now time.Time) *identity.Record {

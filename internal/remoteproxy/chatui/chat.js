@@ -81,7 +81,6 @@ import {
   THINKING_MS,
   thinkingShown,
   MAX_MESSAGE,
-  IMPORTED,
   initials,
   isDirect,
   memberLine,
@@ -195,11 +194,6 @@ const SPREAD_MS = 1000; // what many tabs that reconnect at once are spread over
 // typed never shows to the next.
 const OPEN_KEY = 'lever-chat-open'; // the id of the open room
 const LOGIN_KEY = 'lever-chat-login'; // the login the keys belong to
-// The format of the keys: a tab that holds another (a page of
-// an earlier version, whose room ids, drafts and unsent text name rooms
-// that are gone) has every key cleared first (claimFormat).
-const FORMAT_KEY = 'lever-chat-format';
-const STORAGE_FORMAT = '2';
 const who = () => encodeURIComponent(roster ? roster.login : '');
 const draftKey = (id) => `lever-chat-draft:${who()}:${id}`;
 const unsentKey = (id) => `lever-chat-unsent:${who()}:${id}`;
@@ -684,9 +678,8 @@ function render(toBottom) {
     const kind = classify(m);
     if (kind === 'hidden' || !shownHere(m)) continue;
     count++;
-    const imported = m.imported === true;
     const row = document.createElement('div');
-    row.className = `msg ${kind}${imported ? ' imported' : ''}${toMe(m, roster ? roster.handle : '') ? ' tome' : ''}`;
+    row.className = `msg ${kind}${toMe(m, roster ? roster.handle : '') ? ' tome' : ''}`;
     const meta = document.createElement('div');
     meta.className = 'meta';
     // The sender, its instance when it is another one, then the time:
@@ -716,17 +709,10 @@ function render(toBottom) {
       const unverified = unverifiedMark(m);
       if (unverified) row.append(span('mark unverified', unverified));
     }
-    // An imported row is not read aloud: it is history, not a reply.
-    if (kind === 'agent' && !imported && messageText(m) && readAloudOn()) row.append(speakButton(m));
-    if (imported) {
-      const mark = document.createElement('div');
-      mark.className = 'mark imported';
-      setText(mark, IMPORTED);
-      row.append(mark);
-    }
+    if (kind === 'agent' && messageText(m) && readAloudOn()) row.append(speakButton(m));
     const told = !!receiptFor.id && m.id === receiptFor.id;
     if (told) mineRow = row;
-    for (const d of imported ? [] : deliveryMarks(m, now, single)) {
+    for (const d of deliveryMarks(m, now, single)) {
       if (d.late) lateShown++;
       if (told) continue; // the line under it says so (syncReceipts)
       const mark = document.createElement('div');
@@ -734,7 +720,7 @@ function render(toBottom) {
       setText(mark, d.text);
       row.append(mark);
     }
-    if (!imported && canSendAgain(m)) row.append(sendAgainButton(m));
+    if (canSendAgain(m)) row.append(sendAgainButton(m));
     frag.append(row);
   }
   syncReceipts();
@@ -1275,26 +1261,16 @@ function syncWho() {
   shown(el.contactroom, note);
 }
 
-// clearChatStorage removes every lever-chat-* key of this tab but the
-// format's.
+// clearChatStorage removes every lever-chat-* key of this tab.
 function clearChatStorage() {
   try {
     const keys = [];
     for (let i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
-    for (const k of keys) if (typeof k === 'string' && k.startsWith('lever-chat-') && k !== FORMAT_KEY) sessionStorage.removeItem(k);
+    for (const k of keys) if (typeof k === 'string' && k.startsWith('lever-chat-')) sessionStorage.removeItem(k);
   } catch {
     // storage is off: nothing is kept to clear
   }
 }
-
-// claimFormat clears the tab's keys when they are of another format (or
-// of none: a page before the key), and records this one.
-function claimFormat() {
-  if (stored(FORMAT_KEY) === STORAGE_FORMAT) return;
-  clearChatStorage();
-  store(FORMAT_KEY, STORAGE_FORMAT);
-}
-claimFormat();
 
 // claimStorage clears every lever-chat-* key of this tab when they belong
 // to another login, and records this one.
@@ -1457,10 +1433,9 @@ function applyHistory(res) {
   }
   const first = !loaded;
   // New agent replies, for auto read-aloud: never the first page, never a
-  // restart, which may be a page of history the room had not shown, and
-  // never an imported row.
+  // restart, which may be a page of history the room had not shown.
   const fresh = restart ? [] : sortedMessages(new Map(items.filter((m) => !messages.has(m.id) &&
-    classify(m) === 'agent' && m.imported !== true).map((m) => [m.id, m])));
+    classify(m) === 'agent').map((m) => [m.id, m])));
   loaded = true;
   // A pending message that has grown late needs its note though nothing
   // in the answer changed.
@@ -1488,7 +1463,7 @@ function dropCleared() {
 function lateCount() {
   const now = Date.now();
   let n = 0;
-  for (const m of messages.values()) if (!m.imported) n += deliveryMarks(m, now, true).filter((d) => d.late).length;
+  for (const m of messages.values()) n += deliveryMarks(m, now, true).filter((d) => d.late).length;
   return n;
 }
 

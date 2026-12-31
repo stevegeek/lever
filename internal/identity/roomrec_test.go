@@ -1269,10 +1269,10 @@ func TestB2SystemRows(t *testing.T) {
 	}
 }
 
-// TestB2ImportRecord: the importer's record has cut and since at the oldest
-// imported row, and a party config no longer has gets a closed span; the
-// imported rows lie inside them, and nothing before cut does.
-func TestB2ImportRecord(t *testing.T) {
+// TestB2RecordOfOldRows: a record may have cut and since at a row far older
+// than itself, and a party config no longer has gets a closed span; the
+// rows lie inside them, and nothing before cut does.
+func TestB2RecordOfOldRows(t *testing.T) {
 	f := newFx(t)
 	oldest := time.Date(2025, 3, 1, 9, 0, 0, 0, time.UTC)
 	r := Record{
@@ -1294,13 +1294,13 @@ func TestB2ImportRecord(t *testing.T) {
 	row := oldest.Add(time.Hour)
 	if !rec.PartyAt(ids.Party{Kind: ids.KindUser, Instance: testUUID, Name: "op@example.com"}, row) ||
 		!rec.PartyAt(ids.Party{Kind: ids.KindAgent, Instance: testUUID, Name: "gone"}, row) {
-		t.Fatal("an imported row's party has no span")
+		t.Fatal("an old row's party has no span")
 	}
 	if rec.PartyOpen(ids.Party{Kind: ids.KindAgent, Instance: testUUID, Name: "gone"}) {
 		t.Fatal("a party config no longer has is open")
 	}
 	if _, c := rec.SenderClass(f.ownerTrust(), testUUID, oldest.Add(-time.Nanosecond)); c != ClassDropped {
-		t.Fatalf("a row before the oldest imported: %v", c)
+		t.Fatalf("a row before the oldest: %v", c)
 	}
 }
 

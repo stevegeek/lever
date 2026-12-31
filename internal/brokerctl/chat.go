@@ -70,74 +70,41 @@ func realPath(p string) string {
 	return abs
 }
 
-// CheckChatState refuses a state directory whose chat state this version
-// does not read, with one line that says what to do: chat
-// state an earlier 2.0 pre-release left (chat/store with no chat/format,
-// or rooms/ at any time: this version keeps rooms made on the page as
-// records and never makes a room book), with the count of queued room
-// posts the first start will drop, or a format file of another format.
-// lever up, apply, reload and hub serve call it before anything starts;
-// the broker calls it again before it writes the format file. A state
-// directory inside the tree has no chat state; a hub on another's server
-// keeps no chat/, and keeps the rooms made on its page as records there,
-// so its rooms/ is an earlier pre-release's too.
+// CheckChatState refuses a state directory whose chat state is of another
+// format, or of none, with one line that says what to do. lever up, apply,
+// reload and hub serve call it before anything starts; the broker calls it
+// again before it writes the format file. A state directory inside the tree
+// has no chat state.
 func CheckChatState(app *config.App, st state.State) error {
 	if !app.IsHub() && StateInsideTree(app, st) {
 		return nil
 	}
-	hubNoChat := app.IsHub() && !app.ServesChat()
-	cs := st.ReadChatState(true)
-	moveTo := "for example to chat.old and rooms.old"
+	cs := st.ReadChatState()
+	if cs.Kind != state.ChatStateOther {
+		return nil
+	}
+	if cs.Err != nil {
+		what := "a file of yours with mode 0600"
+		if cs.Path != "chat/format" {
+			what = "a directory of yours with mode 0700"
+		}
+		return fmt.Errorf("%s/%s cannot be read (%v): check that it is %s and run again", state.DirName, cs.Path, cs.Err, what)
+	}
+	says := fmt.Sprintf("chat/format says format %q", cs.Format)
+	if cs.Format == "" {
+		says = "chat/store has no format in chat/format"
+	}
+	moveTo := "for example to chat.old"
 	if app.IsHub() {
 		moveTo = "out of the state directory, which holds nothing else on a hub"
 	}
-	switch cs.Kind {
-	case state.ChatStateEarlier:
-		if k := st.ReadChatState(false).Kind; hubNoChat || k == state.ChatStateCurrent || k == state.ChatStateNew {
-			// The store is this version's, or there is none:
-			// only the room book is not. With no store, earlier queued
-			// messages are dropped too.
-			dropped := ""
-			if k == state.ChatStateNew && !hubNoChat {
-				if q, err := broker.ReadQueue(st.MessageQueue()); err == nil && q.Earlier() > 0 {
-					dropped = fmt.Sprintf("; %d queued chat messages will be dropped", q.Earlier())
-				}
-			}
-			return fmt.Errorf("%s holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read "+
-				"(rooms made on the page are room records now)%s: move it away (%s) and run again", state.DirName, dropped, roomsMoveTo(app))
-		}
-		q, err := broker.ReadQueue(st.MessageQueue())
-		if err != nil {
-			return fmt.Errorf("%s holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read, "+
-				"and its message queue cannot be read (%v): move chat and rooms away (%s) and run again", state.DirName, err, moveTo)
-		}
-		return fmt.Errorf("%s holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read; "+
-			"%d queued chat messages will be dropped: move both away (%s) and run again", state.DirName, q.Earlier(), moveTo)
-	case state.ChatStateOther:
-		if cs.Err != nil {
-			what := "a file of yours with mode 0600"
-			if cs.Path != "chat/format" {
-				what = "a directory of yours with mode 0700"
-			}
-			return fmt.Errorf("%s/%s cannot be read (%v): check that it is %s and run again", state.DirName, strings.TrimSuffix(cs.Path, "/"), cs.Err, what)
-		}
-		return fmt.Errorf("%s/chat/format says format %q and this version reads format %s only: run the lever version that wrote it, "+
-			"or move chat and rooms away (%s) and run again", state.DirName, cs.Format, state.ChatFormatVersion, moveTo)
-	}
-	return nil
-}
-
-// roomsMoveTo is where CheckChatState says to move rooms/ alone.
-func roomsMoveTo(app *config.App) string {
-	if app.IsHub() {
-		return "out of the state directory, which holds nothing else on a hub"
-	}
-	return "for example to rooms.old"
+	return fmt.Errorf("%s/%s and this version reads format %s only: run the lever version that wrote it, "+
+		"or move chat away (%s) and run again", state.DirName, says, state.ChatFormatVersion, moveTo)
 }
 
 // markChatFormat checks the chat state and writes the format file, before
-// the room records or the chat store are made: from here on chat/store and
-// rooms/ are this version's. Nothing is written for a state directory
+// the room records or the chat store are made: from here on chat/store is
+// this version's. Nothing is written for a state directory
 // inside the tree (it has no chat) or for a hub on another's server (it
 // keeps no chat/).
 func markChatFormat(app *config.App, st state.State) error {
@@ -303,7 +270,7 @@ func startChatChild(ctx context.Context, app *config.App, st state.State, env Se
 		return fail(err.Error())
 	}
 	child.format = func() error {
-		if cs := st.ReadChatState(true); cs.Kind != state.ChatStateCurrent {
+		if cs := st.ReadChatState(); cs.Kind != state.ChatStateCurrent {
 			return fmt.Errorf("%s does not hold chat format %s; the chat server is not started on it (lever up says why)", st.ChatDir(), state.ChatFormatVersion)
 		}
 		return nil
@@ -425,7 +392,7 @@ func hubServerKey(app *config.App, st state.State, id *identity.Identity) (*iden
 	sh.Unlock()
 	if errors.Is(err, identity.ErrOtherInstance) {
 		// The instance key loaded, so only the server key is another state
-		// directory's (one kept by an older lever's identity keep).
+		// directory's.
 		return nil, nil, errors.New("the chat server key in identity/server/ belongs to another state directory: " +
 			"run `lever identity keep` if this one was moved, or `lever identity rotate --server` for a new key " +
 			"(every instance this hub serves must then pin the new server card)")

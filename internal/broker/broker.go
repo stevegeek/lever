@@ -285,11 +285,6 @@ type DispatchConfig struct {
 	// text). A recycle refuses a running one. nil ⇒ only the hub record is
 	// read.
 	ContainerRunning func(ctx context.Context, worker string) (bool, error)
-	// AgentMigrated reports whether an agent's lifecycle verbs may run: the
-	// upgrade from 1.x (lever-upgrade-1x import) is not still moving it.
-	// agent "" is a new agent. An agent that may not, or a gate that cannot
-	// be read, answers 503 (migrationReady). nil ⇒ no gate (tests).
-	AgentMigrated func(agent string) (bool, error)
 	// CapturePane prints the last rows of agent's tmux pane, in its
 	// container (jail.AgentProbe.CapturePane): the live stream
 	// (panewatch.go). nil ⇒ the route answers 502.
@@ -448,7 +443,6 @@ type Broker struct {
 	ticketStager     TicketStager
 	purger           WorkerPurger
 	containerRunning func(ctx context.Context, worker string) (bool, error)
-	agentMigrated    func(agent string) (bool, error)
 	capturePane      func(ctx context.Context, agent string, rows int) (string, error)
 	asksQuestion     func(ctx context.Context, agent string) (bool, error)
 	questions        agentQuestions // question.go
@@ -773,7 +767,6 @@ func New(c Config) *Broker {
 		ticketStager:      d.Tickets,
 		purger:            d.Purge,
 		containerRunning:  d.ContainerRunning,
-		agentMigrated:     d.AgentMigrated,
 		capturePane:       d.CapturePane,
 		asksQuestion:      d.AsksQuestion,
 		recycleRate:       newRateWindow(recycleRateLimit),

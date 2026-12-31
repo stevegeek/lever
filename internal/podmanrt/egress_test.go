@@ -163,7 +163,7 @@ func TestClosedResumeSealsAgain(t *testing.T) {
 func TestCloseEgress(t *testing.T) {
 	r, g, _ := closedRuntime(t)
 	ctx := context.Background()
-	if err := writeRaw(r.c.Store, `{"version":1,"migration":"done","agents":[{"name":"s-aaaaaa","id":"0123456789abcdef0123456789abcdef","kind":"spawned","image":"i:1","workspace":"s/s-aaaaaa","mounts":[],"env":{},"llm_auth":"subscription","desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`); err != nil {
+	if err := writeRaw(r.c.Store, `{"version":1,"agents":[{"name":"s-aaaaaa","id":"0123456789abcdef0123456789abcdef","kind":"spawned","image":"i:1","workspace":"s/s-aaaaaa","mounts":[],"env":{},"llm_auth":"subscription","desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`); err != nil {
 		t.Fatal(err)
 	}
 	if closed, _, err := r.EgressState("s-aaaaaa", ""); err != nil || closed {

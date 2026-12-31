@@ -58,7 +58,7 @@ func (u *RemoteUser) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("config: remote: allowed_users entries are a login or a {login, tier, handle, agents, see, files, voice} map (line %d)", n.Line)
 	}
 	for i := 0; i < len(n.Content); i += 2 {
-		if k := n.Content[i].Value; !slices.Contains([]string{"login", "tier", "handle", "agents", "see", "files", "voice"}, k) {
+		if k := deref(n.Content[i]).Value; !slices.Contains([]string{"login", "tier", "handle", "agents", "see", "files", "voice"}, k) {
 			return fmt.Errorf("config: remote: allowed_users entry has unknown key %q (line %d); keys are login, tier, handle, agents, see, files, voice", k, n.Content[i].Line)
 		}
 	}
@@ -78,18 +78,13 @@ var remoteKeys = func() []string {
 	return out
 }()
 
-// UnmarshalYAML refuses any key Remote does not have. remote.landing was
-// removed, not mapped: the chat page is always on, so a config that still
-// sets it must fail the load rather than quietly mean something else.
+// UnmarshalYAML refuses any key Remote does not have.
 func (r *Remote) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
 		return fmt.Errorf("config: remote must be a map (line %d)", n.Line)
 	}
 	for i := 0; i < len(n.Content); i += 2 {
-		switch k := n.Content[i].Value; {
-		case k == "landing":
-			return fmt.Errorf("config: remote.landing was removed (line %d); the chat page is always on: delete the key", n.Content[i].Line)
-		case !slices.Contains(remoteKeys, k):
+		if k := deref(n.Content[i]).Value; !slices.Contains(remoteKeys, k) {
 			return fmt.Errorf("config: remote has unknown key %q (line %d); keys are %s", k, n.Content[i].Line, strings.Join(remoteKeys, ", "))
 		}
 	}

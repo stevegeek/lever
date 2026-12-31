@@ -155,8 +155,8 @@ func TestCheckOnePushForAnUnopenedForeignRoom(t *testing.T) {
 
 // Who a message pushes for: a mention of the login's handle, by anyone but
 // itself, or an agent's post to the whole room. Never a post addressed to
-// others, a person's post to the whole room, a system line or an imported
-// row.
+// others, a person's post to the whole room, or a
+// system line.
 func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 	at := t0
 	msg := func(fromKind, from string, to []string, mod func(*ChatMessage)) ChatMessage {
@@ -179,7 +179,6 @@ func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 		{"a person to the whole room", msg("user", "client", nil, nil), false},
 		{"the login's own post", msg("user", "op", []string{"op"}, func(m *ChatMessage) { m.Mine = true }), false},
 		{"a system line", msg("system", "", nil, func(m *ChatMessage) { m.Kind = "system" }), false},
-		{"an imported row", msg("agent", "w1", nil, func(m *ChatMessage) { m.Kind, m.Imported = "", true }), false},
 		{"another instance's agent", msg("remote", "w9", nil, func(m *ChatMessage) { m.Instance = "lab" }), true},
 		{"a past row", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Past = "lab", true }), false},
 		{"an unverified row", msg("remote", "w9", []string{"op"}, func(m *ChatMessage) { m.Instance, m.Unverified = "lab", true }), false},

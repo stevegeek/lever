@@ -2,16 +2,13 @@ package broker
 
 import (
 	"context"
-	"errors"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/rooms"
 )
@@ -33,8 +30,6 @@ const (
 	// statesEvents bounds the events of one change: each makes a page read
 	// its whole list, and a full stream (chatFanoutBuffer) is dropped.
 	statesEvents = 16
-	// statesRetry is the wait after a chat server that has no such route.
-	statesRetry = 5 * time.Minute
 )
 
 // StateUnreachable is the state of an agent whose instance the chat server
@@ -55,7 +50,6 @@ type agentStates struct {
 	mu     sync.Mutex
 	at     time.Time // when the answer came
 	answer chatserver.StatesAnswer
-	hold   time.Time // no call before this
 	shown  map[string]string
 }
 
@@ -139,10 +133,7 @@ func (b *Broker) statesPass(ctx context.Context, ask bool) {
 	}
 	s, r := &b.agentWords, b.recRooms
 	feed := r.feedRooms()
-	s.mu.Lock()
-	held := b.now().Before(s.hold)
-	s.mu.Unlock()
-	if len(feed) > 0 && !held {
+	if len(feed) > 0 {
 		req := chatserver.StatesRequest{Agents: b.ownStates(ctx, feed)}
 		for _, fr := range feed[:min(len(feed), chatserver.MaxSummaryRooms)] {
 			if ask {
@@ -152,16 +143,11 @@ func (b *Broker) statesPass(ctx context.Context, ask bool) {
 		cctx, cancel := context.WithTimeout(ctx, chatCallTimeout)
 		ans, err := sc.States(cctx, req)
 		cancel()
-		s.mu.Lock()
-		var ce *chatclient.Error
-		switch {
-		case err == nil && !ask: // it answers for no room
-		case err == nil:
+		if err == nil && ask { // without ask it answers for no room
+			s.mu.Lock()
 			s.at, s.answer = b.now(), ans
-		case errors.As(err, &ce) && ce.Status == http.StatusNotFound:
-			s.hold = b.now().Add(statesRetry) // a server from before this route
+			s.mu.Unlock()
 		}
-		s.mu.Unlock()
 	}
 	if !ask {
 		return

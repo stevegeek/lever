@@ -269,8 +269,8 @@ func (f *recFixture) localRecord(t *testing.T, key string) *identity.Record {
 	return r
 }
 
-// The new ids: no standing id equals an alpha.6 id, and each names its
-// slot.
+// Each standing id names its slot, and none is the hash of the room's local
+// key.
 func TestRecordRoomsIDs(t *testing.T) {
 	f := newRecFixture(t, withNamed(rooms.Named{Name: "docs", Members: []string{"assistant", "scratch"}}))
 	self := testID.ID()

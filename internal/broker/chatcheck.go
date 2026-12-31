@@ -60,9 +60,8 @@ type ChatRecordsReport struct {
 	// lower rev: the broker's repair puts them.
 	NotOnServer int
 	// Rows counts the rows read in the rooms with a record, by class
-	// (identity.Class); Imported counts the imported rows among the past.
-	Rows     map[identity.Class]int
-	Imported int
+	// (identity.Class).
+	Rows map[identity.Class]int
 	// Orphans counts the rooms of the store that have rows and no record
 	// here.
 	Orphans int
@@ -201,11 +200,7 @@ func (out *ChatRecordsReport) readRows(in ChatCheckInput, own map[string]*identi
 			continue
 		}
 		for _, m := range msgs {
-			v := verifyMessage(rec, in.Trust, m, in.Now)
-			out.Rows[v.Class]++
-			if v.Imported {
-				out.Imported++
-			}
+			out.Rows[verifyMessage(rec, in.Trust, m, in.Now).Class]++
 		}
 	}
 }

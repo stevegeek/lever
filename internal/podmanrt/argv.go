@@ -32,11 +32,6 @@ const (
 	bootstrapPath     = containerStartDir + "/bootstrap.json"
 	startEnv          = "LEVER_START"
 	startPath         = containerStartDir + "/start.json"
-	// llmAuthEnv=llmAuthProxy is for a lever-agent from before every agent
-	// reached the model through the broker: without it, one takes the mode
-	// that waits for a token in its container.
-	llmAuthEnv   = "LEVER_LLM_AUTH"
-	llmAuthProxy = "api-key"
 )
 
 // KVMDevice is the device nested virtualization gives the manager: a bind
@@ -252,7 +247,6 @@ func runArgv(c Config, rec Record, workspace string) ([]string, error) {
 		"--env", "PATH="+wire.AgentPATH,
 		"--env", bootstrapEnv+"="+bootstrapPath,
 		"--env", startEnv+"="+startPath,
-		"--env", llmAuthEnv+"="+llmAuthProxy,
 		"--env", agentrt.SkipPermissionsEnv+"="+skip,
 	)
 	argv = append(argv,
@@ -355,7 +349,7 @@ func bindMount(src, dst string, ro bool) string {
 // which config keeps in the tree, and a denylist misses whatever it did not
 // think of. A mount at, over or under /cache must be read-only. No source
 // may overlap a guarded directory either (the homes root, the run user's
-// runtime directory with every start directory and env file): a damaged
+// runtime directory with every start directory): a damaged
 // record must not hand one agent another's home or a token.
 func extraMounts(ms []Mount, start, tree string, guarded []string) ([]Mount, error) {
 	var out []Mount

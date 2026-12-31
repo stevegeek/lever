@@ -289,15 +289,13 @@ and tokens can never name another agent.
   in the same template only. Either way it gets only its template's grants. Relative links that stay
   inside the workspace are kept (`node_modules/.bin`); the rest are skipped and counted. Note that the transcripts are then in
   the tree, where the manager can read them, like the rest of the workspace.
-- **An agent refused after a reboot ("its device number changed").** A spawned agent's record
-  names the directory spawn created for it, so that a workspace the manager swaps for another is
-  refused. Records from before 2.0.0-alpha.3 name it by device and inode, and on btrfs a reboot
-  changes the device number, so the agent is refused although its directory is the same; its
-  destroy keeps the workspace too. Check the directory is the agent's own (a real directory, whose
+- **An agent refused with "its filesystem's id changed".** A spawned agent's record names the
+  directory spawn created for it, by its filesystem's id and its inode, so that a workspace the manager
+  swaps for another is refused. A restored snapshot changes that id, and on some filesystems a
+  renumbered disk or a new mount does. The agent is then refused although its directory is the same, and
+  its destroy keeps the workspace too. Check the directory is the agent's own (a real directory, whose
   birth time, `stat -c %w`, matches its creation in `lever agent list`), then run
-  `lever agent rebind NAME --force`. Rebind refuses a link or a directory with another inode. An
-  agent spawned on alpha.3 or later, or whose record a broker read before the reboot, is
-  recorded by filesystem id and inode, which a reboot does not change.
+  `lever agent rebind NAME --force`. Rebind refuses a link or a directory with another inode.
 - **Clearing out destroyed agents.** `lever agent gc --older 30d --force` deletes the archives,
   conversation backups and stored worker sessions of agents destroyed at least 30 days ago and drops their records, keeping
   only their names so they are never used again (`--dry-run` lists what would go);
@@ -500,8 +498,7 @@ refused with `bad-obtain`. `--obtain none` grants none of the template's grants 
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
 `delegate` grants are unchanged. The agent keeps the `llm.generate` grant
-lever adds for its model calls whatever `--obtain` names (naming it too is harmless); before
-2.0.0-alpha.3 a narrowed agent lost it and could not call its model.
+lever adds for its model calls whatever `--obtain` names (naming it too is harmless).
 
 `--input NAME` gives the new agent a copy of the directory `NAME` under the template's `input_root`
 ([above](#giving-an-agent-an-input)), and comes after `--memory` and `--obtain` and before the label.
@@ -1132,26 +1129,6 @@ every 1 to 30 s and never falls back to a local server. `lever doctor`'s `chat` 
 server last answered. To keep working without it, set `chat.server: local` and `lever apply`: the
 broker puts this instance's room records on the local server, the rooms start empty there, and the
 history stays on the central one. Rooms of other instances are not on the local server.
-
-### Upgrading the chat state from an earlier pre-release
-
-This version reads no chat state of an earlier 2.0 pre-release. `lever up`, `apply`, `reload` and
-`lever hub serve` refuse before anything starts, and `lever doctor`'s `chat state` row fails with the
-same line and the paths to move:
-
-| What the state directory holds | The line |
-|---|---|
-| a store with no format file (and a room book, `rooms/`, if there is one) | `.lever-state holds chat state of an earlier 2.0 pre-release (chat/store, rooms/), which this version does not read; N queued chat messages will be dropped: move both away (for example to chat.old and rooms.old) and run again` |
-| the room book alone (the store is this version's, or there is none) | `.lever-state holds rooms/, the room book of an earlier 2.0 pre-release, which this version does not read (rooms made on the page are room records now): move it away (for example to rooms.old) and run again`; with no store and messages still queued, `; N queued chat messages will be dropped` comes before the colon |
-| a format file of another format | `.lever-state/chat/format says format "..." and this version reads format 2 only: run the lever version that wrote it, or move chat and rooms away (...) and run again` |
-
-On a hub the line says to move them out of the state directory, which holds nothing else on a hub.
-Move them, run again, and the rooms start empty. At the first start the broker drops the queued
-messages of the old rooms, with an audit line each (agent, sender, time; never the text), and
-`lever doctor`'s `message queue` row counts what is left. The config keys and commands an earlier
-pre-release had for shared rooms and a standalone chat server are refused in one line each, naming the
-replacement ([changelog](https://github.com/stevegeek/lever/blob/main/CHANGELOG.md)); see
-[upgrading](/chat-server/#upgrading-from-an-earlier-pre-release) for the rest.
 
 ### Running under systemd or launchd
 
@@ -2168,13 +2145,12 @@ lever tree snapshot -q; lever tree lock -- sh -c 'restic backup "$LEVER_TREE_BAC
 
 | Symptom | Likely cause | Do |
 |---|---|---|
-| `lever up` or `apply` fails: "this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade guide)" | the VM or the state directory still holds a 1.x install | follow [upgrading from 1.x](/upgrade-from-1x/) |
 | Tool call denied `missing capability` | agent didn't mint/attach | the agent should follow its skill (`lever-operator` for the manager, `lever-agent` for a worker): mint via `lever-capability`, pass `_capability`; if the skill is missing, run `lever init` |
 | Denied *with* a token attached | not granted, expired, or revoked | `tail .lever-state/broker.log` — the deny line names the reason; fix grants in `lever.yaml`, then `lever reload` |
 | "unknown recipient" / new worker invisible | broker still running on the old config | `lever reload` |
 | `msg send` refused "chat is unavailable"; web chat 503 | chat is off: the state directory is inside the tree, moved or copied, the chat server child is down (on a kernel with Landlock, also when its sandbox or self-test fails), or a central server is down or unreachable | `lever doctor` (`chat`, `chat server`, `chat server child`, `chat sandbox` rows) and the `no chat:` line in `broker.log`; after a move `lever identity keep`, for a copy `lever identity new`; for a central server see [a central chat server that is down](#a-central-chat-server-that-is-down) |
-| `lever up`, `apply`, `reload` or `hub serve` refuses: ".lever-state holds chat state of an earlier 2.0 pre-release ..." | the state directory holds a chat store with no format file, or a `rooms/` directory, from an earlier pre-release | move what the line names away, as it says, and run again: the rooms start empty ([upgrading the chat state](#upgrading-the-chat-state-from-an-earlier-pre-release)) |
-| `lever up` or `apply` fails: "config: ... was removed (line N): ..." | `lever.yaml` sets a key of an earlier pre-release's shared rooms, hub joins or standalone chat server | do what the line says: make the room on its owner's page and give the other instances `chat.instances[].join`; run the central server on a hub with `chat.serve` |
+| `lever up`, `apply`, `reload` or `hub serve` refuses: ".lever-state/chat/format says format ..." or ".lever-state/chat/store has no format ..." | the chat store is of another format | run the lever version that wrote it, or move `.lever-state/chat` away and run again: the rooms start empty ([the format of the chat state](/chat-server/#the-format-of-the-chat-state)) |
+| `lever up` or `apply` fails: "config: ... unknown key ... (line N)" | `lever.yaml` has a key this version does not have, or a misspelt one | the line lists the keys it can be; see the [configuration reference](/reference/config/) |
 | Every call to the chat server fails: "chat: this server speaks protocol 3 and the caller N: ..." | the hub and an instance run different versions of lever | upgrade the hub and every instance it serves together |
 | `lever doctor` `chat` row: an owner's "key is not known yet"; no room of it joined | the pin of that instance has a fingerprint and no card, and no record of it that lists this instance was read yet | give the pin a `card:` (`lever identity card` on that instance), or have that instance make a room with this one |
 | `lever doctor` `chat` row: rooms of an owner refused (`stale`, `rule 4`, ...) | the owner has not signed the room for 72 hours, or its key is not the one pinned here (it rotated its key, or the server is not honest) | for a key: compare `lever identity show` on that instance with `chat.instances` by another channel, and pin the new fingerprint only if its operator confirms it |
@@ -2886,10 +2862,8 @@ driver).
 
 ### Upgrading from 1.x
 
-A 1.x install is not upgraded in place. `lever up` and `lever apply` on one stop with "this is a
-Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade guide)" and change nothing.
-The separate `lever-upgrade-1x` tool carries the install over: export with 1.x running, install
-2.0, import, then `lever up`. See [upgrading from 1.x](/upgrade-from-1x/).
+This version has no code for a 1.x install. Upgrade it to 2.0.0-beta.1 first, with the upgrade tool
+and the guide of that release, then to this one.
 
 ### Moving a Lima VM to Ubuntu 26.04
 

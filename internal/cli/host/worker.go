@@ -70,7 +70,7 @@ func newWorkerPurgeCmd() *cobra.Command {
 			}
 			var resp broker.WorkerPurgeResponse
 			err = operatorPost(cmd.Context(), sock, broker.PathOperatorWorkerPurge, broker.WorkerPurgeRequest{Worker: name, Orphan: orphan}, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorWorkerPurge); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, workerVerbExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)

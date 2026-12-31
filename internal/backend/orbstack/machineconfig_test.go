@@ -45,7 +45,7 @@ func assertRefused(t *testing.T, err error, want string) {
 	if err == nil {
 		t.Fatal("expected the machine to be refused")
 	}
-	for _, s := range []string{machine, "mismatched containment config", "lever down", want} {
+	for _, s := range []string{machine, "mismatched containment config", "lever destroy", want} {
 		if !strings.Contains(err.Error(), s) {
 			t.Fatalf("error should mention %q; got: %v", s, err)
 		}

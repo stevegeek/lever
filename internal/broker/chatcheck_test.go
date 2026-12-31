@@ -10,6 +10,7 @@ import (
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // The doctor's read of the chat state: counts and classes on a sound
@@ -22,27 +23,34 @@ func TestCheckChatRecords(t *testing.T) {
 	recsDir, storeDir := filepath.Join(d, "recs"), filepath.Join(d, "store")
 	now := time.Now().UTC()
 	oldest := now.Add(-time.Hour)
-	imp, err := ImportDirectRecord(recsDir, me, identity.RetiredKeys{}, false, "scratch", opLogin, oldest, now)
+	recs, err := openRoomRecords(recsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	user := userP(me.ID(), opLogin)
+	slot := ids.DirectSlot("scratch", opLogin)
+	own := sfx{me: me, peer: me, recs: recs}
+	rec := own.sign(t, own.write(oldest), rooms.StandingRoom{ID: ids.Room(me.ID(), slot), Slot: slot,
+		Members: []ids.Party{agentP(me.ID(), "scratch"), user}})
 	st, err := msgstore.Open(storeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := ids.Party{Kind: ids.KindUser, Instance: me.ID(), Name: opLogin}
-	for i, at := range []time.Time{oldest, oldest.Add(time.Minute)} {
-		if _, err := st.Post(importRow(t, me, imp.ID, string(rune('a'+i)), user, at, "hi")); err != nil {
+	row := func(room string, at time.Time) msgstore.Message {
+		return signedRow(t, me, room, user, msgstore.KindMsg, "", at)
+	}
+	for _, at := range []time.Time{oldest, oldest.Add(time.Minute)} {
+		if _, err := st.Post(row(rec.ID, at)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	in := ChatCheckInput{RecordsDir: recsDir, StoreDir: storeDir, Trust: identity.Trust{Self: me.ID(), SelfKey: me.PublicKey()}, Now: now, Rows: 100}
+	in := ChatCheckInput{RecordsDir: recsDir, StoreDir: storeDir, Trust: own.trust(), Now: now, Rows: 100}
 	rep, err := CheckChatRecords(in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Live != 1 || rep.Retired != 0 || len(rep.Unreadable) != 0 || len(rep.ServerAhead) != 0 || rep.NotOnServer != 1 ||
-		rep.Rows[identity.ClassPast] != 2 || rep.Imported != 2 || rep.Rows[identity.ClassDropped] != 0 || rep.Orphans != 0 || !rep.Known[imp.ID] {
+		rep.Rows[identity.ClassCurrent] != 2 || rep.Rows[identity.ClassDropped] != 0 || rep.Orphans != 0 || !rep.Known[rec.ID] {
 		t.Fatalf("sound: %+v", rep)
 	}
 
@@ -51,19 +59,19 @@ func TestCheckChatRecords(t *testing.T) {
 	if err := os.MkdirAll(srvDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(srvDir, imp.ID+".json"), imp.Record.Marshal(), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(srvDir, rec.ID+".json"), rec.Marshal(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if rep, _ = CheckChatRecords(in); rep.NotOnServer != 0 || len(rep.ServerAhead) != 0 {
 		t.Fatalf("in line: %+v", rep)
 	}
-	newer := *imp.Record
+	newer := *rec
 	newer.Rev, newer.Time = 2, now.Add(time.Second)
 	raw, err := me.SignRoom(newer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(srvDir, imp.ID+".json"), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(srvDir, rec.ID+".json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	other := ids.Room(me.ID(), ids.DirectSlot("worker", opLogin))
@@ -82,10 +90,10 @@ func TestCheckChatRecords(t *testing.T) {
 
 	// Rows of a room with no record, and a row whose signature fails.
 	stray := ids.Room(me.ID(), "named/stray")
-	if _, err := st.Post(importRow(t, me, stray, "s", user, now, "x")); err != nil {
+	if _, err := st.Post(row(stray, now)); err != nil {
 		t.Fatal(err)
 	}
-	bad := importRow(t, me, imp.ID, "c", user, oldest.Add(2*time.Minute), "hi")
+	bad := row(rec.ID, oldest.Add(2*time.Minute))
 	bad.Text = "changed"
 	if _, err := st.Post(bad); err != nil {
 		t.Fatal(err)
@@ -96,12 +104,12 @@ func TestCheckChatRecords(t *testing.T) {
 	}
 
 	// An own record that does not read.
-	p := filepath.Join(recsDir, roomRecordsOwn, imp.ID+".json")
+	p := filepath.Join(recsDir, roomRecordsOwn, rec.ID+".json")
 	if err := os.Chmod(p, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rep, _ = CheckChatRecords(in)
-	if len(rep.Unreadable) != 1 || !strings.HasPrefix(rep.Unreadable[0], imp.ID) || rep.Live != 0 {
+	if len(rep.Unreadable) != 1 || !strings.HasPrefix(rep.Unreadable[0], rec.ID) || rep.Live != 0 {
 		t.Fatalf("unreadable: %+v", rep)
 	}
 

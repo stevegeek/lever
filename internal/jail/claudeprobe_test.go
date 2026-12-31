@@ -135,7 +135,6 @@ func TestParseClaudeDeliveredStatusLine(t *testing.T) {
 		want bool
 	}{
 		{`{"statusLine":{"type":"command","command":"/usr/local/bin/lever-agent statusline"}}`, true},
-		{`{"statusLine":{"type":"command","command":"lever-agent statusline"}}`, true},
 		{`{"statusLine":{"type":"command","command":"my-line"}}`, false},
 		{`{"statusLine":"lever-agent statusline"}`, false},
 		{`{}`, false},

@@ -82,7 +82,7 @@ func newWorkerListCmd() *cobra.Command {
 			}
 			var resp broker.WorkerListResponse
 			err = operatorGet(cmd.Context(), sock, broker.PathOperatorWorkerList, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorWorkerList); ok {
+			if ref, ok := operatorFailure(err); ok {
 				code := 1
 				if ref.Reason == reasonNoOperatorSocket || ref.Reason == broker.ReasonRuntimeUnavailable {
 					code = exitOperatorSocketMissing

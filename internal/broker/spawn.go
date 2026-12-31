@@ -558,7 +558,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 			return
 		}
 	}
-	if !b.runtimeReady(w) || !b.migrationReady(w, actor, verb, "") {
+	if !b.runtimeReady(w) {
 		return
 	}
 	if b.purger == nil || b.tree == "" {
@@ -821,9 +821,6 @@ func (b *Broker) destroyAgent(ctx context.Context, w http.ResponseWriter, req De
 	if b.purger == nil {
 		b.audit("agent", actor, "error", verb+": no purge channel is wired")
 		refuse(w, ReasonRuntimeUnavailable, "destroy unavailable", http.StatusBadGateway)
-		return
-	}
-	if !b.migrationReady(w, actor, verb, rec.Name) {
 		return
 	}
 	unlock, ok := b.tryLockWorker(rec.Name)

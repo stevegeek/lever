@@ -24,9 +24,8 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 	var noTreeBackup, force bool
 	var lockWait time.Duration
 	cmd := &cobra.Command{
-		Use:     "destroy",
-		Aliases: []string{"down"},
-		Short:   "Destroy the jail (delete the machine — full teardown)",
+		Use:   "destroy",
+		Short: "Destroy the jail (delete the machine — full teardown)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// When tearing down the current instance, also stop the host broker and clear
 			// the state that describes the machine: a surviving broker's spent bootstrap
@@ -86,9 +85,8 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 			cmd.Printf("jail %q destroyed\n", m)
 			if ownMachine {
 				// The VM and every agent's home went with the machine, so the
-				// agent records, the migration gate and the instructions go
-				// too, only now that the teardown succeeded. The event log
-				// stays: it is the history.
+				// agent records and the instructions go too, only now that the
+				// teardown succeeded. The event log stays: it is the history.
 				if rerr := removeRuntimeRecords(stateFor(ia.path)); rerr != nil {
 					cmd.PrintErrf("lever: warning: removing the agent records: %v\n", rerr)
 				}

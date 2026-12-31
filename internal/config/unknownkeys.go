@@ -10,13 +10,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// refuseUnknownAgentKeys refuses a key of a workers[], templates[] or
-// rooms[] entry that the config does not have, at any depth. The rest of
-// the file ignores one, but here a misspelt limit (`egres: closed`) would
-// leave an agent with more than its operator wrote, and a misspelt room key
-// (`member:`) a room with other parties. b has already been parsed into an
-// App.
-func refuseUnknownAgentKeys(b []byte) error {
+// refuseUnknownBlockKeys refuses a key of broker:, manager: or a workers[],
+// templates[] or rooms[] entry that the config does not have, at any depth.
+// A misspelt limit (`egres: closed`) would leave an agent with more than its
+// operator wrote, a misspelt room key (`member:`) a room with other parties,
+// and a key of another version (`llm_auth:`) a different way to pay for the
+// model. b has already been parsed into an App.
+func refuseUnknownBlockKeys(b []byte) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return err
@@ -24,10 +24,18 @@ func refuseUnknownAgentKeys(b []byte) error {
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil
 	}
-	for _, l := range []struct {
+	type block struct {
 		key string
 		typ reflect.Type
-	}{{"workers", reflect.TypeFor[Worker]()}, {"templates", reflect.TypeFor[Template]()}, {"rooms", reflect.TypeFor[Room]()}} {
+	}
+	for _, m := range []block{{"broker", reflect.TypeFor[Broker]()}, {"manager", reflect.TypeFor[Manager]()}} {
+		if _, v := keyIn(doc.Content[0], m.key); v != nil {
+			if err := unknownKey(v, m.typ, m.key); err != nil {
+				return err
+			}
+		}
+	}
+	for _, l := range []block{{"workers", reflect.TypeFor[Worker]()}, {"templates", reflect.TypeFor[Template]()}, {"rooms", reflect.TypeFor[Room]()}} {
 		// keyIn follows merge keys, so a list brought in by a top-level
 		// merge is checked too.
 		_, list := keyIn(doc.Content[0], l.key)
@@ -67,8 +75,7 @@ var appTopKeys = func() []string {
 // App does not have, merge keys followed, as checkHubTopKeys does for a
 // hub. A key that starts with "x-" is allowed and ignored: a place for
 // anchors that other keys merge in. A key that is not a plain scalar (an
-// alias, or a complex key) is refused before its name is read. Removed keys
-// are refused by name before this runs (refuseRemovedKeys).
+// alias, or a complex key) is refused before its name is read.
 func refuseUnknownTopKeys(b []byte) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
@@ -92,7 +99,7 @@ func unknownTopKey(m *yaml.Node, depth int) error {
 		switch {
 		case k.Kind != yaml.ScalarNode:
 			return fmt.Errorf("config: line %d: a top-level key is an alias or not a plain word", k.Line)
-		case k.Tag == "!!merge":
+		case isMerge(k):
 			merged := []*yaml.Node{v}
 			if d := deref(v); d.Kind == yaml.SequenceNode {
 				merged = d.Content
@@ -108,6 +115,11 @@ func unknownTopKey(m *yaml.Node, depth int) error {
 		}
 	}
 	return nil
+}
+
+// isMerge reports a key the decoder merges by: the tag alone is not one.
+func isMerge(k *yaml.Node) bool {
+	return k.Kind == yaml.ScalarNode && k.Tag == "!!merge" && k.Value == "<<"
 }
 
 // deref follows an alias to the node it names.
@@ -146,8 +158,9 @@ func unknownKey(n *yaml.Node, typ reflect.Type, who string) error {
 			}
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			k, v := n.Content[i], n.Content[i+1]
-			if k.Tag == "!!merge" {
+			// The decoder reads an alias used as a key as the anchor's value.
+			k, v := deref(n.Content[i]), n.Content[i+1]
+			if isMerge(k) {
 				merged := []*yaml.Node{v}
 				if d := deref(v); d.Kind == yaml.SequenceNode {
 					merged = d.Content
@@ -162,11 +175,61 @@ func unknownKey(n *yaml.Node, typ reflect.Type, who string) error {
 			ft, ok := fields[k.Value]
 			if !ok {
 				slices.Sort(keys)
-				return fmt.Errorf("config: %s has unknown key %q (line %d); keys are %s", who, k.Value, k.Line, strings.Join(keys, ", "))
+				return fmt.Errorf("config: %s has unknown key %q (line %d); keys are %s", who, k.Value, n.Content[i].Line, strings.Join(keys, ", "))
 			}
 			if err := unknownKey(v, ft, who+"."+k.Value); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// keyIn finds key in the mapping m, through aliases and merge keys, and
+// returns its key node and its value (dereferenced); nil when m is not a
+// mapping or has no such key.
+func keyIn(m *yaml.Node, key string) (k, v *yaml.Node) {
+	return keyInDepth(m, key, 0)
+}
+
+// maxMergeDepth bounds the merge keys keyIn follows, so a merge that names
+// its own mapping cannot recurse without end.
+const maxMergeDepth = 16
+
+func keyInDepth(m *yaml.Node, key string, depth int) (k, v *yaml.Node) {
+	m = deref(m)
+	if depth > maxMergeDepth {
+		return nil, nil
+	}
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if kn := deref(m.Content[i]); kn != nil && kn.Value == key && !isMerge(kn) {
+			return m.Content[i], deref(m.Content[i+1])
+		}
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if !isMerge(m.Content[i]) {
+			continue
+		}
+		src := []*yaml.Node{m.Content[i+1]}
+		if d := deref(m.Content[i+1]); d != nil && d.Kind == yaml.SequenceNode {
+			src = d.Content
+		}
+		for _, s := range src {
+			if k, v := keyInDepth(s, key, depth+1); k != nil {
+				return k, v
+			}
+		}
+	}
+	return nil, nil
+}
+
+func mapValue(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
 		}
 	}
 	return nil

@@ -81,10 +81,7 @@ func TestSpawnShapeReachesPodman(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := pr.SetMigrationDone(); err != nil {
-			t.Fatal(err)
-		}
-		o := adoptionOpts("s-aaaaaa")
+		o := workerOpts("s-aaaaaa")
 		o.Volumes[0].Source = pr.StartDir("s-aaaaaa")
 		err = start(BrokerRuntime(pr).(broker.ShapedRuntime), o)
 		if run.create == nil {

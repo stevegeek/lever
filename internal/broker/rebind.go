@@ -34,7 +34,7 @@ type RebindResponse struct {
 }
 
 // handleOperatorAgentRebind records a spawned agent's workspace identity
-// again, for a record whose device number no longer matches (T2033). Only
+// again, for a record whose filesystem id no longer matches. Only
 // the operator may: it is the one check that tells the directory spawn made
 // from one the manager put in its place. It still refuses anything but a
 // real directory, reached with no link, that has the inode spawn recorded.

@@ -34,9 +34,6 @@ func TestHostRuntime(t *testing.T) {
 	if err != nil || pr == nil {
 		t.Fatalf("outside the tree: pr=%v err=%v", pr, err)
 	}
-	if pending, err := pr.MigrationPending(); err != nil || !pending {
-		t.Fatalf("a new records file must be pending: %v %v", pending, err)
-	}
 	if got := pr.HomeDir("w1"); got != "/home/jail.linux/.lever/agents/lever/w1/home" {
 		t.Fatalf("home %q", got)
 	}
@@ -102,25 +99,14 @@ func TestManagerRecord(t *testing.T) {
 	if ok, fresh, err := read(); err != nil || ok || fresh {
 		t.Fatalf("no record: %v %v %v", ok, fresh, err)
 	}
-	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1"}
-	if err := pr.AdoptManager(o, podmanrt.DesiredStopped, podmanrt.NextFresh); err != nil {
-		t.Fatal(err)
-	}
+	mgr := suspendedRecord("assistant", podmanrt.KindManager)
+	mgr.Desired, mgr.NextStart = podmanrt.DesiredStopped, podmanrt.NextFresh
+	read = ManagerRecord(testPodmanRuntime(t, mgr), "assistant")
 	if ok, fresh, err := read(); err != nil || !ok || !fresh {
 		t.Fatalf("stopped manager: %v %v %v", ok, fresh, err)
 	}
 
-	pr = testPodmanRuntime(t)
-	if err := pr.BeginMigration([]string{"assistant"}); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := pr.AdoptRecord(adoptionOpts("assistant"), podmanrt.KindWorker, podmanrt.DesiredSuspended, podmanrt.NextContinue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pr.Adopt(rec, ""); err != nil {
-		t.Fatal(err)
-	}
+	pr = testPodmanRuntime(t, suspendedRecord("assistant", podmanrt.KindWorker))
 	if _, _, err := ManagerRecord(pr, "assistant")(); err == nil || !strings.Contains(err.Error(), "not the manager's") {
 		t.Fatalf("a worker's record under the manager's name: %v", err)
 	}
@@ -142,16 +128,13 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime == nil || d.Tickets == nil || d.AgentMigrated == nil || d.Purge == nil ||
+	if d.Runtime == nil || d.Tickets == nil || d.Purge == nil ||
 		d.BackupConversation == nil || d.DailyBackup == nil || d.Sessions.Home == nil || d.Activity == nil || d.EventDir == "" ||
 		d.EnsureManager == nil || d.CapturePane == nil {
 		t.Fatalf("the runtime is not wired: %+v", d)
 	}
 	if _, ok := d.Runtime.(broker.SpawnedStarter); !ok {
 		t.Fatal("the broker's runtime cannot start a spawned agent")
-	}
-	if ok, err := d.AgentMigrated("w1"); err != nil || ok {
-		t.Fatalf("gate: %v %v", ok, err)
 	}
 
 	var logged bytes.Buffer
@@ -163,7 +146,7 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime != nil || d.EnsureManager != nil || d.Tickets != nil || d.AgentMigrated != nil || d.Purge != nil ||
+	if d.Runtime != nil || d.EnsureManager != nil || d.Tickets != nil || d.Purge != nil ||
 		d.BackupConversation != nil || d.Sessions.Home != nil || d.Activity != nil {
 		t.Fatal("inside the tree nothing that drives an agent may be wired")
 	}
@@ -189,11 +172,7 @@ func TestDispatchConfigHasNoHubAgentHooks(t *testing.T) {
 // The broker's runtime and its purger never start, halt or delete the
 // manager's record: only the manager's own lifecycle does.
 func TestBrokerRuntimeRefusesTheManager(t *testing.T) {
-	pr := testPodmanRuntime(t)
-	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1"}
-	if err := pr.AdoptManager(o, podmanrt.DesiredStopped, podmanrt.NextFresh); err != nil {
-		t.Fatal(err)
-	}
+	pr := testPodmanRuntime(t, suspendedRecord("assistant", podmanrt.KindManager))
 	rt := BrokerRuntime(pr)
 	ctx := context.Background()
 	verbs := map[string]func(string) error{

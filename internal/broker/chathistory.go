@@ -4,7 +4,7 @@ package broker
 // is in, chat_history reads a page of one. The caller is the certificate CN;
 // a room is resolved only among the caller's own rooms, with one refusal for
 // "unknown" and "not yours". Both tools read only messages that pass
-// acceptMessage, never an imported row, and only messages newer than the
+// acceptMessage, and only messages newer than the
 // caller's identity (its record's creation and its certificate cutoff) and
 // than its joining of the room: a name reused by a new agent, or a member
 // added later, reads nothing said before. People are named by handle, never
@@ -95,10 +95,10 @@ func (b *Broker) readBound(slug, room string) time.Time {
 	return bound
 }
 
-// agentReadable is whether an agent may read m under bound: not an
-// imported row, signed after bound, and not a contact's post when fenced.
+// agentReadable is whether an agent may read m under bound: signed after
+// bound, and not a contact's post when fenced.
 func agentReadable(m msgstore.Message, bound time.Time, fenced bool) bool {
-	return !m.Imported && m.Time.After(bound) && !(fenced && m.Tier == rooms.TierContact)
+	return m.Time.After(bound) && !(fenced && m.Tier == rooms.TierContact)
 }
 
 // contactFenced is whether slug may not read a contact's posts: the
@@ -224,8 +224,8 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 // its read mark, by others, that chat_history would return to it. A room
 // the server counts nothing unread in is not read; otherwise its newest
 // min(unread+1, chatserver.MaxPage) messages are, enough to reach the mark
-// unless the caller's own or imported rows sit between (then the count is
-// of that page only). A room the caller may not read counts 0. The read
+// unless the caller's own rows sit between (then the count is of that page
+// only). A room the caller may not read counts 0. The read
 // mark is the server's record and decides nothing but this count.
 func (b *Broker) agentUnread(ctx context.Context, p rooms.Party, keys []string) (map[string]int, error) {
 	sums := map[string]chatclient.Summary{}
@@ -328,8 +328,8 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// A message is counted by its JSON size, under the byte cap. A text is
 	// at most msgstore.MaxText characters, and the first message is always
-	// taken. Rows the agent may not read (imported ones, and a contact's
-	// when fenced) are skipped; up to historyPagesPerCall server pages are
+	// taken. Rows the agent may not read (a contact's when fenced)
+	// are skipped; up to historyPagesPerCall server pages are
 	// read to fill the page, so that such rows do not answer short or empty
 	// pages.
 	bound, size, fenced := b.readBound(p.Name, room), 0, b.contactFenced(p.Name)
@@ -359,8 +359,8 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 			}
 			// This instance's signed times rise with sequence numbers: a
 			// broker signs a post just before the server numbers it, and
-			// imported rows, the only old times, are numbered before any
-			// post. Another instance may date a row back;
+			// rows carried over from 1.x, the only old times, are numbered
+			// before any post. Another instance may date a row back;
 			// it then ends the read early, which only shortens it: the
 			// read fails closed and shows nothing it should not. So the
 			// first message at or before the bound ends the read.

@@ -90,15 +90,6 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 		"agent lock held": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
 			rt.resumeErr = fmt.Errorf("podmanrt SECRET: %w", agentrt.ErrAgentBusy)
 		}, http.StatusServiceUnavailable, ReasonBusy},
-		"migration pending (runtime)": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
-			rt.resumeErr = fmt.Errorf("podmanrt SECRET: %w", agentrt.ErrMigrationPending)
-		}, http.StatusServiceUnavailable, ReasonBusy},
-		"migration pending (gate)": {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.agentMigrated = func(string) (bool, error) { return false, nil }
-		}, http.StatusServiceUnavailable, ReasonBusy},
-		"migration gate unreadable": {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.agentMigrated = func(string) (bool, error) { return false, errors.New("SECRET damaged file") }
-		}, http.StatusServiceUnavailable, ReasonBusy},
 		"task not applied": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
 			rt.resumeErr = fmt.Errorf("podman start worker: %w", agentrt.ErrTaskNotApplied)
 		}, http.StatusConflict, ReasonHubRefused},

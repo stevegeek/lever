@@ -562,7 +562,6 @@ export function messageItem(m) {
     text: str(m.text),
     time: str(m.time),
     states,
-    imported: m.imported === true,
     ...messageFiles(m),
     // Only a remote message has one: the name its instance gives itself,
     // and whether its key is not the one this instance pins for it.
@@ -634,7 +633,7 @@ export function mergeMessages(map, items) {
   for (const m of items) {
     if (!m || !m.id) continue;
     const old = map.get(m.id);
-    if (!old || old.text !== m.text || old.seq !== m.seq || !sameStates(old.states, m.states) || old.imported !== m.imported || old.unverified !== m.unverified ||
+    if (!old || old.text !== m.text || old.seq !== m.seq || !sameStates(old.states, m.states) || old.unverified !== m.unverified ||
       JSON.stringify(filesOf(old)) !== JSON.stringify(filesOf(m)) || old.previewsOff !== m.previewsOff) {
       map.set(m.id, m);
       changed = true;
@@ -648,9 +647,7 @@ const time = (m) => {
   return Number.isNaN(t) ? 0 : t;
 };
 
-// By sequence number, as the server orders a room; a row without one (a
-// store's rows from before numbers, none in a new store) comes first, by
-// time; the id breaks a tie, so the order never depends on arrival.
+// By sequence number, as the server orders a room, then by time; the id breaks a tie, so the order never depends on arrival.
 export function sortedMessages(map) {
   return [...map.values()].sort((a, b) => a.seq - b.seq || time(a) - time(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -717,7 +714,6 @@ export function toMe(m, handle) {
 export const PENDING_MS = 120000;
 export const NOT_DELIVERED = 'not delivered';
 export const NOT_CONFIRMED = 'delivery not confirmed';
-export const IMPORTED = 'imported from the old chat';
 const STATE_WORDS = {
   queued: 'waits until it runs',
   skipped: 'not delivered: not running with a fresh session',
@@ -1461,7 +1457,7 @@ export function receipts(ordered, room, activityOf, now, handle) {
   let i = ordered.length - 1;
   while (i >= 0 && classify(ordered[i]) !== 'mine') i--;
   const m = ordered[i];
-  if (!m || m.imported) return { id: '', lines: [] };
+  if (!m) return { id: '', lines: [] };
   const by = new Map();
   for (const x of room.members) if (x.kind !== 'user') by.set(agentKey(x), x);
   const spoke = new Set(ordered.slice(i + 1).filter((x) => x.from && !x.unverified && (!x.to.length || toMe(x, handle))).map((x) => (x.fromKind === 'remote' ? `${x.from}@${x.instance}` : x.from)));

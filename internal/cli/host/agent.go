@@ -92,7 +92,7 @@ func agentRun(cmd *cobra.Command, verb, path string, body, out any, res *agentRe
 		return nil, fail(err, reasonNoOperatorSocket, exitOperatorSocketMissing)
 	}
 	err = operatorPost(cmd.Context(), sock, path, body, out)
-	if ref, ok := operatorFailure(err, path); ok {
+	if ref, ok := operatorFailure(err); ok {
 		res.Phase = ref.Phase
 		return nil, fail(ref, ref.Reason, agentExit(ref.Reason))
 	} else if err != nil {
@@ -257,7 +257,7 @@ func newAgentListCmd() *cobra.Command {
 			}
 			var resp broker.AgentListResponse
 			err = operatorGet(cmd.Context(), sock, path, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorAgentList); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, agentExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)
@@ -394,7 +394,7 @@ func newAgentGCCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		Short: "Delete the archives and conversation backups of agents destroyed long ago",
 		Long: "For every agent destroyed at least --older ago (default 30d), delete its archive (workspace and\n" +
-			"conversation, or the older separate workspace archive and conversation backups) from the state\n" +
+			"conversation) and conversation backups from the state\n" +
 			"directory, and drop its record, keeping only its name so it is never used again. A workspace kept in\n" +
 			"the tree (on_destroy: keep) is not touched. Destructive, so it requires --force; --dry-run lists what\n" +
 			"would go. `lever agent archive-delete NAME` deletes one archive now.",
@@ -422,7 +422,7 @@ func newAgentGCCmd() *cobra.Command {
 			}
 			var resp broker.GCResponse
 			err = operatorPost(cmd.Context(), sock, broker.PathOperatorAgentGC, broker.GCRequest{OlderThan: int64(age / time.Second), DryRun: dryRun}, &resp)
-			if ref, ok := operatorFailure(err, broker.PathOperatorAgentGC); ok {
+			if ref, ok := operatorFailure(err); ok {
 				return fail(ref, ref.Reason, agentExit(ref.Reason))
 			} else if err != nil {
 				return fail(err, "", 1)

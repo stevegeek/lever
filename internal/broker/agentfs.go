@@ -22,21 +22,21 @@ import (
 // agent-writable (the manager mounts all of it) and the broker acts there
 // as the operator, so every step below reaches the directory with no
 // symbolic link on its path, through an os.Root held open, and checks it is
-// the directory spawn created (its device and inode, kept in the record).
+// the directory spawn created (its filesystem and inode, kept in the record).
 
 // errDirSwapped: the workspace is not the directory spawn created.
 var errDirSwapped = errors.New("the workspace is not the directory spawn created (replaced, moved or a link)")
 
-// errDirIdentityChanged: the workspace has the inode spawn recorded, but
-// the record's device number no longer matches. A record from before 2.0.0
-// alpha.3 holds st_dev, which btrfs draws again at every mount, so a host
-// reboot changes it (T2033). It is refused like a swap until the operator
-// checks it and runs `lever agent rebind`.
-var errDirIdentityChanged = errors.New("the workspace has the inode spawn recorded but its device number changed, as a host reboot on btrfs does; if it is the agent's own directory, run `lever agent rebind`")
+// errDirFilesystemChanged: the workspace has the inode spawn recorded, on
+// a filesystem with another id. A restored snapshot changes the id, and on some
+// filesystems a renumbered disk or a new mount does. It is refused like a
+// swap until the operator checks it and runs `lever agent rebind`.
+var errDirFilesystemChanged = errors.New("the workspace has the inode spawn recorded but its filesystem's id changed; if it is the agent's own directory, run `lever agent rebind`")
 
 // dirIdentity is the identity spawn records for the directory name in
 // parent, whose Lstat is fi: "fs:<f_fsid>:<ino>", or "dev:<st_dev>:<ino>"
-// on a filesystem with no f_fsid. Unlike st_dev, f_fsid survives a reboot.
+// on a filesystem with no f_fsid. Unlike st_dev, f_fsid survives a
+// reboot on most filesystems.
 func dirIdentity(parent *os.Root, name string, fi fs.FileInfo) (string, error) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
@@ -60,21 +60,7 @@ func dirIdentity(parent *os.Root, name string, fi fs.FileInfo) (string, error) {
 	return fmt.Sprintf("fs:%016x:%d", fsid, st.Ino), nil
 }
 
-// legacyDirIdentity is the "dev:ino" records held before alpha.3.
-func legacyDirIdentity(fi fs.FileInfo) string {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
-}
-
-// isLegacyDirID: id is a pre-alpha.3 "dev:ino".
-func isLegacyDirID(id string) bool {
-	return !strings.HasPrefix(id, "fs:") && !strings.HasPrefix(id, "dev:")
-}
-
-// dirIDInode is the inode an identity of either form records.
+// dirIDInode is the inode an identity records.
 func dirIDInode(id string) (uint64, bool) {
 	i := strings.LastIndexByte(id, ':')
 	if i < 0 {
@@ -177,7 +163,7 @@ func (b *Broker) openAgentDir(rec AgentRecord) (parent, dir *os.Root, err error)
 		parent.Close()
 		return nil, nil, fmt.Errorf("%s: %w", rec.Dir, errDirSwapped)
 	}
-	if err := b.checkDirIdentity(rec, parent, name, fi); err != nil {
+	if err := checkDirIdentity(rec, parent, name, fi); err != nil {
 		parent.Close()
 		return nil, nil, fmt.Errorf("%s: %w", rec.Dir, err)
 	}
@@ -195,29 +181,18 @@ func (b *Broker) openAgentDir(rec AgentRecord) (parent, dir *os.Root, err error)
 }
 
 // checkDirIdentity checks that fi, the Lstat of name in parent, is the
-// directory rec's spawn created. A record of the pre-alpha.3 form that still
-// matches is rewritten in the new form, which a reboot does not change.
-func (b *Broker) checkDirIdentity(rec AgentRecord, parent *os.Root, name string, fi fs.FileInfo) error {
+// directory rec's spawn created.
+func checkDirIdentity(rec AgentRecord, parent *os.Root, name string, fi fs.FileInfo) error {
 	id, err := dirIdentity(parent, name, fi)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: %w", errDirSwapped, err)
 	case id == rec.DirID:
 		return nil
-	case isLegacyDirID(rec.DirID) && legacyDirIdentity(fi) == rec.DirID:
-		if _, uerr := b.workers.update(rec.Name, func(r *AgentRecord) {
-			if r.DirID == rec.DirID {
-				r.DirID = id
-			}
-		}); uerr != nil {
-			b.audit("agent", "broker", "error", rec.Name+": recording its workspace identity in the new form: "+uerr.Error())
-		}
-		return nil
 	}
-	if want, ok := dirIDInode(rec.DirID); ok {
-		if got, ok := dirIDInode(id); ok && got == want && isLegacyDirID(rec.DirID) {
-			return errDirIdentityChanged
-		}
+	want, ok := dirIDInode(rec.DirID)
+	if got, gok := dirIDInode(id); ok && gok && got == want {
+		return errDirFilesystemChanged
 	}
 	return errDirSwapped
 }

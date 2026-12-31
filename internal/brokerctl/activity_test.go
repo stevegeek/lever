@@ -11,12 +11,18 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 )
 
-func testPodmanRuntime(t *testing.T) *podmanrt.Runtime {
+// testPodmanRuntime is a runtime over a records file that holds recs.
+func testPodmanRuntime(t *testing.T, recs ...podmanrt.Record) *podmanrt.Runtime {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := podmanrt.OpenStore(filepath.Join(dir, "agents.json"), filepath.Join(dir, "agents.lock"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, r := range recs {
+		if err := store.Put(r); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pr, err := podmanrt.New(podmanrt.Config{
 		Runner: &proc.FakeRunner{}, Store: store, InstanceID: strings.Repeat("a", 32),
@@ -29,7 +35,17 @@ func testPodmanRuntime(t *testing.T) *podmanrt.Runtime {
 	return pr
 }
 
-func adoptionOpts(name string) agentrt.StartOpts {
+// suspendedRecord is a record of name that is not running.
+func suspendedRecord(name, kind string) podmanrt.Record {
+	workspace := "workers/" + name
+	if kind == podmanrt.KindManager {
+		workspace = "."
+	}
+	return podmanrt.Record{Name: name, ID: strings.Repeat("b", 32), Kind: kind, Image: "lever.local/agent:1", Workspace: workspace,
+		Desired: podmanrt.DesiredSuspended, NextStart: podmanrt.NextContinue, CreatedAt: time.Now()}
+}
+
+func workerOpts(name string) agentrt.StartOpts {
 	return agentrt.StartOpts{
 		Worker: name, Harness: "claude", Image: "lever.local/agent:1",
 		WorkspaceSubdir: "workers/" + name, Instructions: "be good",
@@ -40,14 +56,7 @@ func adoptionOpts(name string) agentrt.StartOpts {
 
 // Reported status reaches the record through the broker's ActivitySink.
 func TestPodmanActivity(t *testing.T) {
-	pr := testPodmanRuntime(t)
-	rec, err := pr.AdoptRecord(adoptionOpts("worker"), podmanrt.KindWorker, podmanrt.DesiredSuspended, podmanrt.NextContinue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pr.Adopt(rec, "be good"); err != nil {
-		t.Fatal(err)
-	}
+	pr := testPodmanRuntime(t, suspendedRecord("worker", podmanrt.KindWorker))
 	act := podmanActivity{rt: pr}
 	if _, _, ok := act.Record("nobody"); ok {
 		t.Fatal("a record for an unknown agent")
@@ -55,7 +64,7 @@ func TestPodmanActivity(t *testing.T) {
 	if err := act.ReportActivity("worker", agentrt.ActivityCompleted, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rec, _, _ = pr.Record("worker")
+	rec, _, _ := pr.Record("worker")
 	id, activity, ok := act.Record("worker")
 	if !ok || id != rec.ID || activity != agentrt.ActivityCompleted {
 		t.Fatalf("Record = %q %q %v; want %q completed", id, activity, ok, rec.ID)

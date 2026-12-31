@@ -73,7 +73,7 @@ type AgentRecord struct {
 	// Dir is the tree-relative workspace, kept so the agent can be
 	// destroyed after its template is removed from the config.
 	Dir string `json:"dir"`
-	// DirID identifies the workspace spawn created ("fs:<f_fsid>:<ino>"; "dev:ino" in a record from before alpha.3): destroy
+	// DirID identifies the workspace spawn created (dirIdentity): destroy
 	// acts only on that directory.
 	DirID       string    `json:"dir_id,omitempty"`
 	DestroyedAt time.Time `json:"destroyed_at,omitzero"`

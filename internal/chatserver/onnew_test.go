@@ -28,7 +28,6 @@ func TestOnNew(t *testing.T) {
 		{"BackdatedSpanRefused", TestBackdatedSpanRefused},
 		{"SystemRow", TestSystemRow},
 		{"PostChecks", TestPostChecks},
-		{"ImportedRows", TestImportedRows},
 		{"TombstoneAndReopen", TestTombstoneAndReopen},
 		{"RaisedCut", TestRaisedCut},
 		{"RoomListPages", TestRoomListPages},

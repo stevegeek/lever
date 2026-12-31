@@ -29,11 +29,6 @@ func TestUnknownAgentKeysAreRefused(t *testing.T) {
 	}
 	// A merged map whose keys are all known loads.
 	loadTemplates(t, "x-base: &b\n  idle_suspend: 2h\n"+templateBase+strings.Replace(sessionTmpl, "    prefix: s\n", "    prefix: s\n    <<: *b\n", 1))
-	// lever-upgrade-1x reads a 1.x config as 1.x did.
-	p := writeConfig(t, templateBase+sessionTmpl+"    egres: closed\n")
-	if _, err := loadNoHostChecks(p, true); err != nil {
-		t.Errorf("a 1.x load: %v", err)
-	}
 }
 
 var yamlBlockRE = regexp.MustCompile("(?s)```ya?ml\n(.*?)```")
@@ -62,7 +57,7 @@ func TestDocumentedConfigsHaveKnownKeys(t *testing.T) {
 				if strings.Contains(doc, "workers:") || strings.Contains(doc, "templates:") {
 					checked++
 				}
-				if err := refuseUnknownAgentKeys([]byte(doc)); err != nil && strings.Contains(err.Error(), "config:") {
+				if err := refuseUnknownBlockKeys([]byte(doc)); err != nil && strings.Contains(err.Error(), "config:") {
 					t.Errorf("%s: %v", p, err)
 				}
 			}
@@ -78,16 +73,16 @@ func TestDocumentedConfigsHaveKnownKeys(t *testing.T) {
 }
 
 // A key an instance's config does not have at the top level, or in a
-// rooms[] entry, is refused; a removed key still gets its own line first.
+// rooms[] entry, is refused.
 func TestUnknownTopAndRoomKeysAreRefused(t *testing.T) {
 	rooms := "rooms:\n  - {name: plans, members: [app, scratch], KEY}\n"
 	for name, tc := range map[string]struct{ body, want string }{
-		"top typo":     {templateBase + "romos: []\n", `unknown top-level key "romos"`},
-		"top case":     {templateBase + "Name: x\n", `unknown top-level key "Name"`},
-		"top merged":   {"x-top: &t\n  egres: closed\n" + templateBase + "<<: *t\n", `unknown top-level key "egres"`},
-		"room typo":    {templateBase + strings.Replace(rooms, "KEY", "shard: true", 1), `rooms[plans] has unknown key "shard"`},
-		"room removed": {templateBase + strings.Replace(rooms, "KEY", "shared: true", 1), "].shared was removed"},
-		"top removed":  {templateBase + "ssh: {}\n", "ssh was removed"},
+		"top typo":    {templateBase + "romos: []\n", `unknown top-level key "romos"`},
+		"top case":    {templateBase + "Name: x\n", `unknown top-level key "Name"`},
+		"top merged":  {"x-top: &t\n  egres: closed\n" + templateBase + "<<: *t\n", `unknown top-level key "egres"`},
+		"room typo":   {templateBase + strings.Replace(rooms, "KEY", "shard: true", 1), `rooms[plans] has unknown key "shard"`},
+		"room shared": {templateBase + strings.Replace(rooms, "KEY", "shared: true", 1), `rooms[plans] has unknown key "shared"`},
+		"top ssh":     {templateBase + "ssh: {}\n", `unknown top-level key "ssh"`},
 		// A list brought in by a top-level merge key is checked too.
 		"room merged list":     {"x-b: &b\n  rooms:\n    - {name: plans, members: [app, scratch], member: [app]}\n" + templateBase + "<<: *b\n", `rooms[plans] has unknown key "member"`},
 		"template merged list": {"x-t: &t\n  templates:\n    - {name: session, prefix: s, dir_root: sessions, egres: closed}\n" + templateBase + "<<: *t\n", `templates[session] has unknown key "egres"`},
@@ -102,6 +97,33 @@ func TestUnknownTopAndRoomKeysAreRefused(t *testing.T) {
 	for _, k := range []string{"name", "chat", "rooms", "remote", "tree_backup", "status_line", "hub"} {
 		if !slices.Contains(appTopKeys, k) {
 			t.Errorf("appTopKeys lacks %q: %v", k, appTopKeys)
+		}
+	}
+}
+
+// A key broker:, manager: or chat: does not have fails the load, in every form
+// of the document: ignored, one that says who pays for the model would let
+// the instance start and pay another way.
+func TestUnknownBlockKeysAreRefused(t *testing.T) {
+	head := "name: x\nbackend: orbstack\ntree: ./tree\n" // 3 lines
+	for name, tc := range map[string]struct{ body, want string }{
+		"broker":          {"manager: {}\nbroker:\n  api_key_file: key\n  llm_auth: subscription\n", `broker has unknown key "llm_auth" (line 7)`},
+		"manager":         {"manager:\n  credential_file: /tok\nbroker:\n  api_key_file: key\n", `manager has unknown key "credential_file" (line 5)`},
+		"merged":          {"x-m: &m {llm_auth: subscription}\nmanager:\n  <<: *m\n", `manager has unknown key "llm_auth" (line 4)`},
+		"merged at top":   {"x-m: &m\n  broker: {llm_auth: subscription}\nmanager: {}\n<<: *m\n", `broker has unknown key "llm_auth" (line 5)`},
+		"an alias":        {"x-m: &m {llm_auth: subscription}\nmanager: *m\n", `manager has unknown key "llm_auth"`},
+		"an alias as key": {"description: &model llm_auth\nmanager:\n  *model : subscription\n", `manager has unknown key "llm_auth" (line 6)`},
+		"in a worker":     {"manager: {}\ndescription: &dir llm_auth\nworkers:\n  - {name: a, dir: a, *dir : subscription}\n", `workers[a] has unknown key "llm_auth"`},
+		"in messaging":    {"manager: {}\ndescription: &queue worker_to_worker\nbroker:\n  messaging: {*queue : true}\n", `unknown key "worker_to_worker"`},
+		"in remote":       {"manager: {}\ndescription: &port landing\nremote: {*port : chat}\n", `unknown key "landing"`},
+		"a merge tag":     {"manager:\n  !!merge llm_auth: subscription\n", `manager has unknown key "llm_auth"`},
+		"a merge tag top": {"manager: {}\n!!merge ssh: {enabled: true}\n", `unknown top-level key "ssh"`},
+		"a tool":          {"manager: {}\nbroker:\n  tools: [{name: db, oops: 1}]\n", `broker.tools[0] has unknown key "oops"`},
+		"chat":            {"manager: {}\nchat:\n  hub: {}\n", `"hub"`},
+		"chat.server":     {"manager: {}\nchat:\n  server: {url: \"https://x\", sokcet: /x}\n", `"sokcet"`},
+	} {
+		if _, err := LoadNoHostChecks(writeConfig(t, head+tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err %v, want %q", name, err, tc.want)
 		}
 	}
 }

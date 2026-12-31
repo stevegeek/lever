@@ -234,24 +234,6 @@ func PostedUnder(id, sender, room, key string) bool {
 	return ValidMessage(id) && strings.HasSuffix(id, keyTag(sender, room, key))
 }
 
-// importDomain separates an imported row's id hash from every other use of
-// sha256 here.
-const importDomain = "lever-import-id-v1\n"
-
-// ImportedMessage is the message id of a row the upgrade imports from the
-// hub's history: "<instance>.<32 hex>", the hex the first 16 bytes of
-// sha256 over the room id and the row's id at the source. The same row
-// gets the same id on every run, so an import that stopped half way is run
-// again without a second copy of any row. It is "" for an invalid instance
-// or room, or an empty source.
-func ImportedMessage(instance, room, source string) string {
-	if !ValidInstance(instance) || !ValidRoom(room) || source == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(importDomain + room + "\n" + source))
-	return instance + "." + hex.EncodeToString(sum[:16])
-}
-
 // MessageInstance returns the instance a message id carries.
 func MessageInstance(id string) (string, bool) {
 	inst, tail, ok := splitInstance(id, ".")
@@ -268,8 +250,7 @@ func ValidMessage(id string) bool { _, ok := MessageInstance(id); return ok }
 const roomDomain = "lever-room-v1\n"
 
 // Room is the id of the room whose local form is key (a slot of a standing
-// room, see DirectSlot; earlier: "dm:<agent>:<login>", "agent:<name>",
-// "room:<name>" or "page:<32 hex>"), owned by owner:
+// room, see DirectSlot), owned by owner:
 // "<owner>.r" and the first 16 bytes of sha256("lever-room-v1\n" + key) in
 // hex. It is derived, not stored, and no login appears in it. It is "" for
 // an invalid owner or an empty key.
@@ -283,9 +264,7 @@ func Room(owner, key string) string {
 
 // Slots of the standing rooms: the keys Room hashes for the rooms config
 // wants. Each part is validated and none may hold a "/", so a slot splits
-// one way only; ":" never appears, so no slot equals an earlier key form
-// ("dm:...", "agent:...", "room:...", "page:..."), and no slot id equals an
-// earlier room id. Each returns "" for a part that would not validate.
+// one way only. Each returns "" for a part that would not validate.
 const (
 	SlotDirect = "direct/" // direct/<agent>/<login>: an agent and one person of this instance
 	SlotAgents = "agents/" // agents/<worker>: the manager and one worker

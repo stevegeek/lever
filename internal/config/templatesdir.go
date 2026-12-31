@@ -97,12 +97,6 @@ func (a *App) loadTemplatesDir(realTree string) error {
 		if err != nil {
 			return fmt.Errorf("config: %s: %w", who, err)
 		}
-		var doc yaml.Node
-		if yaml.Unmarshal(b, &doc) == nil && len(doc.Content) > 0 {
-			if err := refuseLLMAuth(filepath.Join(a.TemplatesDir, n)+": ", doc.Content[0]); err != nil {
-				return err
-			}
-		}
 		var t Template
 		dec := yaml.NewDecoder(bytes.NewReader(b))
 		dec.KnownFields(true)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,15 +56,7 @@ func addMsg(s *Store, m Message) (Message, error) {
 	return s.Post(m)
 }
 
-// importRow posts an imported row: no kind, a signature of the right
-// shape.
-func importRow(s *Store, room, from, text string, at time.Time) (Message, error) {
-	return s.Post(Message{ID: msgID(2_000_000 + int(addN.Add(1))), Room: room, From: from, Text: text, Time: at,
-		Sig: sig, Imported: true})
-}
-
-// historyOf is every row the room holds, unnumbered ones included, oldest
-// first.
+// historyOf is every row the room holds, oldest first.
 func historyOf(s *Store, room string) ([]Message, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,32 +261,28 @@ func TestReadsCreateNothing(t *testing.T) {
 	}
 }
 
-// TestUnread: counts with no mark, a mark, a mark on an imported row, a
-// mark that rotated away, and the cap.
+// TestUnread: counts with no mark, a mark, a mark that rotated away, and the cap.
 func TestUnread(t *testing.T) {
 	smallCap(t, 1500)
 	s := open(t)
-	if _, err := importRow(s, roomA, api, "old", t0); err != nil {
-		t.Fatal(err)
-	}
-	old, _, _ := historyOf(s, roomA)
+	old := add(t, s, roomA, api, "old")
 	a1 := add(t, s, roomA, api, "a1")
 	add(t, s, roomA, op, "o1")
 	a2 := add(t, s, roomA, api, "a2")
 	add(t, s, roomA, api, "a3")
 
 	sum, err := s.Summary(roomA, op)
-	if err != nil || sum.Unread != 3 {
+	if err != nil || sum.Unread != 4 {
 		t.Fatalf("no mark: %+v, %v", sum, err)
 	}
 	if sum.LastOwn == nil || sum.LastOther == nil || sum.LastOther.ID == a2.ID || len(sum.OtherSinceOwn) != 2 {
 		t.Fatalf("summary = %+v", sum)
 	}
-	if err := s.MarkRead(roomA, op, old[0].ID); err != nil {
+	if err := s.MarkRead(roomA, op, old.ID); err != nil {
 		t.Fatal(err)
 	}
-	if sum, _ = s.Summary(roomA, op); sum.Unread != 3 || sum.Read != old[0].ID {
-		t.Fatalf("mark on imported row: %+v", sum)
+	if sum, _ = s.Summary(roomA, op); sum.Unread != 3 || sum.Read != old.ID {
+		t.Fatalf("mark on the oldest: %+v", sum)
 	}
 	if err := s.MarkRead(roomA, op, a2.ID); err != nil {
 		t.Fatal(err)
@@ -305,13 +294,13 @@ func TestUnread(t *testing.T) {
 	for i := range 120 {
 		add(t, s, roomA, api, fmt.Sprintf("flood %03d", i))
 	}
-	if ms, _, _ := historyOf(s, roomA); ms[1].ID == a1.ID {
+	if ms, _, _ := historyOf(s, roomA); slices.ContainsFunc(ms, func(m Message) bool { return m.ID == a1.ID }) {
 		t.Fatal("did not rotate")
 	}
 	ms, _, _ := historyOf(s, roomA)
 	others := 0
 	for _, m := range ms {
-		if m.From != op && !m.Imported {
+		if m.From != op {
 			others++
 		}
 	}
@@ -442,57 +431,6 @@ func TestConcurrentAdd(t *testing.T) {
 	}
 }
 
-// TestPostImported: an imported row is posted and numbered like any row,
-// keeps its signature, carries nothing an import may not, survives a
-// reload, and a retry of the same row answers it again.
-func TestPostImported(t *testing.T) {
-	s := open(t)
-	add(t, s, roomA, op, "live")
-	m := Message{ID: msgID(7), Room: roomA, From: api, Text: "old answer", Time: t0.Add(-time.Hour), Sig: sig, Imported: true}
-	got, err := s.Post(m)
-	if err != nil || got.Seq != 2 || !got.Imported || got.States != nil || got.Sig != sig {
-		t.Fatalf("post = %+v, %v", got, err)
-	}
-	if again, err := s.Post(m); err != nil || again.Seq != 2 {
-		t.Fatalf("retry = %+v, %v", again, err)
-	}
-	changed := m
-	changed.Text = "another text"
-	if _, err := s.Post(changed); !errors.Is(err, ErrConflict) {
-		t.Fatalf("other content = %v", err)
-	}
-	// The same id posted as a message is other content.
-	live := m
-	live.Imported, live.Kind = false, KindMsg
-	if _, err := s.Post(live); !errors.Is(err, ErrConflict) {
-		t.Fatalf("as a message = %v", err)
-	}
-	ms, more, err := must(Open(s.dir)).Page(roomA, 0, 0, 0)
-	if err != nil || more || len(ms) != 2 || !ms[1].Imported || ms[1].Seq != 2 || ms[1].Sig != sig || ms[1].Kind != "" {
-		t.Fatalf("page after reload = %+v, %v", ms, err)
-	}
-	// It counts for no unread and no last message.
-	if sum, _ := s.Summary(roomA, op); sum.Unread != 0 || sum.LastOther != nil {
-		t.Fatalf("summary = %+v", sum)
-	}
-	for name, change := range map[string]func(*Message){
-		"kind":   func(m *Message) { m.Kind = KindMsg },
-		"tier":   func(m *Message) { m.Tier = "operator" },
-		"key":    func(m *Message) { m.Key = "k1" },
-		"to":     func(m *Message) { m.To = []string{op} },
-		"states": func(m *Message) { m.States = map[string]string{api: StatePending} },
-		"no sig": func(m *Message) { m.Sig = "" },
-		"seq":    func(m *Message) { m.Seq = 5 },
-	} {
-		bad := m
-		bad.ID = msgID(8)
-		change(&bad)
-		if _, err := s.Post(bad); !errors.Is(err, ErrInvalid) {
-			t.Errorf("%s: %v, want ErrInvalid", name, err)
-		}
-	}
-}
-
 // TestUnsafe: group-writable directories and files, and a symlinked log,
 // are refused.
 func TestUnsafe(t *testing.T) {
@@ -591,9 +529,6 @@ func TestText(t *testing.T) {
 	if _, err := addMsg(s, Message{Room: roomA, From: "", Text: "x"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("no sender = %v", err)
 	}
-	if _, err := addMsg(s, Message{Room: roomA, From: op, Text: "x", Imported: true}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("imported add = %v", err)
-	}
 	if _, err := addMsg(s, Message{Room: roomA, From: op, Text: "x", Tier: "Op erator"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad tier = %v", err)
 	}
@@ -657,8 +592,8 @@ func TestCacheReloads(t *testing.T) {
 	}
 }
 
-// TestBadLinesSkipped: a line naming another room, a malformed message or
-// an unsigned or unnumbered imported row in the log is not shown.
+// TestBadLinesSkipped: a line naming another room, a malformed message, or
+// a row with no number, kind or signature in the log is not shown.
 func TestBadLinesSkipped(t *testing.T) {
 	s := open(t)
 	add(t, s, roomA, op, "good")
@@ -672,9 +607,9 @@ func TestBadLinesSkipped(t *testing.T) {
 	for _, l := range []string{
 		`{"k":"msg","room":"dm:web:op@x","id":"` + id + `","from":"user:op@x","text":"other room","time":"` + ts + `"}`,
 		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","from":"user:op@x","text":"bell\u0007","time":"` + ts + `"}`,
-		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","from":"user:op@x","text":"fake import","time":"` + ts + `","imported":true}`,
-		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","seq":5,"from":"user:op@x","text":"unsigned import","time":"` + ts + `","imported":true}`,
-		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","seq":6,"kind":"msg","from":"user:op@x","text":"import with a kind","time":"` + ts + `","imported":true,"sig":"` + sig + `"}`,
+		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","from":"user:op@x","text":"no number","kind":"msg","time":"` + ts + `","sig":"` + sig + `"}`,
+		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","seq":5,"from":"user:op@x","kind":"msg","text":"no signature","time":"` + ts + `"}`,
+		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","seq":6,"from":"user:op@x","text":"no kind","time":"` + ts + `","sig":"` + sig + `"}`,
 		`{"k":"msg","room":"dm:api:op@x","id":"` + id + `","from":"user:op@x","text":"no time"}`,
 	} {
 		if _, err := f.WriteString(l + "\n"); err != nil {

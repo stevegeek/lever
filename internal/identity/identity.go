@@ -1,6 +1,6 @@
 // Package identity is an instance's identity: a version 4 UUID and an
 // Ed25519 key, the signed identity card that shares them, the signatures
-// over messages and imported rows, and the self-signed TLS certificate a
+// over messages, and the self-signed TLS certificate a
 // central server pins.
 //
 // The key lives in <state>/identity/identity.json, 0600 in a 0700 directory

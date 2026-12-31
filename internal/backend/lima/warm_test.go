@@ -224,7 +224,6 @@ func TestEnsureUpWarmPathNestedVirt(t *testing.T) {
 			m["kvmchar"], m["kvmmode"] = backendtest.ProbeItem{}, backendtest.ProbeItem{Out: "666\n"}
 		}, true},
 		{"off, rule left", false, func(m map[string]backendtest.ProbeItem) { m["udevexists"] = backendtest.ProbeItem{} }, true},
-		{"off, legacy drop-in", false, func(m map[string]backendtest.ProbeItem) { m["kvmlegacy"] = backendtest.ProbeItem{} }, true},
 		{"on converged", true, on, false},
 		{"on, mode 0660", true, func(m map[string]backendtest.ProbeItem) { on(m); m["kvmmode"] = backendtest.ProbeItem{Out: "660\n"} }, true},
 		{"on, no rule", true, func(m map[string]backendtest.ProbeItem) { on(m); m["udev"] = backendtest.ProbeItem{Code: 1} }, true},

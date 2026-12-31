@@ -470,17 +470,13 @@ func TestAuthorize(t *testing.T) {
 	}
 }
 
-// TestNoHubInTheWebPath: remoteproxy cannot reach the hub. Its own files
-// import no hub client, no hub signer, no reverse proxy and not the import.
-// (It checks direct imports: internal/config still links hubauth for its
-// reserved-address rule, and nothing here calls it.)
-func TestNoHubInTheWebPath(t *testing.T) {
+// TestNoReverseProxy: remoteproxy passes no request on whole; its files
+// import no reverse proxy.
+func TestNoReverseProxy(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("%v %d", err, len(files))
 	}
-	banned := []string{"github.com/stevegeek/lever/internal/hubapi", "github.com/stevegeek/lever/internal/hubauth",
-		"github.com/stevegeek/lever/internal/upgrade1x", "net/http/httputil"}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -495,7 +491,7 @@ func TestNoHubInTheWebPath(t *testing.T) {
 		}
 		for _, imp := range af.Imports {
 			p, _ := strconv.Unquote(imp.Path.Value)
-			if slices.Contains(banned, p) {
+			if p == "net/http/httputil" {
 				t.Errorf("%s imports %s", f, p)
 			}
 		}

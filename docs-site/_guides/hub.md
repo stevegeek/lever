@@ -53,13 +53,12 @@ The process exits non-zero on any failure, for the service manager to restart it
 
 - chat is off: `hub: chat is off: <reason>; a hub serves nothing without it` (the identity is held
   by another command, the state directory was moved or copied, the server's card did not load);
-- the chat state is of an earlier pre-release: refused before chat starts, with a line that names
+- the chat state is of another format: refused before chat starts, with a line that names
   what to move out of the state directory;
 - the broker or the page's listener stops;
 - another `lever hub serve` holds the directory (one hub runs per directory);
 - the state directory is a symbolic link, is open to other users, or holds anything a hub does not
-  write (an instance's `ca.key`, `broker.key`, `runtime/`, `directive.sock`, a `rooms/` directory of an
-  earlier pre-release);
+  write (an instance's `ca.key`, `broker.key`, `runtime/`, `directive.sock`);
 - the config is not a hub, or fails to load.
 
 SIGTERM stops every part and exits 0.
@@ -516,7 +515,7 @@ cd /var/lib/lever-hub && sudo -u lever-hub lever doctor
 `lever doctor` in a hub's directory needs no `limactl` or `podman`. Its rows: `hub config` (the
 config is yours or root's, not writable by others), `hub state` (the state directory is 0700 and
 yours, the identity key 0600, nothing a hub does not write, not root), `chat state` (the chat state's
-format, or the refusal of an earlier pre-release's), `hub` (the process runs and its operator socket is
+format, or the refusal of another format), `hub` (the process runs and its operator socket is
 0600), `remote access` (the page loads through the listener with the first login), `remote exposure` (a
 loopback listener; it fails on anything else), `push` (off, or on with its key, the devices per login and
 the last send result), `chat server` (with `chat.serve`: the listener and the
@@ -529,25 +528,6 @@ Replace the binary, `sudo systemctl restart lever-hub`, then `lever doctor` as a
 image and no `lever init` or `reload` step. The rooms, the identity and the server key survive a
 restart. **Upgrade the hub and every instance it serves together** when the chat protocol changes:
 the changelog says so, and a server and a client of different protocols refuse each other.
-
-### Moving from a standalone chat server
-
-An earlier 2.0 pre-release ran the central chat server as a command of its own, with its own config
-file and unit, and an instance with agents could make rooms through the server's admin socket. Neither
-exists now. To move:
-
-1. Stop the old server's service, and remove its unit and its state directory (this version does not
-   read them: the messages in it are not moved).
-2. Write the hub's `lever.yaml` as above, with each instance's card in `chat.serve.instances`, and
-   start it.
-3. On every instance: move the old chat state aside as `lever up` says
-   ([upgrading](/chat-server/#upgrading-from-an-earlier-pre-release)), pin the hub's server card in
-   `chat.server`, pin the hub (and the instances it shares rooms with) in `chat.instances`, with `join`
-   where its agents take part, and `lever apply`.
-4. Make the rooms with other instances again, on their owner's page.
-
-An earlier hub with no jail keeps its identity: keep `identity/` and `instance-id.json`, and move
-everything else in its state directory away.
 
 ## Commands on a hub
 

@@ -65,7 +65,6 @@ import {
   hiddenNote,
   hashRoom,
   ROOM_ID,
-  IMPORTED,
   NOT_CONFIRMED,
   NOT_DELIVERED,
   PENDING_MS,
@@ -174,9 +173,9 @@ test('messageItem reads a message as data of unknown shape', () => {
   assert.equal(messageItem({ text: 'no id' }), null);
   assert.equal(messageItem({ id: 7 }), null);
   const x = messageItem({ id: 'a', seq: 4, kind: 'system', fromKind: 'agent', from: 'boss', tier: 'contact', mine: 'true', to: ['w1', 'Bad', 'w1', 7, 'op'],
-    text: 'hi', time: 't', states: { w1: 'queued', w2: 'odd', 'Bad Name': 'failed', w3: 'skipped' }, imported: 1 });
+    text: 'hi', time: 't', states: { w1: 'queued', w2: 'odd', 'Bad Name': 'failed', w3: 'skipped' } });
   assert.deepEqual(x, { id: 'a', seq: 4, kind: 'system', fromKind: 'agent', from: 'boss', tier: 'contact', mine: false, to: ['w1', 'op'], text: 'hi', time: 't',
-    states: { w1: 'queued', w3: 'skipped' }, imported: false });
+    states: { w1: 'queued', w3: 'skipped' } });
   const y = messageItem({ id: 'b', seq: -1, fromKind: 'root', from: '<b>', tier: 'admin', to: 'w1', states: ['failed'], text: 7 });
   assert.deepEqual([y.seq, y.kind, y.fromKind, y.from, y.tier, y.to, y.states, y.text], [0, '', '', '', '', [], {}, '']);
   assert.deepEqual(historyItems({ messages: [{ id: 'a' }, null, 'x', 7, { text: 'no id' }], more: true }).map((i) => i.id), ['a']);
@@ -195,7 +194,7 @@ test('messageText reads text, and only a string', () => {
   assert.equal(messageText(null), '');
 });
 
-test('mergeMessages dedupes by id and reports a change of text, number, states or mark', () => {
+test('mergeMessages dedupes by id and reports a change of text, number or states', () => {
   const map = new Map();
   assert.equal(mergeMessages(map, [m(), m(), null, { text: 'no id' }]), true);
   assert.equal(map.size, 1);
@@ -204,8 +203,7 @@ test('mergeMessages dedupes by id and reports a change of text, number, states o
   assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'queued' } })]), true);
   assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'queued' } })]), false);
   assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'delivered' } })]), true);
-  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'delivered' }, imported: true })]), true);
-  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'delivered' }, imported: true, seq: 2 })]), true);
+  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'delivered' }, seq: 2 })]), true);
 });
 
 test('messageLength counts characters, not UTF-16 units', () => {
@@ -283,7 +281,6 @@ test('deliveryMarks: the person\'s own message, each recipient not reached now',
   assert.deepEqual(deliveryMarks(own({ w1: 'expired' }), t0, true).map((d) => d.text), ['not delivered: it waited too long']);
   assert.deepEqual(deliveryMarks(m({ states: { w1: 'failed' } }), t0, true), [], 'an agent\'s message carries none');
   assert.deepEqual(deliveryMarks(m({ fromKind: 'user', mine: true, time: 'nope', states: { w1: 'pending' } }), t0 + 1e9, true), [], 'no time, no age');
-  assert.ok(IMPORTED);
 });
 
 test('room names: a room of more by name, a room of two by its agent, another\'s by agent and person', () => {

@@ -136,10 +136,6 @@ func (s *Snapshot) NestedVirtConverged(on bool) bool {
 	if s == nil {
 		return false
 	}
-	legacy, ok := s.items["kvmlegacy"]
-	if !ok || legacy.code == 0 {
-		return false // present, or unknown
-	}
 	isChar := s.items["kvmchar"]
 	mode, modeOK := s.item("kvmmode")
 	rule, ruleOK := s.item("udev")
@@ -313,7 +309,6 @@ func userProbeScript(spec ProbeSpec) string {
 	// pasta --help may exit non-zero; its text is what decides the drop-in.
 	b.WriteString("pastahelp() { pasta --help 2>&1; true; }\n")
 	b.WriteString("emit user /usr/bin/id -un\nemit uid /usr/bin/id -u\n")
-	b.WriteString(`emit kvmlegacy test -e "` + legacyKVMDropInPath + `"` + "\n")
 	b.WriteString(`emit pasta /usr/bin/cat "` + pastaDropInPath + `"` + "\n")
 	b.WriteString("emit pastahelp pastahelp\n")
 	if spec.HostAlias != "" {
@@ -323,7 +318,7 @@ func userProbeScript(spec ProbeSpec) string {
 }
 
 func userProbeKeys(spec ProbeSpec) []string {
-	keys := []string{"user", "uid", "kvmlegacy", "pasta", "pastahelp"}
+	keys := []string{"user", "uid", "pasta", "pastahelp"}
 	if spec.HostAlias != "" {
 		keys = append(keys, "ahosts")
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -120,7 +119,7 @@ func runWorkerVerb(cmd *cobra.Command, v workerVerb, name string, asJSON bool) e
 	}
 	var resp wire.WorkerResponse
 	err = operatorPost(cmd.Context(), sock, v.path, body, &resp)
-	if ref, ok := operatorFailure(err, v.path); ok {
+	if ref, ok := operatorFailure(err); ok {
 		res.Phase = ref.Phase
 		return fail(ref, ref.Reason, workerVerbExit(ref.Reason))
 	} else if err != nil {
@@ -169,16 +168,11 @@ func operatorSocket(app *config.App, st state.State) (string, error) {
 }
 
 // operatorFailure splits an operator-socket error: a refusal with its reason
-// comes back as ok, a missing route or a socket nobody answers on as an
-// error carrying the reason no-operator-socket.
-func operatorFailure(err error, path string) (*operatorRefusal, bool) {
+// comes back as ok, a socket nobody answers on as an error carrying the reason no-operator-socket.
+func operatorFailure(err error) (*operatorRefusal, bool) {
 	var ref *operatorRefusal
 	var uerr *url.Error
 	switch {
-	case errors.As(err, &ref) && ref.Status == http.StatusNotFound && ref.Reason == "":
-		// No reason and no route: a broker older than this lever.
-		return &operatorRefusal{Status: ref.Status, Reason: reasonNoOperatorSocket,
-			Text: fmt.Sprintf("the running broker has no %s route (it is older than this lever); run `lever reload`", path)}, true
 	case errors.As(err, &ref):
 		return ref, true
 	case errors.As(err, &uerr):

@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -70,7 +69,6 @@ type keptOffer struct {
 type agentOffers struct {
 	mu   sync.Mutex
 	from map[string]keptOffer // nil until read from the file
-	hold time.Time            // no call before this
 	kept time.Time            // when the file was last written
 }
 
@@ -128,12 +126,6 @@ func (b *Broker) offersPass(ctx context.Context) {
 	}
 	pins = pins[:min(len(pins), chatserver.MaxOffers)]
 	o := &b.offers
-	o.mu.Lock()
-	held := b.now().Before(o.hold)
-	o.mu.Unlock()
-	if held {
-		return
-	}
 	mine, ok := b.ownOffers(ctx, pins)
 	if !ok {
 		return
@@ -141,14 +133,11 @@ func (b *Broker) offersPass(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(ctx, chatCallTimeout)
 	defer cancel()
 	ans, err := oc.Offers(cctx, chatserver.OffersRequest{Offers: mine, Ask: pins})
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	if err != nil {
-		if ce := (*chatclient.Error)(nil); errors.As(err, &ce) && ce.Status == http.StatusNotFound {
-			o.hold = b.now().Add(statesRetry) // a server from before this route
-		}
 		return
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.loadLocked(b)
 	now, changed := b.now(), false
 	for inst, m := range ans.Instances {

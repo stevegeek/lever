@@ -23,7 +23,7 @@ import (
 // Newer is the page's order, the chat server's: a message's time is its
 // sender's word, and one dated ahead must not silence those after it.
 // The mark is stored before the push goes out, so a restart never sends one
-// message twice. Imported rows and system lines never push.
+// message twice. System lines never push.
 
 const (
 	pushEvery   = 60 * time.Second
@@ -144,7 +144,7 @@ func (p *Push) unopened(login, room string) bool {
 }
 
 // pushesFor reports whether m asks the reader whose handle is handle for a
-// push: a message of another party (no system line, no imported row) that
+// push: a message of another party (no system line) that
 // mentions the handle, or an agent's post to the whole room: one of this
 // instance's agents, or of another instance's in a shared room (a remote
 // message with an agent's name; one a person of that instance wrote does
@@ -153,7 +153,7 @@ func pushesFor(m ChatMessage, handle string) bool {
 	// A row whose sender this instance does not pin pushes nothing (no
 	// unread count, no push, no mention).
 	// A past row (a key that was the sender's once) neither.
-	if m.Mine || m.Imported || m.Unverified || m.Past || m.Kind != "msg" {
+	if m.Mine || m.Unverified || m.Past || m.Kind != "msg" {
 		return false
 	}
 	if handle != "" && slices.Contains(m.To, handle) {

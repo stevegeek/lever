@@ -175,7 +175,7 @@ func TestWorkerVerbExitCodes(t *testing.T) {
 	}
 }
 
-func TestWorkerVerbsWithoutOrOlderBroker(t *testing.T) {
+func TestWorkerVerbsWithoutBroker(t *testing.T) {
 	for _, verb := range []string{"start", "recycle", "suspend", "stop", "list"} {
 		dir := msgDir(t)
 		t.Chdir(dir)
@@ -185,10 +185,6 @@ func TestWorkerVerbsWithoutOrOlderBroker(t *testing.T) {
 		}
 		if _, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), args...); exitCodeOf(err) != 11 || !strings.Contains(err.Error(), "lever up") {
 			t.Errorf("%s, no broker: %v (exit %d)", verb, err, exitCodeOf(err))
-		}
-		startResumeUDS(t, dir, map[string]canned{"/other": {}})
-		if _, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), args...); exitCodeOf(err) != 11 || !strings.Contains(err.Error(), "lever reload") {
-			t.Errorf("%s, older broker: %v (exit %d)", verb, err, exitCodeOf(err))
 		}
 	}
 }

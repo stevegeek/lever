@@ -170,20 +170,13 @@ func (a *App) validateRooms() error {
 	return nil
 }
 
-// UnmarshalYAML refuses any key but queue. broker.messaging.worker_to_worker
-// was replaced by rooms, not mapped: a config that still sets it must fail
-// the load, or it would load and quietly deny what it used to allow (or
-// allow what an operator meant to deny).
+// UnmarshalYAML refuses any key but queue.
 func (m *Messaging) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
 		return fmt.Errorf("config: broker.messaging must be a map (line %d)", n.Line)
 	}
 	for i := 0; i < len(n.Content); i += 2 {
-		switch k := n.Content[i].Value; k {
-		case "queue":
-		case "worker_to_worker":
-			return fmt.Errorf("config: broker.messaging.worker_to_worker was removed (line %d); agents message each other only when they share a room: list them in rooms: (a spawned agent joins through its template's rooms:)", n.Content[i].Line)
-		default:
+		if k := deref(n.Content[i]).Value; k != "queue" {
 			return fmt.Errorf("config: broker.messaging has unknown key %q (line %d); the only key is queue", k, n.Content[i].Line)
 		}
 	}

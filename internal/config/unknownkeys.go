@@ -99,7 +99,7 @@ func unknownTopKey(m *yaml.Node, depth int) error {
 		switch {
 		case k.Kind != yaml.ScalarNode:
 			return fmt.Errorf("config: line %d: a top-level key is an alias or not a plain word", k.Line)
-		case k.Tag == "!!merge":
+		case isMerge(k):
 			merged := []*yaml.Node{v}
 			if d := deref(v); d.Kind == yaml.SequenceNode {
 				merged = d.Content
@@ -115,6 +115,11 @@ func unknownTopKey(m *yaml.Node, depth int) error {
 		}
 	}
 	return nil
+}
+
+// isMerge reports a key the decoder merges by: the tag alone is not one.
+func isMerge(k *yaml.Node) bool {
+	return k.Kind == yaml.ScalarNode && k.Tag == "!!merge" && k.Value == "<<"
 }
 
 // deref follows an alias to the node it names.
@@ -153,8 +158,9 @@ func unknownKey(n *yaml.Node, typ reflect.Type, who string) error {
 			}
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			k, v := n.Content[i], n.Content[i+1]
-			if k.Tag == "!!merge" {
+			// The decoder reads an alias used as a key as the anchor's value.
+			k, v := deref(n.Content[i]), n.Content[i+1]
+			if isMerge(k) {
 				merged := []*yaml.Node{v}
 				if d := deref(v); d.Kind == yaml.SequenceNode {
 					merged = d.Content
@@ -169,7 +175,7 @@ func unknownKey(n *yaml.Node, typ reflect.Type, who string) error {
 			ft, ok := fields[k.Value]
 			if !ok {
 				slices.Sort(keys)
-				return fmt.Errorf("config: %s has unknown key %q (line %d); keys are %s", who, k.Value, k.Line, strings.Join(keys, ", "))
+				return fmt.Errorf("config: %s has unknown key %q (line %d); keys are %s", who, k.Value, n.Content[i].Line, strings.Join(keys, ", "))
 			}
 			if err := unknownKey(v, ft, who+"."+k.Value); err != nil {
 				return err
@@ -199,12 +205,12 @@ func keyInDepth(m *yaml.Node, key string, depth int) (k, v *yaml.Node) {
 		return nil, nil
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if kn := deref(m.Content[i]); kn != nil && kn.Value == key && kn.Tag != "!!merge" {
+		if kn := deref(m.Content[i]); kn != nil && kn.Value == key && !isMerge(kn) {
 			return m.Content[i], deref(m.Content[i+1])
 		}
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Tag != "!!merge" {
+		if !isMerge(m.Content[i]) {
 			continue
 		}
 		src := []*yaml.Node{m.Content[i+1]}

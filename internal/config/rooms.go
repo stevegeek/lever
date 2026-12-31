@@ -176,7 +176,7 @@ func (m *Messaging) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("config: broker.messaging must be a map (line %d)", n.Line)
 	}
 	for i := 0; i < len(n.Content); i += 2 {
-		if k := n.Content[i].Value; k != "queue" {
+		if k := deref(n.Content[i]).Value; k != "queue" {
 			return fmt.Errorf("config: broker.messaging has unknown key %q (line %d); the only key is queue", k, n.Content[i].Line)
 		}
 	}

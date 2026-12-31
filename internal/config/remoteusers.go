@@ -58,7 +58,7 @@ func (u *RemoteUser) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("config: remote: allowed_users entries are a login or a {login, tier, handle, agents, see, files, voice} map (line %d)", n.Line)
 	}
 	for i := 0; i < len(n.Content); i += 2 {
-		if k := n.Content[i].Value; !slices.Contains([]string{"login", "tier", "handle", "agents", "see", "files", "voice"}, k) {
+		if k := deref(n.Content[i]).Value; !slices.Contains([]string{"login", "tier", "handle", "agents", "see", "files", "voice"}, k) {
 			return fmt.Errorf("config: remote: allowed_users entry has unknown key %q (line %d); keys are login, tier, handle, agents, see, files, voice", k, n.Content[i].Line)
 		}
 	}
@@ -84,7 +84,7 @@ func (r *Remote) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("config: remote must be a map (line %d)", n.Line)
 	}
 	for i := 0; i < len(n.Content); i += 2 {
-		if k := n.Content[i].Value; !slices.Contains(remoteKeys, k) {
+		if k := deref(n.Content[i]).Value; !slices.Contains(remoteKeys, k) {
 			return fmt.Errorf("config: remote has unknown key %q (line %d); keys are %s", k, n.Content[i].Line, strings.Join(remoteKeys, ", "))
 		}
 	}

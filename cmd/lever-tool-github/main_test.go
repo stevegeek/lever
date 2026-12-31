@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -281,18 +282,10 @@ func TestOptInBackstops(t *testing.T) {
 		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "t", "body": "b\n"}, true},
 		{"pr_open", map[string]string{"repo": "x/y", "branch": "agent/x", "title": "t"}, false},
 		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "main", "title": "t"}, false},
-		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": ""}, false},
-		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "t", "body": "12345678901"}, false},
-		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "t", "body": "a\x07"}, false},
-		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "t", "body": "@o/t"}, false},
-		{"pr_open", map[string]string{"repo": "stevegeek/lever", "branch": "agent/x", "title": "fixes #1"}, false},
 		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "title": "t"}, true},
 		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "body": "b\n"}, true},
-		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12"}, false},
 		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12/files", "title": "t"}, false},
 		{"pr_edit", map[string]string{"repo": "x/y", "number": "12", "title": "t"}, false},
-		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "body": "12345678901"}, false},
-		{"pr_edit", map[string]string{"repo": "stevegeek/lever", "number": "12", "body": "fixes #1"}, false},
 		{"pr_status", map[string]string{"repo": "stevegeek/lever", "number": "12"}, true},
 		{"pr_status", map[string]string{"repo": "stevegeek/lever", "number": "12/files"}, false},
 		{"pr_merge", map[string]string{"repo": "stevegeek/lever", "number": "12"}, true},
@@ -311,6 +304,60 @@ func TestOptInBackstops(t *testing.T) {
 	ok := map[string]string{"repo": "stevegeek/lever", "number": "12"}
 	if err := ops["pr_status"].Backstop(captool.ValidatedContext{Operation: "pr_merge"}, ok); err == nil {
 		t.Error("a backstop must refuse another operation")
+	}
+}
+
+// The agent reads why its text was refused; a refusal of the repository or
+// the branch stays the backstop's.
+func TestTextRefusalsSayWhy(t *testing.T) {
+	o := mustParse(t, "-ops", "pr_open,pr_edit,issue_comment,issue_close", "-text-max", "10")
+	const repo = "stevegeek/lever"
+	// No API: a call to GitHub would panic.
+	g := &ghpush.Ops{Repos: o.repos, Prefix: o.prefix, TextMax: o.textMax, Log: slog.New(slog.DiscardHandler)}
+	texts := map[string]string{
+		"12345678901": "body: 11 bytes, max 10",
+		"a\u200eb":    "body",
+		"fixes #1":    "keyword",
+		"@org/team":   "team",
+	}
+	for _, op := range operations(o, nil, g) {
+		args := map[string]string{"repo": repo, "number": "12"}
+		if op.Name == "pr_open" {
+			args = map[string]string{"repo": repo, "branch": "agent/x", "title": "t"}
+		}
+		ctx := captool.ValidatedContext{Operation: op.Name}
+		refused := func(what, want string) {
+			t.Helper()
+			if err := op.Backstop(ctx, args); err != nil {
+				t.Errorf("%s %s: the backstop hides why: %v", op.Name, what, err)
+			}
+			v, err := op.Handler(ctx, args)
+			m, _ := v.(map[string]any)
+			if msg, _ := m["error"].(string); err != nil || m["ok"] != false || !strings.Contains(msg, want) {
+				t.Errorf("%s %s: %v %v, want %q", op.Name, what, v, err, want)
+			}
+		}
+		for body, want := range texts {
+			args["body"] = body
+			refused(body, want)
+		}
+		args["body"] = ""
+		switch op.Name {
+		case "pr_open":
+			args["title"] = ""
+			refused("no title", "title")
+		case "pr_edit":
+			refused("nothing to change", "nothing to change")
+		case "issue_comment":
+			refused("no body", "body is required")
+		case "issue_close":
+			args["reason"] = "spam"
+			refused("reason", "completed or not_planned")
+		}
+		args["repo"] = "x/y"
+		if op.Backstop(ctx, args) == nil {
+			t.Errorf("%s: another repository passes the backstop", op.Name)
+		}
 	}
 }
 
@@ -390,12 +437,8 @@ func TestIssueBackstops(t *testing.T) {
 		{"issue_read", map[string]string{"repo": r, "number": "29"}, true},
 		{"issue_read", map[string]string{"repo": r, "number": "0"}, false},
 		{"issue_comment", map[string]string{"repo": r, "number": "29", "body": "ok"}, true},
-		{"issue_comment", map[string]string{"repo": r, "number": "29", "body": ""}, false},
-		{"issue_comment", map[string]string{"repo": r, "number": "29", "body": "@org/team"}, false},
 		{"issue_close", map[string]string{"repo": r, "number": "29"}, true},
 		{"issue_close", map[string]string{"repo": r, "number": "29", "reason": "not_planned", "body": "bye"}, true},
-		{"issue_close", map[string]string{"repo": r, "number": "29", "reason": "spam"}, false},
-		{"issue_close", map[string]string{"repo": r, "number": "29", "body": "closes #3"}, false},
 	} {
 		err := ops[c.op].Backstop(captool.ValidatedContext{Operation: c.op}, c.args)
 		if (err == nil) != c.ok {

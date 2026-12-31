@@ -16,11 +16,11 @@ import (
 )
 
 // allActions is every Action. A new one must be added here and given a rule.
-var allActions = []Action{ActPage, ActChat, ActLive, ActInfo, ActTerminal, ActLifecycle, ActRoomEdit,
+var allActions = []Action{ActPage, ActChat, ActLive, ActInfo, ActTerminal, ActFrame, ActLifecycle, ActRoomEdit,
 	ActSpawn, ActFiles, ActVoice, ActPush, ActWake, ActAudit}
 
 // operatorOnly are the actions of 4.1's table a contact may not take.
-var operatorOnly = []Action{ActLive, ActInfo, ActTerminal, ActLifecycle, ActRoomEdit, ActSpawn, ActAudit}
+var operatorOnly = []Action{ActLive, ActInfo, ActTerminal, ActFrame, ActLifecycle, ActRoomEdit, ActSpawn, ActAudit}
 
 // stageRoutes are the routes the stage's packages build on: each must be a
 // row from the start, so a later package changes one line of the table.
@@ -105,7 +105,7 @@ func TestRouteTable(t *testing.T) {
 			t.Errorf("%s: outside %s", key, chatPrefix)
 		}
 		for _, seg := range strings.Split(row.pattern, "/") {
-			if name, ok := strings.CutPrefix(seg, "{"); ok && !slices.Contains([]string{"agent}", "name}", "file}", "room}", "message}", "n}"}, name) {
+			if name, ok := strings.CutPrefix(seg, "{"); ok && !slices.Contains([]string{"agent}", "name}", "file}", "room}", "message}", "n}", "instance}", "member}"}, name) {
 				t.Errorf("%s: wildcard %s has no check", key, seg)
 			}
 		}
@@ -163,7 +163,8 @@ func openGate(t *testing.T, cfg Config) *gate {
 
 // rowPath is a concrete path for a row's pattern.
 func rowPath(pattern string) string {
-	return strings.NewReplacer("{agent}", "w1", "{name}", "w1", "{file}", "0123456789abcdef0123456789abcdef", "{room}", "room-x", "{message}", testMessage, "{n}", "0").Replace(pattern)
+	return strings.NewReplacer("{agent}", "w1", "{name}", "w1", "{file}", "0123456789abcdef0123456789abcdef", "{room}", "room-x", "{message}", testMessage, "{n}", "0",
+		"{instance}", "22222222-2222-4222-8222-222222222222", "{member}", "w1").Replace(pattern)
 }
 
 // writeRequest is a well-formed same-origin request for row by login.
@@ -432,6 +433,8 @@ func TestAuthorize(t *testing.T) {
 	}{
 		{chatOp, ActTerminal, "w1", true},
 		{chatOp, ActLifecycle, "boss", true},
+		{chatOp, ActFrame, "", true},
+		{"c@x", ActFrame, "", false},
 		{chatOp, ActAudit, "", true},
 		{chatOp, Action("nope"), "", false},
 		{chatOp, "", "", false},

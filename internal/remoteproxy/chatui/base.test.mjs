@@ -9,6 +9,9 @@ test('the prefix is what stands before /lever/ in the page\'s own path', () => {
   assert.deepEqual(pageAt('/lever/embed/terminal/w1'), { prefix: '', page: 'embed/terminal', agent: 'w1' });
   assert.deepEqual(pageAt('/s/a/lever/own/terminal/w1'), { prefix: '/s/a', page: 'own/terminal', agent: 'w1' });
   assert.deepEqual(pageAt('/s/a/lever/embed/panel/w1'), { prefix: '/s/a', page: 'embed/panel', agent: 'w1' });
+  assert.deepEqual(pageAt('/s/a/lever/embed/chat'), { prefix: '/s/a', page: 'embed/chat', instance: '', agent: '' });
+  assert.deepEqual(pageAt('/lever/embed/chat/i-1/w1'), { prefix: '', page: 'embed/chat', instance: 'i-1', agent: 'w1' });
+  assert.equal(pageAt('/lever/embed/chat/w1'), null);
   assert.deepEqual(pageAt('/s/a/lever/file/r1/m1/7'), { prefix: '/s/a', page: 'file', agent: '', file: 'r1/m1/7' });
   assert.deepEqual(pageAt('/lever/x/lever/chat'), { prefix: '/lever/x', page: 'chat', agent: '' }, 'the last /lever/ is the page\'s');
   assert.deepEqual(pageAt('/..a/lever/chat'), { prefix: '/..a', page: 'chat', agent: '' });

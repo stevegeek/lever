@@ -384,6 +384,13 @@ type Remote struct {
 	// default: whoever takes over such a page could lead a person's clicks and
 	// keys into the terminal.
 	HubTyping bool `yaml:"hub_typing"`
+	// ChatOrigins are the pages that may show this page's chat in a frame,
+	// to an operator (https://<host>[:<port>]). Empty, the default: there is
+	// no such page. A hub may set it.
+	ChatOrigins []string `yaml:"chat_origins"`
+	// ChatWriting lets an operator write there. Off by default: whoever takes
+	// over such a page could lead a person's clicks and keys into the chat.
+	ChatWriting bool `yaml:"chat_writing"`
 	// LabelsFile is a tree-relative JSON file the manager writes, mapping
 	// agent names to labels for the chat page. It is jail-written data: read
 	// with no symlink on the path, bounded, and only ever shown as text.

@@ -68,6 +68,11 @@ const (
 // frames are the sources the page may show in a frame (frameSources); with
 // none it may frame nothing.
 func chatCSPFor(serveHost, prefix string, push bool, frames ...string) string {
+	return chatCSP(serveHost, prefix, push, "'none'", frames...)
+}
+
+// chatCSP is chatCSPFor's policy for a page that ancestors may frame.
+func chatCSP(serveHost, prefix string, push bool, ancestors string, frames ...string) string {
 	own, img := "'self'", "'self'"
 	if cspHost(serveHost) {
 		own, img = serveHost+prefix+chatPrefix, serveHost+prefix+chatPrefix
@@ -82,7 +87,7 @@ func chatCSPFor(serveHost, prefix string, push bool, frames ...string) string {
 	// Trusted Types with no policy allowed makes every markup or script sink
 	// throw: a second guard on the same rule.
 	return "default-src 'none'; script-src " + scriptSources(serveHost, prefix, scriptPaths(chatAssets)...) + "; style-src " + own + "; connect-src 'self'; " +
-		"img-src " + img + "; manifest-src " + own + "; " + frame + worker + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
+		"img-src " + img + "; manifest-src " + own + "; " + frame + worker + "base-uri 'none'; form-action 'none'; frame-ancestors " + ancestors + "; " +
 		"require-trusted-types-for 'script'; trusted-types " + tt
 }
 
@@ -192,6 +197,8 @@ type chatPage struct {
 	filePage chatFile
 	// embeds are the framable documents by name (embed.go).
 	embeds map[string]chatFile
+	// framedAll and framedOne are the framed chat's documents (embedchat.go).
+	framedAll, framedOne chatFile
 
 	mu      sync.Mutex
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
@@ -236,6 +243,8 @@ func newChatPage(cfg Config) *chatPage {
 		f.etag = etagOf([]byte(f.etag + strings.Join(cfg.HubOrigins, " ")))
 		p.embeds[name] = f
 	}
+	tag := strings.Join(cfg.ChatOrigins, " ")
+	p.framedAll, p.framedOne = framedChat(p.files[chatPagePath].body, "../", tag), framedChat(p.files[chatPagePath].body, "../../../", tag)
 	if cfg.Push != nil {
 		body, err := chatUI.ReadFile("chatui/sw.js")
 		if err != nil {

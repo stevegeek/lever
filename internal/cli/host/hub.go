@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -193,6 +194,8 @@ func hubRemoteConfig(app *config.App, st state.State, auditFn func(remoteproxy.A
 		Operators:      app.Remote.LoginsWithTier(config.TierOperator),
 		Handles:        remoteHandles(app),
 		ChatCentral:    remoteChatCentral(app),
+		ChatOrigins:    slices.Clone(app.Remote.ChatOrigins),
+		ChatWriting:    app.Remote.ChatWriting,
 		Peers:          remotePeers(app),
 		RoomAdmin:      remoteRoomAdmin(remoteAdmin(app, st)),
 		Files:          remoteFiles(app),

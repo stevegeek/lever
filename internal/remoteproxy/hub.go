@@ -24,7 +24,7 @@ func (c Config) pageOn() bool { return c.ChatAgent != "" || c.Hub != "" }
 // Any other action, and any row whose pattern names an agent, is dropped.
 func hubRow(r route) bool {
 	switch r.act {
-	case ActPage, ActChat, ActRoomEdit, ActPush, ActFiles:
+	case ActPage, ActChat, ActRoomEdit, ActPush, ActFiles, ActFrame:
 	default:
 		return false
 	}

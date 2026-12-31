@@ -36,7 +36,7 @@ func TestHubRouteTable(t *testing.T) {
 	var got []string
 	for _, r := range newRouteTable(true).rows {
 		got = append(got, r.method+" "+r.pattern)
-		if r.act != ActPage && r.act != ActChat && r.act != ActRoomEdit && r.act != ActPush && r.act != ActFiles {
+		if r.act != ActPage && r.act != ActChat && r.act != ActRoomEdit && r.act != ActPush && r.act != ActFiles && r.act != ActFrame {
 			t.Errorf("hub row %s %s has action %s", r.method, r.pattern, r.act)
 		}
 		if strings.Contains(r.pattern, "{agent}") || strings.Contains(r.pattern, "{name}") {
@@ -66,6 +66,8 @@ func TestHubRouteTable(t *testing.T) {
 		"GET /lever/api/rooms/{room}/messages/{message}/files/{n}/view",
 		"GET /lever/view/{room}/{message}/{n}",
 		"GET /lever/file/{room}/{message}/{n}",
+		"GET " + chatFramePath,
+		"GET " + chatFramePath + "/{instance}/{member}",
 		"GET " + chatSWPath,
 		"GET " + pushKeyPath,
 		"POST " + pushSubsPath,

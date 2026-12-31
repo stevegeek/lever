@@ -1255,6 +1255,9 @@ export function agentList(body) {
     chatServer: body.tier === 'operator' ? oneLine(str(body.chatServer), 255) : '',
     // peers: the pinned instances with a page address (operator only).
     peers: body.tier === 'operator' ? peerList(body.peers) : [],
+    // frame: the sites that may show the chat in a frame, and whether a person
+    // may write there (operator only).
+    frame: frameConfig(body),
     agents,
     files: filesConfig(body),
     voice: voiceConfig(body),
@@ -2058,4 +2061,33 @@ export function thinkingShown(ordered, activity, pending) {
     failed = kind === 'mine' && Object.values(m.states).some((st) => st === 'failed' || st === 'expired' || st === 'skipped');
   }
   return last === 'mine' && !failed && (activity === 'working' || !!pending);
+}
+
+function frameConfig(body) {
+  const f = body.tier === 'operator' && body.frame && typeof body.frame === 'object' ? body.frame : {};
+  return { sites: (Array.isArray(f.sites) ? f.sites : []).slice(0, 4).filter((s) => PEER_ORIGIN.test(str(s))), write: f.write === true };
+}
+
+// inFrame is roster as the framed chat uses it: no file to send, no voice, no
+// new conversation.
+export function inFrame(roster) {
+  return { ...roster, newConversation: false, files: roster.files && { ...roster.files, uploads: false }, voice: null, readAloud: false, speech: null };
+}
+
+// ofSite reports a web address on one of the sites that frame the chat: it
+// opens in the whole window, since such a site may refuse a frame itself.
+export function ofSite(href, sites) {
+  const l = externalLink(href);
+  return !!l && !l.creds && sites.some((s) => new URL(s).origin === new URL(l.href).origin);
+}
+
+// chatWith is the login's chat with agent of instance alone, or null: a room
+// of this instance's own, whose rooms' ids start with its own, or a room of
+// two with another's. A room that anyone else reads is never it.
+export function chatWith(rooms, instance, agent, roster) {
+  const own = rooms.find((r) => r.source !== 'hub' && r.id.startsWith(`${instance}.`) && twoAgent(r, roster) === agent);
+  return own || rooms.find((r) => {
+    const far = pairAgent(r, roster);
+    return !!far && far.instance === instance && far.name === agent;
+  }) || null;
 }

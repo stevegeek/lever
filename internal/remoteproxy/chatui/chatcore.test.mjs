@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  chatWith,
+  inFrame,
+  ofSite,
   ASLEEP_MS,
   RETRY_WINDOW_MS,
   connectionState,
@@ -1328,4 +1331,43 @@ test('noteParts: a hostile message is cut in a moment', () => {
   assert.ok(performance.now() - start < 2000, `${performance.now() - start} ms for a page of 50`);
   assert.equal(out.filter((p) => p.kind === 'note').length, 200);
   assert.equal(out.map((p) => p.text).join(''), text);
+});
+
+test('frame: an operator\'s sites and writing, checked; a contact has none', () => {
+  const read = (over) => agentList({ login: 'o@x', tier: 'operator', agents: [], ...over }).frame;
+  assert.deepEqual(read({}), { sites: [], write: false });
+  assert.deepEqual(read({ frame: { sites: ['https://a.example', 'http://b.example', 'javascript:1', 7, 'https://c.example/x'], write: 1 } }), { sites: ['https://a.example'], write: false });
+  assert.deepEqual(read({ frame: { sites: ['https://a.example:8445'], write: true } }), { sites: ['https://a.example:8445'], write: true });
+  assert.deepEqual(read({ tier: 'contact', frame: { sites: ['https://a.example'], write: true } }), { sites: [], write: false });
+});
+
+test('ofSite: only an address of a listed site', () => {
+  const sites = ['https://Work.example', 'https://b.example:8445', 'https://c.example:443'];
+  for (const [href, want] of [['https://work.example/t/1', true], ['https://b.example:8445/', true], ['https://b.example/', false],
+    ['http://work.example/', false], ['https://c.example/x', true], ['https://work.example.evil/', false], ['https://u:p@work.example/', false], ['javascript:alert(1)', false], ['', false]]) {
+    assert.equal(ofSite(href, sites), want, href);
+  }
+});
+
+test('inFrame: nothing to send but words', () => {
+  const r = inFrame({ tier: 'operator', newConversation: true, files: { uploads: true, extensions: ['txt'] }, voice: {}, readAloud: true, speech: {}, terminal: true });
+  assert.deepEqual(r, { tier: 'operator', newConversation: false, files: { uploads: false, extensions: ['txt'] }, voice: null, readAloud: false, speech: null, terminal: true });
+  assert.equal(inFrame({ files: null }).files, null);
+});
+
+test('chatWith: a room of two with that agent, never one that others read', () => {
+  const inst = '22222222-2222-4222-8222-222222222222';
+  const own = '11111111-2222-4333-8444-555555555555';
+  const roster = { login: 'o@x', handle: 'op', tier: 'operator', agents: [] };
+  const me = { kind: 'user', handle: 'op', login: 'o@x', tier: 'operator' };
+  const ann = { kind: 'user', handle: 'ann', login: 'a@x', tier: 'operator' };
+  const room = (n, i, shape, members) => ({ id: `${i}.r${String(n).padStart(32, '0')}`, name: shape === 'direct' ? 'd' : `hub-${'0'.repeat(16)}-${String(n).padStart(32, '0')}`, shape, source: shape === 'direct' ? '' : 'hub', canPost: true, members });
+  const w3 = { kind: 'remote', name: 'w3', instance: inst };
+  const shared = room(1, inst, 'group', [me, ann, w3]);
+  const pair = room(2, inst, 'group', [me, w3]);
+  const mine = room(3, own, 'direct', [{ kind: 'agent', name: 'w3' }, me]);
+  assert.equal(chatWith([shared, mine, pair], inst, 'w3', roster), pair);
+  assert.equal(chatWith([shared, pair, mine], own, 'w3', roster), mine);
+  assert.equal(chatWith([shared, mine], inst, 'w3', roster), null);
+  assert.equal(chatWith([shared, mine, pair], inst, 'w4', roster), null);
 });

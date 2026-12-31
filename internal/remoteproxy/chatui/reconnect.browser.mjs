@@ -167,6 +167,17 @@ for (const [name, viewport] of [['desktop', { width: 1200, height: 800 }], ['pho
   check('what was typed after it stays', (await box(page)) === 'and this', await box(page));
   await page.click('#send');
   check('and goes next', await until(() => mine('and this') === 1) && stored.at(-1).text === 'and this');
+  // A key hit together with Enter: it is not in the message, and alone in the box.
+  await page.fill('#text', 'sent with Enter');
+  await page.focus('#text');
+  await page.evaluate(() => {
+    const t = document.getElementById('text');
+    t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    t.setRangeText(']', t.value.length, t.value.length, 'end');
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  check('a key hit with Enter stays alone in the box', (await until(async () => (await box(page)) === ']')) && mine('sent with Enter') === 1, await box(page));
+  await page.fill('#text', '');
   await page.context().close();
 }
 

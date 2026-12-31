@@ -7,6 +7,11 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Chat: a key hit together with Enter no longer leaves the sent message in the message box.** Only what was typed after
+  the message stays.
+
 ## [2.0.0-beta.2] - 2026-12-31
 
 ### Upgrade

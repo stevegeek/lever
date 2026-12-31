@@ -110,11 +110,11 @@ export function nextRetry(prev, began, now, wait = 0, random = Math.random()) {
 }
 
 // leftover is what stays in the message box once text was sent from it:
-// what was typed after it. A box that holds something else stays.
+// what was typed after it, even right against it (a key hit with Enter). A
+// box that holds something else stays.
 export function leftover(box, text) {
   const b = box.trimStart();
-  if (b.trimEnd() === text) return '';
-  return b.startsWith(text) && /^\s/.test(b.slice(text.length)) ? b.slice(text.length).trimStart() : box;
+  return b.startsWith(text) ? b.slice(text.length).trimStart() : box;
 }
 
 // connectionText is the line over the message box: {text, retry}. held: the

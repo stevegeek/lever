@@ -220,3 +220,27 @@ func TestCheckGuestAsyncPF(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckGuestSwap(t *testing.T) {
+	const head = "Filename\tType\tSize\tUsed\tPriority\n"
+	small := &config.App{Backend: config.BackendLima, GuestProfile: config.GuestProfileSmall}
+	for _, c := range []struct {
+		name         string
+		app          *config.App
+		swaps        proc.Result
+		detail, warn string
+	}{
+		{"on", small, proc.Result{Stdout: head + "/dev/zram0 partition\t1998844\t0\t100\n"}, "1951 MiB", ""},
+		{"none", small, proc.Result{Stdout: head}, "no zram swap", "lever apply"},
+		{"only a disk's", small, proc.Result{Stdout: head + "/dev/vda2 partition\t1998844\t0\t-2\n"}, "no zram swap", "lever apply"},
+		{"unread", small, proc.Result{Code: 1, Stderr: "no VM"}, "not checked", ""},
+		{"standard", &config.App{Backend: config.BackendLima}, proc.Result{Stdout: head}, "not applicable", ""},
+	} {
+		f := proc.NewFakeRunner()
+		f.Script("cat /proc/swaps", c.swaps)
+		r := checkGuestSwap(context.Background(), c.app, f)
+		if !r.ok || !strings.Contains(r.detail, c.detail) || (r.fix != "") != (c.warn != "") || !strings.Contains(r.fix, c.warn) {
+			t.Errorf("%s: %+v", c.name, r)
+		}
+	}
+}

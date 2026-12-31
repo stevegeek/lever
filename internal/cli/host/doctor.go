@@ -218,6 +218,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			}
 			return checkGuestAsyncPF(app.Backend, p, err)
 		},
+		func() checkResult { return checkGuestSwap(ctx, app, jr) },
 		func() checkResult { return checkAgentCert(state, time.Now()) },
 		func() checkResult { return checkLastBringup(state, time.Now()) },
 		func() checkResult { return checkToolBackends(app.Broker.Tools, app.InstanceDir(), probes) },

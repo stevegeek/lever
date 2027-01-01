@@ -160,14 +160,21 @@ func TestFramedChatInChromium(t *testing.T) {
 	cfg.ChatOrigins = []string{testSite}
 	cfg.Files = &FilesConfig{}
 	// Two instances whose terminals the chat shows: one lets the chat and the
-	// site around it frame them, the other only the chat.
+	// site around it frame them and type there, the other only the chat.
 	base := "https://" + cfg.ServeHost
 	var farURLs []string
+	var typed <-chan string
 	for _, origins := range [][]string{{base, testSite}, {base}} {
 		fln := listenLocal(t)
-		far := newTermProxy(t).g.cfg
-		far.ServeHost, far.HubOrigins = fln.Addr().String(), origins
-		serveTLSAs(t, fln, newTestHandler(far))
+		p := newTermProxy(t)
+		far := p.g.cfg
+		far.ServeHost, far.HubOrigins, far.HubTyping = fln.Addr().String(), origins, true
+		fg := newTestHandler(far).(*gate)
+		t.Cleanup(fg.closeHijacked)
+		serveTLSAs(t, fln, fg)
+		if typed == nil {
+			typed = drawnBroker(t, p.fb.ends)
+		}
 		farURLs = append(farURLs, "https://"+far.ServeHost)
 		cfg.Peers = append(cfg.Peers, Peer{Instance: fmt.Sprintf("%d2222222-2222-4222-8222-222222222222", 2+len(cfg.Peers)), URL: "https://" + far.ServeHost, Frames: true})
 	}
@@ -183,4 +190,11 @@ func TestFramedChatInChromium(t *testing.T) {
 		t.Fatalf("framed.browser.mjs: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
+	var all string
+	for len(typed) > 0 {
+		all += <-typed
+	}
+	if !strings.Contains(all, `{"type":"take"}`) || !strings.Contains(all, "typed-in-two-frames") || !strings.Contains(all, `{"type":"release"}`) {
+		t.Errorf("the terminal in the framed chat got %q", all)
+	}
 }

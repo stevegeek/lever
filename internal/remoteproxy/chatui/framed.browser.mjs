@@ -48,7 +48,7 @@ const rooms = () => ({ rooms: [
   { id: id(1), name: 'direct', shape: 'direct', canPost: true, notes: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, op] },
   { id: id(2), name: 'core', shape: 'group', source: 'config', canPost: true, unread, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w2', state: 'running' }, op] },
   ...(far ? [{ id: id(3, LAB), name: `hub-${'0'.repeat(16)}-${'0'.repeat(32)}`, shape: 'group', source: 'hub', shared: true, label: 'Lab', canPost: true, members: [op, ...(shared ? [{ kind: 'user', handle: 'ann', tier: 'operator', login: 'ann@x' }] : []), { kind: 'agent', name: 'w3', instance: LAB, instanceName: 'Lab' }] }] : []),
-  ...(together ? [{ id: id(4), name: 'both', shape: 'group', source: 'config', canPost: true, members: [op, { kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w3', instance: LAB, instanceName: 'lab' }, { kind: 'agent', name: 'w5', instance: SHY, instanceName: 'shy' }] }] : [])] });
+  ...(together ? [{ id: id(4), name: 'both', shape: 'group', source: 'config', canPost: true, members: [op, { kind: 'agent', name: 'w1', instance: LAB, instanceName: 'lab' }, { kind: 'agent', name: 'w5', instance: SHY, instanceName: 'shy' }] }] : [])] });
 const text = (room) => ({ [id(1)]: 'T12 and T13, from w1', [id(2)]: 'the core room', [id(3, LAB)]: 'far words' })[room];
 const posts = [];
 
@@ -189,11 +189,21 @@ together = true;
     await f.click(`#members button.mrow:has-text("${name}")`);
     await f.click('#members button:has-text("Watch here")');
   };
-  await watch('w3');
-  const far = () => page.frames().find((x) => x.url() === `${labURL}/lever/embed/terminal/w3`);
+  await watch('w1');
+  const far = () => page.frames().find((x) => x.url() === `${labURL}/lever/embed/terminal/w1`);
   check("another instance's terminal shows in place", await until(async () => !!far() && (await far().$('body.framed')) !== null), page.frames().map((x) => x.url()));
   check('its note names the setting', (await f.textContent('#termaway')).includes("lab's remote.hub_origins must also list the site around this chat"), await f.textContent('#termaway'));
   if (shots) await page.screenshot({ path: `${shots}/framed-terminal.png` });
+  // Two presses: the first after the focus came only selects it.
+  const term = far();
+  check('it offers to type', await until(async () => (await term.textContent('#type')) === 'Start typing' && (await term.isEnabled('#type'))), await term.textContent('#type'));
+  await page.waitForTimeout(800);
+  await term.click('#type');
+  await page.waitForTimeout(800);
+  await term.click('#type');
+  check('and it types, when that instance allows it', await until(async () => (await term.textContent('#status')) === 'Typing'), await term.textContent('#note'));
+  await page.keyboard.type('typed-in-two-frames');
+  await new Promise((r) => setTimeout(r, 300));
   await f.click('#tabchat');
   check('back to the chat ends it', await until(async () => !far() && (await shown(f, '#list'))));
   await watch('w5');

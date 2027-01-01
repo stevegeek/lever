@@ -1028,6 +1028,9 @@ func (b *Broker) wakeTeller(s queuedSend) func(reason string) {
 		case ReasonNotLive, ReasonBusy:
 			return // it may be starting all the same
 		}
+		if b.queue.count(s.slug) == 0 {
+			return // delivered meanwhile, or its room's history was cleared
+		}
 		text := s.slug + " was not started, so the message waits for its next start"
 		switch {
 		case b.roomq().HoldsContact(key):

@@ -1575,9 +1575,30 @@ func TestRefusedWakeIsToldInTheRoom(t *testing.T) {
 
 	// A start of which nobody knows yet says nothing.
 	f = roomBroker(t, "suspended")
-	f.b.wakeTeller(queuedSend{slug: "scratch", waker: operatorActor, room: &queuedRoom{Room: "room:core"}})(ReasonNotLive)
+	f.postAs(t, "op@x", "room:core", "hello all", "k1", false)
+	tell := f.b.wakeTeller(queuedSend{slug: "scratch", waker: operatorActor, room: &queuedRoom{Room: "room:core"}})
+	tell(ReasonNotLive)
 	if got := line(f, "room:core"); got != "" {
 		t.Fatalf("a start that may have worked: %q", got)
+	}
+	tell(ReasonWorkerCap)
+	if got := line(f, "room:core"); got != waits+": too many agents are running"+more {
+		t.Fatalf("a full instance: %q", got)
+	}
+
+	// Nor does one whose message no longer waits.
+	f = roomBroker(t, "suspended")
+	f.b.wakeTeller(queuedSend{slug: "scratch", waker: operatorActor, room: &queuedRoom{Room: "room:core"}})(ReasonWorkerCap)
+	if got := line(f, "room:core"); got != "" {
+		t.Fatalf("with no message waiting: %q", got)
+	}
+
+	// The manager is never started by a message.
+	f = roomBroker(t, "suspended")
+	f.setPhase("assistant", "suspended")
+	f.postAs(t, "op@x", "room:core", "@assistant hello", "k1", false)
+	if got, want := line(f, "room:core"), "assistant was not started, so the message waits for its next start: the manager is started with `lever start` on the host"; got != want {
+		t.Fatalf("the manager: %q", got)
 	}
 
 	// A start that works says nothing.

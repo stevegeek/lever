@@ -93,7 +93,9 @@ func TestClearHistory(t *testing.T) {
 			h, _ := f.history(t, opLogin, key)
 			var got []string
 			for _, m := range h.Messages {
-				got = append(got, m.Text)
+				if !strings.Contains(m.Text, " was not started") { // the fixture starts no agent
+					got = append(got, m.Text)
+				}
 			}
 			if len(got) != 2 || !strings.HasSuffix(got[0], " cleared the history") || got[1] != "@scratch after" {
 				t.Fatalf("history %q", got)

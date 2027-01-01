@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 func member(id *identity.Identity, since time.Time, agents ...string) identity.Member {

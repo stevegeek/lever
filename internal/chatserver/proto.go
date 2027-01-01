@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // Protocol is the version of the protocol. The client sends it on every

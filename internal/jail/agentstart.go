@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // A podman agent's start is staged in the guest by the host before every

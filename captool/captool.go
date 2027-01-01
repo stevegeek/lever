@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/logging"
 )
 
 const defaultEpochTTL = 5 * time.Second

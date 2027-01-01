@@ -3,8 +3,8 @@ package main
 import (
 	"os"
 
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/cli/host"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/cli/host"
 )
 
 func main() {

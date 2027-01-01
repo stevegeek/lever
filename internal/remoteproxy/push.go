@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/stevegeek/lever/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/webpush"
 )
 
 // Web Push for the chat page (remote.push). The proxy's one stream of the

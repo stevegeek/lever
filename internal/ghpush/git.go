@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/logging"
 )
 
 // Git runs the git CLI with a scrubbed environment and fixed hardening

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 const testBuiltRef = "lever.local/build-web:0123456789abcdef"

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestContainerMountTargets(t *testing.T) {

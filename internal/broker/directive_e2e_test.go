@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/opsig"
 )
 
 func TestOperatorDirectiveEndToEndAdversarial(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestResolveHostAliasParsesBothFamilies(t *testing.T) {

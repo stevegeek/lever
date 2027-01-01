@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // A host-side deadline (BoundAgentExec) kills only the host `orb` or

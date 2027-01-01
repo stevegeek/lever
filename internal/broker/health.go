@@ -3,7 +3,7 @@ package broker
 import (
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // Health: what the broker can say of the instance without a name in it, for

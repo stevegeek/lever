@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/remoteproxy"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/remoteproxy"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 func TestAgentRecordOf(t *testing.T) {

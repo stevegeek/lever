@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatserver"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // The file routes. Their bytes are streamed, outside the answer cap of the

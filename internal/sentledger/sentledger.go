@@ -38,8 +38,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // The kinds of message lever sends. They are the only values a record

@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // newInitCmd scaffolds the framework operator skills into the instance tree.

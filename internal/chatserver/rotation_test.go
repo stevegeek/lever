@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // long is a message of by of the most characters, each six bytes in JSON:

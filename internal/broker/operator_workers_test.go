@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 func callOperator(t *testing.T, b *Broker, method, path, body string) *httptest.ResponseRecorder {

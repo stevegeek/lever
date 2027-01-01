@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // A delivery is a paste into the agent's terminal and an Enter: the runtime

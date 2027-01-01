@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/broker/brokertest"
-	"github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/broker/brokertest"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
 )
 
 // testBroker builds a broker that permits provisioning worker "worker".

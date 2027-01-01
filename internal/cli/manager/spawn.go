@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 func agentSpawn(c brokerCaller) *cobra.Command {

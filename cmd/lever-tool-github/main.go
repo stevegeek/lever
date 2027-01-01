@@ -17,7 +17,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/logging"
 	"log"
 	"log/slog"
 	"net/http"
@@ -29,8 +29,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/captool"
-	"github.com/stevegeek/lever/internal/ghpush"
+	"github.com/stevegeek/lever/v2/captool"
+	"github.com/stevegeek/lever/v2/internal/ghpush"
 )
 
 // Version is stamped by the Makefile (-X main.Version=...).

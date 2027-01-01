@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // The jail listener sets only ReadHeaderTimeout/IdleTimeout at the server

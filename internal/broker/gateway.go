@@ -16,12 +16,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/cap/token"
-	"github.com/stevegeek/lever/internal/logging"
-	"github.com/stevegeek/lever/internal/mcp"
-	"github.com/stevegeek/lever/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/mcp"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
 )
 
 // toolSecretHeader must equal captool.ToolSecretHeader; the captool e2e test

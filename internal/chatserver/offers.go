@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // An offer is what one instance tells another of the agents its config lets

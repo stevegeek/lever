@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/stevegeek/lever/internal/mcp"
+	"github.com/stevegeek/lever/v2/internal/mcp"
 )
 
 // ServeStdio runs srv over line-delimited JSON-RPC 2.0: each non-blank line

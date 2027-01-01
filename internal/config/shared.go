@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/chatfiles"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // SharedFolder is a tree directory that the agents it names mount at

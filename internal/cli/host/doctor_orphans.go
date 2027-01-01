@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/broker"
 )
 
 // checkOrphanRecords warns about the project's agent records (the runtime's:

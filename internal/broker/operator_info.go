@@ -6,10 +6,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/usageledger"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/usageledger"
 )
 
 // AgentInfo answers GET PathOperatorAgentsInfo?login=&agent=: what the

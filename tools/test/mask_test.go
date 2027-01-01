@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/logging"
 )
 
 // Every credential lever's redaction masks, the e2e's mask_secrets masks too:

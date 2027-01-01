@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // ConfigHash is deterministic, sensitive to broker-relevant config, and

@@ -8,9 +8,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/mention"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/mention"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // pageSpawnsPerHour is 3.6's limit on the agents one operator starts from

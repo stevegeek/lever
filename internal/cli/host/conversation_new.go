@@ -9,16 +9,16 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/sessionrec"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/termsafe"
-	"github.com/stevegeek/lever/internal/wait"
+	"github.com/stevegeek/lever/v2/internal/apply"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/sessionrec"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/wait"
 )
 
 // newConvRequest is one new conversation. Reason names it in the backup list.

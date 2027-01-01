@@ -3,7 +3,7 @@ package manager
 import (
 	"testing"
 
-	"github.com/stevegeek/lever/internal/cli/clitest"
+	"github.com/stevegeek/lever/v2/internal/cli/clitest"
 )
 
 func TestManagerRootHasOrchestrationOnly(t *testing.T) {

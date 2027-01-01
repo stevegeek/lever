@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/cap/token"
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 func sampleApp(t *testing.T) *config.App {

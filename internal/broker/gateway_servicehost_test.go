@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/cap/token"
-	"github.com/stevegeek/lever/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
 )
 
 type pinnedPair struct {

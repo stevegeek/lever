@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // Client builds an mTLS http.Client presenting this identity's cert and trusting

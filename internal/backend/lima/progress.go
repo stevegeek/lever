@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 )
 
 func (l *Lima) instanceDir(inst realizedInstance) string {

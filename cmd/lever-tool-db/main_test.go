@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/stevegeek/lever/captool"
+	"github.com/stevegeek/lever/v2/captool"
 )
 
 func TestReadBackstopRejectsForbiddenTableAndWrites(t *testing.T) {

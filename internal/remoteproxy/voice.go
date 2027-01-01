@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/voice"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/voice"
 )
 
 // VoiceConfig is remote.voice as the proxy needs it.

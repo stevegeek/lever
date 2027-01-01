@@ -13,7 +13,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 var _ proc.Runner = (*Runner)(nil)

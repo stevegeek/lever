@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agent"
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agent"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // ExitHint is the fixed text lever prints for an agent container that

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/jail"
 )
 
 func shortHarnessSettle(t *testing.T, d time.Duration) {

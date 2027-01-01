@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend/registry"
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/backend/registry"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // TestKnownBackendsMatchCandidates pins config's backend list to

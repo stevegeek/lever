@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/registry"
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend/registry"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // resolveConfigPath returns arg when given, else the canonical config in the

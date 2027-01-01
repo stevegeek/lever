@@ -79,7 +79,7 @@ say "build (lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
 echo "lever: $("$LEVER" version 2>&1 | head -1)"
 mkdir -p "$WORK/bin"
 (cd "$REPO_ROOT" &&
-	GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent &&
+	GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/v2/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent &&
 	go build -tags e2estub -o "$WORK/bin/lever-tool-github" ./cmd/lever-tool-github &&
 	go build -o "$WORK/bin/fakegithub" ./tools/test/fakegithub) || { echo "build failed"; exit 1; }
 export LEVER_AGENT_BIN="$WORK/bin/lever-agent"

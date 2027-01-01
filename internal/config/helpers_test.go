@@ -3,7 +3,7 @@ package config
 import (
 	"testing"
 
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 const missingBinary = "definitely-not-on-path-xyz"

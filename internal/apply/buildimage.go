@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/imagebuild"
-	"github.com/stevegeek/lever/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/imagebuild"
+	"github.com/stevegeek/lever/v2/internal/progress"
 )
 
 // BuildRequest is one image build: the recipe resolved at config load.

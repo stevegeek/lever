@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // The guest deadline is shorter than the host's by the SIGKILL grace and

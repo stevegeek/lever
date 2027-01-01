@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 var listNow = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)

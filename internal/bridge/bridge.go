@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
 )
 
 // defaultMaxBackoff caps the wait between polls while the inbox keeps failing.

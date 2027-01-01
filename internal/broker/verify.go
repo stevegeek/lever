@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/sentledger"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/sentledger"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // Message verification: who wrote a message an agent received.

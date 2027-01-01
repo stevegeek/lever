@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/mcp"
+	"github.com/stevegeek/lever/v2/internal/mcp"
 )
 
 // TestServeStdioOneLineInOneLineOut: blank lines are skipped, and a malformed

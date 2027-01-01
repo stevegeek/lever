@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
 )
 
 func TestHarnessArgv(t *testing.T) {

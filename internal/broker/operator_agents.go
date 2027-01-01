@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // The remote proxy's view of the agents, on the operator socket: their

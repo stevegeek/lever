@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/webpush"
 )
 
 const testP256 = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"

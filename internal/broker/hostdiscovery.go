@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/mcp"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/mcp"
 )
 
 // A service host is often away (a laptop that sleeps). If it is down when an

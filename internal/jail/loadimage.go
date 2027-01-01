@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/imageref"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/imageref"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func loadImageArgs(prefix []string, uid string) []string {

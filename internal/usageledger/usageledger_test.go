@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
 )
 
 func day(s string, h int) time.Time {

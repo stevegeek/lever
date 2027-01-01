@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/webpush"
 )
 
 var t0 = time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)

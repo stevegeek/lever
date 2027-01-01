@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/sessionrec"
-	"github.com/stevegeek/lever/internal/skills"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/sessionrec"
+	"github.com/stevegeek/lever/v2/internal/skills"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // A new session lever starts on its own does not carry the last recorded

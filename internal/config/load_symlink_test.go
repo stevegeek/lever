@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 func mustWrite(t *testing.T, path string) {

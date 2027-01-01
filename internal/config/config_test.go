@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 // writeConfig writes body as a lever.yaml with a real key file named key

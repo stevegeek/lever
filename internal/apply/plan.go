@@ -3,7 +3,7 @@
 // live stack.
 package apply
 
-import "github.com/stevegeek/lever/internal/config"
+import "github.com/stevegeek/lever/v2/internal/config"
 
 // StepKind names a bring-up operation. The constants below are the complete
 // set; run.step has a case for each and errors on any other value. Values are

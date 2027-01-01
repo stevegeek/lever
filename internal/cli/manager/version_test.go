@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agent"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/jailabi"
+	"github.com/stevegeek/lever/v2/internal/agent"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/jailabi"
 )
 
 func runManager(t *testing.T, c brokerCaller, args ...string) (string, error) {

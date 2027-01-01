@@ -143,7 +143,7 @@ while [ "$AP" = "$JP" ]; do AP=$(pick); done
 say "build (lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
 echo "lever: $("$LEVER" version 2>&1 | head -1)"
 mkdir -p "$WORK/bin"
-(cd "$REPO_ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent) || exit 1
+(cd "$REPO_ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/v2/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent) || exit 1
 export LEVER_AGENT_BIN="$WORK/bin/lever-agent"
 
 mkdir -p "$INST/workspace" "$INST/workers/worker"

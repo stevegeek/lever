@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	registry "github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/cap/token"
-	"github.com/stevegeek/lever/internal/wire"
+	registry "github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 func TestRegisterAddsTool(t *testing.T) {

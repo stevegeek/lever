@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker/brokertest"
+	"github.com/stevegeek/lever/v2/internal/broker/brokertest"
 )
 
 // fakeBroker also checks that every registration is first_party=true.

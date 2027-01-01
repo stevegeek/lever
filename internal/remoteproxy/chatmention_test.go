@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/mention"
+	"github.com/stevegeek/lever/v2/internal/mention"
 )
 
 // The page finds mentions and code by the server's rules (plan 3.3), so

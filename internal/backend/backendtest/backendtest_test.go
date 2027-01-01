@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 var orb = Guest{Machine: "m", User: "orb -m m", Root: "orb -u root -m m", Alias: "host.orb.internal"}

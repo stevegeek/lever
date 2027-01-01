@@ -9,9 +9,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 const (

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jailabi"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jailabi"
 )
 
 // A resume of an agent on an image built for another lever moves it to its

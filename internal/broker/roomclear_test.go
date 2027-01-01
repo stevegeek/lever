@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/chatserver"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/msgstore"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 func clearAs(t *testing.T, b *Broker, login, room string) (int, bool) {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // codeRunner returns an error for a non-zero code, which FakeRunner does

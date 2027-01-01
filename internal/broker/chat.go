@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/sentledger"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/sentledger"
 )
 
 // ChatConfig configures message verification: the host records an agent's

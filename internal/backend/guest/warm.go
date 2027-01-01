@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/egress"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/egress"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // The warm path. Probe reads the guest state in two guest calls, one as the

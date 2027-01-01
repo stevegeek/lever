@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/opsig"
 )
 
 // genOperatorKey returns (privPath, allowedSignersPath) for a fresh ed25519

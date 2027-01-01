@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 func planStepNames(steps []Step) []string {

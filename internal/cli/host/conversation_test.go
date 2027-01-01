@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/podmanrt"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/sessionrec"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/apply"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/sessionrec"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // fakeConvRuntime is a manager record a restore or a new conversation drives:

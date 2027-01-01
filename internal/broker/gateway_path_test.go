@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
 )
 
 // hit is one request a pathUpstream saw.

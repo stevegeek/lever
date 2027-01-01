@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // newKeyOf is id with a new key: the same instance after lever identity

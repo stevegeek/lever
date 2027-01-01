@@ -3,9 +3,9 @@ package brokerctl
 import (
 	"errors"
 
-	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // CentralChatClient is a chat client of app's central server

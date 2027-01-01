@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/podmanrt"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // testPodmanRuntime is a runtime over a records file that holds recs.

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 // OpFetch hands the agent a branch from GitHub as a git bundle: the read side

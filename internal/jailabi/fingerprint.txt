@@ -1,8 +1,8 @@
 # The in-jail sources' fingerprint (internal/jailabi). Do not edit by hand.
 # After changing in-jail code: bump JailABI in jailabi.go, then run
 #   go test ./internal/jailabi -run TestJailFingerprint -update
-jail_abi 43
-sha256 293389d3b86145b5d9a1264a68fecfd9a2be03a7253d0d343c943dcea93fb488
+jail_abi 44
+sha256 40b609209ff443fe4e8bfaa7e743c9972ea57c68d167ade9a345555848d9ee47
 # hashed: go.mod's go 1.26.9, the files cmd/lever-agent/toolshell/toolshell, image/lever-claude/Dockerfile,
 # the external modules
 #   github.com/dustin/go-humanize@v1.0.1
@@ -16,22 +16,22 @@ sha256 293389d3b86145b5d9a1264a68fecfd9a2be03a7253d0d343c943dcea93fb488
 #   modernc.org/memory@v1.12.1
 #   modernc.org/sqlite@v1.60.1
 # and the packages
-#   github.com/stevegeek/lever/captool
-#   github.com/stevegeek/lever/cmd/lever-agent
-#   github.com/stevegeek/lever/cmd/lever-manager
-#   github.com/stevegeek/lever/cmd/lever-tool-db
-#   github.com/stevegeek/lever/internal/agent
-#   github.com/stevegeek/lever/internal/agentrt
-#   github.com/stevegeek/lever/internal/bridge
-#   github.com/stevegeek/lever/internal/buildstamp
-#   github.com/stevegeek/lever/internal/cap/token
-#   github.com/stevegeek/lever/internal/cli
-#   github.com/stevegeek/lever/internal/cli/manager
-#   github.com/stevegeek/lever/internal/edkey
-#   github.com/stevegeek/lever/internal/httpjson
-#   github.com/stevegeek/lever/internal/jailabi
-#   github.com/stevegeek/lever/internal/logging
-#   github.com/stevegeek/lever/internal/mcp
-#   github.com/stevegeek/lever/internal/termsafe
-#   github.com/stevegeek/lever/internal/wait
-#   github.com/stevegeek/lever/internal/wire
+#   github.com/stevegeek/lever/v2/captool
+#   github.com/stevegeek/lever/v2/cmd/lever-agent
+#   github.com/stevegeek/lever/v2/cmd/lever-manager
+#   github.com/stevegeek/lever/v2/cmd/lever-tool-db
+#   github.com/stevegeek/lever/v2/internal/agent
+#   github.com/stevegeek/lever/v2/internal/agentrt
+#   github.com/stevegeek/lever/v2/internal/bridge
+#   github.com/stevegeek/lever/v2/internal/buildstamp
+#   github.com/stevegeek/lever/v2/internal/cap/token
+#   github.com/stevegeek/lever/v2/internal/cli
+#   github.com/stevegeek/lever/v2/internal/cli/manager
+#   github.com/stevegeek/lever/v2/internal/edkey
+#   github.com/stevegeek/lever/v2/internal/httpjson
+#   github.com/stevegeek/lever/v2/internal/jailabi
+#   github.com/stevegeek/lever/v2/internal/logging
+#   github.com/stevegeek/lever/v2/internal/mcp
+#   github.com/stevegeek/lever/v2/internal/termsafe
+#   github.com/stevegeek/lever/v2/internal/wait
+#   github.com/stevegeek/lever/v2/internal/wire

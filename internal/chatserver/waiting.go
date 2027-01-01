@@ -3,8 +3,8 @@ package chatserver
 import (
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // Waiting says that messages to agents of an instance were stored in rooms

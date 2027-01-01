@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/backend/common"
-	"github.com/stevegeek/lever/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/backend/common"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 )
 
 // machineInfo is the part of `orb info --format json <machine>` the

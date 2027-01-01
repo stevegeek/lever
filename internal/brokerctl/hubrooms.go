@@ -1,8 +1,8 @@
 package brokerctl
 
 import (
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // hubRoomsConfig is RoomsConfig for a hub (config hub:): no manager, no

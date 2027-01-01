@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
 )
 
 // tarEnt is one entry of a test archive.

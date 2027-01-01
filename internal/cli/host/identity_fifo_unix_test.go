@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 // lever identity check on a FIFO refuses at once instead of waiting for a

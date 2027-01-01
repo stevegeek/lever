@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 func TestCheckLastBringup(t *testing.T) {

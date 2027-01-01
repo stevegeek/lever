@@ -1,11 +1,11 @@
 package brokerctl
 
 import (
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/workersession"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/workersession"
 )
 
 // WorkerSessions wires `lever worker session`: the host store, the workers'

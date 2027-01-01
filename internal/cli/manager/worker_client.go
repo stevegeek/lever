@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/stevegeek/lever/internal/agent"
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agent"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // defaultBootstrapPath is the enrolment ticket's read-only mount in every

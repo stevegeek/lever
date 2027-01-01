@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/chatfiles"
+	"github.com/stevegeek/lever/v2/internal/opsig"
 )
 
 // Default broker ports. They are fixed rather than allocated so apply and the

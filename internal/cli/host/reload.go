@@ -4,8 +4,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/apply"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
 )
 
 // newReloadCmd applies config changes to a running instance without a VM power

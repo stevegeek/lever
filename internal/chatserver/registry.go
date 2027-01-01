@@ -3,7 +3,7 @@ package chatserver
 import (
 	"slices"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // MaxInstances is how many instances one server serves; it is also the

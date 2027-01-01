@@ -3,7 +3,7 @@ package state
 import (
 	"testing"
 
-	"github.com/stevegeek/lever/internal/skills"
+	"github.com/stevegeek/lever/v2/internal/skills"
 )
 
 func TestHashJSON(t *testing.T) {

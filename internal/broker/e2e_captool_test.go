@@ -20,9 +20,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/captool"
-	registry "github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/captool"
+	registry "github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // e2eToolSecret is the per-boot shared secret both sides of the proxy seam

@@ -7,7 +7,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 // ErrNotPrivate: a state file is not a regular file of this user that no

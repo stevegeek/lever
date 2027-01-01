@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 // A spawn's input (--input NAME) is a directory directly under the

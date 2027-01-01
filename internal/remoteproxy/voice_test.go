@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/voice"
+	"github.com/stevegeek/lever/v2/internal/voice"
 )
 
 // wavClip is a canonical clip of n samples (PCM s16le, 16 kHz, mono).

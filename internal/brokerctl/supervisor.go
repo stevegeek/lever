@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/logging"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 // ToolSpec is what the Supervisor needs to know about one configured tool.

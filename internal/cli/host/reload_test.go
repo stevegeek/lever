@@ -12,9 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // reload runs apply's pre-bring-up checks before it stops the broker: a

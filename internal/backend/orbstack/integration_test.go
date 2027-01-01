@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/common"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend/common"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // Run with: go test -tags integration -run TestRealOrbStack ./internal/backend/orbstack/ -v

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/sentledger"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/sentledger"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // sentFixture keeps the state dir outside the tree, on a path short enough for

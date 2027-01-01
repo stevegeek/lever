@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/cli/clitest"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/treebackup"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/cli/clitest"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/treebackup"
 )
 
 // vmStub reports the machine stopped as the real backends do.

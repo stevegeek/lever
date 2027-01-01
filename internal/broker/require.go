@@ -3,7 +3,7 @@ package broker
 import (
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
 )
 
 // requireLiveAgent authenticates the caller via mTLS and denies a revoked

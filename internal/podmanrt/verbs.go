@@ -14,12 +14,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/cmdrun"
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/cmdrun"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // Timeouts of the podman commands the verbs run, each under the guest's

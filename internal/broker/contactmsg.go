@@ -8,7 +8,7 @@ package broker
 import (
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // AgentMessagesConfig is remote.agent_messages as the broker needs it: on,

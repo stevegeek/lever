@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/wire"
-	"github.com/stevegeek/lever/internal/workersession"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/workersession"
 )
 
 // The operator socket's routes for the session verbs. `lever worker session

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/cmdrun"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/cmdrun"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // cmdRuntime is a fakeRuntime that runs command runs: results and outputs

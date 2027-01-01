@@ -6,8 +6,8 @@ package manager
 
 import (
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/agent"
-	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/agent"
+	"github.com/stevegeek/lever/v2/internal/cli"
 )
 
 // NewRoot builds the in-jail CLI, talking to the broker over mTLS from the

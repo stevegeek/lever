@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
 )
 
 // The calls a chat server with room records needs: the

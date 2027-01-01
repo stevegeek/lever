@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // newTestIdentity is an identity in a fresh state directory.

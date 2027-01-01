@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/backendtest"
-	"github.com/stevegeek/lever/internal/backend/common"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend/backendtest"
+	"github.com/stevegeek/lever/v2/internal/backend/common"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // TestMain keeps every test off the host's systemd and /proc: a test that

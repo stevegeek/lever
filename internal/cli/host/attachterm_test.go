@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/cli"
 )
 
 // A fake attach for each way an attach ends: a detach, a client whose server

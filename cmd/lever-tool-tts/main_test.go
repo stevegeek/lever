@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/captool"
-	"github.com/stevegeek/lever/internal/voice"
+	"github.com/stevegeek/lever/v2/captool"
+	"github.com/stevegeek/lever/v2/internal/voice"
 )
 
 // pinModel swaps lever's speech model table for one pinned test model named

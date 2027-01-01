@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
 )
 
 // capture makes an archive like convbackup.Guest.Capture's: names under

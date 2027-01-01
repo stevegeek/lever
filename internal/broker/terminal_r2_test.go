@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/sentledger"
-	"github.com/stevegeek/lever/internal/termframe"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/sentledger"
+	"github.com/stevegeek/lever/v2/internal/termframe"
 )
 
 // holdKeyboard opens a session for opLogin on scratch and takes its

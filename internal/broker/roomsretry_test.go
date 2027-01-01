@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // listFails is a chat server that answers, but whose list of rooms fails

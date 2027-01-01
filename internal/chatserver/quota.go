@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // Quota is what one instance may use of a central server (plan 3.6), set

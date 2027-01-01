@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // A podman agent's home lives in the guest at <homes root>/<agent>/home,

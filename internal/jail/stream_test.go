@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // The argv is the same bytes whatever the request holds, apart from the

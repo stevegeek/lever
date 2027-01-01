@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/usageledger"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/usageledger"
 )
 
 // checkUsageLedger reports the last 24 hours of token usage from the

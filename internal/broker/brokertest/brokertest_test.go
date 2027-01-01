@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
 )
 
 func TestNewTestBrokerMintsWorkerTicketsHostSide(t *testing.T) {

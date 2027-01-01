@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // A fingerprint pin: a key is taken only when

@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"slices"
 
-	"github.com/stevegeek/lever/internal/chathook"
-	"github.com/stevegeek/lever/internal/voice"
+	"github.com/stevegeek/lever/v2/internal/chathook"
+	"github.com/stevegeek/lever/v2/internal/voice"
 	"gopkg.in/yaml.v3"
 )
 

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // Attach over ssh: the host-side part. `lever agent remote-verb` runs the

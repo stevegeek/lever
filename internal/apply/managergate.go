@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/wait"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/wait"
 )
 
 // defaultHarnessWait bounds the wait, after the record first reads running,

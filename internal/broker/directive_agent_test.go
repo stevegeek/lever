@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/opsig"
 )
 
 func toolCallAction(tool, op, args string) opsig.Action {

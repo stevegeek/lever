@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 var t0 = time.Date(2026, 9, 29, 10, 0, 0, 400_000_000, time.UTC)

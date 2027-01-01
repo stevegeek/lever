@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // The words an instance may say of one of its agents. There is no other:

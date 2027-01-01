@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 // StoreHealth is what `lever doctor` reads about the jail's rootless podman

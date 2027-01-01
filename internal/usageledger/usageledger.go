@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
 )
 
 // DefaultRetention is how long day files are kept.

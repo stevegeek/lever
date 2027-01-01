@@ -17,7 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/stevegeek/lever/internal/termframe"
+	"github.com/stevegeek/lever/v2/internal/termframe"
 )
 
 const termOp2 = "op2@x"

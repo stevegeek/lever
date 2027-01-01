@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 const revokedBody = `{"type":"error","error":{"type":"permission_error","message":"OAuth token has been revoked."}}`

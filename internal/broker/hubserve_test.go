@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatserver"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // hubWorld is a hub's broker (NewHub) over a fake central chat server and

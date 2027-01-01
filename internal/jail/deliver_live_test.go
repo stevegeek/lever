@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // TestDeliverPaneLive delivers 200 messages, an interrupt every tenth, and

@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
 )
 
 // The warnings about a manager apply kept running. A start applies the

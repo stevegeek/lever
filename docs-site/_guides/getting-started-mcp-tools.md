@@ -79,7 +79,8 @@ broker:
 **First-party (captool) tool** — a tool the broker **supervises** as a subprocess (you give it a
 `command`), written with the captool SDK so it re-verifies the capability itself and the broker
 forwards the token to it. Use this when you're *writing* the tool and want it capability-aware with
-the tightest control:
+the tightest control. In your own Go module, get the SDK with
+`go get github.com/stevegeek/lever/v2@<tag>` and import `github.com/stevegeek/lever/v2/captool`:
 
 ```yaml
 broker:

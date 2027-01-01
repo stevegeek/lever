@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/termframe"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/termframe"
 )
 
 const termCID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

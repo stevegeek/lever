@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // The operator record: the ids of the messages of other instances' people

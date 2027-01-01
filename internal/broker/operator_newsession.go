@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // stopWaitAttempts bounds the wait for a stopped record, at b.liveInterval

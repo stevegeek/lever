@@ -1,8 +1,8 @@
 package brokerctl
 
 import (
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // LoadRevocation reads the persisted revocation state; an absent file is the

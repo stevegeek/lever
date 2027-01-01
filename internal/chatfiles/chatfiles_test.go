@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 func TestContainerWorkspaceIsTheRuntimes(t *testing.T) {

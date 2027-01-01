@@ -10,7 +10,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 // keepRecords is how many run records RecordPath keeps in its directory.

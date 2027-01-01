@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/jailabi"
-	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/jailabi"
+	"github.com/stevegeek/lever/v2/internal/opsig"
 )
 
 // versionBroker is a broker whose host-only values are sentinels a /version

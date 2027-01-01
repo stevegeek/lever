@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/imagebuild"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/imagebuild"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // BuildSpec is one image build in the jail.

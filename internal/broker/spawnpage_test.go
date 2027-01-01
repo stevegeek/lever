@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // Starting an agent from the page (plan 4.8): the spawn route with the

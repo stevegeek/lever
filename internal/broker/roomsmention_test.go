@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/mention"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/mention"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // mentionFx is a hub ("relay") and two instances on its server, A ("lab" on

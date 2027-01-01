@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/backendtest"
-	"github.com/stevegeek/lever/internal/backend/common"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend/backendtest"
+	"github.com/stevegeek/lever/v2/internal/backend/common"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 const panicTrace = "[   12.000001] BUG: kernel NULL pointer dereference, address: 0000000000000000\n" +

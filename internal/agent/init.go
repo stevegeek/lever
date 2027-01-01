@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // Exit codes of lever-agent init. 0 is a requested stop or a Claude that

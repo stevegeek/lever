@@ -12,8 +12,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // Profile declares what a backend actually guarantees, so the security posture

@@ -3,7 +3,7 @@ package apply
 import (
 	"fmt"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // checkBeforeResume is the host's check before every start of the manager:

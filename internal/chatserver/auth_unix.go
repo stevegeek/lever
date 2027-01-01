@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // The local transport: a Unix socket, 0600, in a private directory (mode

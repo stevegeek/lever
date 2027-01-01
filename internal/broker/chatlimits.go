@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // The hourly budgets of every party message (plan 3.6), kept in the broker

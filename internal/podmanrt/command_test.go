@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/cmdrun"
-	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/cmdrun"
+	"github.com/stevegeek/lever/v2/internal/jail"
 )
 
 func commandOpts(name string) CommandOpts {

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // The chat events. The proxy holds one stream from the broker

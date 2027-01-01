@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // broker.max_running_workers: a worker is not brought up while the count of

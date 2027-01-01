@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // spawnedRegistry is the standing rooms' view of spawned agents, read from

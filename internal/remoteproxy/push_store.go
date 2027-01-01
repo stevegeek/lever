@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/webpush"
 )
 
 // The push store: subscriptions per login and, per (login, agent), the

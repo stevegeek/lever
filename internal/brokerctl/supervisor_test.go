@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // testToolSecret stands in for the per-boot secret Serve mints.

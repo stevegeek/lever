@@ -6,10 +6,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/backend/lima"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/backend/lima"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // guestKernelProbe is what doctor reads about the guest kernel, as the run

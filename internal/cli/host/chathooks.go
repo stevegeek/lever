@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/stevegeek/lever/internal/chathook"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/remoteproxy"
+	"github.com/stevegeek/lever/v2/internal/chathook"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/remoteproxy"
 )
 
 func hookClient(h config.ChatHook) *chathook.Client {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // told is the missed line on the last message delivered to slug, "" for

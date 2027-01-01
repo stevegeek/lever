@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func writeRaw(s *Store, body string) error { return os.WriteFile(s.path, []byte(body), 0o600) }

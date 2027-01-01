@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 // LoadJSON reads a JSON-encoded state value from path; an absent file is the

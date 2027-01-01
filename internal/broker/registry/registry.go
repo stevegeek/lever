@@ -13,8 +13,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/stevegeek/lever/internal/mcp"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/mcp"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // Reserved names of the LLM pseudo-tool and of a coarse tool's single

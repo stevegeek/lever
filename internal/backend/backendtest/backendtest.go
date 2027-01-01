@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/egress"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/egress"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // ClosedChainRunner answers `iptables -S LEVER_EGRESS` through Host (the

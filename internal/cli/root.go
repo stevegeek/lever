@@ -13,8 +13,8 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/buildstamp"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/buildstamp"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 const Version = "2.0.0-beta.4"

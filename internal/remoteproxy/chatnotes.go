@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chathook"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/chathook"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // ChatHook is one chat.hooks entry: a service that puts links on words of

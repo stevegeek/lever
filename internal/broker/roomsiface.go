@@ -54,7 +54,7 @@ package broker
 //
 // Pin(instance): the fingerprint chat.instances pins for instance.
 
-import "github.com/stevegeek/lever/internal/rooms"
+import "github.com/stevegeek/lever/v2/internal/rooms"
 
 // roomQuestions is every question the broker asks of its rooms. Its
 // semantics are the file header's.

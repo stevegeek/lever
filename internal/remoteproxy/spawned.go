@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // Agents spawned from a template (`lever agent spawn`) come and go while the

@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/mcp"
+	"github.com/stevegeek/lever/v2/internal/mcp"
 )
 
 // serveHTTP: every request must first present the broker's tool secret;

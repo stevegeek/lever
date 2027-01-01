@@ -1,8 +1,8 @@
 package brokerctl
 
 import (
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // AgentMessages is remote.agent_messages as the broker enforces it on

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/webpush"
 )
 
 // A push check reads a room's newest page as the login and pushes for the

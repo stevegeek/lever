@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // wake on a served instance: a program by its absolute path, with a bounded

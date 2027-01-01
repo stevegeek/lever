@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // The feed's guards on records: the rate of a sending

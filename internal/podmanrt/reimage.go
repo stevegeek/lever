@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // ErrAgentRunning is a Reimage of an agent whose container runs: its image

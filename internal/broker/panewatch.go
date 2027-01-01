@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // The live output stream (plan 4.3). An operator's page follows an agent's

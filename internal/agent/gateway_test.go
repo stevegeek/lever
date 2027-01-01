@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
 )
 
 // writeLeaf returns the leaf serial. mtimeAt, when non-zero, is stamped on

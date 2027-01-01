@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // seenAt opens the operator record at path as a broker started at now does.

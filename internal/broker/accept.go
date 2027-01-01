@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // acceptMessage is the one check on every message read from the chat

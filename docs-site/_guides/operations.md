@@ -1265,6 +1265,13 @@ image name, so a tag moved after the update is what runs), and refuses a running
 whose template is gone, and an image the VM does not hold (`image-not-loaded`). An ssh key may
 update only agents it spawned.
 
+**When the Jail ABI changed** you need not do this. An agent on an image built for another Jail ABI might start and then
+not work, so its next resume, or the wake by a waiting message, first moves it to the image its
+template (a worker: its config) names now, on its conversation. When that image was built for another ABI too, or is not
+loaded, the agent is not started (`image-outdated`), its messages stay queued, and the answer says what
+to rebuild. `lever doctor`'s *agent images* row names every agent on such an image, and the spawned
+agents on another image than their template names.
+
 ### The agent's PATH
 
 Every agent's `PATH` is fixed by Lever: `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin`.
@@ -2398,7 +2405,8 @@ lever apply && lever health --json
   `lever worker resume`, the ssh `resume` or `autostart` resumes them. A resume runs the image in the
   agent's record, which is the one it was created on: a new image reaches a
   spawned agent through [`lever agent update`](#moving-a-long-lived-agent-to-a-new-image) while it is suspended,
-  and a worker through its recycle.
+  and a worker through its recycle. When the Jail ABI changed, a resume moves the agent itself (see
+  [the same section](#moving-a-long-lived-agent-to-a-new-image)).
 - **Nothing is lost:** conversations, workspaces, queued messages and archives are all in the state or the VM's
   disk, which a stop keeps.
 - **Start the VM through lever.** A VM that something else started (`limactl start` by hand, after a

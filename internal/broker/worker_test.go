@@ -85,6 +85,18 @@ type fakeRuntime struct {
 	// keepEmptyImage lists a record with no image as it is; otherwise List
 	// gives it fakeRecordImage.
 	keepEmptyImage bool
+	// abi is the jail ABI label of each image ("none" is an image that is
+	// not loaded); an image not named here has no label.
+	abi map[string]string
+}
+
+func (f *fakeRuntime) ImageLabel(_ context.Context, image, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.abi[image] == "none" {
+		return "", agentrt.ErrImageNotLoaded
+	}
+	return f.abi[image], nil
 }
 
 // PurgeWorker satisfies WorkerPurger: it drops the worker's record from

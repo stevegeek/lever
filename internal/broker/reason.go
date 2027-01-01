@@ -67,6 +67,7 @@ const (
 	ReasonMemoryBusy         = "memory-busy"         // 409 (spawn, start, resume): the memory budget has too little free
 	ReasonNotSuspended       = "not-suspended"       // 409 (update): the agent has a container; suspend it first
 	ReasonImageNotLoaded     = "image-not-loaded"    // 409 (update): the guest does not hold the template's image
+	ReasonImageOutdated      = "image-outdated"      // 409 (start, resume): the agent's image was built for another Lever, and so is the one config names
 	ReasonBadMemory          = "bad-memory"          // 400 (spawn): a memory size the template does not offer
 	ReasonBadBudget          = "bad-budget"          // 400 (spawn): a token budget the template does not allow, or an instance that records no usage
 	ReasonBudgetSpent        = "budget-spent"        // 403 (/llm): the agent has used its token budget

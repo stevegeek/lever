@@ -76,3 +76,19 @@ func TestReimageRefusals(t *testing.T) {
 		t.Fatalf("after the refusals: %v", err)
 	}
 }
+
+func TestImageLabel(t *testing.T) {
+	r, _, _ := verbRuntime(t)
+	ctx := context.Background()
+	for image, want := range map[string]string{"lever.local/new:2": "7", "lever.local/bare:2": ""} {
+		if got, err := r.ImageLabel(ctx, image, "lever_jail_abi"); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", image, got, err, want)
+		}
+	}
+	if _, err := r.ImageLabel(ctx, "lever.local/missing:2", "lever_jail_abi"); !errors.Is(err, ErrImageNotLoaded) {
+		t.Errorf("an image that is not loaded: %v", err)
+	}
+	if _, err := r.ImageLabel(ctx, "--all", "lever_jail_abi"); err == nil {
+		t.Error("a flag was taken for an image")
+	}
+}

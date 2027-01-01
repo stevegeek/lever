@@ -15,8 +15,18 @@ version bump moves the block under the new version heading.
 - **A page in `remote.chat_origins` can show that you have unread messages.** It holds `/lever/embed/unread` in a hidden
   frame, which tells it yes or no and nothing else ([how](/hub/#a-mark-for-unread-messages)).
 
+### Changed
+
+- **An agent on an image built for another jail ABI moves to its template's current image at its next resume**, on its
+  conversation, as the manager does at its start. Until now it started on the old image and could answer only "Not logged
+  in". When its template's image does not fit either, the resume is refused and says what to rebuild. An image without
+  the `lever_jail_abi` label is not judged.
+- **`lever doctor` has an *agent images* row:** the workers and spawned agents on an image built for another jail ABI,
+  and the spawned agents on another image than their template names now.
+
 ### Fixed
 
+- **`lever agent update` prints the image's name.** It was empty.
 - **Chat: a person or agent named in full, such as `@ana@hub`, is highlighted on their own instance's page too.** Only
   the short name was. A person whose `handle` is not their login's name still gets no highlight in a message from another
   instance.

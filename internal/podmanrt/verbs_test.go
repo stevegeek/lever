@@ -209,6 +209,12 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		if strings.Contains(argv[len(argv)-1], "missing") {
 			return proc.Result{Code: 125, Stderr: "Error: no such image"}, errors.New("exit status 125")
 		}
+		if slices.Contains(argv, "{{json .Labels}}") {
+			if strings.Contains(argv[len(argv)-1], "bare") {
+				return proc.Result{Stdout: "null\n"}, nil
+			}
+			return proc.Result{Stdout: `{"lever_jail_abi":"7","other":"x"}` + "\n"}, nil
+		}
 		return proc.Result{Stdout: "sha256:" + strings.Repeat("ab", 32) + "\n"}, nil
 	case "create":
 		c := &fakeContainer{id: strings.Repeat(string(g.next), 64), state: "created", labels: map[string]string{}}

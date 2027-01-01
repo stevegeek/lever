@@ -287,6 +287,27 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		}
 		defer release()
 	}
+	// An agent on an image built for another lever moves, as at a resume. One
+	// that runs and cannot move stays on its own image.
+	moveTo := ""
+	if rec != nil && (resumes || phase == agentrt.PhaseRunning) {
+		to, no := b.imageMove(ctx, spec, rec.Image)
+		if no != nil {
+			b.audit("reenrol", cn, "deny", "natural lapse: "+slug+": "+no.why)
+			if resumes {
+				return "", false
+			}
+		}
+		moveTo = to
+	}
+	resume := func() error {
+		if moveTo != "" {
+			if err := b.reimage(ctx, spec, cn, rec.Image, moveTo); err != nil {
+				return err
+			}
+		}
+		return b.resumeAgent(ctx, slug, "")
+	}
 	// A resume of any stopped shape is one form: podman starts a record in
 	// phase error again on a plain resume, and podmanrt's agent lock keeps
 	// another host process out meanwhile.
@@ -294,11 +315,11 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 	case phase == agentrt.PhaseRunning:
 		verb = "suspend+resume"
 		if err = b.runtime.Suspend(ctx, slug, b.instanceProject); err == nil {
-			err = b.resumeAgent(ctx, slug, "")
+			err = resume()
 		}
 	case resumes:
 		verb = "resume"
-		err = b.resumeAgent(ctx, slug, "")
+		err = resume()
 	default:
 		b.audit("reenrol", cn, "error", "natural lapse detected but agent "+slug+" is in phase "+phase+" — not bounceable, run `lever start`")
 		return "", false

@@ -833,6 +833,9 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 	if !b.resumeChecks(ctx, w, spec, actor) {
 		return
 	}
+	if !b.moveImage(ctx, w, spec, actor) {
+		return
+	}
 	if b.isRevoked(spec.Name) {
 		// Revoke takes no worker lock: one that landed during the checks
 		// above must not get the worker a fresh ticket.
@@ -911,7 +914,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 
 // recordImageOK refuses, changing nothing, to bring up a worker whose
 // record is gone: a resume has nothing to start. An unreadable list refuses
-// too. (A podman record keeps the image it was created with, and podman
+// too, and so does an image no start can use (imageMove). (A podman record keeps the image it was created with, and podman
 // runs it with --pull=never: no registry can rewrite it.)
 func (b *Broker) recordImageOK(ctx context.Context, w http.ResponseWriter, spec WorkerSpec, actor, verb string) bool {
 	agents, err := b.runtime.List(ctx, b.instanceProject)
@@ -920,9 +923,17 @@ func (b *Broker) recordImageOK(ctx context.Context, w http.ResponseWriter, spec 
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return false
 	}
-	if agentrt.FindAgent(agents, spec.Name) == nil {
+	a := agentrt.FindAgent(agents, spec.Name)
+	if a == nil {
 		b.audit("worker", actor, "deny", verb+" "+spec.Name+": its record is gone")
 		refuse(w, ReasonNoRecord, "worker "+spec.Name+" no longer has a record; nothing was changed. Start it instead: `lever worker start "+spec.Name+"`", http.StatusNotFound)
+		return false
+	}
+	if comingUp(a.Phase) || verb == "resume" && agentrt.PhaseLabel(a.Phase) == agentrt.PhaseRunning {
+		return true // it is not started on its image again (moveImage)
+	}
+	if _, no := b.imageMove(ctx, spec, a.Image); no != nil {
+		b.refuseImage(w, spec, actor, verb, no)
 		return false
 	}
 	return true

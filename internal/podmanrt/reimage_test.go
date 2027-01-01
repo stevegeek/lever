@@ -43,6 +43,25 @@ func TestReimageSuspendedAgent(t *testing.T) {
 	}
 }
 
+// The container of an agent that crashed is there until its next start: it does
+// not keep the agent on its image.
+func TestReimageAfterACrash(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.Start(ctx, startOpts("worker")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range g.containers {
+		c.state = "exited"
+	}
+	if _, err := r.Reimage(ctx, "worker", "lever.local/new:2"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mustRecord(t, r, "worker"); rec.Image != "lever.local/new:2" {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
 func TestReimageRefusals(t *testing.T) {
 	r, g, _ := verbRuntime(t)
 	ctx := context.Background()
@@ -74,5 +93,21 @@ func TestReimageRefusals(t *testing.T) {
 	g.reset()
 	if _, err := r.Reimage(ctx, "worker", "lever.local/new:2"); err != nil {
 		t.Fatalf("after the refusals: %v", err)
+	}
+}
+
+func TestImageLabel(t *testing.T) {
+	r, _, _ := verbRuntime(t)
+	ctx := context.Background()
+	for image, want := range map[string]string{"lever.local/new:2": "7", "lever.local/bare:2": ""} {
+		if got, err := r.ImageLabel(ctx, image, "lever_jail_abi"); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", image, got, err, want)
+		}
+	}
+	if _, err := r.ImageLabel(ctx, "lever.local/missing:2", "lever_jail_abi"); !errors.Is(err, ErrImageNotLoaded) {
+		t.Errorf("an image that is not loaded: %v", err)
+	}
+	if _, err := r.ImageLabel(ctx, "--all", "lever_jail_abi"); err == nil {
+		t.Error("a flag was taken for an image")
 	}
 }

@@ -2,6 +2,7 @@ package podmanrt
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,7 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 )
 
-// ErrAgentRunning is a Reimage of an agent whose container exists: its image
+// ErrAgentRunning is a Reimage of an agent whose container runs: its image
 // changes only while it is suspended or stopped.
 var ErrAgentRunning = agentrt.ErrAgentRunning
 
@@ -30,7 +31,7 @@ var imageIDRE = regexp.MustCompile(`^(sha256:)?[0-9a-f]{12,64}$`)
 
 // Reimage puts agent's record on image: the next start runs it there, with
 // the same name, home, workspace and conversation (NextStart is not
-// touched). The agent must have no container (suspended or stopped), and
+// touched). The agent must have no container that runs, and
 // image must be loaded in the guest, so the start cannot fail for want of
 // it. The record keeps podman's id of the image. It returns the image the
 // record had.
@@ -59,9 +60,9 @@ func (r *Runtime) Reimage(ctx context.Context, agent, image string) (agentrt.Rei
 		return res, err
 	}
 	// A container Lever did not make does not block here: the start refuses
-	// it (ErrNameTaken). One it made, in any state, is the agent running or
-	// not yet cleaned up.
-	if r.ours(row) {
+	// it (ErrNameTaken). One it made that has ended is removed by the next
+	// start (clearLeftover).
+	if r.ours(row) && row.State != "exited" && row.State != "stopped" && row.State != "created" {
 		return res, fmt.Errorf("%w (agent %q)", ErrAgentRunning, agent)
 	}
 	out, err := r.podman(ctx, imageInspectTimeout, agent, "image", "inspect", "--format", "{{.Id}}", image)
@@ -100,4 +101,25 @@ func (r *Runtime) Reimage(ctx context.Context, agent, image string) (agentrt.Rei
 		return res, err
 	}
 	return agentrt.ReimageResult{Was: old.Image, WasID: old.ImageID, Now: image, NowID: id}, nil
+}
+
+// ImageLabel is label of image in the guest's store, "" when the image has
+// none. An image the guest does not hold is ErrImageNotLoaded.
+func (r *Runtime) ImageLabel(ctx context.Context, image, label string) (string, error) {
+	if !imageRE.MatchString(image) {
+		return "", fmt.Errorf("podmanrt: invalid image %q", image)
+	}
+	out, err := r.podman(ctx, imageInspectTimeout, image, "image", "inspect", "--format", "{{json .Labels}}", image)
+	if err != nil {
+		var pe *PodmanError
+		if errors.As(err, &pe) && pe.Code == 125 {
+			return "", fmt.Errorf("%w: %s", ErrImageNotLoaded, image)
+		}
+		return "", err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(out.Stdout), &labels); err != nil {
+		return "", fmt.Errorf("podmanrt: podman gave no readable labels for %s", image)
+	}
+	return labels[label], nil
 }

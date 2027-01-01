@@ -44,6 +44,12 @@ type ReimageResult struct {
 	Now, NowID string
 }
 
+// ImageLabeler is a runtime that can read a label of an image the guest
+// holds: "" when the image has no such label.
+type ImageLabeler interface {
+	ImageLabel(ctx context.Context, image, label string) (string, error)
+}
+
 // Reimager is a runtime that can put a stopped agent's record on another
 // image, keeping the rest of it.
 type Reimager interface {

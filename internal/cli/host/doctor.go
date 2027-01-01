@@ -113,6 +113,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	var lastExit exitReader
 	var recordVolumes recordVolumeReader
 	var egressState egressStateReader
+	var imageLabel imageLabelReader
 	if rt, pr, err := hostRuntime(b, app, state); err != nil {
 		listAgents = failingLister(err)
 	} else {
@@ -121,6 +122,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			lastExit = pr.LastExit
 			recordVolumes = recordVolumesOf(pr)
 			egressState = pr.EgressState
+			imageLabel = pr.ImageLabel
 		}
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {
@@ -288,6 +290,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		},
 		func() checkResult { return checkWorkerEgress(ctx, b.MountDest(), app, listAgents, egressState) },
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
+		func() checkResult {
+			return checkAgentImages(ctx, b.MountDest(), app, spawnedState, listAgents, imageLabel)
+		},
 		func() checkResult {
 			return checkAgentNetwork(ctx, b.MountDest(), networkCheckedAgents(app.Name, workerNames), listAgents, inspectNetMode)
 		},

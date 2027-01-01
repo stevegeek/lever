@@ -36,6 +36,7 @@ let far = true;
 let shared = false; // someone else is in the room with w3
 let unread = 0;
 let signedOut = false;
+let refusals = 0;
 const agents = () => ({ login: 'op@x', handle: 'op', tier: 'operator', newConversation: true, terminal: true,
   files: { uploads: true, maxBytes: 1000, extensions: ['txt'] },
   agents: [{ name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'question' }],
@@ -67,7 +68,10 @@ async function open(path, outer = site, size = { width: 1200, height: 800 }, out
     const p = new URL(route.request().url()).pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (p === '/lever/api/agents') return json(agents());
-    if (p === '/lever/api/rooms') return signedOut ? json({ error: 'signed out' }, 401) : json(rooms());
+    if (p === '/lever/api/rooms') {
+      if (signedOut) refusals++;
+      return signedOut ? json({ error: 'signed out' }, 401) : json(rooms());
+    }
     // For the signal the stream comes up again and again: each time it reads the list.
     if (p === '/lever/api/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `retry: ${outerPage === '/signal' ? 200 : 60000}\n\n` });
     const m = /^\/lever\/api\/rooms\/([^/]+)\/(\w+)$/.exec(p);
@@ -181,12 +185,14 @@ for (const [name, size] of [['wide', { width: 1200, height: 700 }], ['narrow', {
   unread = 0;
   check('signal: and read', await until(() => last(false)), await got());
   signedOut = true;
-  await new Promise((r) => setTimeout(r, 700));
-  const n = (await got()).length;
-  await new Promise((r) => setTimeout(r, 1200));
-  const all = await got();
-  check('signal: nothing once signed out', all.length === n, [n, all.length]);
+  unread = 1;
+  const refused = refusals;
+  check('signal: it asks when signed out', await until(async () => refusals > refused + 1), refusals);
+  check('signal: and says nothing', await last(false), await got());
   signedOut = false;
+  check('signal: and goes on once signed in', await until(() => last(true)), await got());
+  const all = await got();
+  check('signal: each word once', JSON.stringify(all.map((m) => m.data.unread)) === '[false,true,false,true]', all);
   check('signal: one word, from the frame', all.every((m) => m.origin === base && m.source && JSON.stringify(Object.keys(m.data).sort()) === '["type","unread"]' && m.data.type === 'lever-unread'), all.slice(0, 2));
   check('signal: no policy violation', await clean(f), await f.evaluate(() => window.__violations));
   await ctx.close();

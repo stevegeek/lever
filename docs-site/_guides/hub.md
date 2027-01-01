@@ -273,8 +273,8 @@ addEventListener('message', (e) => {
 });
 ```
 
-- The message is `{type: "lever-unread", unread: true}`, or `false`. It comes when the frame has loaded, within about a second of a
-  change, and every 30 seconds while the page shows, so the same value can come again.
+- The message is `{type: "lever-unread", unread: true}`, or `false`. It comes when the frame has loaded, within about two seconds
+  of a change, and again every 30 seconds while the page shows, so the same value can come twice.
 - **It says nothing else:** no number, room, name or text. Only the `chat_origins` get it.
 - With no login at the chat, or while the chat cannot be reached, no message comes. Show no mark before the first one, and keep the last
   value after it.

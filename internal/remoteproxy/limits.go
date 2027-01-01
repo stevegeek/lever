@@ -21,6 +21,8 @@ import (
 // links after a read with a new message (readNotes): 120 a minute at the
 // most, and one or two more at once. chatReadsMinute is 15 tabs at that most, or 150
 // quiet ones; chatReadsAtOnce is 12 tabs loading earlier messages together.
+// The unread signal in another site's page (chatui/embedunread.js) reads the
+// list alone: 40 a minute at the most, and 2 when quiet.
 const (
 	chatReadsMinute = 1800
 	chatReadsAtOnce = 64

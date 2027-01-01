@@ -14,6 +14,9 @@ version bump moves the block under the new version heading.
   and a room with a contact still needs `contacts: true`.
 - **A page in `remote.chat_origins` can show that you have unread messages.** It holds `/lever/embed/unread` in a hidden
   frame, which tells it yes or no and nothing else ([how](/hub/#a-mark-for-unread-messages)).
+- **The chat inside another page shows terminals.** An agent of another instance has its terminal in place there, as on
+  the hub's page, when that instance's `remote.hub_origins` lists both the hub's page and the page around it
+  ([how](/hub/#the-chat-inside-another-page)). Watching only, unless that instance has `remote.hub_typing`.
 
 ### Fixed
 

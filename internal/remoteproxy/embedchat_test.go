@@ -2,6 +2,7 @@ package remoteproxy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -158,10 +159,22 @@ func TestFramedChatInChromium(t *testing.T) {
 	cfg.ServeHost = ln.Addr().String()
 	cfg.ChatOrigins = []string{testSite}
 	cfg.Files = &FilesConfig{}
+	// Two instances whose terminals the chat shows: one lets the chat and the
+	// site around it frame them, the other only the chat.
+	base := "https://" + cfg.ServeHost
+	var farURLs []string
+	for _, origins := range [][]string{{base, testSite}, {base}} {
+		fln := listenLocal(t)
+		far := newTermProxy(t).g.cfg
+		far.ServeHost, far.HubOrigins = fln.Addr().String(), origins
+		serveTLSAs(t, fln, newTestHandler(far))
+		farURLs = append(farURLs, "https://"+far.ServeHost)
+		cfg.Peers = append(cfg.Peers, Peer{Instance: fmt.Sprintf("%d2222222-2222-4222-8222-222222222222", 2+len(cfg.Peers)), URL: "https://" + far.ServeHost, Frames: true})
+	}
 	serveTLSAs(t, ln, newTestHandler(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "framed.browser.mjs", "https://"+cfg.ServeHost, chrome, testSite, os.Getenv("LEVER_PLAYWRIGHT_SHOTS"))
+	cmd := exec.CommandContext(ctx, node, "framed.browser.mjs", base, chrome, testSite, farURLs[0], farURLs[1], os.Getenv("LEVER_PLAYWRIGHT_SHOTS"))
 	cmd.Dir = "chatui"
 	cmd.Env = append(os.Environ(), "NODE_PATH="+nodePath, "NODE_NO_WARNINGS=1")
 	cmd.WaitDelay = 5 * time.Second

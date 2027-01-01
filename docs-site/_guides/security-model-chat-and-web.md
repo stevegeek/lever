@@ -362,11 +362,13 @@ keeps the instance local.
 - **The chat in another page.** `remote.chat_origins` (off by default, at most 4 exact origins; a hub may set it)
   adds `/lever/embed/chat` and `/lever/embed/chat/<instance>/<agent>`, for operators only. They name those
   origins in `frame-ancestors`, and their load is checked as the terminal's is. They are the chat page with less in
-  it: no terminal, no control of rooms or agents, no upload, no notifications. The page around them cannot
+  it: no terminal of this instance's, no control of rooms or agents, no upload, no notifications. The page around them cannot
   read them and passes them nothing but the instance's id and the agent's name. A third, `/lever/embed/unread`, is an empty document that tells
   the page around it, by `postMessage` to those origins alone, whether the login has an unread message: that one fact, and when it changes, is all a
   listed page learns. In such a frame a tap can still mark a room read, and a link can
-  move the whole window to a listed origin.
+  move the whole window to a listed origin. A terminal of another instance (`frames` on its pin) shows there in
+  place only when that instance's own `remote.hub_origins` lists every page around it, this one and the outer one. The outer
+  page is then as trusted as the hub's for that terminal: it may also type with `remote.hub_typing`.
 - **Writing in that frame.** `remote.chat_writing` (off by default) shows the message box there. It is a choice of
   the page, not a limit on the login: a page that is taken over cannot send a message, but with writing on **it
   could trick you into it**, by covering the frame or moving the focus while you type. With writing off the

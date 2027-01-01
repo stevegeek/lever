@@ -15,8 +15,11 @@ import (
 //
 // It is chat.html without the scripts that make rooms and act on agents, and
 // chat.js drops the rest by its address: files to send, dictation,
-// notifications, terminals, and, unless remote.chat_writing is on, the
-// message box. That choice is the page's: a request from it is one from the
+// notifications, this instance's own terminals, and, unless
+// remote.chat_writing is on, the message box. A terminal of another instance
+// shows in the framed list and rooms as on the chat page; that instance's
+// remote.hub_origins must then name every page around it, the other site too,
+// since the browser asks for each of them. That choice is the page's: a request from it is one from the
 // chat page. The other site gets no message, no query and no session from the
 // frame, and cannot read it. It could cover the frame and lead a click or a
 // key into it, which is why writing is a setting of its own.
@@ -62,7 +65,7 @@ func (g *gate) serveChatFrame(c *call, f chatFile) {
 	prefix, _ := frontPrefix(c.r)
 	// frame-ancestors decides; X-Frame-Options cannot name an origin.
 	c.w.Header().Del("X-Frame-Options")
-	g.serveFile(c.w, c.r, c.line, f, chatCSP(g.cfg.ServeHost, prefix, false, strings.Join(g.cfg.ChatOrigins, " ")))
+	g.serveFile(c.w, c.r, c.line, f, chatCSP(g.cfg.ServeHost, prefix, false, strings.Join(g.cfg.ChatOrigins, " "), g.cfg.frameOrigins()...))
 }
 
 // chatFramePage reports the path of a framed chat or of the unread signal. p

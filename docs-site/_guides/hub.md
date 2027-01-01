@@ -250,9 +250,15 @@ remote:
   the frame says so and shows it when it comes.
 - The frame is for operators, with **your own login** at the chat, not the other page's. A contact is refused. The
   other page gets no message out of it: it cannot read the frame.
-- It is the chat without notifications, dictation, files to send, terminals, and the controls for rooms and
-  agents. A file, and the terminal of an agent that waits for an answer, open in a new tab. For a terminal
-  beside the chat, let the other page frame it from the agent's own instance (`remote.hub_origins`).
+- It is the chat without notifications, dictation, files to send, and the controls for rooms and
+  agents. A file opens in a new tab.
+- **Terminals:** the list and the rooms show the terminal of another instance's agent in place, as
+  [the hub's own page does](#an-agents-terminal-in-place). The browser asks that instance about every page
+  around the terminal, so its `remote.hub_origins` must list **both** the chat's page and the other page. Both may then also
+  type in it if that instance has `remote.hub_typing`. The terminal of an agent of the chat's own instance, or of an instance
+  without `frames`, opens in a new tab, while that agent waits for an answer.
+- The frame of one agent's chat shows no terminal. For one beside it, let the other page frame it from the agent's own
+  instance (`remote.hub_origins`).
 - A link to one of the `chat_origins` opens in the whole window, any other in a new tab.
 - The frame stays empty when your login does not reach it: see the notes on sign-in
   [above](#an-agents-terminal-in-place). Give the other page an ordinary link to `<base_url>/lever/chat` too.

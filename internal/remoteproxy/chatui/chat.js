@@ -1003,7 +1003,7 @@ function memberItem(m, activity) {
 // when there is no such room here, on its own instance's page: for an
 // operator, when this instance pins that one with an address (peerLink).
 function memberActs(m) {
-  if (m.kind === 'user' || framed) return [];
+  if (m.kind === 'user') return [];
   const button = (text, f) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -1021,6 +1021,13 @@ function memberActs(m) {
     to.focus();
   };
   const out = [];
+  const watchHere = () => button('Watch here', () => {
+    if (!widest.matches) toggleMembers(false); // the sheet would cover it
+    farMember = m;
+    setView('terminal');
+    el.tabterm.focus();
+  });
+  if (framed) return !onlyOne && m.kind === 'remote' && peerFrame(m, roster, 'terminal') ? [watchHere()] : [];
   if (m.kind === 'agent') {
     const two = rooms.find((x) => twoAgent(x) === m.name);
     if (two) out.push(button('Chat', go(two.id, 'chat')));
@@ -1041,14 +1048,7 @@ function memberActs(m) {
   if (p && p.note) out.push(span('peernote', p.note));
   if (p && p.chat) {
     if (!two) out.push(outLink(`Open on ${p.label}`, p.chat));
-    if (!two && peerFrame(m, roster, 'terminal')) {
-      out.push(button('Watch here', () => {
-        if (!widest.matches) toggleMembers(false); // the sheet would cover it
-        farMember = m;
-        setView('terminal');
-        el.tabterm.focus();
-      }));
-    }
+    if (!two && peerFrame(m, roster, 'terminal')) out.push(watchHere());
     out.push(outLink('Terminal', p.terminal, ` of ${m.name} on ${p.label}`));
   }
   return out;
@@ -1058,10 +1058,12 @@ function memberActs(m) {
 
 // tabsFor: Chat and Terminal, for an operator. The terminal of an agent here
 // is the live panel over the whole chat (agentpanel.js); another instance's
-// is on its own page (#termaway). A framed chat has none: a frame in a frame
-// would need that page's leave too.
+// is on its own page (#termaway). A framed chat has only that one, and only
+// where it shows in place: this instance's own may not be framed by another
+// site. The frame of one chat has none: its site shows the terminal itself.
 function tabsFor() {
-  if (framed || !chat || !roster || roster.tier !== 'operator') return '';
+  if (onlyOne || !chat || !roster || roster.tier !== 'operator') return '';
+  if (framed) return peerFrame(awayMember(), roster, 'terminal') ? 'away' : '';
   const a = agentRow(chat.agent);
   if (a) return a.access === 'message' ? 'here' : '';
   return awayMember() ? 'away' : '';
@@ -1103,7 +1105,7 @@ function syncAsk(beside) {
     // Written only when it changes: it is read out.
     if (el.askbarTitle.textContent !== t.title) setText(el.askbarTitle, t.title);
     if (el.askbarText.textContent !== t.text) setText(el.askbarText, t.text);
-    el.askbarOpen.hidden = framed ? !askedAt() : !tabsFor();
+    el.askbarOpen.hidden = !tabsFor() && !(framed && askedAt());
   }
   if (was !== el.askbar.hidden) stickToEnd();
 }
@@ -1123,7 +1125,7 @@ function askedAt() {
 }
 
 function openAsked() {
-  if (framed) {
+  if (framed && !tabsFor()) {
     openTab(askedAt());
     return;
   }
@@ -1223,9 +1225,9 @@ function syncTabs() {
   el.tabnew.replaceChildren(...(news ? [span('', news), span('sr', ' unread')] : []));
   el.termaway.hidden = !(term && where === 'away');
   const m = where === 'away' ? awayMember() : null;
-  const framed = m ? peerFrame(m, roster, 'terminal') : '';
+  const page = m ? peerFrame(m, roster, 'terminal') : '';
   // A frame out of sight would keep its session.
-  if (el.termaway.hidden || !framed) {
+  if (el.termaway.hidden || !page) {
     showFrame(el.farterm, '', '');
     showFrame(el.farpanel, '', '');
   }
@@ -1233,20 +1235,22 @@ function syncTabs() {
   const p = peerLink(m, roster);
   const at = p && p.chat ? p.label : m.instanceName || 'another instance';
   setText(el.termawayTitle, `${m.name}'s terminal is on ${at}`);
-  el.farframes.hidden = !framed;
-  el.fardetails.hidden = !framed;
-  if (framed) el.termaway.classList.add('framed');
+  el.farframes.hidden = !page;
+  el.fardetails.hidden = !page;
+  if (page) el.termaway.classList.add('framed');
   else el.termaway.classList.remove('framed');
-  if (framed) {
+  if (page) {
     setText(el.termawayTitle, `${m.name} on ${at}`);
     el.fardetails.setAttribute('aria-pressed', farDetails ? 'true' : 'false');
     el.farpanel.hidden = !farDetails;
     if (term) {
-      showFrame(el.farterm, framed, `${m.name}'s terminal on ${at}`);
+      showFrame(el.farterm, page, `${m.name}'s terminal on ${at}`);
       showFrame(el.farpanel, farDetails ? peerFrame(m, roster, 'panel') : '', `${m.name}'s details on ${at}`);
     }
   }
-  setText(el.termawayNote, framed ? `Empty or refused? Open it on ${at}'s own page: you sign in there.` : p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
+  // In another site's frame, that site must be listed there as well.
+  const listed = framed ? ` ${at}'s remote.hub_origins must also list the site around this chat.` : '';
+  setText(el.termawayNote, page ? `Empty or refused? Open it on ${at}'s own page: you sign in there.${listed}` : p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
   el.termawayOpen.hidden = !(p && p.chat);
   if (p && p.chat) el.termawayOpen.setAttribute('data-ext', p.terminal);
   else el.termawayOpen.removeAttribute('data-ext');

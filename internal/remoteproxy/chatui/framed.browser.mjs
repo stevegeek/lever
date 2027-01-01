@@ -5,7 +5,7 @@
 // where it should. The chat is lever's own page, served by the real gate with
 // its real policy; the other sites and the API are scripted here.
 //
-//   NODE_PATH=<dir holding playwright-core> node framed.browser.mjs <base URL> <chrome binary> <listed site> [screenshot dir]
+//   NODE_PATH=<dir holding playwright-core> node framed.browser.mjs <base URL> <chrome binary> <listed site> <instance that lists the site> <one that does not> [screenshot dir]
 //
 // Prints one JSON report; exit 0 when every check passes.
 import { createRequire } from 'node:module';
@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
 
-const [base, chrome, site, shots] = process.argv.slice(2);
+const [base, chrome, site, labURL, shyURL, shots] = process.argv.slice(2);
 const checks = {};
 const check = (name, ok, detail) => {
   checks[name] = { ok: !!ok, detail };
@@ -29,23 +29,26 @@ async function until(f, ms = 8000) {
 
 const OWN = '11111111-2222-4333-8444-555555555555';
 const LAB = '22222222-2222-4222-8222-222222222222';
+const SHY = '32222222-2222-4222-8222-222222222222';
 const id = (n, inst = OWN) => `${inst}.r${String(n).padStart(32, '0')}`;
 const op = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 let write = false;
 let far = true;
 let shared = false; // someone else is in the room with w3
+let together = false; // a room with an agent of each instance
 let unread = 0;
 let signedOut = false;
 let refusals = 0;
 const agents = () => ({ login: 'op@x', handle: 'op', tier: 'operator', newConversation: true, terminal: true,
   files: { uploads: true, maxBytes: 1000, extensions: ['txt'] },
   agents: [{ name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'question' }],
-  peers: [{ instance: LAB, name: 'lab', url: 'https://lab.example', frames: true }],
+  peers: [{ instance: LAB, name: 'lab', url: labURL, frames: true }, { instance: SHY, name: 'shy', url: shyURL, frames: true }],
   frame: { sites: [site], write } });
 const rooms = () => ({ rooms: [
   { id: id(1), name: 'direct', shape: 'direct', canPost: true, notes: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, op] },
   { id: id(2), name: 'core', shape: 'group', source: 'config', canPost: true, unread, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w2', state: 'running' }, op] },
-  ...(far ? [{ id: id(3, LAB), name: `hub-${'0'.repeat(16)}-${'0'.repeat(32)}`, shape: 'group', source: 'hub', shared: true, label: 'Lab', canPost: true, members: [op, ...(shared ? [{ kind: 'user', handle: 'ann', tier: 'operator', login: 'ann@x' }] : []), { kind: 'agent', name: 'w3', instance: LAB, instanceName: 'Lab' }] }] : [])] });
+  ...(far ? [{ id: id(3, LAB), name: `hub-${'0'.repeat(16)}-${'0'.repeat(32)}`, shape: 'group', source: 'hub', shared: true, label: 'Lab', canPost: true, members: [op, ...(shared ? [{ kind: 'user', handle: 'ann', tier: 'operator', login: 'ann@x' }] : []), { kind: 'agent', name: 'w3', instance: LAB, instanceName: 'Lab' }] }] : []),
+  ...(together ? [{ id: id(4), name: 'both', shape: 'group', source: 'config', canPost: true, members: [op, { kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w3', instance: LAB, instanceName: 'lab' }, { kind: 'agent', name: 'w5', instance: SHY, instanceName: 'shy' }] }] : [])] });
 const text = (room) => ({ [id(1)]: 'T12 and T13, from w1', [id(2)]: 'the core room', [id(3, LAB)]: 'far words' })[room];
 const posts = [];
 
@@ -59,7 +62,7 @@ async function open(path, outer = site, size = { width: 1200, height: 800 }, out
     window.__violations = [];
     document.addEventListener('securitypolicyviolation', (e) => window.__violations.push(`${e.effectiveDirective} ${e.blockedURI}`));
   });
-  await ctx.route((url) => !url.href.startsWith(base), (route) => {
+  await ctx.route((url) => ![base, labURL, shyURL].some((b) => url.href.startsWith(`${b}/`)), (route) => {
     const u = new URL(route.request().url());
     const body = u.pathname === '/signal' ? `<!doctype html><title>Board</title><script>window.got = []; addEventListener('message', (e) => got.push({ origin: e.origin, source: e.source === document.getElementById('f').contentWindow, data: e.data }));</script><iframe id="f" hidden src="${base}${path}"></iframe>` : u.pathname === '/board' ? `<!doctype html><title>Board</title><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style><iframe id="f" src="${base}${path}"></iframe>` : `<!doctype html><title>elsewhere</title>${u.href}`;
     return route.fulfill({ status: 200, contentType: 'text/html', body });
@@ -172,6 +175,33 @@ for (const [name, size] of [['wide', { width: 1200, height: 700 }], ['narrow', {
   check('a room someone else joined is no longer it', await until(async () => (await f.textContent('#notice')).includes('no chat with w3') && !(await shown(f, '#composer')) && !(await f.textContent('#list')).includes('far words')));
   await ctx.close();
 }
+
+// The terminals of other instances, in the framed chat: one instance lists
+// the site around it, the other only the chat.
+together = true;
+{
+  const { ctx, page, f, failed } = await open('/lever/embed/chat');
+  await until(async () => (await f.$$('#rooms li, #direct li, #others li')).length === 4);
+  await f.click('#rooms button:has-text("both")');
+  await until(async () => (await shown(f, '#composer')) || (await shown(f, '#framedread')));
+  const watch = async (name) => {
+    if (!(await shown(f, '#members').catch(() => false))) await f.click('#showmembers');
+    await f.click(`#members button.mrow:has-text("${name}")`);
+    await f.click('#members button:has-text("Watch here")');
+  };
+  await watch('w3');
+  const far = () => page.frames().find((x) => x.url() === `${labURL}/lever/embed/terminal/w3`);
+  check("another instance's terminal shows in place", await until(async () => !!far() && (await far().$('body.framed')) !== null), page.frames().map((x) => x.url()));
+  check('its note names the setting', (await f.textContent('#termaway')).includes("lab's remote.hub_origins must also list the site around this chat"), await f.textContent('#termaway'));
+  if (shots) await page.screenshot({ path: `${shots}/framed-terminal.png` });
+  await f.click('#tabchat');
+  check('back to the chat ends it', await until(async () => !far() && (await shown(f, '#list'))));
+  await watch('w5');
+  check('an instance that does not list the site refuses', await until(async () => failed.some((x) => x.includes(`${shyURL}/lever/embed/terminal/w5`) && x.includes('BLOCKED_BY_RESPONSE'))), failed);
+  check('terminals: no policy violation', await clean(f), await f.evaluate(() => window.__violations));
+  await ctx.close();
+}
+together = false;
 
 // The unread signal, in a hidden frame.
 {

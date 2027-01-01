@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
@@ -1519,5 +1520,62 @@ func TestQueueUndoSendFailureIsNotAnInterruptedSend(t *testing.T) {
 	}
 	if len(f.b.queue.notSent) != 0 {
 		t.Fatalf("notSent still holds %v", f.b.queue.notSent)
+	}
+}
+
+// A person whose post could not start its agent reads why in the room. A room
+// with a contact says only that the message waits.
+func TestRefusedWakeIsToldInTheRoom(t *testing.T) {
+	line := func(f queueFixture, room string) string {
+		t.Helper()
+		settle(f.b)
+		f.b.queueJobs.Wait()
+		ms, _, err := f.b.readRoom(context.Background(), rooms.User("op@x"), room, 0, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, m := range ms {
+			if m.Kind == msgstore.KindSystem {
+				out = append(out, m.Text)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	const waits = "scratch was not started, so the message waits for its next start"
+
+	f := roomBroker(t, "suspended")
+	f.fleet.resumeErr = errors.New("podman: env SECRET=x")
+	f.postAs(t, "op@x", "room:core", "hello all", "k0", false)
+	if got := line(f, "room:core"); got != "" {
+		t.Fatalf("a post that starts no agent: %q", got)
+	}
+	f.postAs(t, "op@x", "room:core", "@scratch hello", "k1", false)
+	if got := line(f, "room:core"); !strings.HasPrefix(got, waits+": ") || strings.Contains(got, "SECRET") || strings.Contains(got, "\n") {
+		t.Fatalf("a failed start: %q", got)
+	}
+
+	f = roomBroker(t, "suspended")
+	f.fleet.resumeErr = errors.New("podman: env SECRET=x")
+	if code, out := f.postAs(t, "op@x", "room:club", "@scratch hello", "k2", false); code != http.StatusCreated {
+		t.Fatalf("post in club: %d %+v", code, out)
+	}
+	if got := line(f, "room:club"); got != waits {
+		t.Fatalf("in a room with a contact: %q", got)
+	}
+
+	// One refused before it is tried.
+	f = roomBroker(t, "suspended")
+	f.b.Revoke("scratch")
+	f.postAs(t, "op@x", "room:core", "@scratch hello", "k1", false)
+	if got := line(f, "room:core"); got != waits+": it is revoked" {
+		t.Fatalf("a revoked agent: %q", got)
+	}
+
+	// A start that works says nothing.
+	f = roomBroker(t, "suspended")
+	f.postAs(t, "op@x", "room:core", "@scratch hello", "k1", false)
+	if got := line(f, "room:core"); got != "" {
+		t.Fatalf("a start that worked: %q", got)
 	}
 }

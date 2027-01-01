@@ -922,6 +922,7 @@ func (b *Broker) enqueue(ctx context.Context, s queuedSend) (queueAnswer, error)
 		return queueAnswer{}, err
 	}
 	senderGen := b.senderGeneration(s.caller)
+	tell := b.wakeTeller(s)
 	if s.room != nil {
 		// The file holds the room's id, never its local key.
 		r := *s.room
@@ -942,10 +943,12 @@ func (b *Broker) enqueue(ctx context.Context, s queuedSend) (queueAnswer, error)
 		if why := b.wakeRefusal(ctx, waker, s.slug); why != "" {
 			b.audit("msg", s.caller, "deny", "wake agent:"+s.slug+": "+why)
 			ans.note = "not woken: " + why
-		} else if b.startWake(waker, senderGen, s.slug) {
+			b.tellLater(tell, why)
+		} else if b.startWake(waker, senderGen, s.slug, tell) {
 			ans.waking = true
 		} else {
 			ans.note = "not woken: too many wakes are under way; it is delivered when the agent next runs"
+			b.tellLater(tell, "too many agents are being started now")
 		}
 	}
 	return ans, nil
@@ -994,11 +997,42 @@ func (b *Broker) wakeRefusal(ctx context.Context, caller, slug string) string {
 	return msg
 }
 
+// wakeTeller is what tells the room of s why its agent was not started for
+// it, or nil. It is for a person's post: an agent reads the answer or a notice
+// (queueNotice), and a person would see only that the message waits. A room
+// with a contact gets no reason, which can name images and commands.
+func (b *Broker) wakeTeller(s queuedSend) func(why string) {
+	if s.room == nil || s.waker != operatorActor || b.chatOn() != nil {
+		return nil
+	}
+	key := s.room.Room // the local key: enqueue puts the room's id there
+	return func(why string) {
+		text := s.slug + " was not started, so the message waits for its next start"
+		if why != "" && !b.roomq().HoldsContact(key) {
+			text += ": " + why
+		}
+		b.roomSystem(context.Background(), key, text)
+	}
+}
+
+// tellLater calls tell in the background: the chat server may be slow.
+func (b *Broker) tellLater(tell func(why string), why string) {
+	if tell == nil {
+		return
+	}
+	b.queueJobs.Add(1)
+	go func() {
+		defer b.queueJobs.Done()
+		tell(why)
+	}()
+}
+
 // startWake resumes slug in the background as caller would, then delivers
 // its queue. A wake that fails leaves the queue as it is, and caller is told
 // why; callerGen is caller's generation when it queued (senderGeneration),
-// so the notice is not for a later life of its name.
-func (b *Broker) startWake(caller, callerGen, slug string) bool {
+// so the notice is not for a later life of its name. tell, unless nil, is
+// given the reason too (wakeTeller).
+func (b *Broker) startWake(caller, callerGen, slug string, tell func(why string)) bool {
 	select {
 	case b.wakeSem <- struct{}{}:
 	default:
@@ -1023,6 +1057,9 @@ func (b *Broker) startWake(caller, callerGen, slug string) bool {
 			}
 			b.audit("msg", caller, "error", "wake agent:"+slug+": the resume was refused, its messages stay queued")
 			b.queueNotice(caller, callerGen, "Lever could not wake "+slug+" to deliver the message you queued for it: "+why+". The message stays queued and goes out when "+slug+" next runs.")
+			if tell != nil {
+				tell(why)
+			}
 			return
 		}
 		b.deliverWhenFree(ctx, slug, true)

@@ -43,6 +43,25 @@ func TestReimageSuspendedAgent(t *testing.T) {
 	}
 }
 
+// The container of an agent that crashed is there until its next start: it does
+// not keep the agent on its image.
+func TestReimageAfterACrash(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.Start(ctx, startOpts("worker")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range g.containers {
+		c.state = "exited"
+	}
+	if _, err := r.Reimage(ctx, "worker", "lever.local/new:2"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mustRecord(t, r, "worker"); rec.Image != "lever.local/new:2" {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
 func TestReimageRefusals(t *testing.T) {
 	r, g, _ := verbRuntime(t)
 	ctx := context.Background()

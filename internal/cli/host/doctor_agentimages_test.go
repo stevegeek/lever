@@ -47,7 +47,7 @@ func TestCheckAgentImages(t *testing.T) {
 		{"running on an old one", "web", "running", old, false, "web-a1 (" + old + ", jail ABI 7)", "lever worker suspend NAME"},
 		{"suspended on an old one", "web", "suspended", old, true, "at their next start", ""},
 		{"config's is old too", "stale", "suspended", old, false, "so is the one config names", "rebuild"},
-		{"its template is gone", "gone", "suspended", old, false, "web-a1", "rebuild"},
+		{"its template is gone", "gone", "suspended", old, false, "no longer in config", "lever agent destroy NAME"},
 		{"another image, the same ABI", "web", "running", "lever.local/other:1", true, "now " + now, "lever agent update NAME"},
 		{"the same, of a template that builds", "built", "running", "lever.local/other:1", true, "1 agent(s)", ""},
 		{"no label to read", "built", "running", older, true, "1 agent(s)", ""},

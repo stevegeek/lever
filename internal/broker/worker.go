@@ -833,14 +833,14 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 	if !b.resumeChecks(ctx, w, spec, actor) {
 		return
 	}
+	if !b.moveImage(ctx, w, spec, actor) {
+		return
+	}
 	if b.isRevoked(spec.Name) {
 		// Revoke takes no worker lock: one that landed during the checks
 		// above must not get the worker a fresh ticket.
 		b.audit("worker", actor, "deny", "resume "+spec.Name+": revoked")
 		refuse(w, ReasonRevoked, "worker "+spec.Name+" is revoked", http.StatusForbidden)
-		return
-	}
-	if !b.moveImage(ctx, w, spec, actor) {
 		return
 	}
 	// Stage a fresh ticket BEFORE resuming: a worker past its leaf lifetime
@@ -926,11 +926,11 @@ func (b *Broker) recordImageOK(ctx context.Context, w http.ResponseWriter, spec 
 		refuse(w, ReasonNoRecord, "worker "+spec.Name+" no longer has a record; nothing was changed. Start it instead: `lever worker start "+spec.Name+"`", http.StatusNotFound)
 		return false
 	}
-	if comingUp(a.Phase) {
-		return true
+	if comingUp(a.Phase) || verb == "resume" && agentrt.PhaseLabel(a.Phase) == agentrt.PhaseRunning {
+		return true // it is not started on its image again (moveImage)
 	}
-	if _, why := b.imageMove(ctx, spec, a.Image); why != "" {
-		b.refuseImage(w, spec, actor, verb, why)
+	if _, no := b.imageMove(ctx, spec, a.Image); no != nil {
+		b.refuseImage(w, spec, actor, verb, no)
 		return false
 	}
 	return true

@@ -46,7 +46,7 @@ func checkAgentImages(ctx context.Context, project string, app *config.App, spaw
 		sources[w.Name] = source{image: app.WorkerAgentImage(w)}
 	}
 	for _, a := range spawned.Agents {
-		if a.State == broker.AgentDestroyed {
+		if a.State == broker.AgentDestroyed || a.IsCommand() { // a command run starts once
 			continue
 		}
 		s := source{}
@@ -70,7 +70,7 @@ func checkAgentImages(ctx context.Context, project string, app *config.App, spaw
 		}
 		return v
 	}
-	var running, stuck, moves, drifted []string
+	var running, stuck, gone, moves, drifted []string
 	n := 0
 	for _, a := range agents {
 		s, ok := sources[a.Slug]
@@ -82,6 +82,8 @@ func checkAgentImages(ctx context.Context, project string, app *config.App, spaw
 		old := abi != "" && abi != want
 		named := fmt.Sprintf("%s (%s, jail ABI %s)", a.Slug, a.Image, abi)
 		switch {
+		case old && s.image == "":
+			gone = append(gone, named)
 		case old && abiOf(s.image) != want:
 			stuck = append(stuck, named)
 		case old && agentrt.PhaseLabel(a.Phase) == agentrt.PhaseRunning:
@@ -107,11 +109,12 @@ func checkAgentImages(ctx context.Context, project string, app *config.App, spaw
 		}
 	}
 	say(stuck, "on an image built for another lever, and so is the one config names, or it is not loaded", "rebuild the images config names for this lever and run `lever start`; then suspend and resume each agent")
+	say(gone, "on an image built for another lever, and their template is no longer in config", "put the template back, or `lever agent destroy NAME`")
 	say(running, "running on an image built for another lever (this one has jail ABI "+want+"), so they may not work", "`lever worker suspend NAME`, then `lever worker resume NAME`: it moves to the image config names now, on its conversation")
 	say(moves, "not running, and moving to the image config names at their next start", "")
 	say(drifted, "not on the image their template names now", "suspend each, then `lever agent update NAME` and resume it (see Moving a long-lived agent to a new image)")
 	if len(detail) == 0 {
 		return checkResult{check, true, fmt.Sprintf("%d agent(s) on images that fit this lever", n), ""}
 	}
-	return checkResult{check, len(stuck)+len(running) == 0, strings.Join(detail, "; "), strings.Join(fix, "; ")}
+	return checkResult{check, len(stuck)+len(gone)+len(running) == 0, strings.Join(detail, "; "), strings.Join(fix, "; ")}
 }

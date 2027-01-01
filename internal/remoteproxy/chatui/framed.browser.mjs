@@ -34,6 +34,8 @@ const op = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 let write = false;
 let far = true;
 let shared = false; // someone else is in the room with w3
+let unread = 0;
+let signedOut = false;
 const agents = () => ({ login: 'op@x', handle: 'op', tier: 'operator', newConversation: true, terminal: true,
   files: { uploads: true, maxBytes: 1000, extensions: ['txt'] },
   agents: [{ name: 'w1', role: 'worker', label: '', access: 'message', state: 'running', activity: 'question' }],
@@ -41,7 +43,7 @@ const agents = () => ({ login: 'op@x', handle: 'op', tier: 'operator', newConver
   frame: { sites: [site], write } });
 const rooms = () => ({ rooms: [
   { id: id(1), name: 'direct', shape: 'direct', canPost: true, notes: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, op] },
-  { id: id(2), name: 'core', shape: 'group', source: 'config', canPost: true, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w2', state: 'running' }, op] },
+  { id: id(2), name: 'core', shape: 'group', source: 'config', canPost: true, unread, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'agent', name: 'w2', state: 'running' }, op] },
   ...(far ? [{ id: id(3, LAB), name: `hub-${'0'.repeat(16)}-${'0'.repeat(32)}`, shape: 'group', source: 'hub', shared: true, label: 'Lab', canPost: true, members: [op, ...(shared ? [{ kind: 'user', handle: 'ann', tier: 'operator', login: 'ann@x' }] : []), { kind: 'agent', name: 'w3', instance: LAB, instanceName: 'Lab' }] }] : [])] });
 const text = (room) => ({ [id(1)]: 'T12 and T13, from w1', [id(2)]: 'the core room', [id(3, LAB)]: 'far words' })[room];
 const posts = [];
@@ -50,7 +52,7 @@ const posts = [];
 // frame of this test's local address would be refused before its policy counts.
 const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--disable-features=LocalNetworkAccessChecks'] });
 const errors = [];
-async function open(path, outer = site, size = { width: 1200, height: 800 }) {
+async function open(path, outer = site, size = { width: 1200, height: 800 }, outerPage = '/board') {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: size });
   await ctx.addInitScript(() => {
     window.__violations = [];
@@ -58,15 +60,16 @@ async function open(path, outer = site, size = { width: 1200, height: 800 }) {
   });
   await ctx.route((url) => !url.href.startsWith(base), (route) => {
     const u = new URL(route.request().url());
-    const body = u.pathname === '/board' ? `<!doctype html><title>Board</title><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style><iframe id="f" src="${base}${path}"></iframe>` : `<!doctype html><title>elsewhere</title>${u.href}`;
+    const body = u.pathname === '/signal' ? `<!doctype html><title>Board</title><script>window.got = []; addEventListener('message', (e) => got.push({ origin: e.origin, source: e.source === document.getElementById('f').contentWindow, data: e.data }));</script><iframe id="f" hidden src="${base}${path}"></iframe>` : u.pathname === '/board' ? `<!doctype html><title>Board</title><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style><iframe id="f" src="${base}${path}"></iframe>` : `<!doctype html><title>elsewhere</title>${u.href}`;
     return route.fulfill({ status: 200, contentType: 'text/html', body });
   });
   await ctx.route(`${base}/lever/api/**`, (route) => {
     const p = new URL(route.request().url()).pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (p === '/lever/api/agents') return json(agents());
-    if (p === '/lever/api/rooms') return json(rooms());
-    if (p === '/lever/api/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'retry: 60000\n\n' });
+    if (p === '/lever/api/rooms') return signedOut ? json({ error: 'signed out' }, 401) : json(rooms());
+    // For the signal the stream comes up again and again: each time it reads the list.
+    if (p === '/lever/api/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `retry: ${outerPage === '/signal' ? 200 : 60000}\n\n` });
     const m = /^\/lever\/api\/rooms\/([^/]+)\/(\w+)$/.exec(p);
     if (m && m[2] === 'messages' && route.request().method() === 'POST') {
       posts.push(JSON.parse(route.request().postData()).text);
@@ -81,8 +84,8 @@ async function open(path, outer = site, size = { width: 1200, height: 800 }) {
   const failed = [];
   page.on('requestfailed', (r) => failed.push(`${r.url()} ${r.failure().errorText}`));
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(`${outer}/board`);
-  const f = await (await page.waitForSelector('#f')).contentFrame();
+  await page.goto(`${outer}${outerPage}`);
+  const f = await (await page.waitForSelector('#f', { state: 'attached' })).contentFrame();
   return { ctx, page, f, failed };
 }
 const shown = (f, sel) => f.$eval(sel, (n) => n.getClientRects().length > 0);
@@ -164,6 +167,33 @@ for (const [name, size] of [['wide', { width: 1200, height: 700 }], ['narrow', {
   await reload();
   check('a room someone else joined is no longer it', await until(async () => (await f.textContent('#notice')).includes('no chat with w3') && !(await shown(f, '#composer')) && !(await f.textContent('#list')).includes('far words')));
   await ctx.close();
+}
+
+// The unread signal, in a hidden frame.
+{
+  const signal = (outer) => open('/lever/embed/unread', outer, undefined, '/signal');
+  const { ctx, page, f } = await signal(site);
+  const got = () => page.evaluate(() => window.got);
+  const last = async (v) => (await got()).at(-1)?.data.unread === v;
+  check('signal: nothing unread', await until(() => last(false)), await got());
+  unread = 2;
+  check('signal: something unread', await until(() => last(true)), await got());
+  unread = 0;
+  check('signal: and read', await until(() => last(false)), await got());
+  signedOut = true;
+  await new Promise((r) => setTimeout(r, 700));
+  const n = (await got()).length;
+  await new Promise((r) => setTimeout(r, 1200));
+  const all = await got();
+  check('signal: nothing once signed out', all.length === n, [n, all.length]);
+  signedOut = false;
+  check('signal: one word, from the frame', all.every((m) => m.origin === base && m.source && JSON.stringify(Object.keys(m.data).sort()) === '["type","unread"]' && m.data.type === 'lever-unread'), all.slice(0, 2));
+  check('signal: no policy violation', await clean(f), await f.evaluate(() => window.__violations));
+  await ctx.close();
+  const bad = await signal('https://evil.example');
+  await until(async () => bad.failed.some((x) => x.includes('/lever/embed/unread') && x.includes('BLOCKED_BY_RESPONSE')));
+  check('signal: none for a site not listed', bad.failed.length > 0 && (await bad.page.evaluate(() => window.got.length)) === 0, bad.failed);
+  await bad.ctx.close();
 }
 check('no page error', errors.length === 0, errors);
 

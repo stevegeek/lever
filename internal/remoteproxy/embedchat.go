@@ -21,7 +21,19 @@ import (
 // frame, and cannot read it. It could cover the frame and lead a click or a
 // key into it, which is why writing is a setting of its own.
 
-const chatFramePath = embedPrefix + "chat"
+const (
+	chatFramePath = embedPrefix + "chat"
+	// unreadPath is the unread signal: an empty page for a hidden frame of
+	// the same sites. Its script tells the site around it whether the login
+	// has an unread message, and nothing else, by postMessage to the sites of
+	// remote.chat_origins alone.
+	unreadPath   = embedPrefix + "unread"
+	unreadScript = "/lever/embedunread.js"
+)
+
+var unreadAssets = map[string]pageAsset{
+	unreadScript: {"chatui/embedunread.js", "text/javascript; charset=utf-8"},
+}
 
 func (g *gate) chatFramesOn() bool { return len(g.cfg.ChatOrigins) > 0 }
 
@@ -34,6 +46,15 @@ func chatFrameRows() []route {
 		{method: "GET", pattern: chatFramePath + "/{instance}/{member}", act: ActFrame, on: on, serve: func(g *gate, c *call) {
 			g.serveChatFrame(c, g.chat.framedOne)
 		}},
+		{method: "GET", pattern: unreadPath, act: ActFrame, on: on, serve: func(g *gate, c *call) {
+			prefix, _ := frontPrefix(c.r)
+			c.w.Header().Del("X-Frame-Options")
+			g.serveFile(c.w, c.r, c.line, g.chat.unread,
+				documentCSP(g.cfg.ServeHost, prefix, []string{"/lever/base.js", unreadScript}, strings.Join(g.cfg.ChatOrigins, " "), false))
+		}},
+		{method: "GET", pattern: unreadScript, act: ActFrame, on: on, serve: func(g *gate, c *call) {
+			g.serveAsset(c.w, c.r, c.line, c.login)
+		}},
 	}
 }
 
@@ -44,9 +65,10 @@ func (g *gate) serveChatFrame(c *call, f chatFile) {
 	g.serveFile(c.w, c.r, c.line, f, chatCSP(g.cfg.ServeHost, prefix, false, strings.Join(g.cfg.ChatOrigins, " ")))
 }
 
-// chatFramePage reports the path of a framed chat. p is the decoded path.
+// chatFramePage reports the path of a framed chat or of the unread signal. p
+// is the decoded path.
 func chatFramePage(p string) bool {
-	return slices.ContainsFunc(chatFrameRows(), func(r route) bool {
+	return p != unreadScript && slices.ContainsFunc(chatFrameRows(), func(r route) bool {
 		_, _, ok := matchPattern(r.pattern, p)
 		return ok
 	})

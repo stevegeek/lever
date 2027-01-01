@@ -258,6 +258,28 @@ remote:
   [above](#an-agents-terminal-in-place). Give the other page an ordinary link to `<base_url>/lever/chat` too.
 - `lever doctor` has a *chat frames* row with the addresses.
 
+#### A mark for unread messages
+
+The other page can show a mark of its own while you have unread messages. It holds `<base_url>/lever/embed/unread`, an
+empty page, in a hidden frame, and gets a message from it:
+
+```js
+// For <iframe id="lever-unread" hidden src="https://chat.example.com/lever/embed/unread"></iframe>,
+// in a script that stands before it.
+addEventListener('message', (e) => {
+  const frame = document.getElementById('lever-unread');
+  if (e.origin !== 'https://chat.example.com' || !frame || e.source !== frame.contentWindow) return;
+  if (e.data.type === 'lever-unread') showMark(e.data.unread); // true or false
+});
+```
+
+- The message is `{type: "lever-unread", unread: true}`, or `false`. It comes when the frame has loaded, within about a second of a
+  change, and every 30 seconds while the page shows, so the same value can come again.
+- **It says nothing else:** no number, room, name or text. Only the `chat_origins` get it.
+- With no login at the chat, or while the chat cannot be reached, no message comes. Show no mark before the first one, and keep the last
+  value after it.
+- It is for operators, as the framed chat is. The unread messages are those the chat page itself counts for you.
+
 #### Writing from the other page
 
 By default you can only read in the frame. With `remote.chat_writing: true` the message box is there too.

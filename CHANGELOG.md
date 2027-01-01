@@ -12,6 +12,8 @@ version bump moves the block under the new version heading.
 - **Chat hooks: `all_rooms: true`**, instead of `rooms`, lets a hook read every room on the chat page, so that its links
   show in direct chats and new rooms too. Until now each room had to be listed, a direct chat by its id. Off by default,
   and a room with a contact still needs `contacts: true`.
+- **A page in `remote.chat_origins` can show that you have unread messages.** It holds `/lever/embed/unread` in a hidden
+  frame, which tells it yes or no and nothing else ([how](/hub/#a-mark-for-unread-messages)).
 
 ### Fixed
 

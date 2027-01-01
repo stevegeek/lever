@@ -348,7 +348,7 @@ func TestMarkupSinkRuleOpen(t *testing.T) {
 // The page shows agent text on the operator's origin, so its script may only
 // ever write text.
 func TestChatPageHasNoMarkupSink(t *testing.T) {
-	for _, name := range []string{"chatui/base.js", "chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/farview.js", "chatui/attach.js", "chatui/fileview.js", "chatui/file.js", "chatui/embedpanel.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/base.js", "chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/farview.js", "chatui/attach.js", "chatui/fileview.js", "chatui/file.js", "chatui/embedpanel.js", "chatui/embedunread.js", "chatui/sw.js"} {
 		b, err := chatUI.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -373,7 +373,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Error("sw.js must call openWindow( exactly once")
 	}
 	// The one method named open is attach.js's upload XMLHttpRequest.
-	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/farview.js", "chatui/fileview.js", "chatui/file.js", "chatui/embedpanel.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/farview.js", "chatui/fileview.js", "chatui/file.js", "chatui/embedpanel.js", "chatui/embedunread.js", "chatui/sw.js"} {
 		b, _ := chatUI.ReadFile(name)
 		if m := regexp.MustCompile(`\.\s*open\s*\(`).Find(b); m != nil {
 			t.Errorf("%s contains %q: no script but attach.js calls a method named open", name, m)
@@ -698,7 +698,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "agentpanel.js,apple-touch-icon.png,attach.js,base.js,chat.css,chat.html,chat.js,chatcore.js,embed.css,embedpanel.html,embedpanel.js,embedterminal.html,farview.js,file.html,file.js,fileview.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sidecol.js,sw.js," +
+	want := "agentpanel.js,apple-touch-icon.png,attach.js,base.js,chat.css,chat.html,chat.js,chatcore.js,embed.css,embedpanel.html,embedpanel.js,embedterminal.html,embedunread.html,embedunread.js,farview.js,file.html,file.js,fileview.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sidecol.js,sw.js," +
 		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)

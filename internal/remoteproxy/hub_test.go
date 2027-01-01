@@ -67,6 +67,8 @@ func TestHubRouteTable(t *testing.T) {
 		"GET /lever/view/{room}/{message}/{n}",
 		"GET /lever/file/{room}/{message}/{n}",
 		"GET " + chatFramePath,
+		"GET " + unreadPath,
+		"GET " + unreadScript,
 		"GET " + chatFramePath + "/{instance}/{member}",
 		"GET " + chatSWPath,
 		"GET " + pushKeyPath,

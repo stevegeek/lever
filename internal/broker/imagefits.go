@@ -19,6 +19,12 @@ import (
 // started. An image with no ABI label, or one that cannot be read, is not
 // judged.
 
+// ImageLabeler is a runtime that can read a label of an image the guest
+// holds: "" when the image has no such label.
+type ImageLabeler interface {
+	ImageLabel(ctx context.Context, image, label string) (string, error)
+}
+
 // imageRefusal is a start refused for the agent's image.
 type imageRefusal struct {
 	why, reason string
@@ -29,7 +35,7 @@ type imageRefusal struct {
 // stays on its own, else the one to move to. A refusal says why it cannot
 // start.
 func (b *Broker) imageMove(ctx context.Context, spec WorkerSpec, image string) (to string, no *imageRefusal) {
-	l, ok := b.runtime.(agentrt.ImageLabeler)
+	l, ok := b.runtime.(ImageLabeler)
 	if !ok || image == "" {
 		return "", nil
 	}

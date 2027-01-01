@@ -22,7 +22,7 @@ func remoteHooks(app *config.App, log io.Writer) []remoteproxy.ChatHook {
 	var mu sync.Mutex
 	var out []remoteproxy.ChatHook
 	for _, h := range app.Chat.Hooks {
-		out = append(out, remoteproxy.ChatHook{Rooms: h.Rooms, Contacts: h.Contacts, Book: &chathook.Book{
+		out = append(out, remoteproxy.ChatHook{Rooms: h.Rooms, AllRooms: h.AllRooms, Contacts: h.Contacts, Book: &chathook.Book{
 			Client: hookClient(h),
 			Report: func(err error, dropped int) {
 				mu.Lock()
@@ -51,7 +51,11 @@ func checkChatHooks(ctx context.Context, app *config.App) checkResult {
 	ok := true
 	var parts []string
 	for _, h := range app.Chat.Hooks {
-		s := fmt.Sprintf("%s reads %s", h.Name, strings.Join(h.Rooms, ", "))
+		reads := strings.Join(h.Rooms, ", ")
+		if h.AllRooms {
+			reads = "every room"
+		}
+		s := fmt.Sprintf("%s reads %s", h.Name, reads)
 		if h.Contacts {
 			s += " (with contacts too)"
 		}

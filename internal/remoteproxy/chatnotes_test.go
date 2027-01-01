@@ -179,6 +179,33 @@ func TestHookRoomsByName(t *testing.T) {
 	}
 }
 
+// all_rooms: every room of any owner, but a retired one, and one with a
+// contact only with contacts: true.
+func TestHookAllRooms(t *testing.T) {
+	_, hook := startHook(t, nil, false)
+	hook.AllRooms = true
+	g := newTestHandler(Config{AllowedUsers: []string{chatOp, "c@x"}, Operators: []string{chatOp}, Hooks: []ChatHook{hook}}).(*gate)
+	for _, contacts := range []bool{false, true} {
+		g.cfg.Hooks[0].Contacts = contacts
+		for source, want := range map[string]int{"config": 1, "page": 1, "hub": 1, "": 1, "retired": 0} {
+			rm := ChatRoom{ID: roomCore, Source: source}
+			if hooks, _ := g.hooksOf(chatOp, &rm); len(hooks) != want {
+				t.Errorf("source %q: %d hooks", source, len(hooks))
+			}
+			if !contacts {
+				want = 0
+			}
+			if hooks, _ := g.hooksOf("c@x", &rm); len(hooks) != want {
+				t.Errorf("source %q, read by a contact, contacts %v: %d hooks", source, contacts, len(hooks))
+			}
+			rm.Contacts = true
+			if hooks, _ := g.hooksOf(chatOp, &rm); len(hooks) != want {
+				t.Errorf("source %q, with a contact, contacts %v: %d hooks", source, contacts, len(hooks))
+			}
+		}
+	}
+}
+
 // A service that fails costs the page nothing but the links.
 func TestRoomNotesWhenTheServiceFails(t *testing.T) {
 	fc := newFakeChat()

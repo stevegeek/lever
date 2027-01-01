@@ -26,6 +26,10 @@ func TestChatHooks(t *testing.T) {
 	if h.Socket != filepath.Join(app.InstanceDir(), "run/hook.sock") || h.Contacts || fmt.Sprint(h.LinkURLs()) != "[https://work.example/t/]" {
 		t.Fatalf("%+v", h)
 	}
+	app, err = load(hookRemote, strings.Replace(goodHook, "rooms: [core]", "all_rooms: true", 1))
+	if err != nil || !app.Chat.Hooks[0].AllRooms {
+		t.Errorf("all_rooms: %v", err)
+	}
 	with := func(old, now string) string { return strings.Replace(goodHook, old, now, 1) }
 	for name, c := range map[string]struct{ hook, want string }{
 		"an unknown key":       {with("name:", "nam:"), "nam"},
@@ -33,6 +37,8 @@ func TestChatHooks(t *testing.T) {
 		"in the tree":          {with("run/hook.sock", "ws/hook.sock"), "inside the mounted tree"},
 		"no socket":            {with("run/hook.sock", `""`), "socket"},
 		"no room":              {with("[core]", "[]"), "rooms must name"},
+		"not all, and none":    {with("rooms: [core]", "all_rooms: false"), "rooms must name"},
+		"all and some":         {with("rooms: [core]", "rooms: [core], all_rooms: true"), "leave out rooms"},
 		"a room twice":         {with("[core]", "[core, core]"), "twice"},
 		"no link":              {with(`["https://work.example/t/"]`, "[]"), "links must hold"},
 		"a link to a script":   {with("https://work.example/t/", "javascript:alert(1)//"), "links"},

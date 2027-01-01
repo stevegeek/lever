@@ -18,8 +18,10 @@ type ChatHook struct {
 	// Socket is the Unix socket the service listens on, outside the tree.
 	Socket string `yaml:"socket"`
 	// Rooms are the rooms it reads: the name of a room of this instance, or
-	// a room id. There is no way to name them all.
+	// a room id.
 	Rooms []string `yaml:"rooms"`
+	// AllRooms, instead of Rooms, is every room of the chat page.
+	AllRooms bool `yaml:"all_rooms"`
 	// Links are the addresses its links must start with.
 	Links []string `yaml:"links"`
 	// Contacts lets it read a named room while the room holds a contact.
@@ -33,7 +35,7 @@ const (
 	maxHookRoomChars = 200
 )
 
-var chatHookKeys = []string{"name", "socket", "rooms", "links", "contacts"}
+var chatHookKeys = []string{"name", "socket", "rooms", "all_rooms", "links", "contacts"}
 
 // UnmarshalYAML refuses unknown keys.
 func (h *ChatHook) UnmarshalYAML(n *yaml.Node) error {
@@ -74,8 +76,11 @@ func (a *App) validateChatHooks() error {
 		if err := voice.CheckSocketPath(h.Socket); err != nil {
 			return fmt.Errorf("config: %s: %w", key, err)
 		}
-		if len(h.Rooms) == 0 || len(h.Rooms) > maxHookRooms {
-			return fmt.Errorf("config: %s.rooms must name 1 to %d rooms it may read, each by its name or its id", key, maxHookRooms)
+		if h.AllRooms && len(h.Rooms) > 0 {
+			return fmt.Errorf("config: %s has all_rooms: true, so leave out rooms", key)
+		}
+		if len(h.Rooms) == 0 && !h.AllRooms || len(h.Rooms) > maxHookRooms {
+			return fmt.Errorf("config: %s.rooms must name 1 to %d rooms it may read, each by its name or its id (or set all_rooms: true)", key, maxHookRooms)
 		}
 		for i, r := range h.Rooms {
 			if r == "" || len(r) > maxHookRoomChars || slices.Contains(h.Rooms[:i], r) {

@@ -29,6 +29,7 @@ import {
   roomPath,
   roomList,
   messageItem,
+  elsewhere,
   externalLink,
   linkParts,
   deliveryMarks,
@@ -390,6 +391,19 @@ test('segments: a chip for an agent of another instance, in either form, only wh
   for (const [text, to] of [['@dev@lab', []], ['@dev@far', ['dev@lab']], ['@dev@far', ['dev']], ['@dev', ['dev@lab', 'dev@far']],
     ['@dev@lab-', ['dev@lab']], ['@dev@lab@x', ['dev@lab']], ['a@dev@lab', ['dev@lab']], ['@de', ['dev@lab']]]) assert.deepEqual(seg(text, to), [text], text);
   assert.equal(segments('`@dev@lab`', new Set(['dev@lab']))[0].kind, 'code');
+});
+
+test('segments: someone here named in full by another instance gets a chip', () => {
+  const A = '22222222-2222-4222-8222-222222222222';
+  const r = room({ members: [ME, { kind: 'agent', name: 'boss' }, { kind: 'agent', name: 'dev', instance: A, instanceName: 'Lab' }] });
+  const far = { fromKind: 'remote', instance: 'Other' };
+  const seg = (m, text, to) => segments(text, new Set(to), elsewhere(m, r)).map((s) => (s.kind === 'mention' ? `${s.text}=${s.name}` : s.text));
+  assert.deepEqual(seg(far, '@Me@hub and @boss@hub: hi', ['me', 'boss']), ['@Me@hub=me', ' and ', '@boss@hub=boss', ': hi']);
+  // Not one that was not addressed, nor one of another instance by any of its names.
+  for (const [text, to] of [['@me@hub', ['boss']], ['@me@lab', ['me']], ['@me@2222222222224222', ['me']]]) assert.deepEqual(seg(far, text, to), [text]);
+  // A message written here names only others in full.
+  assert.deepEqual(seg({ fromKind: 'agent', from: 'boss' }, '@me@hub', ['me']), ['@me@hub']);
+  assert.deepEqual([...elsewhere({ fromKind: 'remote', instance: '' }, null)], ['']);
 });
 
 test('the completer: where a name may start, which names, and the pick', () => {

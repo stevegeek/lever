@@ -1263,7 +1263,7 @@ func (b *Broker) sweepLocked(slug string) (keep []queuedMsg, held uint64, ok boo
 	}
 	for _, m := range waiting {
 		if b.queue.expired(m, now) {
-			b.dropQueuedAs(m, "it waited "+b.queue.cfg.Expiry.String()+", the queue's expiry, and the recipient did not run or had a question in its terminal", msgstore.StateExpired)
+			b.dropQueuedAs(m, "it waited "+b.queue.cfg.Expiry.String()+", the queue's expiry, and the recipient did not run, had a question in its terminal, or could not take it", msgstore.StateExpired)
 			continue
 		}
 		if why := b.queuedStillAllowed(m); why != "" {
@@ -1400,7 +1400,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 	defer unlock()
 	defer b.queue.sendDone(m)
 	slug := m.Slug
-	if errors.Is(err, errNotRecorded) || errors.Is(err, errPaneWait) || errors.Is(err, agentrt.ErrQuestion) {
+	if errors.Is(err, errNotRecorded) || notTaken(err) {
 		// Nothing left: the message waits again. When its file cannot be
 		// renamed back, the next sweep tries again (notSent), and does not
 		// take it for an interrupted send.

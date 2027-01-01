@@ -177,16 +177,17 @@ func (r *Runtime) runningContainer(ctx context.Context, rec Record, cname string
 // awaitReady waits, in windows of at most readyWindowMax, until claude in
 // container id reports ready, or until ctx's deadline less readyReserve. A
 // container podman no longer knows is ErrNotRunning; no readiness in time,
-// or a claude with no readiness hook, is ErrNotReady. Every answer is the
+// or a claude with no readiness hook, is ErrNotReady (ErrNoAnswer when the
+// last wait got no answer from the container). Every answer is the
 // agent's word, and claims nothing beyond that claude started.
 func awaitReady(ctx context.Context, p jail.AgentProbe, id string) error {
 	dl, _ := ctx.Deadline()
 	end := dl.Add(-readyReserve)
-	why := "no answer"
+	notReady := agentrt.ErrNoAnswer
 	for {
 		window := min(readyWindowMax, time.Until(end))
 		if window < 200*time.Millisecond {
-			return fmt.Errorf("%w (%s)", agentrt.ErrNotReady, why)
+			return notReady
 		}
 		call := time.Now()
 		st, err := p.AwaitClaudeReady(ctx, id, window)
@@ -197,7 +198,10 @@ func awaitReady(ctx context.Context, p jail.AgentProbe, id string) error {
 		case errors.Is(err, jail.ErrNoContainer):
 			return agentrt.ErrNotRunning
 		case err != nil:
-			why = jail.ProbeErrorClass(err)
+			notReady = fmt.Errorf("%w (%s)", agentrt.ErrNotReady, jail.ProbeErrorClass(err))
+			if errors.Is(err, jail.ErrProbeTimedOut) {
+				notReady = agentrt.ErrNoAnswer
+			}
 		case st == jail.ClaudeReadyYes:
 			return nil
 		case st == jail.ClaudeReadyNoHook:
@@ -205,9 +209,9 @@ func awaitReady(ctx context.Context, p jail.AgentProbe, id string) error {
 			// the claude-ready hook.
 			return fmt.Errorf("%w (no claude-ready hook)", agentrt.ErrNotReady)
 		case st == jail.ClaudeReadyPaneGone:
-			why = "no live claude pane"
+			notReady = fmt.Errorf("%w (no live claude pane)", agentrt.ErrNotReady)
 		default:
-			why = "claude has not reported ready"
+			notReady = fmt.Errorf("%w (claude has not reported ready)", agentrt.ErrNotReady)
 		}
 		if wait := readyPace - time.Since(call); wait > 0 {
 			t := time.NewTimer(wait)

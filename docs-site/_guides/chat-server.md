@@ -663,11 +663,18 @@ else of its sender was in that minute.
 them, or the server holds them back, their numbers are missing: the broker counts them for each room
 since it started, and `lever doctor`'s `chat` row shows the counts.
 
+**An agent that cannot take a message now.** When the agent runs but its container is slow to answer, its
+claude has not reported ready, or someone types in its web terminal, the message waits and is tried again
+every 30 seconds, for up to 10 minutes. Later messages wait behind it, so the order is kept. After that it
+is marked failed, the sender's page offers a retry, and the agent's next message in the room says that an
+earlier one was not delivered. A delivery that may have arrived is never made again.
+
 **After a restart, or for a room new to the broker**, the first look reads back at most 4 pages (200
 rows) and 72 hours. A message to an agent still within 10 minutes is delivered; an older one is marked
 `expired` and the sender's page offers a retry; one from before the agent's read bound in the room is
-marked `expired` and never delivered. Older messages get no state. The audit lines for messages not
-delivered (over a rate, the agent not running or not ready, the operator record full) are written once
+marked `expired` and never delivered. Older messages get no state. An operator's message that was
+waiting for its agent when the broker stopped is marked failed. The audit lines for messages not
+delivered (over a rate, the agent not running, the operator record full) are written once
 per room and reason each 10 minutes, with a count.
 
 A message an agent or a person posts without an `@` mention goes to the whole room. To address one agent

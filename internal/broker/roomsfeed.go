@@ -32,7 +32,8 @@ package broker
 // wakes the agent only with join.wake; a row this broker first sees older
 // than sharedMaxSkew gets the state expired, which the sender's page
 // offers to retry. Any other row of another instance is information: it is
-// pasted to a running agent only, never queued, never a wake. Every
+// pasted to a running agent only, never queued, never a wake. One the
+// running agent cannot take now waits in memory (heldrows.go). Every
 // delivery is in the sent ledger, which is how chat_history shows it.
 
 import (
@@ -105,6 +106,7 @@ func (r *recordRooms) feedRooms() []feedRoom {
 func (b *Broker) roomsFeedPass(ctx context.Context) {
 	f := &b.shared
 	live := map[string]bool{}
+	b.retryHeld()
 	for _, fr := range b.recRooms.feedRooms() {
 		live[fr.id] = true
 		b.pollRecordRoom(ctx, fr)
@@ -472,6 +474,13 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		switch b.operatorAdmit(m.ID, m.Time) {
 		case seenRepeat:
 			f.drop(fr.id, "repeat")
+			// One that waited in memory when this broker stopped (heldrows.go):
+			// its sender sees that it did not arrive.
+			for _, q := range to {
+				if !handled(m.States[r.idParty(q).String()]) {
+					b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateFailed)
+				}
+			}
 			return
 		case seenNot:
 			// Delivered as information without the instance's rate or the
@@ -489,22 +498,16 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		return
 	}
 	for _, q := range to {
-		deliver := func(ctx context.Context) {
-			if queues {
-				b.deliverRemoteOperator(ctx, fr, inst, from.Name, m, q)
-				return
-			}
-			b.deliverForeign(ctx, fr.key, fr.id, inst, from, operator, m, q, nil)
-		}
+		row := &foreignRow{fr: fr, inst: inst, from: from, operator: operator, queues: queues, m: m, to: q}
 		if len(m.Files) == 0 {
-			deliver(ctx)
+			b.deliverOrHold(ctx, row)
 			continue
 		}
 		// Files take their time: the feed goes on without waiting.
 		b.webQueue.jobs.Add(1)
 		go func() {
 			defer b.webQueue.jobs.Done()
-			deliver(b.background())
+			b.deliverOrHold(b.background(), row)
 		}()
 	}
 }
@@ -531,21 +534,22 @@ func markerLogin(login string) string {
 // deliverRemoteOperator delivers a pinned operator's message in this
 // instance's remote/ room with that instance as a local operator's post is
 // (deliverRoom): pasted now to a running agent, else queued with ledger
-// kind remote:<instance>/<login>, and woken only with join.wake.
-func (b *Broker) deliverRemoteOperator(ctx context.Context, fr feedRoom, inst, login string, m msgstore.Message, to rooms.Party) {
+// kind remote:<instance>/<login>, and woken only with join.wake. True is
+// deliverForeign's.
+func (b *Broker) deliverRemoteOperator(ctx context.Context, r *foreignRow) (again bool) {
+	fr, inst, login, m, to := r.fr, r.inst, r.from.Name, r.m, r.to
 	kind := sentledger.RemotePersonKind(inst, login, true)
 	cn, slug, _, ok := b.identity(to.Name)
 	if kind == "" || !ok {
 		b.setState(fr.id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
-		return
+		return false
 	}
 	phase := b.phases([]rooms.Party{to})[to.Name]
 	if phase == agentrt.PhaseRunning {
-		b.deliverForeign(ctx, fr.key, fr.id, inst, ids.Party{Kind: ids.KindUser, Instance: inst, Name: login}, true, m, to,
-			func() { b.queueRemoteOperator(fr, inst, login, m, to, cn, slug, phaseQuestion) })
-		return
+		return b.deliverForeign(ctx, r, func() { b.queueRemoteOperator(fr, inst, login, m, to, cn, slug, phaseQuestion) })
 	}
 	b.queueRemoteOperator(fr, inst, login, m, to, cn, slug, phase)
+	return false
 }
 
 // queueRemoteOperator is deliverRemoteOperator's queue.

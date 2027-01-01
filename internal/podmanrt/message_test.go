@@ -230,6 +230,16 @@ func TestMessageNotReady(t *testing.T) {
 		}
 	}
 
+	// A container too slow to answer is told from a claude that is not ready.
+	slow := newPaneRunner(runningPS(rec))
+	slow.ready = func(string) (proc.Result, error) { return proc.Result{Code: 124}, errors.New("exit status 124") }
+	sctx, scancel := context.WithTimeout(context.Background(), time.Second)
+	defer scancel()
+	err := msgRuntime(t, slow, rec).Message(sctx, agentrt.MsgOpts{To: "worker", Body: "x"})
+	if !errors.Is(err, agentrt.ErrNoAnswer) || !errors.Is(err, agentrt.ErrNotReady) || strings.Contains(err.Error(), "claude") {
+		t.Fatalf("a slow container: %v", err)
+	}
+
 	// A question that comes before the start hook is named.
 	asks := newPaneRunner(runningPS(rec))
 	asks.ready = func(string) (proc.Result, error) { return proc.Result{Stdout: "pending\n"}, nil }

@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-beta.5] - 2027-01-01
+
 ### Upgrade
 
 - **Rebuild the agent images:** the jail ABI is now 44. Then restart each instance (`lever stop && lever start`) and each

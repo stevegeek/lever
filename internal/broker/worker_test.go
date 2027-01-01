@@ -1165,10 +1165,10 @@ func TestWorkerResumeVerbWaitsUntilRunning(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"phase":"running"`) {
 		t.Fatalf("status = %d (%s), want 200 running", rec.Code, rec.Body.String())
 	}
-	// One observe-first read, the image check, two "resumed" readings, then
-	// the running one.
-	if rt.listCalls != 5 {
-		t.Fatalf("List calls = %d, want 5 (the verb must poll past the interim phase)", rt.listCalls)
+	// One observe-first read, the image check, the image move's read, two
+	// "resumed" readings, then the running one.
+	if rt.listCalls != 6 {
+		t.Fatalf("List calls = %d, want 6 (the verb must poll past the interim phase)", rt.listCalls)
 	}
 
 	// A worker that never leaves the interim phase is an error that names it.

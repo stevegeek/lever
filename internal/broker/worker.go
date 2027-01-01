@@ -901,6 +901,9 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 	}
 	b.resetReenrolTries(spec.Name)
 	b.audit("worker", actor, "allow", "resume "+spec.Name)
+	if b.queue != nil {
+		b.queue.takes(spec.Name)
+	}
 	// The queued messages go out once the caller lets go of the worker.
 	b.afterResume(spec.Name)
 	writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})

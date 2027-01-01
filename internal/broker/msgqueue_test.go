@@ -1220,7 +1220,7 @@ func TestQueueWakeOfAnAgentTheManagerDoesNotReach(t *testing.T) {
 	if rec.Code != http.StatusForbidden || e.b.queue.count(theirs) != 0 {
 		t.Fatalf("%d %s, %d queued", rec.Code, rec.Body, e.b.queue.count(theirs))
 	}
-	if why := e.b.wakeRefusal(context.Background(), "test-manager", theirs); !strings.Contains(why, "only the manager and the operator may wake") {
+	if _, why := e.b.wakeRefusal(context.Background(), "test-manager", theirs); !strings.Contains(why, "only the manager and the operator may wake") {
 		t.Fatalf("wake rule: %q", why)
 	}
 	e.b.queueJobs.Wait()
@@ -1543,6 +1543,7 @@ func TestRefusedWakeIsToldInTheRoom(t *testing.T) {
 		return strings.Join(out, "\n")
 	}
 	const waits = "scratch was not started, so the message waits for its next start"
+	const more = ". `lever worker resume scratch` on the host says more"
 
 	f := roomBroker(t, "suspended")
 	f.fleet.resumeErr = errors.New("podman: env SECRET=x")
@@ -1551,7 +1552,7 @@ func TestRefusedWakeIsToldInTheRoom(t *testing.T) {
 		t.Fatalf("a post that starts no agent: %q", got)
 	}
 	f.postAs(t, "op@x", "room:core", "@scratch hello", "k1", false)
-	if got := line(f, "room:core"); !strings.HasPrefix(got, waits+": ") || strings.Contains(got, "SECRET") || strings.Contains(got, "\n") {
+	if got := line(f, "room:core"); got != waits+": its start failed"+more {
 		t.Fatalf("a failed start: %q", got)
 	}
 
@@ -1568,8 +1569,15 @@ func TestRefusedWakeIsToldInTheRoom(t *testing.T) {
 	f = roomBroker(t, "suspended")
 	f.b.Revoke("scratch")
 	f.postAs(t, "op@x", "room:core", "@scratch hello", "k1", false)
-	if got := line(f, "room:core"); got != waits+": it is revoked" {
+	if got := line(f, "room:core"); got != waits+": it is revoked"+more {
 		t.Fatalf("a revoked agent: %q", got)
+	}
+
+	// A start of which nobody knows yet says nothing.
+	f = roomBroker(t, "suspended")
+	f.b.wakeTeller(queuedSend{slug: "scratch", waker: operatorActor, room: &queuedRoom{Room: "room:core"}})(ReasonNotLive)
+	if got := line(f, "room:core"); got != "" {
+		t.Fatalf("a start that may have worked: %q", got)
 	}
 
 	// A start that works says nothing.

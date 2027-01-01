@@ -1268,8 +1268,8 @@ update only agents it spawned.
 **When the Jail ABI changed** you need not do this. An agent on an image built for another Jail ABI might start and then
 not work, so its next resume, or the wake by a waiting message, first moves it to the image its
 template (a worker: its config) names now, on its conversation. When that image was built for another ABI too, or is not
-loaded, the agent is not started (`image-outdated`), its messages stay queued, and the answer, or a
-line in the chat room, says what to rebuild. `lever doctor`'s *agent images* row names every agent on such an image, and the spawned
+loaded, the agent is not started (`image-outdated`), its messages stay queued, and the answer says what
+to rebuild. In the chat, a line in the room says that the agent was not started, and why in a few words. `lever doctor`'s *agent images* row names every agent on such an image, and the spawned
 agents on another image than their template names.
 
 ### The agent's PATH

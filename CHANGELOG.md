@@ -30,6 +30,8 @@ version bump moves the block under the new version heading.
   that was not running also stays in the queue then, where it was dropped, and is tried again less and less often, 12
   times in all.
 - **`lever agent update` prints the image's name.** It was empty.
+- **Chat: when a message to a stopped agent cannot start it, a line in the room says so and why.** Until now the message
+  only stayed queued. In a room with a contact the line gives no reason, and a room with other instances gets no line.
 
 ## [2.0.0-beta.4] - 2027-01-01
 

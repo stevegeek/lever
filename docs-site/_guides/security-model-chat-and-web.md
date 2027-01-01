@@ -441,7 +441,8 @@ keeps the instance local.
 - **Chat hooks** (`chat.hooks`, off by default). A service of the operator's reads the messages of the rooms
   named for it, over a Unix socket that must be this user's or root's, in a directory nobody else can write to and outside
   the tree. It gets no credential. A room is matched by its id, or by name when it is this instance's own, so another
-  owner cannot name a room into a hook; one with a contact needs `contacts: true`. The page is read as the login that asks, so
+  owner cannot name a room into a hook; one with a contact needs `contacts: true`. With `all_rooms: true` it reads every room,
+  those that a pinned instance makes included. The page is read as the login that asks, so
   a hook shows nobody a message. Its answer can only link words a message already has, to addresses under `links`, with a line of
   plain text; each note is checked on the host, the page takes only web addresses, and the title is never markup. These links skip the "leaves
   Lever" question, since the operator listed where they go. A message's text is still an agent's: the service must treat it as untrusted input.

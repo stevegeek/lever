@@ -512,6 +512,19 @@ const fullHandle = (m) => `${m.name}@${NAME.test(m.instanceName) ? m.instanceNam
 // never name another instance's agent alone (the server's longFormOnly).
 const LONG_FORM_ONLY = new Set(['all', 'channel', 'contact', 'everyone', 'here', 'lever', 'operator', 'room', 'you']);
 
+// elsewhere is what segments takes of that name for m: the names of the
+// other instances of the room. Not the writer's own name beside them: it
+// never names itself in full, and may call this instance what this one calls
+// it. undefined for a message written here.
+export function elsewhere(m, room) {
+  if (m.fromKind !== 'remote') return undefined;
+  const out = new Set();
+  for (const x of room ? room.members : []) {
+    if (x.kind === 'remote' && !(m.instance && x.instanceName === m.instance)) for (const n of [x.instanceName, x.instance.replaceAll('-', '').slice(0, 16)]) out.add(str(n).toLowerCase());
+  }
+  return out;
+}
+
 // handles are the names a message here may mention: every member's but the
 // reader's own, people without a handle left out. An agent of another
 // instance has its plain name when no other member has it, else its full
@@ -916,13 +929,18 @@ function lineParts(text, pos, body, onCode, onName, onText) {
 // 'block'|'mention', text}. A mention is a candidate whose name to holds
 // (to: lower-case names), its name that entry of to: a plain name also
 // stands for the one agent@instance of that name when to has no member of
-// that name. Any other candidate stays text. "\@" outside code
+// that name. elsewhere, for a message from another instance, is the names
+// (lower case) of every instance but this one: there name@instance with any
+// other instance stands for the plain name, since its writer names this
+// instance in full and to never does. Any other candidate stays text. "\@" outside code
 // is shown without its backslash; code is shown as written.
-export function segments(text, to) {
+export function segments(text, to, elsewhere) {
   const t = str(text);
   const out = [];
   const addressee = (name) => {
     if (to.has(name)) return name;
+    const [plain, instance] = name.split('@');
+    if (instance) return elsewhere && !elsewhere.has(instance) && to.has(plain) ? plain : '';
     const full = [...to].filter((n) => n.startsWith(`${name}@`));
     return full.length === 1 ? full[0] : '';
   };

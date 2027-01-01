@@ -398,7 +398,8 @@ chat:
 | `hooks` | list | no | `[]` | Your own services that add links to messages on the chat page ([chat hooks](/chat-hooks/)). At most 4. Needs `remote.enabled`. Also on a hub. |
 | `hooks[].name` | string | **yes** | - | The hook's name, sent with each call. Each once. |
 | `hooks[].socket` | path | **yes** | - | The Unix socket the service listens on, outside the tree, at most 103 bytes. It must belong to the user Lever runs as or to root, in a directory only they can write to; checked at each call. |
-| `hooks[].rooms` | list | **yes** | - | The rooms it reads, 1 to 64: the name of a room of this instance (`rooms` or one made on the page), or a room id. A room of two or of another instance is named by its id. |
+| `hooks[].rooms` | list | unless `all_rooms` | - | The rooms it reads, 1 to 64: the name of a room of this instance (`rooms` or one made on the page), or a room id. A room of two or of another instance is named by its id. |
+| `hooks[].all_rooms` | bool | no | `false` | Instead of `rooms`: let it read every room on the chat page, direct chats and rooms made later included. |
 | `hooks[].links` | list | **yes** | - | The addresses its links may start with, 1 to 16: `http` or `https`, ending in `/`. |
 | `hooks[].contacts` | bool | no | `false` | Let it read a room while the room holds a contact, who then sees its links too. |
 

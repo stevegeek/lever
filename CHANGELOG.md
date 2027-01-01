@@ -7,6 +7,18 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **Chat hooks: `all_rooms: true`**, instead of `rooms`, lets a hook read every room on the chat page, so that its links
+  show in direct chats and new rooms too. Until now each room had to be listed, a direct chat by its id. Off by default,
+  and a room with a contact still needs `contacts: true`.
+
+### Fixed
+
+- **Chat: a person or agent named in full, such as `@ana@hub`, is highlighted on their own instance's page too.** Only
+  the short name was. A person whose `handle` is not their login's name still gets no highlight in a message from another
+  instance.
+
 ## [2.0.0-beta.3] - 2026-12-31
 
 ### Upgrade

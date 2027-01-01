@@ -6,7 +6,7 @@ permalink: /chat-hooks/
 # Chat hooks
 
 A **chat hook** lets a service of your own add links to the messages on the chat page. The service
-reads the messages of the rooms you name and answers with words to link: a ticket number becomes a link
+reads the messages of the rooms you choose and answers with words to link: a ticket number becomes a link
 to your ticket system, with the ticket's title shown when you point at it. Lever knows nothing of what the
 words mean. It works on an instance's chat page and on [a hub's](/hub/).
 
@@ -21,6 +21,7 @@ chat:
     - name: tickets
       socket: /run/user/1000/tickets/hook.sock
       rooms: [core, "<room id>"]
+      # all_rooms: true      # every room, instead of rooms; read below first
       links: ["https://tickets.example.com/t/"]
 ```
 
@@ -29,11 +30,14 @@ Then restart the chat page: `lever apply` on an instance, or the hub's service. 
 
 ## What to know before you turn one on
 
-- **The service reads the messages** of the rooms you name, everybody's. Name only rooms it may read: there is no
-  way to name them all. A room of two is named by its id, and so is a room another instance owns. A room's name means
+- **The service reads the messages** of the rooms you name, everybody's. Name only rooms it may read.
+  A room of two has no name and is named by its id, and so is a room another instance owns. A room's name means
   only a room of this instance.
+- **`all_rooms: true`, instead of `rooms`, is every room on the chat page**, those made later included: your rooms, direct
+  chats, agents' own rooms, and rooms that an instance you added makes with yours. The service then reads what every operator
+  writes, so use it only for a service you trust with all of it.
 - **A room with a contact in it is left out** unless the hook has `contacts: true`. The contact then sees the links
-  and their titles too. A room that is no longer used is left out as well. Each call says whether the room holds a contact, so the service can leave titles out.
+  and their titles too. Once the contact has left, the hook reads the room, what the contact wrote included. A room that is no longer used is left out as well. Each call says whether the room holds a contact, so the service can leave titles out.
 - **Links go only where you say.** An address that does not start with an entry of `links` is dropped. Such a link opens
   at once, in a new tab, with no "This link leaves Lever" question: list only addresses you trust.
 - **The socket is the lock.** The service gets no login and no key from Lever. The socket must

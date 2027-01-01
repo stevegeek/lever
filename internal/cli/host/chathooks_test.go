@@ -37,9 +37,14 @@ func TestCheckChatHooks(t *testing.T) {
 		t.Fatalf("running: %+v", r)
 	}
 
+	app.Chat.Hooks[0].AllRooms, app.Chat.Hooks[0].Rooms = true, nil
+	if r := checkChatHooks(context.Background(), app); !strings.HasPrefix(r.detail, "tickets reads every room (with") {
+		t.Fatalf("all rooms: %+v", r)
+	}
+
 	var log bytes.Buffer
 	hooks := remoteHooks(app, &log)
-	if len(hooks) != 1 || !hooks[0].Contacts || hooks[0].Book.Client.Socket != sock {
+	if len(hooks) != 1 || !hooks[0].Contacts || !hooks[0].AllRooms || hooks[0].Book.Client.Socket != sock {
 		t.Fatalf("%+v", hooks)
 	}
 	hooks[0].Book.Report(errors.New("bad answer"), 0)

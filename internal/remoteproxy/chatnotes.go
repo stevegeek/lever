@@ -18,6 +18,8 @@ type ChatHook struct {
 	Book *chathook.Book
 	// Rooms are room ids, and names of this instance's own rooms.
 	Rooms []string
+	// AllRooms: every room instead, those of other owners too.
+	AllRooms bool
 	// Contacts: it may read a room that holds a contact.
 	Contacts bool
 }
@@ -39,7 +41,7 @@ func (g *gate) hooksOf(login string, rm *ChatRoom) (hooks []ChatHook, contacts b
 			continue
 		}
 		own := rm.Source == "config" || rm.Source == "page"
-		if slices.Contains(h.Rooms, rm.ID) || own && slices.Contains(h.Rooms, rm.Name) {
+		if h.AllRooms || slices.Contains(h.Rooms, rm.ID) || own && slices.Contains(h.Rooms, rm.Name) {
 			hooks = append(hooks, h)
 		}
 	}

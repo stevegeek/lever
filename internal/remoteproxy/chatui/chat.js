@@ -81,6 +81,7 @@ import {
   THINKING_MS,
   thinkingShown,
   MAX_MESSAGE,
+  elsewhere,
   initials,
   isDirect,
   memberLine,
@@ -645,7 +646,7 @@ function noteActivity(a) {
 function messageBody(m) {
   const body = document.createElement('div');
   body.className = 'body';
-  const parts = noteParts(segments(messageText(m), new Set(m.to.map((t) => t.toLowerCase()))), notes.get(m.id));
+  const parts = noteParts(segments(messageText(m), new Set(m.to.map((t) => t.toLowerCase())), elsewhere(m, chat ? chat.room : null)), notes.get(m.id));
   const drawn = new Set(parts.filter((p) => p.kind === 'mention').map((p) => p.name));
   const mark = toMark(m, chat ? chat.room : null, drawn);
   if (parts.length === 1 && parts[0].kind === 'text' && !mark) {

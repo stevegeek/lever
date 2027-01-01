@@ -198,3 +198,23 @@ func TestFramedChatInChromium(t *testing.T) {
 		t.Errorf("the terminal in the framed chat got %q", all)
 	}
 }
+
+// A browser keeps a stored page's policy on a 304: a change of what the framed
+// chat may frame changes its tag. The frame of one chat may frame nothing.
+func TestFramedChatTagFollowsItsPolicy(t *testing.T) {
+	get := func(peers []Peer, path string) (tag, csp string) {
+		cfg := newTermProxy(t).g.cfg
+		cfg.ChatOrigins, cfg.Peers = []string{testSite}, peers
+		h := chatDo(newTestHandler(cfg), chatOp, "GET", path).Header()
+		return h.Get("ETag"), h.Get("Content-Security-Policy")
+	}
+	peers := []Peer{{Instance: "22222222-2222-4222-8222-222222222222", URL: "https://lab.example", Frames: true}}
+	t0, p0 := get(nil, chatFramePath)
+	t1, p1 := get(peers, chatFramePath)
+	if t0 == "" || t0 == t1 || strings.Contains(p0, "frame-src") || !strings.Contains(p1, "frame-src https://lab.example;") {
+		t.Errorf("tags %s %s, policies\n%s\n%s", t0, t1, p0, p1)
+	}
+	if _, p := get(peers, oneChat); p == "" || strings.Contains(p, "frame-src") {
+		t.Errorf("the frame of one chat: %q", p)
+	}
+}

@@ -44,7 +44,7 @@ func chatFrameRows() []route {
 	on := func(g *gate, _ string) bool { return g.chatFramesOn() }
 	return []route{
 		{method: "GET", pattern: chatFramePath, act: ActFrame, on: on, serve: func(g *gate, c *call) {
-			g.serveChatFrame(c, g.chat.framedAll)
+			g.serveChatFrame(c, g.chat.framedAll, g.cfg.frameOrigins()...)
 		}},
 		{method: "GET", pattern: chatFramePath + "/{instance}/{member}", act: ActFrame, on: on, serve: func(g *gate, c *call) {
 			g.serveChatFrame(c, g.chat.framedOne)
@@ -61,11 +61,12 @@ func chatFrameRows() []route {
 	}
 }
 
-func (g *gate) serveChatFrame(c *call, f chatFile) {
+// frames are what the page may frame in turn: other instances' terminals.
+func (g *gate) serveChatFrame(c *call, f chatFile, frames ...string) {
 	prefix, _ := frontPrefix(c.r)
 	// frame-ancestors decides; X-Frame-Options cannot name an origin.
 	c.w.Header().Del("X-Frame-Options")
-	g.serveFile(c.w, c.r, c.line, f, chatCSP(g.cfg.ServeHost, prefix, false, strings.Join(g.cfg.ChatOrigins, " "), g.cfg.frameOrigins()...))
+	g.serveFile(c.w, c.r, c.line, f, chatCSP(g.cfg.ServeHost, prefix, false, strings.Join(g.cfg.ChatOrigins, " "), frames...))
 }
 
 // chatFramePage reports the path of a framed chat or of the unread signal. p

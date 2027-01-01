@@ -1076,6 +1076,9 @@ function awayMember() {
   return m || pairAgent(chat.room, roster);
 }
 
+// hubOrigins is what a terminal that stays empty in a framed chat may need.
+const hubOrigins = (at) => `${at}'s remote.hub_origins must also list the site around this chat.`;
+
 // sideTerminal is the web terminal a wide screen shows beside the open chat:
 // {name, at, url, note, open}, url '' while there is none to show, or null
 // where there is no such terminal.
@@ -1090,7 +1093,7 @@ function sideTerminal() {
   const url = m ? peerFrame(m, roster, 'terminal') : '';
   if (!url) return null;
   const p = peerLink(m, roster);
-  return { name: m.name, at: p.label, url, note: '', open: p.terminal };
+  return { name: m.name, at: p.label, url, note: framed ? `Empty? ${hubOrigins(p.label)}` : '', open: p.terminal };
 }
 
 // syncAsk shows an operator the bar over the message box while an agent of
@@ -1249,7 +1252,7 @@ function syncTabs() {
     }
   }
   // In another site's frame, that site must be listed there as well.
-  const listed = framed ? ` ${at}'s remote.hub_origins must also list the site around this chat.` : '';
+  const listed = framed ? ` ${hubOrigins(at)}` : '';
   setText(el.termawayNote, page ? `Empty or refused? Open it on ${at}'s own page: you sign in there.${listed}` : p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
   el.termawayOpen.hidden = !(p && p.chat);
   if (p && p.chat) el.termawayOpen.setAttribute('data-ext', p.terminal);

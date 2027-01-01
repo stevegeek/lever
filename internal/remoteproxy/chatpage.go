@@ -248,7 +248,7 @@ func newChatPage(cfg Config) *chatPage {
 		p.embeds[name] = f
 	}
 	tag := strings.Join(cfg.ChatOrigins, " ")
-	p.framedAll, p.framedOne = framedChat(p.files[chatPagePath].body, "../", tag), framedChat(p.files[chatPagePath].body, "../../../", tag)
+	p.framedAll, p.framedOne = framedChat(p.files[chatPagePath].body, "../", fmt.Sprint(tag, cfg.frameOrigins())), framedChat(p.files[chatPagePath].body, "../../../", tag)
 	signal, err := chatUI.ReadFile("chatui/embedunread.html")
 	if err != nil {
 		panic("remoteproxy: embedded unread document: " + err.Error())

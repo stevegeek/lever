@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
 )
 
 // TestHarnessEnvOverlayPinsItsKeys pins the exact key set Boot and the renew

@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // RoomClearRequest is the body of POST PathOperatorRoomsClear.

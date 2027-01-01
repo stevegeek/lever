@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatfiles"
+	"github.com/stevegeek/lever/v2/internal/chatfiles"
 )
 
 // testMessage is a well-formed message id.

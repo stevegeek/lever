@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/broker/rules"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/broker/rules"
 )
 
 func twoGrants(t *TemplateSpec) {

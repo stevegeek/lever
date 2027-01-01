@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
 )
 
 // stateOn is the state of agent (of instance inst) in room as b's page

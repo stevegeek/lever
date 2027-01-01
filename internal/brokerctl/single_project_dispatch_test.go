@@ -20,14 +20,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/backend/registry"
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/cap/token"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/registry"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // fakeWorkerRuntime is local because broker's own fake lives in its _test

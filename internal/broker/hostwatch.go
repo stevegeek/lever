@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/sentledger"
-	"github.com/stevegeek/lever/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/sentledger"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
 )
 
 // The service-host watch tells the manager when a service host it could not

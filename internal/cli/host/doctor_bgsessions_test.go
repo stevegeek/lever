@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
 )
 
 func TestCheckBackgroundSessions(t *testing.T) {

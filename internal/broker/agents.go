@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/cmdrun"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/broker/rules"
+	"github.com/stevegeek/lever/v2/internal/cmdrun"
 )
 
 // agentRegistry holds the workers the broker may drive, each with the spec

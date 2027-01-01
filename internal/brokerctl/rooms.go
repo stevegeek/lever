@@ -3,9 +3,9 @@ package brokerctl
 import (
 	"slices"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // RoomsConfig is the host config the broker's rooms are built from: the

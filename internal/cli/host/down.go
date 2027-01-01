@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/termsafe"
-	"github.com/stevegeek/lever/internal/treebackup"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/treebackup"
 )
 
 func newDestroyCmd(factory BackendFactory) *cobra.Command {

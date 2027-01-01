@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // DeliverResult is what DeliverPane knows about one delivery.

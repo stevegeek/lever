@@ -33,7 +33,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // pinSet is the reader's trust with its fingerprint pins resolved.

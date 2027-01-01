@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // paneRunner scripts the three commands a delivery runs: podman ps, the

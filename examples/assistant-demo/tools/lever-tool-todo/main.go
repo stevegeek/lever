@@ -15,7 +15,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/stevegeek/lever/captool"
+	"github.com/stevegeek/lever/v2/captool"
 )
 
 // Version is what the MCP serverInfo reports; stamp it with

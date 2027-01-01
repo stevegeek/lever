@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // The wake route: POST /lever/api/agents/<name>/wake asks the broker (over its

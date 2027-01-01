@@ -6,7 +6,7 @@ import (
 	"cmp"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // Grant is a self-obtain capability grant on an agent (mint a token for itself).

@@ -11,7 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/stevegeek/lever/internal/treebackup"
+	"github.com/stevegeek/lever/v2/internal/treebackup"
 )
 
 // TreeBackup is the `tree_backup:` block: host-side snapshots of the tree.

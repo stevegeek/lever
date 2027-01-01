@@ -141,7 +141,7 @@ JAIL_ABI="$(sed -n 's/^const JailABI = \([0-9]*\)$/\1/p' "$REPO_ROOT/internal/ja
 say "build (lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
 echo "lever: $("$LEVER" version 2>&1 | head -1)"
 mkdir -p "$WORK/bin"
-(cd "$REPO_ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent) || exit 1
+(cd "$REPO_ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/v2/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent) || exit 1
 export LEVER_AGENT_BIN="$WORK/bin/lever-agent"
 
 mkdir -p "$INST/workspace" "$INST/workers/worker" "$INST/workers/worker2" "$INST/workers/worker3" \
@@ -515,7 +515,7 @@ if [ -z "${IMAGE_TAR:-}" ]; then
 	say "build the agent image in the guest"
 	C="$WORK/ctx"; mkdir -p "$C/base" "$C/lever/bin" "$C/lever/toolshell"
 	(cd "$REPO_ROOT" &&
-		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$C/lever/bin/lever-agent" ./cmd/lever-agent &&
+		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/v2/internal/agent.Version=$LEVER_VERSION" -o "$C/lever/bin/lever-agent" ./cmd/lever-agent &&
 		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X main.Version=$LEVER_VERSION" -o "$C/lever/bin/lever-tool-db" ./cmd/lever-tool-db &&
 		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -o "$C/lever/bin/lever-manager" ./cmd/lever-manager) || { bad "building lever's in-jail binaries"; exit 1; }
 	cp "$REPO_ROOT/cmd/lever-agent/toolshell/toolshell" "$C/lever/toolshell/toolshell"; chmod 0755 "$C/lever/toolshell/toolshell"

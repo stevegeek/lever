@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/logging"
 )
 
 // WritePIDFile records the running process's pid at path (0600). Callers

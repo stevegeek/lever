@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 func directivePost(ctx context.Context, brokerURL string, client *http.Client, route, id string) (json.RawMessage, error) {

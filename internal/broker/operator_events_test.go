@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // eventsBroker has two declared workers, "worker" and "other", both with

@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 // readOnlyApp builds a minimal valid App with the given manager.read_only

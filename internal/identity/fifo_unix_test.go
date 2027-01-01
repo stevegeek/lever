@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
 )
 
 // An identity file swapped for a FIFO is refused, not waited on.

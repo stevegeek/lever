@@ -16,14 +16,14 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/termsafe"
-	"github.com/stevegeek/lever/internal/treebackup"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/treebackup"
 )
 
 // Exit codes of `lever tree snapshot` and `lever tree lock`.

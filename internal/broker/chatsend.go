@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 const (

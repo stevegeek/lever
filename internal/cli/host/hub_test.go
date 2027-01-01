@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/remoteproxy"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/remoteproxy"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 func runRoot(t *testing.T, args ...string) (string, error) {

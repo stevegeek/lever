@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // The chat page's agent list (GET /lever/api/agents), built per login from

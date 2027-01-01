@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // hookStdinCap bounds what a status hook reads of Claude Code's hook input.

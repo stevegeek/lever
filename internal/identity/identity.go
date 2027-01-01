@@ -43,9 +43,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // DirName is the identity directory's name in the state directory.

@@ -10,14 +10,14 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/cap/token"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/servicehost"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/broker/rules"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // llmSentinelBackend is the Backend of the reserved llm pseudo-tool. It

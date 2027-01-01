@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // A read event names the reader whose mark moved, and a delivery event of

@@ -16,17 +16,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/dailyreset"
-	"github.com/stevegeek/lever/internal/egress"
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/imageref"
-	"github.com/stevegeek/lever/internal/opsig"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/voice"
-	"github.com/stevegeek/lever/internal/webpush"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/chatfiles"
+	"github.com/stevegeek/lever/v2/internal/dailyreset"
+	"github.com/stevegeek/lever/v2/internal/egress"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/imageref"
+	"github.com/stevegeek/lever/v2/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/voice"
+	"github.com/stevegeek/lever/v2/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // validate checks one broker.tools entry's shape, failing closed. Whether a

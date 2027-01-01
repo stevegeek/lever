@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // Bootstrap is the material the host or broker deposits for an agent to enrol.

@@ -3,8 +3,8 @@ package brokerctl
 import (
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
 )
 
 // podmanActivity is the broker's ActivitySink on the podman runtime: agents'

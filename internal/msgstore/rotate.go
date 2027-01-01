@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // rotate makes room in a log past rotateCap: it writes the newest rows of

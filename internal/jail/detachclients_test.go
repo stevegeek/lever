@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestAgentProbeDetachClients(t *testing.T) {

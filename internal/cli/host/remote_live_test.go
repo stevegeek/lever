@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/remoteproxy"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/remoteproxy"
 )
 
 // The proxy's live client passes the login and agent, hands on pane and

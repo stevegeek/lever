@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 const ciTmpl = "  - name: ci\n    kind: command\n    command: [go, test, ./...]\n    max_runtime: 1h\n    dir_root: runs\n    resources: {memory: 1GiB}\n    max_instances: 4\n    max_running: 2\n"

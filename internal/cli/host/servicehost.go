@@ -11,11 +11,11 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/logging"
-	"github.com/stevegeek/lever/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
 	"gopkg.in/yaml.v3"
 )
 

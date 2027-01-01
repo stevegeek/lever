@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/chatserver"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 // The test binary is also lever for `lever broker chat`: started with

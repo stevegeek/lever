@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/treebackup"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/treebackup"
 )
 
 const treeBackupRow = "tree backup"

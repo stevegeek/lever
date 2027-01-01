@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/logging"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 func writeBrokerLog(t *testing.T, st state.State, content string) {

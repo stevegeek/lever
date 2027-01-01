@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // roomRecDomain starts a record's signed bytes. It is distinct from every

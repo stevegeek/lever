@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/voice"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/voice"
 )
 
 // testSpeechArchive is the voice package's tiny Kokoro archive (top

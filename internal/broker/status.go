@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // ActivitySink is where agents' reported activity is stored: the podman

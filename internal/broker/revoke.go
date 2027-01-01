@@ -3,7 +3,7 @@ package broker
 import (
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // handleBumpEpoch raises the epoch floor (revoke-all). Admin/loopback only.

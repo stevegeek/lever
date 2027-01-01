@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // The instances of the record tests. testUUID (card_test.go) owns the room.

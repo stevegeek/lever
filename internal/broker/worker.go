@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // WorkerRuntime is what the broker drives agents through, host-side. In

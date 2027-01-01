@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // ConfigHash digests the broker-relevant configuration. apply restarts a

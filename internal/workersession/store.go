@@ -31,8 +31,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
 )
 
 // DefaultSession names the conversation a worker had before its first

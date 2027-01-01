@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // TestRemoteConfigHashTracksRemoteOnly: the hash moves when anything the

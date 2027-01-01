@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/egress"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/egress"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 const egressChain = egress.Chain

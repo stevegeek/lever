@@ -15,7 +15,7 @@ builds:
     # The commit `lever version` reports (internal/buildstamp); -s -w as in
     # goreleaser's default, which a set ldflags replaces.
     ldflags:
-      - -s -w -X github.com/stevegeek/lever/internal/buildstamp.revision={{ .FullCommit }} -X github.com/stevegeek/lever/internal/buildstamp.modified={{ .IsGitDirty }}
+      - -s -w -X github.com/stevegeek/lever/v2/internal/buildstamp.revision={{ .FullCommit }} -X github.com/stevegeek/lever/v2/internal/buildstamp.modified={{ .IsGitDirty }}
     goos: [darwin, linux]
     goarch: [amd64, arm64]
 

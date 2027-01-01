@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/sentledger"
-	"github.com/stevegeek/lever/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/sentledger"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
 )
 
 // msgRuntime is fakeRuntime that keeps what it was asked to send.

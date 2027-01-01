@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/dailyreset"
-	"github.com/stevegeek/lever/internal/logging"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/dailyreset"
+	"github.com/stevegeek/lever/v2/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // dailyResetJob is the broker's daily new conversation for the manager, or

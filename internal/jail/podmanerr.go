@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 // podman load writes its progress to stderr before it fails and the cause

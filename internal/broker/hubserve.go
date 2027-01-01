@@ -10,8 +10,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatserver"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // A hub's broker (config hub:, lever hub serve): no manager, no agents, no

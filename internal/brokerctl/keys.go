@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/cap/token"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // makePrivate takes group and other access off dir. A state directory from

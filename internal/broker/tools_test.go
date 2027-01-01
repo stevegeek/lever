@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
 )
 
 func TestToolsListsRegisteredToolsForAgent(t *testing.T) {

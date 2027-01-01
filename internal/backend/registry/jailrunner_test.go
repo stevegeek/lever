@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestJailRunnerKnownAndUnknown(t *testing.T) {

@@ -33,9 +33,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatclient"
-	"github.com/stevegeek/lever/internal/chatserver"
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 const (

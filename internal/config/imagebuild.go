@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/stevegeek/lever/internal/imagebuild"
-	"github.com/stevegeek/lever/internal/imageref"
-	"github.com/stevegeek/lever/internal/jailabi"
+	"github.com/stevegeek/lever/v2/internal/imagebuild"
+	"github.com/stevegeek/lever/v2/internal/imageref"
+	"github.com/stevegeek/lever/v2/internal/jailabi"
 )
 
 // BuildVersion is Lever's version, part of a built image's tag: a release

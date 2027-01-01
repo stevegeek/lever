@@ -3,7 +3,7 @@ package broker
 import (
 	"os"
 
-	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
 )
 
 // The file helpers the operator record (sharedseen.go) writes with.

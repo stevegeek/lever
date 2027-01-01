@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // The manager's heal stages its ticket in the guest, in the start directory

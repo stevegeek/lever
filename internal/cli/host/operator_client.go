@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 // operatorRefusal is a non-200 answer from the broker's operator socket, with

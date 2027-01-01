@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agent"
+	"github.com/stevegeek/lever/v2/internal/agent"
 )
 
 // TestBootstrapMaterialRoundTripsToAgent pins the manager-enrolment wire

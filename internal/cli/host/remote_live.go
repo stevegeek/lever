@@ -10,11 +10,11 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/remoteproxy"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/remoteproxy"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // liveIdle ends a broker live stream that sent nothing, not even its ping

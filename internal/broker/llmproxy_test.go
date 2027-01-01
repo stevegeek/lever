@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
 )
 
 // fakeAnthropic records what the proxy forwarded and replies with an SSE body.

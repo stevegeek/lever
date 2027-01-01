@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 func TestWorkerCall_postsAndDecodes(t *testing.T) {

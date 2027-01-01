@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // psOutputLimit and psTimeout bound the one podman ps a List makes. Nothing

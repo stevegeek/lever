@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // rotatable is an identity, and a function that gives it a new key under

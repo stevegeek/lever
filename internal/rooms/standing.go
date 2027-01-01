@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // StandingConfig is the part of config standing rooms are computed from.

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker/rules"
+	"github.com/stevegeek/lever/v2/internal/broker/rules"
 )
 
 // T2032: spawn --obtain narrows an agent to the tools it names, but the llm

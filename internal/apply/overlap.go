@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/stevegeek/lever/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/progress"
 )
 
 // Bring-up steps that the first foreground steps do not need (broker-up,

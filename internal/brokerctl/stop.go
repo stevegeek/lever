@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/retry"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/retry"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 const (

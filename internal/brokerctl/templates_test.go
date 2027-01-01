@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // An instance's spec comes from its template only: its own dir under

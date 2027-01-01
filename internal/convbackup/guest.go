@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 // Guest reaches an agent's home in the jail. The home's path is Lever's

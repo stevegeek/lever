@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend/backendtest"
-	"github.com/stevegeek/lever/internal/egress"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend/backendtest"
+	"github.com/stevegeek/lever/v2/internal/egress"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func orbGuest(host proc.Runner, machine string) Guest {

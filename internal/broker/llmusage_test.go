@@ -14,7 +14,7 @@ import (
 	"testing/iotest"
 	"time"
 
-	"github.com/stevegeek/lever/internal/usageledger"
+	"github.com/stevegeek/lever/v2/internal/usageledger"
 )
 
 // usageBroker is a broker with an LLM proxy to up and a usage ledger in a

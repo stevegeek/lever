@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // memID is an in-memory identity: a key and a UUID, no state directory.

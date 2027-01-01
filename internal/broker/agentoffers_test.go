@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatserver"
+	"github.com/stevegeek/lever/v2/internal/chatserver"
 )
 
 // offered makes b hold an offer of inst with these agents, as if inst had

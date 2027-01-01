@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/msgstore"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // asking makes the fake runtime refuse every paste as the real one does over

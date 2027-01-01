@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/servicehost"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // doctorServiceHost serves tools (name → allow) behind pinned mutual TLS and

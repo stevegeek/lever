@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // A manager the operator suspended from the page stays suspended: nothing

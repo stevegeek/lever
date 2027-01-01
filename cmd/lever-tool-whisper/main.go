@@ -20,7 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/logging"
 	"log"
 	"net"
 	"net/http"
@@ -31,8 +31,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/stevegeek/lever/captool"
-	"github.com/stevegeek/lever/internal/voice"
+	"github.com/stevegeek/lever/v2/captool"
+	"github.com/stevegeek/lever/v2/internal/voice"
 )
 
 // Version is stamped by the Makefile (-X main.Version=...).

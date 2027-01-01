@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 func loadNoJailHub(t *testing.T, dir string) *config.App {

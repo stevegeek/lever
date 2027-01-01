@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/stevegeek/lever/internal/termframe"
+	"github.com/stevegeek/lever/v2/internal/termframe"
 )
 
 const testHubOrigin = "https://hub.example:8445"

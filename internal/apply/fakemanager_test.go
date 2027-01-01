@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
 )
 
 // fakeManager is a ManagerRuntime that models the manager's record the way

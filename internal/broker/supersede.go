@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
 )
 
 // Supersede records that name's record is gone: from now on a client

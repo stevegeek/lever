@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // loadFailureStderr has the shape of a real podman load failure: copy

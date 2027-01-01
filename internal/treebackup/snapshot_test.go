@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 type snapEnv struct {

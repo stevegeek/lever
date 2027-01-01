@@ -30,7 +30,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatfiles"
+	"github.com/stevegeek/lever/v2/internal/chatfiles"
 )
 
 // FilesConfig is remote.files as the proxy needs it.

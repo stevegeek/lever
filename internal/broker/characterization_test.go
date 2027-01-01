@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // The directive consume/check handlers prefix their revoked-deny audit detail

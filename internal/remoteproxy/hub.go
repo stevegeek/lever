@@ -3,7 +3,7 @@ package remoteproxy
 import (
 	"strings"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // A hub's page (config hub:, lever hub serve): the chat page and the rooms

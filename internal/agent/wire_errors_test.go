@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
 )
 
 func errServer(t *testing.T, status int, body string) *httptest.Server {

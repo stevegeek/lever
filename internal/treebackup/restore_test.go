@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 const testMtime = int64(1_600_000_000_123_456_000)

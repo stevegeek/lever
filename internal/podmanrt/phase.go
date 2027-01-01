@@ -3,7 +3,7 @@ package podmanrt
 import (
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // startingWindow is how long after a podman run a container that is not

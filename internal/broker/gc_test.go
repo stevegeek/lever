@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/workersession"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/workersession"
 )
 
 // gc collects only agents destroyed long enough ago: their archive and

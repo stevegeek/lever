@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // recycleBroker builds a broker with one declared worker "worker" in phase

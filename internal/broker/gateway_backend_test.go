@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker/registry"
+	"github.com/stevegeek/lever/v2/internal/broker/registry"
 )
 
 // downBackend returns the URL of a backend that refuses connections.

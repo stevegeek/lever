@@ -8,10 +8,10 @@ import (
 	"errors"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/registry"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend/registry"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 type BackendFactory func(name, machine string) (backend.Backend, error)

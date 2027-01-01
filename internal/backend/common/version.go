@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 const versionOutMax = 200

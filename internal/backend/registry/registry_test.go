@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend/orbstack"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend/orbstack"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestSelectImplemented(t *testing.T) {

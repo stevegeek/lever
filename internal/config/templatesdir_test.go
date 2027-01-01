@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 const dirTmpl = "name: review\nprefix: r\ndir_root: reviews\nresources: {memory: 2GiB}\nmax_instances: 4\nmax_running: 2\n"

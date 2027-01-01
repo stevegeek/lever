@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 	"gopkg.in/yaml.v3"
 )
 

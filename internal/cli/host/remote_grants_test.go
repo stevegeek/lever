@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/remoteproxy"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/remoteproxy"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 const grantsUsers = "  allowed_users:\n    - op@example.com\n    - { login: c1@example.com, tier: contact, agents: [demo] }\n"

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // The web terminal's exec (plan 4.4 and spike S2): `podman exec -i -t` in

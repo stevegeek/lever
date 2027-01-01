@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 const identityBase = "name: demo\nbackend: orbstack\ntree: ws\n"

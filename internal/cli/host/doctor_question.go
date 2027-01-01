@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
 )
 
 type questionReader func(ctx context.Context, ref string) (bool, error)

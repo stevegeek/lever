@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // shapedRuntime is a runtime that starts shaped agents and keeps a record of

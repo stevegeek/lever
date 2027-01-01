@@ -8,14 +8,14 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/logging"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
 
-	"github.com/stevegeek/lever/captool"
-	"github.com/stevegeek/lever/internal/buildstamp"
+	"github.com/stevegeek/lever/v2/captool"
+	"github.com/stevegeek/lever/v2/internal/buildstamp"
 )
 
 // Version is the release the MCP serverInfo reports, with the build's commit

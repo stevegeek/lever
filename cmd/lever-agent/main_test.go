@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agent"
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/agent"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
 )
 
 func TestCLICapabilityVerbsValidateArgsBeforeAnythingElse(t *testing.T) {

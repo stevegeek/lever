@@ -5,7 +5,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/backend/registry"
+	"github.com/stevegeek/lever/v2/internal/backend/registry"
 )
 
 // newBackendsCmd lists every containment backend and its declared guarantees

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker/brokertest"
+	"github.com/stevegeek/lever/v2/internal/broker/brokertest"
 )
 
 func writeBootstrap(t *testing.T, env *brokertest.Env, dir string) string {

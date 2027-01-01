@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // Keeping the VM out of host swap (Linux hosts). A guest whose memory the

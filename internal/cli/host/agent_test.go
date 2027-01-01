@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/cli/clitest"
-	"github.com/stevegeek/lever/internal/cmdrun"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/cli/clitest"
+	"github.com/stevegeek/lever/v2/internal/cmdrun"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // Spawn sends the template, the task file's task and the label, and nothing

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // One autostart step per worker that sets autostart, last; none in a

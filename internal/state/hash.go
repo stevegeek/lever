@@ -3,7 +3,7 @@ package state
 import (
 	"encoding/json"
 
-	"github.com/stevegeek/lever/internal/skills"
+	"github.com/stevegeek/lever/v2/internal/skills"
 )
 
 // HashJSON digests the JSON encoding of v (sha256, hex, as skills.Hash). A

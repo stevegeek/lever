@@ -29,8 +29,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/logging"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/logging"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 type Mode string

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 	"io"
 	"io/fs"
 	"os"
@@ -14,15 +14,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/skills"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/apply"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/broker/rules"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/skills"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // agentSkillRel is a worker's lever skill, relative to its workspace

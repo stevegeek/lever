@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/termsafe"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // RateLimitsPath: see wire.

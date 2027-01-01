@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/jail"
 )
 
 const (

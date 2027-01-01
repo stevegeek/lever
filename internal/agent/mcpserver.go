@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/mcp"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/mcp"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // MCPConfig assembles the capability MCP server.

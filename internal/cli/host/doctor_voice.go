@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/voice"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/voice"
 )
 
 // checkVoice reports remote.voice: off, or on with its socket and limits, the

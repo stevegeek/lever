@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/jail"
 )
 
 // Delete removes agent entirely: its container (if this instance made one),

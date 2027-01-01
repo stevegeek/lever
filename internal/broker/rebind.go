@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 // PathOperatorAgentRebind is `lever agent rebind`'s route on the operator

@@ -8,9 +8,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/workersession"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/workersession"
 )
 
 // checkWorkerSessions reports the workers' stored sessions, and fails when

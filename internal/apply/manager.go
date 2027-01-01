@@ -9,12 +9,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/imageref"
-	"github.com/stevegeek/lever/internal/podmanrt"
-	"github.com/stevegeek/lever/internal/termsafe"
-	"github.com/stevegeek/lever/internal/wait"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/imageref"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/wait"
 )
 
 // ManagerIntent is what a caller wants of the manager. EnsureManager reads

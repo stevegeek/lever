@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
 )
 
 // rateUpstream is a fake broker that answers every request with the headers

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/chathook"
+	"github.com/stevegeek/lever/v2/internal/chathook"
 )
 
 // hookService is a sample service: it links every T<number> of a message.

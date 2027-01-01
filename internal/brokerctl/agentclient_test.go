@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/broker/brokertest"
-	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/broker/brokertest"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
 )
 
 // serverName is the orbstack HostToolAlias the tests issue the broker's

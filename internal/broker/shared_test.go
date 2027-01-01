@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // sharedTree is strictTree with one shared folder, tools/releases, that

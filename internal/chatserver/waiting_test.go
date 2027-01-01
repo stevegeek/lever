@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/msgstore"
 )
 
 // A stored message to another instance's agent waits until that instance

@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/wire"
-	"github.com/stevegeek/lever/internal/workersession"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/workersession"
 )
 
 // issueLeaf signs a fresh client leaf for cn as enrol does.

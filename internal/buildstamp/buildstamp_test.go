@@ -92,7 +92,7 @@ func TestStampedBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const pkg = "github.com/stevegeek/lever/internal/buildstamp"
+	const pkg = "github.com/stevegeek/lever/v2/internal/buildstamp"
 	for _, f := range []string{"Makefile", ".goreleaser.yaml"} {
 		b, err := os.ReadFile(filepath.Join(root, f))
 		if err != nil {

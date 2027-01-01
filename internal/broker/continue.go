@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/convbackup"
+	"github.com/stevegeek/lever/v2/internal/convbackup"
 )
 
 // `lever agent restore --continue`: the new agent's claude goes on with the

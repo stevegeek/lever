@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // ContainerNetworkMode returns the network mode podman created the jail

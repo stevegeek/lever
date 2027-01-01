@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
 )
 
 // fakeDirectiveBroker is a plain-HTTP stand-in for the broker's directive

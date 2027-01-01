@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 // A spawned agent's workspace is <tree>/<dir_root>/<name>. The tree is

@@ -17,16 +17,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/testutil"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/apply"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // buildDepsAgainstFakeBroker points the app's broker admin port at srv (a

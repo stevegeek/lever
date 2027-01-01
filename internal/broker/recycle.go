@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // WorkerPurger deletes a worker's record with its container, home and

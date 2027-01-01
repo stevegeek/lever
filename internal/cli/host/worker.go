@@ -4,8 +4,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/cli"
 )
 
 // newWorkerCmd is the host-side worker admin command. Every verb goes

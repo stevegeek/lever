@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // AgentUser is the user every probe execs as, whatever USER the image

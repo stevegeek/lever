@@ -11,17 +11,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/podmanrt"
-	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/termsafe"
-	"github.com/stevegeek/lever/internal/wait"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/wait"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // ErrBootstrapLatched is returned by MintManagerBootstrap when the broker's

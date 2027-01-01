@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/httpjson"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // Renew rotates the agent's keypair and re-issues its cert under the broker's

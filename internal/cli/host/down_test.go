@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/cli/clitest"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/cli/clitest"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 // destroy removes the agent records and their instructions, which describe

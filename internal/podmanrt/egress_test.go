@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/egress"
+	"github.com/stevegeek/lever/v2/internal/egress"
 )
 
 var testBrokerAddr = netip.MustParseAddrPort("192.168.5.2:8443")

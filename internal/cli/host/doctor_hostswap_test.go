@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend/lima"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend/lima"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestCheckVMHostSwap(t *testing.T) {

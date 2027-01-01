@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/cmdrun"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/cmdrun"
 )
 
 // A template's max_runtime: each agent spawned from it gets a deadline, its

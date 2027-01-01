@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cmdrun"
+	"github.com/stevegeek/lever/v2/internal/cmdrun"
 )
 
 // Template is one `templates:` entry: the shape of agents the broker spawns

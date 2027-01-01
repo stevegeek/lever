@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestContainerNetworkMode(t *testing.T) {

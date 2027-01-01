@@ -25,7 +25,7 @@ import (
 
 var update = flag.Bool("update", false, "rewrite fingerprint.txt for the current in-jail sources (bump JailABI first)")
 
-const modulePath = "github.com/stevegeek/lever"
+const modulePath = "github.com/stevegeek/lever/v2"
 
 // jailRoots are the programs baked into the agent image (Makefile
 // lever-image / lever-image-bins) plus the packages that define what they

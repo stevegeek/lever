@@ -3,7 +3,7 @@ package broker
 import (
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // handleWorkerTicket stages a worker ticket in the guest, as a dispatch does,

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/workersession"
+	"github.com/stevegeek/lever/v2/internal/workersession"
 )
 
 // Defaults and bounds of a worker's named sessions (WorkerSessions).

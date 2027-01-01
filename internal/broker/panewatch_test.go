@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // gatedCapture is a capture the test answers one call at a time: each call

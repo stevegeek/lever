@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // parseEnrolCSR is parseCSR (the proof-of-possession check) plus a

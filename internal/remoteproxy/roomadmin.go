@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // The page's room and start routes (plan 4.8): make a page room, add or

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // The agents loop. Once a minute it reads the hub's records of the spawned

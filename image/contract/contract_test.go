@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 func read(t *testing.T, p string) string {

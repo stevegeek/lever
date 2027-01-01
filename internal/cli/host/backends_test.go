@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend"
 )
 
 func TestBackendsCommandListsEveryCandidate(t *testing.T) {

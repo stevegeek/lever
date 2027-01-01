@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/usageledger"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/usageledger"
 )
 
 // A spawned agent's token budget. The template's max_budget bounds it and a

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/jail"
 )
 
 // readOnlyConfig protects assistant/tools; makeDir=false lets the caller

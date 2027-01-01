@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 // overlapTimeout bounds a test's wait for the other side of an overlap, so a

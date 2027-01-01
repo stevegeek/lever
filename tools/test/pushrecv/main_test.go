@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/webpush"
 )
 
 func TestReceiverDecryptsAndLogs(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 // The central transport (plan 1.6): TLS 1.3 only, a certificate on both

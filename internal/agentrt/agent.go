@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/wait"
+	"github.com/stevegeek/lever/v2/internal/wait"
 )
 
 // ContainerLive reports whether a containerStatus value describes a live

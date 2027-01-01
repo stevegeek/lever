@@ -4,7 +4,7 @@ import (
 	"crypto"
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // csrPublicKey goes through parseCSR, the only proof-of-possession check on

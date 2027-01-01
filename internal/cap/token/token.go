@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/edkey"
+	"github.com/stevegeek/lever/v2/internal/edkey"
 )
 
 // Capability is the single (tool, operation) a token authorizes.

@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/servicehost"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/servicehost"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 type serviceHostProbe func(ctx context.Context, address string, client tls.Certificate, pin servicehost.Fingerprint) (servicehost.Info, error)

@@ -3,8 +3,8 @@ package main
 import (
 	"os"
 
-	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/cli/manager"
+	"github.com/stevegeek/lever/v2/internal/cli"
+	"github.com/stevegeek/lever/v2/internal/cli/manager"
 )
 
 // main runs through cli.Execute, as the host binary does: errors are

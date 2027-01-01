@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // cappedFake answers like proc.FakeRunner but honours the context's output

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/chatfiles"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // TemplateCache is one templates[].cache entry: a tree directory that every

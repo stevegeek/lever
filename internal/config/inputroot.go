@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // checkInputRoots refuses a templates[].input_root that holds, or lies in,

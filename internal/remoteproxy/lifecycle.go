@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // The lifecycle buttons (plan 4.5): POST /lever/api/agents/{agent}/{start,

@@ -3,8 +3,8 @@ package broker
 import (
 	"net/http"
 
-	"github.com/stevegeek/lever/internal/jailabi"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/jailabi"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // handleVersion answers the host lever's build and Jail ABI, so an agent can

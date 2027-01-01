@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
 )
 
 // PathOperatorWorkerEvents is `lever worker watch`: a long poll for one

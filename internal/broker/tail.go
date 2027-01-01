@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/termsafe"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/termsafe"
 )
 
 // Tail: a bounded, read-only view of an agent's screen. The broker reads

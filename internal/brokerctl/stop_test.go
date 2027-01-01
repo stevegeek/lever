@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/state"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/v2/internal/state"
+	"github.com/stevegeek/lever/v2/internal/testutil"
 )
 
 // stopTarget is one pid-file-backed daemon. StopBroker and StopRemoteProxy

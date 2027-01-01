@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/common"
-	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/retry"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend/common"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/retry"
 )
 
 // distro names the release so a new machine gets the Ubuntu LTS the Lima

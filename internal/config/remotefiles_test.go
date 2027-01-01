@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/chatfiles"
+	"github.com/stevegeek/lever/v2/internal/chatfiles"
 	"gopkg.in/yaml.v3"
 )
 

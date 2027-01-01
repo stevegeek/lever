@@ -3,9 +3,9 @@ package brokerctl
 import (
 	"fmt"
 
-	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/broker"
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/apply"
+	"github.com/stevegeek/lever/v2/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // WorkerSpecs derives the config-authoritative worker descriptions the broker

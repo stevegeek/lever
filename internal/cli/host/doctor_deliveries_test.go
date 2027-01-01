@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/v2/internal/broker"
 )
 
 func TestCheckUnanswered(t *testing.T) {

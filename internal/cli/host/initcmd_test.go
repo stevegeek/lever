@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/cli/clitest"
+	"github.com/stevegeek/lever/v2/internal/cli/clitest"
 )
 
 // initFixture writes a minimal lever.yaml and tree into a temp dir and chdirs

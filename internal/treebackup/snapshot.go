@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/v2/internal/fsutil"
 )
 
 // StoreDirName is the store's directory inside the state directory.

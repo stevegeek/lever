@@ -12,12 +12,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/common"
-	"github.com/stevegeek/lever/internal/backend/lima"
-	"github.com/stevegeek/lever/internal/backend/orbstack"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/backend"
+	"github.com/stevegeek/lever/v2/internal/backend/common"
+	"github.com/stevegeek/lever/v2/internal/backend/lima"
+	"github.com/stevegeek/lever/v2/internal/backend/orbstack"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // Default is the backend used when a caller supplies no name.

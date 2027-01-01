@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 // The chat page. The proxy serves its own page under /lever/ and sends "/"

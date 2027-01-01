@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // A worker's envelope carries its own claude block, staged before every start

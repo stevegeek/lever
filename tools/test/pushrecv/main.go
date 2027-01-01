@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/webpush"
+	"github.com/stevegeek/lever/v2/internal/webpush"
 )
 
 type sub struct {

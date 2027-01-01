@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/daemon"
+	"github.com/stevegeek/lever/v2/internal/daemon"
 )
 
 type ServeConfig struct {

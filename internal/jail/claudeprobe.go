@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/proc"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // ClaudeDelivered is what lever reads back of the Claude config boot wrote

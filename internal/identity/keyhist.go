@@ -30,8 +30,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // File names in the identity directory.

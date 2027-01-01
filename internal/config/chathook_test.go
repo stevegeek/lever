@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/v2/internal/identity"
 )
 
 const hookRemote = "remote:\n  enabled: true\n  base_url: \"https://demo.example.com\"\n  allowed_users: [op@example.com]\n"

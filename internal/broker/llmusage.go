@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/usageledger"
+	"github.com/stevegeek/lever/v2/internal/usageledger"
 )
 
 // UsageConfig is where the broker records the tokens agents' Claude API

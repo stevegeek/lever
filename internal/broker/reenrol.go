@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
 )
 
 // Natural-lapse auto-re-enrol: the jail server reports a client that proved

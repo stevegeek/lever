@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/mention"
+	"github.com/stevegeek/lever/v2/internal/mention"
 )
 
 // The rooms of the address tests, as their members are now: core (mgr, a

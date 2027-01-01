@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/hostledger"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 const instA = "0123456789abcdef0123456789abcdef"

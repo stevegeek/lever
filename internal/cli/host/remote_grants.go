@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/v2/internal/brokerctl"
+	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/state"
 )
 
 // remoteGrants is what each login may do under app (see state.RemoteGrants).

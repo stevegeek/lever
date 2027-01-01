@@ -7,6 +7,14 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Rebuild the agent images:** the jail ABI is now 44. Then restart each instance (`lever stop && lever start`) and each
+  hub's service. An agent on an older image moves to its template's new one at its next resume.
+- **A tool of yours written with `captool` must import `github.com/stevegeek/lever/v2/captool`.** The module path now ends
+  in `/v2`. Replace the path in the tool's imports, then run `go get github.com/stevegeek/lever/v2@<tag>` and
+  `go mod tidy`.
+
 ### Added
 
 - **The chat inside another page shows terminals.** An agent of another instance has its terminal in place there, as on
@@ -15,6 +23,8 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **The Go module path is `github.com/stevegeek/lever/v2`**, so that another Go project can require a 2.x release by its
+  tag, and `go install github.com/stevegeek/lever/v2/cmd/lever@<tag>` works. Until now Go refused every 2.x tag.
 - **An agent on an image built for another jail ABI moves to its template's current image at its next resume**, on its
   conversation, as the manager does at its start. Until now it started on the old image and could answer only "Not logged
   in". When its template's image does not fit either, the resume is refused and says what to rebuild. An image without

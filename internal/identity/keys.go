@@ -3,7 +3,7 @@ package identity
 import (
 	"crypto/ed25519"
 
-	"github.com/stevegeek/lever/internal/edkey"
+	"github.com/stevegeek/lever/v2/internal/edkey"
 )
 
 // lowOrderY is edkey's table of low-order y encodings (sign bit cleared).

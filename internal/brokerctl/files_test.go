@@ -3,7 +3,7 @@ package brokerctl
 import (
 	"testing"
 
-	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/v2/internal/config"
 )
 
 func TestFilesConfigFromApp(t *testing.T) {

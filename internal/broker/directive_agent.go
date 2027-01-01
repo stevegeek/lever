@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/opsig"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 const directiveRateLimit = 30 // consume+check+preview calls per CN per minute

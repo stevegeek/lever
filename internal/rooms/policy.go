@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/ids"
 )
 
 // Policy is the config policy beside the rooms: who is an operator or a

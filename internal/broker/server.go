@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/v2/internal/cap/ca"
+	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
 // JailHandler builds the handler for the jail (mTLS) listener, with one gated

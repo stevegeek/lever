@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cli/clitest"
-	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/v2/internal/cli/clitest"
+	"github.com/stevegeek/lever/v2/internal/opsig"
 )
 
 // directiveTestDir is a short path under /tmp: a macOS t.TempDir() can eat

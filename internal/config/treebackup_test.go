@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/treebackup"
+	"github.com/stevegeek/lever/v2/internal/treebackup"
 )
 
 const treeBase = "name: demo\nbackend: orbstack\ntree: ws\nmanager: {}\n"

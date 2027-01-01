@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/v2/internal/cap/token"
 )
 
 // serverBoundTo's backstop forbids table "C"; ran records whether the

@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/v2/internal/chatclient"
 )
 
 // The broker looks for some calls of its chat client by a type assertion,

@@ -6,9 +6,9 @@ import (
 	"net"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/daemon"
-	"github.com/stevegeek/lever/internal/egress"
-	"github.com/stevegeek/lever/internal/progress"
+	"github.com/stevegeek/lever/v2/internal/daemon"
+	"github.com/stevegeek/lever/v2/internal/egress"
+	"github.com/stevegeek/lever/v2/internal/progress"
 )
 
 // ApplyEgress applies the LEVER_EGRESS ruleset inside the guest via RootPrefix,

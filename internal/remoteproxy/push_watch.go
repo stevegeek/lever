@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/ids"
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/ids"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // The push watcher. Run subscribes once to the proxy's chat events

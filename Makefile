@@ -31,9 +31,9 @@ LEVER_VERSION := $(shell sed -n 's/^const Version = "\(.*\)"/\1/p' internal/cli/
 # VCS stamp, which is wrong in a nested git worktree (see LEVER_BUILDVCS).
 # Lazy (`=`), so git only runs for the targets that build.
 LEVER_GIT_COMMIT = $(shell git rev-parse HEAD 2>/dev/null)
-LEVER_STAMP_LDFLAGS = -X github.com/stevegeek/lever/internal/buildstamp.revision=$(LEVER_GIT_COMMIT) \
-	-X github.com/stevegeek/lever/internal/buildstamp.modified=$(if $(LEVER_GIT_DIRTY),true,false)
-LEVER_AGENT_LDFLAGS = -X github.com/stevegeek/lever/internal/agent.Version=$(LEVER_VERSION) $(LEVER_STAMP_LDFLAGS)
+LEVER_STAMP_LDFLAGS = -X github.com/stevegeek/lever/v2/internal/buildstamp.revision=$(LEVER_GIT_COMMIT) \
+	-X github.com/stevegeek/lever/v2/internal/buildstamp.modified=$(if $(LEVER_GIT_DIRTY),true,false)
+LEVER_AGENT_LDFLAGS = -X github.com/stevegeek/lever/v2/internal/agent.Version=$(LEVER_VERSION) $(LEVER_STAMP_LDFLAGS)
 # lever-tool-db reports its version the same way (captool serverInfo).
 LEVER_TOOL_DB_LDFLAGS = -X main.Version=$(LEVER_VERSION) $(LEVER_STAMP_LDFLAGS)
 # The agent image's lever_version label: what `lever version` prints for this

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/rooms"
 )
 
 // roomsFixture is a spawn environment ("test-manager", slug "appname";

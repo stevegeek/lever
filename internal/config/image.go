@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/imageref"
+	"github.com/stevegeek/lever/v2/internal/imageref"
 )
 
 // imageArch is the running lever binary's arch, which is the jail's for a

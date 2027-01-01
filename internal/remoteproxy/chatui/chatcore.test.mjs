@@ -403,7 +403,9 @@ test('segments: someone here named in full by another instance gets a chip', () 
   for (const [text, to] of [['@me@hub', ['boss']], ['@me@lab', ['me']], ['@me@2222222222224222', ['me']]]) assert.deepEqual(seg(far, text, to), [text]);
   // A message written here names only others in full.
   assert.deepEqual(seg({ fromKind: 'agent', from: 'boss' }, '@me@hub', ['me']), ['@me@hub']);
-  assert.deepEqual([...elsewhere({ fromKind: 'remote', instance: '' }, null)], ['']);
+  // The two instances may call each other the same.
+  assert.deepEqual(seg({ fromKind: 'remote', instance: 'Lab' }, '@me@lab', ['me']), ['@me@lab=me']);
+  assert.equal(elsewhere({ fromKind: 'remote', instance: '' }, null).size, 0);
 });
 
 test('the completer: where a name may start, which names, and the pick', () => {

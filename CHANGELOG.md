@@ -16,7 +16,8 @@ version bump moves the block under the new version heading.
 ### Fixed
 
 - **Chat: a person or agent named in full, such as `@ana@hub`, is highlighted on their own instance's page too.** Only
-  the short name was.
+  the short name was. A person whose `handle` is not their login's name still gets no highlight in a message from another
+  instance.
 
 ## [2.0.0-beta.3] - 2026-12-31
 

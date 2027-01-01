@@ -513,13 +513,14 @@ const fullHandle = (m) => `${m.name}@${NAME.test(m.instanceName) ? m.instanceNam
 const LONG_FORM_ONLY = new Set(['all', 'channel', 'contact', 'everyone', 'here', 'lever', 'operator', 'room', 'you']);
 
 // elsewhere is what segments takes of that name for m: the names of the
-// other instances of the room, and of the writer's own. undefined for a
-// message written here.
+// other instances of the room. Not the writer's own name beside them: it
+// never names itself in full, and may call this instance what this one calls
+// it. undefined for a message written here.
 export function elsewhere(m, room) {
   if (m.fromKind !== 'remote') return undefined;
-  const out = new Set([m.instance.toLowerCase()]);
+  const out = new Set();
   for (const x of room ? room.members : []) {
-    if (x.kind === 'remote') for (const n of [x.instanceName, x.instance.replaceAll('-', '').slice(0, 16)]) out.add(str(n).toLowerCase());
+    if (x.kind === 'remote' && !(m.instance && x.instanceName === m.instance)) for (const n of [x.instanceName, x.instance.replaceAll('-', '').slice(0, 16)]) out.add(str(n).toLowerCase());
   }
   return out;
 }

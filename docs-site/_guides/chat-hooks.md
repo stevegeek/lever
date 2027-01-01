@@ -37,7 +37,7 @@ Then restart the chat page: `lever apply` on an instance, or the hub's service. 
   chats, agents' own rooms, and rooms that an instance you added makes with yours. The service then reads what every operator
   writes, so use it only for a service you trust with all of it.
 - **A room with a contact in it is left out** unless the hook has `contacts: true`. The contact then sees the links
-  and their titles too. A room that is no longer used is left out as well. Each call says whether the room holds a contact, so the service can leave titles out.
+  and their titles too. Once the contact has left, the hook reads the room, what the contact wrote included. A room that is no longer used is left out as well. Each call says whether the room holds a contact, so the service can leave titles out.
 - **Links go only where you say.** An address that does not start with an entry of `links` is dropped. Such a link opens
   at once, in a new tab, with no "This link leaves Lever" question: list only addresses you trust.
 - **The socket is the lock.** The service gets no login and no key from Lever. The socket must

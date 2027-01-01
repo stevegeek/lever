@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,10 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/msgstore"
 )
+
+// errNoAnswer is the runtime's answer for a container too slow to say whether
+// its claude is ready.
+var errNoAnswer = fmt.Errorf("no answer in time: %w", agentrt.ErrNotReady)
 
 // heldFx is A joined to a room of the hub, with a runtime that answers each
 // delivery with the next of fail (nil: delivered).
@@ -84,7 +89,7 @@ func (x *heldFx) state(t *testing.T, text, want string) {
 // An agent that cannot take a message gets it later, once, with the ones
 // that came meanwhile behind it.
 func TestHeldRowsDeliveredInOrder(t *testing.T) {
-	for _, err := range []error{agentrt.ErrNoAnswer, agentrt.ErrNotReady, agentrt.ErrNotDelivered} {
+	for _, err := range []error{errNoAnswer, agentrt.ErrNotReady, agentrt.ErrNotDelivered} {
 		x := newHeldFx(t, err)
 		x.post(t, opLogin, x.joint, "one", "k1")
 		x.pass(0)
@@ -184,7 +189,7 @@ func TestHeldRowsBounded(t *testing.T) {
 
 // A queued message the agent cannot take waits in its place.
 func TestQueuedSendNotTakenWaits(t *testing.T) {
-	for _, err := range []error{agentrt.ErrNoAnswer, agentrt.ErrNotDelivered, agentrt.ErrQuestion, errPaneWait} {
+	for _, err := range []error{errNoAnswer, agentrt.ErrNotDelivered, agentrt.ErrQuestion, errPaneWait} {
 		if !notTaken(err) {
 			t.Errorf("%v: taken for a delivery", err)
 		}
@@ -194,7 +199,7 @@ func TestQueuedSendNotTakenWaits(t *testing.T) {
 			t.Errorf("%v: would be sent again", err)
 		}
 	}
-	x := newHeldFx(t, agentrt.ErrNoAnswer)
+	x := newHeldFx(t, errNoAnswer)
 	ctx := context.Background()
 	cn, slug, _, _ := x.a.b.identity("worker")
 	if _, err := x.a.b.enqueue(ctx, queuedSend{caller: operatorActor, to: "agent:worker", recipientCN: cn, slug: slug,

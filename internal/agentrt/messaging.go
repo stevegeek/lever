@@ -116,20 +116,11 @@ func StatusLabel(status string) string {
 // second paste would duplicate it.
 //
 // ErrQuestion is an ErrNotReady: claude waits for an answer in its terminal,
-// which the pasted text and its Enter would give. So is ErrNoAnswer: the
-// agent's container did not answer in time, which says nothing of claude.
+// which the pasted text and its Enter would give.
 var (
-	ErrNotRunning            = errors.New("the agent is not running; nothing was delivered")
-	ErrNotReady              = errors.New("the agent's claude is not ready for input; nothing was delivered")
-	ErrQuestion              = fmt.Errorf("a question in its terminal waits for an answer: %w", ErrNotReady)
-	ErrNoAnswer        error = noAnswer{}
-	ErrNotDelivered          = errors.New("the message was not delivered; nothing was pasted")
-	ErrDeliveryUnknown       = errors.New("the message may have been delivered; do not send it again")
+	ErrNotRunning      = errors.New("the agent is not running; nothing was delivered")
+	ErrNotReady        = errors.New("the agent's claude is not ready for input; nothing was delivered")
+	ErrQuestion        = fmt.Errorf("a question in its terminal waits for an answer: %w", ErrNotReady)
+	ErrNotDelivered    = errors.New("the message was not delivered; nothing was pasted")
+	ErrDeliveryUnknown = errors.New("the message may have been delivered; do not send it again")
 )
-
-type noAnswer struct{}
-
-func (noAnswer) Error() string {
-	return "the agent's container did not answer in time; nothing was delivered"
-}
-func (noAnswer) Unwrap() error { return ErrNotReady }

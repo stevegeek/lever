@@ -174,6 +174,17 @@ func (r *Runtime) runningContainer(ctx context.Context, rec Record, cname string
 	return row.ID, nil
 }
 
+// ErrNoAnswer is an agentrt.ErrNotReady: the agent's container did not answer
+// in time, which says nothing of claude.
+var ErrNoAnswer error = noAnswer{}
+
+type noAnswer struct{}
+
+func (noAnswer) Error() string {
+	return "the agent's container did not answer in time; nothing was delivered"
+}
+func (noAnswer) Unwrap() error { return agentrt.ErrNotReady }
+
 // awaitReady waits, in windows of at most readyWindowMax, until claude in
 // container id reports ready, or until ctx's deadline less readyReserve. A
 // container podman no longer knows is ErrNotRunning; no readiness in time,
@@ -183,7 +194,7 @@ func (r *Runtime) runningContainer(ctx context.Context, rec Record, cname string
 func awaitReady(ctx context.Context, p jail.AgentProbe, id string) error {
 	dl, _ := ctx.Deadline()
 	end := dl.Add(-readyReserve)
-	notReady := agentrt.ErrNoAnswer
+	notReady := ErrNoAnswer
 	for {
 		window := min(readyWindowMax, time.Until(end))
 		if window < 200*time.Millisecond {
@@ -200,7 +211,7 @@ func awaitReady(ctx context.Context, p jail.AgentProbe, id string) error {
 		case err != nil:
 			notReady = fmt.Errorf("%w (%s)", agentrt.ErrNotReady, jail.ProbeErrorClass(err))
 			if errors.Is(err, jail.ErrProbeTimedOut) {
-				notReady = agentrt.ErrNoAnswer
+				notReady = ErrNoAnswer
 			}
 		case st == jail.ClaudeReadyYes:
 			return nil

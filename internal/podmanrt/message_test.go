@@ -236,7 +236,7 @@ func TestMessageNotReady(t *testing.T) {
 	sctx, scancel := context.WithTimeout(context.Background(), time.Second)
 	defer scancel()
 	err := msgRuntime(t, slow, rec).Message(sctx, agentrt.MsgOpts{To: "worker", Body: "x"})
-	if !errors.Is(err, agentrt.ErrNoAnswer) || !errors.Is(err, agentrt.ErrNotReady) || strings.Contains(err.Error(), "claude") {
+	if !errors.Is(err, ErrNoAnswer) || !errors.Is(err, agentrt.ErrNotReady) || strings.Contains(err.Error(), "claude") {
 		t.Fatalf("a slow container: %v", err)
 	}
 

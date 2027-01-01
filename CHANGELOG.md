@@ -7,6 +7,30 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **The chat inside another page shows terminals.** An agent of another instance has its terminal in place there, as on
+  the hub's page, when that instance's `remote.hub_origins` lists both the hub's page and the page around it
+  ([how](/hub/#the-chat-inside-another-page)). Watching only, unless that instance has `remote.hub_typing`.
+
+### Changed
+
+- **An agent on an image built for another jail ABI moves to its template's current image at its next resume**, on its
+  conversation, as the manager does at its start. Until now it started on the old image and could answer only "Not logged
+  in". When its template's image does not fit either, the resume is refused and says what to rebuild. An image without
+  the `lever_jail_abi` label is not judged.
+- **`lever doctor` has an *agent images* row:** the workers and spawned agents on an image built for another jail ABI,
+  and the spawned agents on another image than their template names now.
+
+### Fixed
+
+- **A message in a room with another instance is no longer lost when the agent cannot take it at once**, as when its
+  container is slow to answer. It waits and is tried again in order, for up to 10 minutes. After that the sender sees
+  that it failed, and the agent is told with its next message from another instance there. A message queued for an agent
+  that was not running also stays in the queue then, where it was dropped, and is tried again less and less often, 12
+  times in all.
+- **`lever agent update` prints the image's name.** It was empty.
+
 ## [2.0.0-beta.4] - 2027-01-01
 
 ### Upgrade

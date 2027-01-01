@@ -23,10 +23,12 @@ func newSessionBroker(t *testing.T, phase, taskFile string) (*Broker, *fakeRunti
 	b, rt, audit := operatorStartBroker(t, phase, false, taskFile)
 	b.liveInterval = time.Millisecond
 	// The phase read, the image check before the stop, the stop wait, the
-	// resume's image check, and the read just before the resume.
+	// resume's image check, the image move's read, and the read just before
+	// the resume.
 	rt.listFirst = [][]agentrt.Agent{
 		{{Slug: "worker", Phase: phase, ContainerStatus: "Up 1 minute"}},
 		{{Slug: "worker", Phase: phase, ContainerStatus: "Up 1 minute"}},
+		{{Slug: "worker", Phase: agentrt.PhaseStopped, ContainerStatus: stoppedDown}},
 		{{Slug: "worker", Phase: agentrt.PhaseStopped, ContainerStatus: stoppedDown}},
 		{{Slug: "worker", Phase: agentrt.PhaseStopped, ContainerStatus: stoppedDown}},
 		{{Slug: "worker", Phase: agentrt.PhaseStopped, ContainerStatus: stoppedDown}},

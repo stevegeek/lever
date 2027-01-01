@@ -85,6 +85,18 @@ type fakeRuntime struct {
 	// keepEmptyImage lists a record with no image as it is; otherwise List
 	// gives it fakeRecordImage.
 	keepEmptyImage bool
+	// abi is the jail ABI label of each image ("none" is an image that is
+	// not loaded); an image not named here has no label.
+	abi map[string]string
+}
+
+func (f *fakeRuntime) ImageLabel(_ context.Context, image, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.abi[image] == "none" {
+		return "", agentrt.ErrImageNotLoaded
+	}
+	return f.abi[image], nil
 }
 
 // PurgeWorker satisfies WorkerPurger: it drops the worker's record from
@@ -1153,10 +1165,10 @@ func TestWorkerResumeVerbWaitsUntilRunning(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"phase":"running"`) {
 		t.Fatalf("status = %d (%s), want 200 running", rec.Code, rec.Body.String())
 	}
-	// One observe-first read, the image check, two "resumed" readings, then
-	// the running one.
-	if rt.listCalls != 5 {
-		t.Fatalf("List calls = %d, want 5 (the verb must poll past the interim phase)", rt.listCalls)
+	// One observe-first read, the image check, the image move's read, two
+	// "resumed" readings, then the running one.
+	if rt.listCalls != 6 {
+		t.Fatalf("List calls = %d, want 6 (the verb must poll past the interim phase)", rt.listCalls)
 	}
 
 	// A worker that never leaves the interim phase is an error that names it.

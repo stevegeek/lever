@@ -33,8 +33,8 @@ const (
 	// rest, so a shorter one fails every delivery as "not ready" before it
 	// asks.
 	sharedDeliverWait = 30 * time.Second
-	// sharedNotReadyFor is how long a delivery that failed as not ready
-	// makes later ones to that agent fail without waiting.
+	// sharedNotReadyFor is how long after a delivery the agent could not
+	// take the next one to it is tried (heldrows.go).
 	sharedNotReadyFor = 30 * time.Second
 	// A message older (or newer) than this by its signed time is not
 	// delivered: a server that serves an old message again, or a catch-up after
@@ -92,13 +92,18 @@ type sharedFeed struct {
 	peers    map[string]*peerWindow // by sender instance id
 	seen     map[string]time.Time   // ids delivered or refused, against a repeat
 	lastPoll map[string]time.Time
-	// notReady is when an agent last failed a delivery as not ready, or
-	// waited out the deadline while a web terminal held its keyboard; for
-	// sharedNotReadyFor after, a message to it fails at once, so one agent
-	// that never reports ready, or whose keyboard is held, cannot hold the
-	// serial feed (30 messages a minute from a peer, each waiting out the
-	// whole deadline).
+	// notReady is when an agent last could not take a delivery: not ready,
+	// or its keyboard held by a web terminal for the whole deadline. For
+	// sharedNotReadyFor after, a message to it is held at once, so one agent
+	// that never reports ready cannot hold the serial feed.
 	notReady map[string]time.Time
+	// held is the rows that wait for such an agent, oldest first; retrying
+	// the agents whose rows are being tried now.
+	held     map[string][]*foreignRow
+	retrying map[string]bool
+	// undelivered counts the rows given up, by agent and room id, until the
+	// agent is told with its next message there.
+	undelivered map[[2]string]int
 	// announced is the ids the page was told of, once each (bounded).
 	announced map[string]time.Time
 	// logins is, for each sending instance, the logins of its people
@@ -264,8 +269,12 @@ func (f *sharedFeed) loginOK(instance, login string, now time.Time) bool {
 // some are fetched first (handleRecordRow then runs it beside the feed).
 // hold (nil for none) queues it when a question waits in the agent's
 // terminal; without it the message fails there.
-func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from ids.Party, operator bool, m msgstore.Message, to rooms.Party, hold func()) {
+//
+// True: the agent could not take it now and nothing was pasted, so the row
+// keeps its state and may be tried again (heldrows.go).
+func (b *Broker) deliverForeign(ctx context.Context, r *foreignRow, hold func()) (again bool) {
 	f := &b.shared
+	key, id, inst, from, operator, m, to := r.fr.key, r.fr.id, r.inst, r.from, r.operator, r.m, r.to
 	end := func(state, why string) {
 		b.feedAudit(id, why, "shared room "+b.roomName(key)+": a row to an agent not delivered: "+why, "delivery", state)
 		b.setState(id, m.ID, rooms.Party{}, to, state)
@@ -273,9 +282,19 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	cn, slug, _, ok := b.identity(to.Name)
 	if !ok {
 		end(msgstore.StateFailed, "not an agent of this instance")
-		return
+		return false
 	}
-	// Never queued and never waking: only a running agent gets it.
+	// notNow has the next try wait (sharedNotReadyFor).
+	notNow := func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.notReady == nil {
+			f.notReady = map[string]time.Time{}
+		}
+		f.notReady[to.Name] = b.now()
+	}
+	// Never queued and never waking: only a running agent gets it. One whose
+	// state could not be read is asked again later.
 	running := func() bool {
 		switch b.phases([]rooms.Party{to})[to.Name] {
 		case agentrt.PhaseRunning:
@@ -285,20 +304,28 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 				hold()
 				return false
 			}
+		case phaseUnknown:
+			notNow()
+			again = true
+			return false
 		}
 		end(msgstore.StateSkipped, "not running")
 		return false
 	}
 	if !running() {
-		return
+		return again
 	}
-	var files []sentledger.PostFile
-	if len(m.Files) > 0 {
-		files = b.receiveFiles(ctx, slug, sentledger.KindRemotePrefix+inst, id, m.ID, m.Files)
-		if ctx.Err() != nil || !running() {
-			return
+	if len(m.Files) > 0 && r.files == nil {
+		files := b.receiveFiles(ctx, slug, sentledger.KindRemotePrefix+inst, id, m.ID, m.Files)
+		if ctx.Err() != nil {
+			return false
+		}
+		r.files = files
+		if !running() {
+			return again
 		}
 	}
+	files := r.files
 	// The instance by 16 hex digits of its id. Every row delivered is of
 	// class current: its key is the instance's pin (roomsfeed.go).
 	remote := "(remote)"
@@ -320,14 +347,14 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		}
 		if kind == "" {
 			end(msgstore.StateFailed, "the sender's login cannot be recorded")
-			return
+			return false
 		}
 	}
 	post := sentledger.Post{MsgID: m.ID, Room: b.roomName(key), RoomID: id, Files: files}
 	answer := b.answerLine(key, to, from)
-	missed := ""
+	missed, lost := "", f.lost(to.Name, id)
 	compose := func(ref string) string {
-		return refLine(marker, ref) + "\n" + info + answer + "\n" + missed + fileLines(files, m.Text) + neutraliseMarkers(m.Text)
+		return refLine(marker, ref) + "\n" + info + answer + "\n" + undeliveredLine(lost) + missed + fileLines(files, m.Text) + neutraliseMarkers(m.Text)
 	}
 	// The ready check comes before the ledger: a begun send is what
 	// chat_history and message_verify take for a delivery.
@@ -335,9 +362,7 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	recent := b.now().Sub(f.notReady[to.Name]) < sharedNotReadyFor
 	f.mu.Unlock()
 	if recent {
-		b.feedAudit(id, "not ready", "shared room "+b.roomName(key)+": a row to "+to.Name+" not delivered: the agent was not ready a moment ago; not waiting again", "delivery", msgstore.StateFailed)
-		b.setState(id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
-		return
+		return true
 	}
 	if m.Seq != 0 {
 		missed = b.missedLine(ctx, key, to, m.Seq)
@@ -345,7 +370,7 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	e, err := b.beginSend(cn, slug, kind, &post, compose)
 	if err != nil {
 		end(msgstore.StateFailed, "the delivery cannot be recorded")
-		return
+		return false
 	}
 	wctx, cancel := context.WithTimeout(ctx, sharedDeliverWait)
 	defer cancel()
@@ -363,20 +388,17 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	}, agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
 	if errors.Is(err, agentrt.ErrQuestion) && hold != nil && b.queue != nil {
 		hold()
-		return
+		return false
 	}
 	if err != nil {
-		if errors.Is(err, agentrt.ErrNotReady) && !errors.Is(err, agentrt.ErrQuestion) || errors.Is(err, errPaneWait) {
-			f.mu.Lock()
-			if f.notReady == nil {
-				f.notReady = map[string]time.Time{}
-			}
-			f.notReady[to.Name] = b.now()
-			f.mu.Unlock()
+		if notTaken(err) && !errors.Is(err, agentrt.ErrQuestion) {
+			notNow()
+			b.audit("chat", "lever", "error", "shared room "+b.roomName(key)+": deliver "+m.ID+": "+err.Error()+"; it waits to be tried again")
+			return true
 		}
 		b.audit("chat", "lever", "error", "shared room "+b.roomName(key)+": deliver "+m.ID+": "+err.Error(), "delivery", msgstore.StateFailed)
 		b.setState(id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
-		return
+		return false
 	}
 	b.audit("chat", "lever", "allow", "deliver "+m.ID+" (remote) to "+to.Name)
 	b.setState(id, m.ID, rooms.Party{}, to, msgstore.StateDelivered)
@@ -385,7 +407,10 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		f.delivered = map[string]uint64{}
 	}
 	f.delivered[id]++
+	delete(f.notReady, to.Name)
+	f.told(to.Name, id, lost)
 	f.mu.Unlock()
+	return false
 }
 
 // answerLine ends an envelope's information line: where to answer, and the

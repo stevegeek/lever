@@ -2,6 +2,7 @@ package remoteproxy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -158,10 +159,29 @@ func TestFramedChatInChromium(t *testing.T) {
 	cfg.ServeHost = ln.Addr().String()
 	cfg.ChatOrigins = []string{testSite}
 	cfg.Files = &FilesConfig{}
+	// Two instances whose terminals the chat shows: one lets the chat and the
+	// site around it frame them and type there, the other only the chat.
+	base := "https://" + cfg.ServeHost
+	var farURLs []string
+	var typed <-chan string
+	for _, origins := range [][]string{{base, testSite}, {base}} {
+		fln := listenLocal(t)
+		p := newTermProxy(t)
+		far := p.g.cfg
+		far.ServeHost, far.HubOrigins, far.HubTyping = fln.Addr().String(), origins, true
+		fg := newTestHandler(far).(*gate)
+		t.Cleanup(fg.closeHijacked)
+		serveTLSAs(t, fln, fg)
+		if typed == nil {
+			typed = drawnBroker(t, p.fb.ends)
+		}
+		farURLs = append(farURLs, "https://"+far.ServeHost)
+		cfg.Peers = append(cfg.Peers, Peer{Instance: fmt.Sprintf("%d2222222-2222-4222-8222-222222222222", 2+len(cfg.Peers)), URL: "https://" + far.ServeHost, Frames: true})
+	}
 	serveTLSAs(t, ln, newTestHandler(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "framed.browser.mjs", "https://"+cfg.ServeHost, chrome, testSite, os.Getenv("LEVER_PLAYWRIGHT_SHOTS"))
+	cmd := exec.CommandContext(ctx, node, "framed.browser.mjs", base, chrome, testSite, farURLs[0], farURLs[1], os.Getenv("LEVER_PLAYWRIGHT_SHOTS"))
 	cmd.Dir = "chatui"
 	cmd.Env = append(os.Environ(), "NODE_PATH="+nodePath, "NODE_NO_WARNINGS=1")
 	cmd.WaitDelay = 5 * time.Second
@@ -170,4 +190,31 @@ func TestFramedChatInChromium(t *testing.T) {
 		t.Fatalf("framed.browser.mjs: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
+	var all string
+	for len(typed) > 0 {
+		all += <-typed
+	}
+	if !strings.Contains(all, `{"type":"take"}`) || !strings.Contains(all, "typed-in-two-frames") || !strings.Contains(all, `{"type":"release"}`) {
+		t.Errorf("the terminal in the framed chat got %q", all)
+	}
+}
+
+// A browser keeps a stored page's policy on a 304: a change of what the framed
+// chat may frame changes its tag. The frame of one chat may frame nothing.
+func TestFramedChatTagFollowsItsPolicy(t *testing.T) {
+	get := func(peers []Peer, path string) (tag, csp string) {
+		cfg := newTermProxy(t).g.cfg
+		cfg.ChatOrigins, cfg.Peers = []string{testSite}, peers
+		h := chatDo(newTestHandler(cfg), chatOp, "GET", path).Header()
+		return h.Get("ETag"), h.Get("Content-Security-Policy")
+	}
+	peers := []Peer{{Instance: "22222222-2222-4222-8222-222222222222", URL: "https://lab.example", Frames: true}}
+	t0, p0 := get(nil, chatFramePath)
+	t1, p1 := get(peers, chatFramePath)
+	if t0 == "" || t0 == t1 || strings.Contains(p0, "frame-src") || !strings.Contains(p1, "frame-src https://lab.example;") {
+		t.Errorf("tags %s %s, policies\n%s\n%s", t0, t1, p0, p1)
+	}
+	if _, p := get(peers, oneChat); p == "" || strings.Contains(p, "frame-src") {
+		t.Errorf("the frame of one chat: %q", p)
+	}
 }

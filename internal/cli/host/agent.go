@@ -588,9 +588,9 @@ func newAgentUpdateCmd() *cobra.Command {
 				return nil
 			}
 			if resp.Changed {
-				cmd.Printf("%s is on %s (%s); it runs there from its next resume.\n", safeToken(resp.Name), safeToken(resp.Image), safeToken(resp.ImageID))
+				cmd.Printf("%s is on %s (%s); it runs there from its next resume.\n", safeToken(resp.Name), termsafe.Sanitize(resp.Image), safeToken(resp.ImageID))
 			} else {
-				cmd.Printf("%s was already on %s (%s).\n", safeToken(resp.Name), safeToken(resp.Image), safeToken(resp.ImageID))
+				cmd.Printf("%s was already on %s (%s).\n", safeToken(resp.Name), termsafe.Sanitize(resp.Image), safeToken(resp.ImageID))
 			}
 			return nil
 		},

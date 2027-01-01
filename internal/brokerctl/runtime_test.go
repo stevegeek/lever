@@ -73,6 +73,9 @@ func TestBrokerRuntimeShape(t *testing.T) {
 	if _, ok := rt.(broker.ShapedRuntime); !ok {
 		t.Fatal("the broker's runtime cannot start a closed agent")
 	}
+	if _, ok := rt.(broker.ImageLabeler); !ok {
+		t.Fatal("podmanrt.Runtime must be a broker.ImageLabeler: without it no agent leaves an outdated image")
+	}
 	if _, ok := rt.(broker.SpawnedStarter); !ok {
 		t.Fatal("the broker's runtime does not tell a spawned agent from a worker")
 	}

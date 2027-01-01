@@ -439,19 +439,28 @@ func TestNotifyDeletesGoneAndKeepsFailed(t *testing.T) {
 	}
 }
 
-// TestNotifySendsConcurrently: five slow subscriptions take about one send
-// time, not five.
+// TestNotifySendsConcurrently: the sends to a login's subscriptions are all
+// under way at once: each waits until the last one has begun.
 func TestNotifySendsConcurrently(t *testing.T) {
 	e := newTriggerEnv(t)
 	for i := range maxSubsPerLogin {
 		e.p.store.Add(chatOp, sub(fmt.Sprint("s", i)))
 	}
-	e.fs.hook = func(context.Context) { time.Sleep(200 * time.Millisecond) }
-	start := time.Now()
-	e.p.notify(context.Background(), chatOp, "w1", false)
-	if d := time.Since(start); d > 600*time.Millisecond {
-		t.Fatalf("notify took %v for %d subscriptions: the sends ran one by one", d, maxSubsPerLogin)
+	var begun atomic.Int32
+	all := make(chan struct{})
+	e.fs.hook = func(ctx context.Context) {
+		if begun.Add(1) == maxSubsPerLogin {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-ctx.Done():
+			t.Error("a send ended before the others began: they ran one by one")
+		}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	e.p.notify(ctx, chatOp, "w1", false)
 	if n := len(e.fs.all()); n != maxSubsPerLogin {
 		t.Fatalf("%d sends", n)
 	}

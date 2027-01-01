@@ -1,12 +1,14 @@
 package remoteproxy
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,7 +40,7 @@ import (
 //go:generate go run chaticons_gen.go
 //go:embed chatui/chat.html chatui/chat.css chatui/base.js chatui/chat.js chatui/chatcore.js chatui/sidecol.js chatui/agentpanel.js chatui/roomadmin.js chatui/sw.js chatui/*.png
 //go:embed chatui/attach.js chatui/fileview.js chatui/file.html chatui/file.js
-//go:embed chatui/farview.js chatui/embedterminal.html chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css
+//go:embed chatui/farview.js chatui/embedterminal.html chatui/embedpanel.html chatui/embedpanel.js chatui/embed.css chatui/embedunread.html chatui/embedunread.js
 //go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
@@ -199,6 +201,8 @@ type chatPage struct {
 	embeds map[string]chatFile
 	// framedAll and framedOne are the framed chat's documents (embedchat.go).
 	framedAll, framedOne chatFile
+	// unread is the unread signal's document (embedchat.go).
+	unread chatFile
 
 	mu      sync.Mutex
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
@@ -209,7 +213,7 @@ type chatPage struct {
 func newChatPage(cfg Config) *chatPage {
 	p := &chatPage{files: map[string]chatFile{}}
 	add := func(route, contentType string, body []byte) { p.files[route] = newChatFile(contentType, body) }
-	for _, assets := range []map[string]pageAsset{chatAssets, filePageAssets, terminalAssets, embedAssets} {
+	for _, assets := range []map[string]pageAsset{chatAssets, filePageAssets, terminalAssets, embedAssets, unreadAssets} {
 		for route, f := range assets {
 			body, err := chatUI.ReadFile(f.name)
 			if err != nil {
@@ -245,6 +249,11 @@ func newChatPage(cfg Config) *chatPage {
 	}
 	tag := strings.Join(cfg.ChatOrigins, " ")
 	p.framedAll, p.framedOne = framedChat(p.files[chatPagePath].body, "../", tag), framedChat(p.files[chatPagePath].body, "../../../", tag)
+	signal, err := chatUI.ReadFile("chatui/embedunread.html")
+	if err != nil {
+		panic("remoteproxy: embedded unread document: " + err.Error())
+	}
+	p.unread = newChatFile("text/html; charset=utf-8", bytes.Replace(signal, []byte("SITES"), []byte(html.EscapeString(tag)), 1))
 	if cfg.Push != nil {
 		body, err := chatUI.ReadFile("chatui/sw.js")
 		if err != nil {

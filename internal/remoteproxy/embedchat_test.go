@@ -92,6 +92,41 @@ func TestChatFrameDocuments(t *testing.T) {
 	}
 }
 
+// The unread signal is there, and framed, as the framed chat is; its document
+// names the sites it may tell.
+func TestUnreadSignalDocument(t *testing.T) {
+	for name, cfg := range map[string]Config{"instance": newTermProxy(t).g.cfg, "hub": hubConfig(t)} {
+		for _, path := range []string{unreadPath, unreadScript} {
+			if rw := chatDo(newTestHandler(cfg), chatOp, "GET", path); rw.Code != http.StatusNotFound {
+				t.Errorf("%s: %s with no chat_origins: %d", name, path, rw.Code)
+			}
+		}
+		cfg.ChatOrigins = []string{testSite, "https://two.example"}
+		on := newTestHandler(cfg)
+		rw := chatDo(on, chatOp, "GET", unreadPath, embedHeaders()...)
+		csp := rw.Header().Get("Content-Security-Policy")
+		if rw.Code != http.StatusOK || rw.Header().Get("X-Frame-Options") != "" || !strings.Contains(csp, "; frame-ancestors "+testSite+" https://two.example;") || !strings.Contains(csp, unreadScript) || strings.Contains(csp, "chat.js") {
+			t.Errorf("%s: %d %s", name, rw.Code, csp)
+		}
+		if want := `<meta name="sites" content="` + testSite + ` https://two.example">`; !strings.Contains(rw.Body.String(), want) {
+			t.Errorf("%s: no %s in %s", name, want, rw.Body)
+		}
+		if rw := chatDo(on, chatOp, "GET", unreadScript); rw.Code != http.StatusOK {
+			t.Errorf("%s: its script: %d", name, rw.Code)
+		}
+		for _, tc := range []struct{ login, path string }{{"nobody@x", unreadPath}, {"c@x", unreadPath}, {chatOp, unreadPath + "/x"}, {chatOp, unreadScript}} {
+			if rw := chatDo(on, tc.login, "GET", tc.path, embedHeaders()...); rw.Code == http.StatusOK || rw.Header().Get("X-Frame-Options") != "DENY" {
+				t.Errorf("%s: %s as %s in a frame: %d", name, tc.path, tc.login, rw.Code)
+			}
+		}
+		other := cfg
+		other.ChatOrigins = []string{testSite}
+		if rw := chatDo(newTestHandler(other), chatOp, "GET", unreadPath, "If-None-Match", rw.Header().Get("ETag")); rw.Code != http.StatusOK {
+			t.Errorf("%s: for other sites: %d, want the document again", name, rw.Code)
+		}
+	}
+}
+
 // The agent list tells an operator's page, and no contact's, how it may be
 // framed.
 func TestChatFrameInfo(t *testing.T) {

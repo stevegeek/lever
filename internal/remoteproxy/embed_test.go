@@ -321,12 +321,20 @@ func TestEmbedScriptsReach(t *testing.T) {
 	for name, counts := range map[string]map[string]int{
 		"embedpanel.js": {`\bfetch\(`: 1, `new WebSocket\(`: 0, `method:`: 0},
 		"farview.js":    {`\bfetch\(`: 0, `new WebSocket\(`: 0, `'iframe'`: 1},
+		// It tells the listed sites one thing, by the one postMessage.
+		"embedunread.js": {`\bfetch\(`: 1, `\bfetch\(under\('/lever/api/rooms'\)`: 1, `new WebSocket\(|'\*'`: 0, `method:`: 0, `postMessage`: 1,
+			`window\.parent\.postMessage\(\{ type: 'lever-unread', unread \}, site\)`: 1, `window\.parent`: 2},
 	} {
 		js, err := chatUI.ReadFile("chatui/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if m := regexp.MustCompile(`postMessage|'message'|window\.onmessage|location\.(search|hash)|document\.referrer|window\.(parent|top|opener|name)|localStorage|sessionStorage|cookie|\.send\(|createPolicy`).Find(js); m != nil {
+		reach := js
+		if name == "embedunread.js" {
+			reach = bytes.Replace(reach, []byte("window.parent.postMessage("), nil, 1)
+			reach = bytes.Replace(reach, []byte("window.parent !== window"), nil, 1)
+		}
+		if m := regexp.MustCompile(`postMessage|'message'|window\.onmessage|location\.(search|hash)|document\.referrer|window\.(parent|top|opener|name)|localStorage|sessionStorage|cookie|\.send\(|createPolicy`).Find(reach); m != nil {
 			t.Errorf("%s contains %q", name, m)
 		}
 		if name == "farview.js" {

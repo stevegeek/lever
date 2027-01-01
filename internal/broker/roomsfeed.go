@@ -465,6 +465,12 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 		f.unsee(m.ID)
 		f.drop(fr.id, "rate")
 		b.feedAudit(fr.id, why, "room "+name+": "+why+"; dropped", "instance", inst)
+		if catchup {
+			// More may have waited for an agent than one look takes.
+			for _, q := range to {
+				b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateFailed)
+			}
+		}
 	}
 	switch {
 	case operator && !f.operatorOK(inst, from.Name, len(m.Text), len(to), now):
@@ -477,7 +483,7 @@ func (b *Broker) handleRecordRow(ctx context.Context, fr feedRoom, m msgstore.Me
 			// One that waited in memory when this broker stopped (heldrows.go):
 			// its sender sees that it did not arrive.
 			for _, q := range to {
-				if !handled(m.States[r.idParty(q).String()]) {
+				if !handled(m.States[r.idParty(q).String()]) && (b.queue == nil || !b.queue.holds(q.Name, m.ID)) {
 					b.setState(fr.id, m.ID, rooms.Party{}, q, msgstore.StateFailed)
 				}
 			}
@@ -545,6 +551,12 @@ func (b *Broker) deliverRemoteOperator(ctx context.Context, r *foreignRow) (agai
 		return false
 	}
 	phase := b.phases([]rooms.Party{to})[to.Name]
+	if phase == agentrt.PhaseRunning && b.queue != nil && b.queue.count(slug) > 0 {
+		// Behind the ones that wait already.
+		b.queueRemoteOperator(fr, inst, login, m, to, cn, slug, phase)
+		b.afterResume(slug)
+		return false
+	}
 	if phase == agentrt.PhaseRunning {
 		return b.deliverForeign(ctx, r, func() { b.queueRemoteOperator(fr, inst, login, m, to, cn, slug, phaseQuestion) })
 	}

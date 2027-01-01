@@ -19,8 +19,9 @@ version bump moves the block under the new version heading.
 
 - **A message in a room with another instance is no longer lost when the agent cannot take it at once**, as when its
   container is slow to answer. It waits and is tried again in order, for up to 10 minutes. After that the sender sees
-  that it failed, and the agent is told with its next message in the room. A message queued for an agent that was not
-  running also stays in the queue then, where it was dropped.
+  that it failed, and the agent is told with its next message from another instance there. A message queued for an agent
+  that was not running also stays in the queue then, where it was dropped, and is tried again less and less often, 12
+  times in all.
 - **Chat: a person or agent named in full, such as `@ana@hub`, is highlighted on their own instance's page too.** Only
   the short name was. A person whose `handle` is not their login's name still gets no highlight in a message from another
   instance.

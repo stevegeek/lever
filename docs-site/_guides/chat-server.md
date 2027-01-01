@@ -666,7 +666,7 @@ since it started, and `lever doctor`'s `chat` row shows the counts.
 **An agent that cannot take a message now.** When the agent runs but its container is slow to answer, its
 claude has not reported ready, or someone types in its web terminal, the message waits and is tried again
 every 30 seconds, for up to 10 minutes. Later messages wait behind it, so the order is kept. After that it
-is marked failed, the sender's page offers a retry, and the agent's next message in the room says that an
+is marked failed on the sender's page, and the agent's next message from another instance in the room says that an
 earlier one was not delivered. A delivery that may have arrived is never made again.
 
 **After a restart, or for a room new to the broker**, the first look reads back at most 4 pages (200

@@ -204,7 +204,70 @@ func TestQueuedSendNotTakenWaits(t *testing.T) {
 	if n := x.a.b.deliverQueued(ctx, slug); n != 0 || x.a.b.queue.count(slug) != 1 {
 		t.Fatalf("sent %d, %d waiting", n, x.a.b.queue.count(slug))
 	}
+	if n := x.a.b.deliverQueued(ctx, slug); n != 0 || len(x.texts()) != 1 {
+		t.Fatalf("tried again at once: %d tries", len(x.texts()))
+	}
+	x.now = x.now.Add(time.Minute)
 	if n := x.a.b.deliverQueued(ctx, slug); n != 1 || x.a.b.queue.count(slug) != 0 {
 		t.Fatalf("the second pass sent %d, %d waiting", n, x.a.b.queue.count(slug))
 	}
+}
+
+// An agent that never takes its queued message is asked less and less often,
+// and the message is given up in the end.
+func TestQueuedSendGivenUp(t *testing.T) {
+	q := newMsgQueue(MessageQueueConfig{Dir: t.TempDir()})
+	now := time.Now()
+	var waited time.Duration
+	for i := 1; i < queueTries; i++ {
+		if q.refusedBy("w", now) {
+			t.Fatalf("given up at try %d", i)
+		}
+		if !q.backsOff("w", now) {
+			t.Fatalf("no wait after try %d", i)
+		}
+		step := q.notTaken["w"].until.Sub(now)
+		if step < time.Minute || step > queueBackoffMax {
+			t.Fatalf("waits %s after try %d", step, i)
+		}
+		now, waited = now.Add(step), waited+step
+		if q.backsOff("w", now) {
+			t.Fatal("still waits when the wait is over")
+		}
+	}
+	if !q.refusedBy("w", now) || q.backsOff("w", now) {
+		t.Fatal("the last try is not the last")
+	}
+	if waited < time.Hour {
+		t.Fatalf("given up after %s", waited)
+	}
+	q.refusedBy("w", now)
+	if q.takes("w"); q.backsOff("w", now) {
+		t.Fatal("waits after a start")
+	}
+}
+
+// A message whose agent's state cannot be read waits too.
+func TestHeldRowsWhenTheStateIsUnknown(t *testing.T) {
+	x := newHeldFx(t)
+	x.post(t, op2Login, x.joint, "one", "k1")
+	x.a.fleet.listErr = errors.New("slow")
+	x.pass(0)
+	x.want(t, "with no state")
+	x.state(t, "one", msgstore.StatePending)
+	x.a.fleet.listErr = nil
+	x.pass(sharedNotReadyFor)
+	x.want(t, "with one", "one")
+	x.state(t, "one", msgstore.StateDelivered)
+}
+
+// A held message is for the life of the agent it was sent to.
+func TestHeldRowsNotForALaterLife(t *testing.T) {
+	x := newHeldFx(t, agentrt.ErrNotReady)
+	x.post(t, op2Login, x.joint, "one", "k1")
+	x.pass(0)
+	x.a.b.shared.held["worker"][0].gen = "an earlier one"
+	x.pass(sharedNotReadyFor)
+	x.want(t, "to the next life", "one")
+	x.state(t, "one", msgstore.StateFailed)
 }

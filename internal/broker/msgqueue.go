@@ -202,6 +202,9 @@ type msgQueue struct {
 	// renames it back, never taking it for an interrupted send. An id goes
 	// when its file does. Under mu.
 	notSent map[string]bool
+	// notTaken holds the recipients that run and could not take their last
+	// send. Under mu.
+	notTaken map[string]queueBackoff
 	// removeFile removes a file (os.Remove; a test makes it fail).
 	removeFile func(string) error
 	// readFile reads a queue file (readQueued; a test makes it fail).
@@ -215,6 +218,57 @@ func newMsgQueue(c MessageQueueConfig) *msgQueue {
 	return &msgQueue{cfg: c.withDefaults(), locks: map[string]*sync.Mutex{}, delivering: map[string]chan struct{}{},
 		inSend: map[string]bool{}, delivered: map[string]bool{}, unreadable: map[string]bool{}, skippedFiles: map[string]map[string]bool{},
 		notSent: map[string]bool{}, removeFile: os.Remove, readFile: readQueued}
+}
+
+// queueBackoff is how often in a row a recipient that runs could not take a
+// send, and when the next one is due: a minute later, then twice as long each
+// time, up to queueBackoffMax. The message of try queueTries is given up, so
+// an agent that never reports ready does not fill the sent ledger. A start of
+// the agent begins anew. In memory only.
+type queueBackoff struct {
+	tries int
+	until time.Time
+}
+
+const (
+	queueBackoffMax = 30 * time.Minute
+	queueTries      = 12
+)
+
+func (q *msgQueue) backsOff(slug string, now time.Time) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return now.Before(q.notTaken[slug].until)
+}
+
+// refusedBy counts a send slug could not take; last when it is the last try.
+func (q *msgQueue) refusedBy(slug string, now time.Time) (last bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.notTaken == nil {
+		q.notTaken = map[string]queueBackoff{}
+	}
+	n := q.notTaken[slug].tries + 1
+	if n >= queueTries {
+		delete(q.notTaken, slug)
+		return true
+	}
+	q.notTaken[slug] = queueBackoff{tries: n, until: now.Add(min(time.Minute<<(n-1), queueBackoffMax))}
+	return false
+}
+
+// takes ends slug's backoff.
+func (q *msgQueue) takes(slug string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	delete(q.notTaken, slug)
+}
+
+// holds reports whether the room message id waits for slug.
+func (q *msgQueue) holds(slug, id string) bool {
+	defer q.lock(slug)()
+	waiting, sending, _, _, err := q.read(slug)
+	return err == nil && slices.ContainsFunc(append(waiting, sending...), func(m queuedMsg) bool { return m.Room != nil && m.Room.MsgID == id })
 }
 
 func (q *msgQueue) lock(slug string) func() {
@@ -1328,6 +1382,10 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		if b.typing(slug) {
 			return sent
 		}
+		// One that could not take the last send is not asked at every pass.
+		if b.queue.backsOff(slug, b.now()) {
+			return sent
+		}
 		// A send never begun waits in its place: only one under way when
 		// the broker stops may or may not have arrived.
 		if ctx.Err() != nil {
@@ -1400,6 +1458,10 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 	defer unlock()
 	defer b.queue.sendDone(m)
 	slug := m.Slug
+	if notTaken(err) && !errors.Is(err, agentrt.ErrQuestion) && !errors.Is(err, errPaneWait) && b.queue.refusedBy(slug, b.now()) {
+		b.dropQueued(m, fmt.Sprintf("the recipient ran but could not take it in %d tries; nothing was pasted", queueTries))
+		return false
+	}
 	if errors.Is(err, errNotRecorded) || notTaken(err) {
 		// Nothing left: the message waits again. When its file cannot be
 		// renamed back, the next sweep tries again (notSent), and does not
@@ -1418,6 +1480,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 		b.dropQueued(m, "the send failed with a runtime error after it began, so it may or may not have arrived; it is not sent again")
 		return false
 	}
+	b.queue.takes(slug)
 	b.queuedFiles.forget(m.ID)
 	if err := b.queue.endSend(m); err != nil {
 		b.audit("msg", m.Sender, "error", "queue->agent:"+slug+": removing "+m.ID+" after its send: "+err.Error()+"; marked sent, it is not sent again")

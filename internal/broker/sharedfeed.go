@@ -284,7 +284,17 @@ func (b *Broker) deliverForeign(ctx context.Context, r *foreignRow, hold func())
 		end(msgstore.StateFailed, "not an agent of this instance")
 		return false
 	}
-	// Never queued and never waking: only a running agent gets it.
+	// notNow has the next try wait (sharedNotReadyFor).
+	notNow := func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.notReady == nil {
+			f.notReady = map[string]time.Time{}
+		}
+		f.notReady[to.Name] = b.now()
+	}
+	// Never queued and never waking: only a running agent gets it. One whose
+	// state could not be read is asked again later.
 	running := func() bool {
 		switch b.phases([]rooms.Party{to})[to.Name] {
 		case agentrt.PhaseRunning:
@@ -294,19 +304,26 @@ func (b *Broker) deliverForeign(ctx context.Context, r *foreignRow, hold func())
 				hold()
 				return false
 			}
+		case phaseUnknown:
+			notNow()
+			again = true
+			return false
 		}
 		end(msgstore.StateSkipped, "not running")
 		return false
 	}
 	if !running() {
-		return false
+		return again
 	}
 	if len(m.Files) > 0 && r.files == nil {
 		files := b.receiveFiles(ctx, slug, sentledger.KindRemotePrefix+inst, id, m.ID, m.Files)
-		if ctx.Err() != nil || !running() {
+		if ctx.Err() != nil {
 			return false
 		}
 		r.files = files
+		if !running() {
+			return again
+		}
 	}
 	files := r.files
 	// The instance by 16 hex digits of its id. Every row delivered is of
@@ -375,12 +392,7 @@ func (b *Broker) deliverForeign(ctx context.Context, r *foreignRow, hold func())
 	}
 	if err != nil {
 		if notTaken(err) && !errors.Is(err, agentrt.ErrQuestion) {
-			f.mu.Lock()
-			if f.notReady == nil {
-				f.notReady = map[string]time.Time{}
-			}
-			f.notReady[to.Name] = b.now()
-			f.mu.Unlock()
+			notNow()
 			b.audit("chat", "lever", "error", "shared room "+b.roomName(key)+": deliver "+m.ID+": "+err.Error()+"; it waits to be tried again")
 			return true
 		}

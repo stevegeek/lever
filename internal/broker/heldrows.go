@@ -45,6 +45,7 @@ type foreignRow struct {
 	to               rooms.Party
 	files            []sentledger.PostFile // once they are fetched
 	since            time.Time             // when it was first held
+	gen              string                // the agent's life it is for (queueGeneration)
 }
 
 // notTaken reports whether err is a delivery the agent did not take, with
@@ -57,7 +58,7 @@ func notTaken(err error) bool {
 // for its agent, or because the agent cannot take it now.
 func (b *Broker) deliverOrHold(ctx context.Context, r *foreignRow) {
 	f := &b.shared
-	r.since = b.now()
+	r.since, r.gen = b.now(), b.generationOf(r.to)
 	f.mu.Lock()
 	behind := len(f.held[r.to.Name]) > 0
 	if behind {
@@ -144,7 +145,8 @@ func (b *Broker) retryAgent(ctx context.Context, agent string) {
 
 		again := false
 		if why := b.heldRefused(r); why != "" {
-			b.giveUp(r, why)
+			b.feedAudit(r.fr.id, why, "shared room "+b.roomName(r.fr.key)+": a row that waited for "+agent+" not delivered: "+why, "delivery", msgstore.StateFailed)
+			b.setState(r.fr.id, r.m.ID, rooms.Party{}, r.to, msgstore.StateFailed)
 		} else if b.now().Sub(r.since) >= heldRowFor {
 			b.giveUp(r, "the agent could not take it for "+heldRowFor.String())
 		} else {
@@ -162,6 +164,12 @@ func (b *Broker) retryAgent(ctx context.Context, agent string) {
 	}
 }
 
+// generationOf is the queueGeneration of the local agent p.
+func (b *Broker) generationOf(p rooms.Party) string {
+	cn, slug, _, _ := b.identity(p.Name)
+	return b.queueGeneration(cn, slug)
+}
+
 // heldRefused is why r may no longer be delivered, "" when it may: the
 // checks of handleRecordRow that can change while it waits. The ones on the
 // recipient's membership and a cleared room run at the paste. A sender that
@@ -177,6 +185,9 @@ func (b *Broker) heldRefused(r *foreignRow) string {
 	}
 	if !rec.PartyOpen(rr.idParty(r.to)) {
 		return "the recipient is no longer a member of the room"
+	}
+	if b.generationOf(r.to) != r.gen || !r.m.Time.After(b.feedBound(r.fr, rec, r.to)) {
+		return "the recipient began anew, or joined the room again, since it was sent"
 	}
 	if r.operator && !rr.countsAsOperator(rec, r.inst, r.from.Name) {
 		r.operator, r.queues = false, false

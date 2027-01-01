@@ -220,6 +220,9 @@ func (f *sharedFeed) lost(agent, id string) int {
 // told takes the n rows an agent was just told of off the count. The caller
 // holds f.mu.
 func (f *sharedFeed) told(agent, id string, n int) {
+	if n == 0 {
+		return
+	}
 	k := [2]string{agent, id}
 	if f.undelivered[k] -= n; f.undelivered[k] <= 0 {
 		delete(f.undelivered, k)

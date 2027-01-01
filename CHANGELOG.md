@@ -7,6 +7,13 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-beta.4] - 2027-01-01
+
+### Upgrade
+
+- **No agent image rebuild from 2.0.0-beta.3:** the jail ABI is still 43. Restart each instance
+  (`lever stop && lever start`) and each hub's service.
+
 ### Added
 
 - **Chat hooks: `all_rooms: true`**, instead of `rooms`, lets a hook read every room on the chat page, so that its links

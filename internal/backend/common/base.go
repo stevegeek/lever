@@ -190,14 +190,16 @@ func (b *Base) Provision(ctx context.Context, cfg backend.Config) error {
 	s = rep.Start("egress firewall")
 	if v4, ok := snap.VerifyEgress(cfg.AllowedPorts, cfg.ClosedInternet, b.hooks.DNSForward != nil, b.hooks.DNSProbe); ok {
 		b.aliasV4 = v4
+		if !snap.EgressStamped() {
+			err = g.WriteEgressStamp(ctx)
+		}
 		s.Note("verified, unchanged")
-		s.Done(nil)
 	} else {
 		err = b.ApplyEgress(ctx, cfg.AllowedPorts, cfg.ClosedInternet)
-		s.Done(err)
-		if err != nil {
-			return err
-		}
+	}
+	s.Done(err)
+	if err != nil {
+		return err
 	}
 	b.warm = snap
 	return nil
@@ -221,8 +223,9 @@ func (b *Base) probeSpec(cfg backend.Config) guest.ProbeSpec {
 // in which case those steps must take it too.
 func (b *Base) WarmSnapshot() *guest.Snapshot { return b.warm }
 
-// ApplyEgress applies the LEVER_EGRESS ruleset through the guest and records
-// the resolved host alias, preserving the I2 no-reopen property. Only the IPv4
+// ApplyEgress applies the LEVER_EGRESS ruleset through the guest, stamps the
+// guest's boot with it (without the stamp no agent starts) and records the
+// resolved host alias, preserving the I2 no-reopen property. Only the IPv4
 // alias is kept: the I2 skip path parses only v4 from the live chain.
 func (b *Base) ApplyEgress(ctx context.Context, allowedPorts []int, closedInternet bool) error {
 	v4, _, _, err := b.Guest().ApplyEgress(ctx, b.hooks.ResolveHostAlias, b.hooks.DNSForward, allowedPorts, closedInternet)
@@ -230,7 +233,7 @@ func (b *Base) ApplyEgress(ctx context.Context, allowedPorts []int, closedIntern
 		return err
 	}
 	b.aliasV4 = v4
-	return nil
+	return b.Guest().WriteEgressStamp(ctx)
 }
 
 // JailRunner returns the command transport into the jail; see

@@ -75,11 +75,38 @@ func TestEnsureUpWarmPathLeavesConvergedGuest(t *testing.T) {
 			}
 		}
 	}
+	if r.EgressStamps != 0 {
+		t.Errorf("a stamped boot was stamped again %d times", r.EgressStamps)
+	}
 	if n := guestCalls(r.FakeRunner); n != 4 {
 		t.Errorf("guest round trips = %d, want 4 (2 hardening + 2 probes)", n)
 	}
 	if l.HostAliasV4() != backendtest.HostAliasV4 || l.RunUser() != "leveruser" || l.RunUID() != "501" {
 		t.Errorf("alias %q user %q uid %q", l.HostAliasV4(), l.RunUser(), l.RunUID())
+	}
+}
+
+// Rules that are in place without this boot's stamp get it and nothing else,
+// and a bring-up that commits the rules stamps them too.
+func TestEnsureUpStampsTheEgressRules(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit    func(map[string]backendtest.ProbeItem)
+		commits bool
+	}{
+		"no stamp":      {func(m map[string]backendtest.ProbeItem) { delete(m, "egressstamp") }, false},
+		"another boot":  {func(m map[string]backendtest.ProbeItem) { m["egressstamp"] = backendtest.ProbeItem{Out: "x\n1\n"} }, false},
+		"rules missing": {func(m map[string]backendtest.ProbeItem) { delete(m, "chain4") }, true},
+	} {
+		items := convergedItems()
+		tc.edit(items)
+		r := warmVM(items)
+		warmUp(t, r, backend.Config{})
+		if bins, _ := backendtest.RestoreCommits(r.FakeRunner); (len(bins) != 0) != tc.commits {
+			t.Errorf("%s: commits %v", name, bins)
+		}
+		if r.EgressStamps != 1 {
+			t.Errorf("%s: %d egress stamps, want 1", name, r.EgressStamps)
+		}
 	}
 }
 

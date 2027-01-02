@@ -58,8 +58,15 @@ if [ -n "${E2E_ONLY:-}" ] && [ -z "${E2E_FILTER_DIR:-}" ]; then
 		/^fi # FOCUS$/ || /^source / { print; next }
 		/^end_phase$/ { keep = 1 }
 		keep { print; next }
-		infn { print; if ($0 ~ /^}$/) infn = 0; next }
-		/^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { print; if ($0 ~ /\{ *$/) infn = 1; next }
+		infn { print; if ($0 ~ last) infn = 0; next }
+		/^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ {
+			# A body either starts on the next line and ends at a bare }, or
+			# starts here and ends, maybe lines later, with "; }".
+			print
+			if ($0 ~ /\{ *$/) { infn = 1; last = "^}$" }
+			else if ($0 !~ /; }$/) { infn = 1; last = "; }$" }
+			next
+		}
 		' "$1"
 	}
 	only_filter "$0" > "$E2E_FILTER_DIR/stack.sh"
@@ -2204,6 +2211,37 @@ LA destroy "$B2" --stop --force >/dev/null
 # destroyed, the files put back, and lever start: the identity, the chat and the
 # archives are the ones that were backed up, and the manager's conversation
 # comes back from its backup. Last, since the VM is made again.
+say "the VM restarts under a running broker"
+# A guest reboots by itself after a kernel crash. Its network rules go with the
+# boot, so no agent may start until lever start puts them back.
+(cd "$INST" && timeout 900 "$LEVER" start --no-attach >/dev/null 2>&1)
+(cd "$INST" && "$LEVER" worker suspend worker 2>&1 | tail -1)
+boot_id() { timeout 20 limactl shell --workdir / "$VM" -- cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
+rules_in() { G sudo iptables -S LEVER_EGRESS 2>/dev/null | grep -q -- "-j REJECT\|-j DROP"; }
+checkx "the jail's network rules are in place" 'rules_in'
+BOOT0=$(boot_id)
+BPID0=$(cat "$INST/.lever-state/broker.pid" 2>/dev/null)
+timeout 30 limactl shell --workdir / "$VM" -- sudo systemctl reboot >/dev/null 2>&1 || :
+rebooted() { local b; b=$(boot_id); [ -n "$b" ] && [ "$b" != "$BOOT0" ]; }
+if ! waitfor 45 rebooted; then
+	echo "      | the reboot stopped the VM: starting it with limactl"
+	timeout 600 limactl start --tty=false "$VM" >/dev/null 2>&1
+fi
+checkx "the VM runs in another boot, with no lever start" '[ -n "$BOOT0" ] && waitfor 30 rebooted'
+checkx "the same broker runs on" '[ -n "$BPID0" ] && kill -0 "$BPID0"'
+checkx "the network rules are gone with the old boot" '! rules_in'
+(cd "$INST" && "$LEVER" worker resume worker --json > "$WORK/resume-norules.json" 2>/dev/null); rc=$?
+sed 's/^/      | /' "$WORK/resume-norules.json"
+checkx "a worker does not resume (exit $rc)" '[ "$rc" = 3 ] && grep -q "\"reason\": *\"jail-rules-missing\"" "$WORK/resume-norules.json"'
+checkx "and no container of it exists" '! X ps -a --format "{{.Names}}" | grep -qx lever--worker'
+GN=$(LA spawn gate --input stop --json); echo "      | $GN" | cut -c1-300
+checkx "a command run does not start" 'grep -q jail-rules-missing <<<"$GN"'
+doctor_out=$(cd "$INST" && "$LEVER" doctor 2>&1 || :)
+checkx "doctor says so" 'grep -q "✗ jail network rules" <<<"$doctor_out"'
+(cd "$INST" && timeout 1800 "$LEVER" start --no-attach 2>&1 | tail -2)
+checkx "lever start puts the rules back" 'rules_in'
+(cd "$INST" && "$LEVER" worker resume worker 2>&1 | tail -1)
+checkx "and the worker resumes" 'await_agent worker'
 say "backup and restore of an instance (T2029)"
 (cd "$INST" && timeout 900 "$LEVER" start --no-attach >/dev/null 2>&1)
 (cd "$INST" && "$LEVER" conversation backup 2>&1 | tail -1 | sed 's/^/      | /')

@@ -1008,6 +1008,7 @@ var wakeWords = map[string]string{
 	ReasonMemoryBusy:       "the memory budget has too little free",
 	ReasonPastDeadline:     "it is past its template's time limit",
 	ReasonImageOutdated:    "its image was built for another version of lever",
+	ReasonJailRules:        "the jail VM has restarted, and waits for `lever start` on its host",
 	ReasonNoRecord:         "it has never run, or its record is gone",
 	ReasonWorkspaceMissing: "its workspace directory is missing",
 	ReasonWorkspaceUnsafe:  "its workspace or a shared folder did not pass the checks",

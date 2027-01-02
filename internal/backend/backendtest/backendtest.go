@@ -376,6 +376,8 @@ type ProbeRunner struct {
 	Items  map[string]ProbeItem
 	Probes int
 	Stamps []string // the key of each stamp write
+	// EgressStamps counts the writes of the egress stamp.
+	EgressStamps int
 	// OnProbe, when set, runs before probe n (1-based) is answered, so a
 	// test can change Items between the probe and a later re-read.
 	OnProbe func(n int, items map[string]ProbeItem)
@@ -403,6 +405,11 @@ func (r *ProbeRunner) RunIn(ctx context.Context, dir string, env map[string]stri
 	}
 	if name == r.Host && n >= 2 && args[n-2] == "lever-stamp" {
 		r.Stamps = append(r.Stamps, args[n-1])
+		r.Calls = append(r.Calls, proc.Call{Name: name, Args: args, Env: env, Dir: dir})
+		return proc.Result{}, nil
+	}
+	if name == r.Host && n >= 1 && args[n-1] == "lever-egress-stamp" {
+		r.EgressStamps++
 		r.Calls = append(r.Calls, proc.Call{Name: name, Args: args, Env: env, Dir: dir})
 		return proc.Result{}, nil
 	}
@@ -439,10 +446,13 @@ func WarmItems(stampKey string, allowedPorts []int, forwards []egress.DNSForward
 		"pasta":     {Out: PastaDropIn},
 		"pastahelp": {Out: "Usage: pasta [OPTION]... [COMMAND] [ARGS]...\n  --map-host-loopback ADDR\n"},
 		"stamp":     {Out: stampKey + " 4c1d7a64-0b1e-4c55-9d2e-d0e1f2a3b4c5:42\n"},
-		"out4":      {Out: jump},
-		"out6":      {Out: jump},
-		"chain4":    {Out: strings.Join(egress.Listing(rules, egress.IPv4), "\n") + "\n"},
-		"chain6":    {Out: strings.Join(egress.Listing(rules, egress.IPv6), "\n") + "\n"},
+
+		"egressstamp": {Out: ProbeBoot},
+
+		"out4":   {Out: jump},
+		"out6":   {Out: jump},
+		"chain4": {Out: strings.Join(egress.Listing(rules, egress.IPv4), "\n") + "\n"},
+		"chain6": {Out: strings.Join(egress.Listing(rules, egress.IPv6), "\n") + "\n"},
 	}
 	if nat != "" {
 		items["dnschain"] = ProbeItem{Out: nat}

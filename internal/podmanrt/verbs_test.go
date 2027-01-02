@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 	"github.com/stevegeek/lever/v2/internal/jail"
 	"github.com/stevegeek/lever/v2/internal/proc"
 )
@@ -169,6 +170,8 @@ func stepOf(argv []string) string {
 			return "start-attached"
 		case strings.Contains(s, "{{json .State}}"):
 			return "observe"
+		case strings.Contains(s, guest.EgressStampPath):
+			return "jail-rules"
 		case strings.Contains(s, "bootkey"):
 			return "boot"
 		case strings.Contains(s, "wc -c"):
@@ -334,7 +337,7 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 	case "remove-home":
 		delete(g.outputs, argv[5])
 		return proc.Result{}, nil
-	case "stage-start", "sweep-env", "remove-ticket", "check-char":
+	case "stage-start", "sweep-env", "remove-ticket", "check-char", "jail-rules":
 		return proc.Result{}, nil
 	}
 	g.t.Errorf("unexpected guest call %q", argv)
@@ -1277,5 +1280,40 @@ func TestResumeClearsActivity(t *testing.T) {
 	}
 	if rec := mustRecord(t, r, "worker"); rec.Activity != "" || !rec.ActivityAt.IsZero() {
 		t.Fatalf("activity after a resume = %q at %v", rec.Activity, rec.ActivityAt)
+	}
+}
+
+// With no stamp of the jail's rules for the running boot, no start of any
+// kind reaches podman: a first start, a resume and a command run.
+func TestNoStartWithoutTheJailsRules(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.Start(ctx, startOpts("asleep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Suspend(ctx, "asleep", ""); err != nil {
+		t.Fatal(err)
+	}
+	g.fail["jail-rules"] = 3
+	g.calls = nil
+	for name, start := range map[string]func() error{
+		"start":   func() error { return r.Start(ctx, startOpts("worker")) },
+		"resume":  func() error { return r.Resume(ctx, "asleep", "") },
+		"command": func() error { return r.StartCommand(ctx, commandOpts("g-aaaaaa")) },
+	} {
+		if err := start(); !errors.Is(err, guest.ErrNoEgressRules) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, s := range g.steps() {
+		if s == "create" || s == "init" || s == "start" || s == "start-attached" {
+			t.Errorf("a refused start ran %s", s)
+		}
+	}
+	mustRecord(t, r, "asleep")
+
+	delete(g.fail, "jail-rules")
+	if err := r.Resume(ctx, "asleep", ""); err != nil {
+		t.Fatalf("resume once the rules are back: %v", err)
 	}
 }

@@ -325,10 +325,14 @@ func (r *Runtime) StartCommand(ctx context.Context, o CommandOpts) error {
 	})
 }
 
-// launchCommand is the one start of rec: create, init, the mount check (and
-// for a closed run the check that it has no network), the container id and
-// boot key saved, then the start with its output attached.
+// launchCommand is the one start of rec: the check of the jail's own network
+// rules, create, init, the mount check (and for a closed run the check that it
+// has no network), the container id and boot key saved, then the start with
+// its output attached.
 func (r *Runtime) launchCommand(ctx context.Context, rec Record) error {
+	if err := guest.CheckEgressStamp(ctx, r.c.Runner); err != nil {
+		return fmt.Errorf("podmanrt: run %q was not started: %w", rec.Name, err)
+	}
 	if err := r.clearLeftover(ctx, rec); err != nil {
 		return err
 	}

@@ -100,6 +100,8 @@ func remoteRefusal(reason string) string {
 		return "the template's image is not loaded yet: the operator must run lever start"
 	case broker.ReasonImageOutdated:
 		return "the agent's image was built for another version of lever: the operator must load a new one"
+	case broker.ReasonJailRules:
+		return "the jail VM restarted and its network rules are not back: the operator must run lever start"
 	case broker.ReasonBadMemory:
 		return "the template has no such memory size: list --json shows its memory_sizes"
 	case broker.ReasonTemplateBusy, broker.ReasonWorkerCap, broker.ReasonBusy:

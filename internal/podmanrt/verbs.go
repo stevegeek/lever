@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 	"github.com/stevegeek/lever/v2/internal/cmdrun"
 	"github.com/stevegeek/lever/v2/internal/convbackup"
 	"github.com/stevegeek/lever/v2/internal/jail"
@@ -471,8 +472,8 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 }
 
 // launch is one start of rec, whose record already holds this start's id:
-// the leftover rule, the guest-side workspace and home checks, the staging,
-// then podman create, podman init, the mount check,
+// the check of the jail's own network rules, the leftover rule, the
+// guest-side workspace and home checks, the staging, then podman create, podman init, the mount check,
 // a closed agent's network rules and podman start. Every start of every
 // agent's container goes through here. The check reads the mounts of the initialized
 // container, whose first process exists but has run nothing of the image,
@@ -480,6 +481,9 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 // any program of the agent's runs. On failure no container of this start
 // is left.
 func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) error {
+	if err := guest.CheckEgressStamp(ctx, r.c.Runner); err != nil {
+		return fmt.Errorf("podmanrt: agent %q was not started: %w", rec.Name, err)
+	}
 	if err := r.checkEgress(rec); err != nil {
 		return err
 	}

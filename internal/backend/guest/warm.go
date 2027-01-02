@@ -354,6 +354,7 @@ func rootProbeScript(spec ProbeSpec) string {
 	b.WriteString(probeIptables)
 	b.WriteString("emit boot bootkey\n")
 	b.WriteString("emit stamp /usr/bin/cat " + ProvisionStampPath + "\n")
+	b.WriteString("emit egressstamp /usr/bin/cat " + EgressStampPath + "\n")
 	b.WriteString(egressProbeScript)
 	if spec.DNSChain != "" {
 		b.WriteString(`emit dnschain "$IPT" -t nat -S ` + shellSingleQuote(spec.DNSChain) + "\n")
@@ -367,7 +368,7 @@ func rootProbeScript(spec ProbeSpec) string {
 }
 
 func rootProbeKeys(spec ProbeSpec) []string {
-	keys := []string{"boot", "stamp", "out4", "chain4", "out6", "chain6", "kvmchar", "kvmmode", "udev", "udevexists"}
+	keys := []string{"boot", "stamp", "egressstamp", "out4", "chain4", "out6", "chain6", "kvmchar", "kvmmode", "udev", "udevexists"}
 	if spec.DNSChain != "" {
 		keys = append(keys, "dnschain")
 	}

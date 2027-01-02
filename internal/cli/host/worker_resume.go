@@ -51,7 +51,7 @@ func workerVerbExit(reason string) int {
 		return exitWorkerNoRecord
 	case broker.ReasonHubRefused:
 		return exitWorkerHubRefused
-	case broker.ReasonNotLive, broker.ReasonRuntimeError:
+	case broker.ReasonNotLive, broker.ReasonRuntimeError, broker.ReasonJailRules:
 		return exitWorkerResumeFailed
 	case broker.ReasonRuntimeUnavailable, reasonNoOperatorSocket:
 		return exitOperatorSocketMissing

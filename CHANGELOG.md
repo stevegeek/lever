@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-beta.8] - 2027-01-02
+
 ### Security
 
 - No agent or command run starts after the jail VM restarts until the jail's network rules are back. The rules go with a
@@ -18,7 +20,12 @@ version bump moves the block under the new version heading.
 ### Upgrade
 
 - Run `lever stop && lever start` on each instance. Until then a new broker starts no agent, since the running VM has no
-  record of its rules.
+  record of its rules. The agent images need no rebuild: the jail ABI stays 45.
+
+### Changed
+
+- The documentation is checked against the code and is about 40% shorter: one place per fact, and wrong or outdated
+  statements corrected.
 
 ## [2.0.0-beta.7] - 2027-01-02
 

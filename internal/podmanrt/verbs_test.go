@@ -516,7 +516,7 @@ func TestStart(t *testing.T) {
 	if err := r.Start(context.Background(), startOpts("worker")); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
+	want := []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
@@ -586,23 +586,23 @@ func TestStartFailurePoints(t *testing.T) {
 		wantSteps []string
 		wantErr   error
 	}{
-		{name: "resolve", fail: "resolve", wantSteps: []string{"ps", "resolve", "ps"}},
-		{name: "home", fail: "ensure-home", wantSteps: []string{"ps", "resolve", "ensure-home", "ps"}},
-		{name: "stage start", fail: "stage-start", wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "ps"}},
+		{name: "resolve", fail: "resolve", wantSteps: []string{"jail-rules", "ps", "resolve", "ps"}},
+		{name: "home", fail: "ensure-home", wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "ps"}},
+		{name: "stage start", fail: "stage-start", wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "ps"}},
 		{name: "create", fail: "create",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "ps", "ps"}},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "ps", "ps"}},
 		{name: "init", fail: "init",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}},
 		{name: "start", fail: "start",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "start", "rm-force", "ps"}},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "start", "rm-force", "ps"}},
 		{name: "mount problem", mounts: &mountStub{problems: []jail.LiveMountProblem{{Target: "/workspace", Reason: jail.LiveMountReplaced}}},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "mount check error", mounts: &mountStub{err: errors.New("cannot read")},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "tree mount elsewhere", mounts: &mountStub{treeProblems: []jail.LiveMountProblem{{Target: "/workspace", Reason: jail.LiveMountElsewhere}}},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "tree check error", mounts: &mountStub{treeErr: errors.New("cannot read")},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -739,7 +739,7 @@ func TestResumeModes(t *testing.T) {
 	if err := r.Resume(ctx, "worker", ""); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "ps", "rm", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
+	want := []string{"ps", "jail-rules", "ps", "rm", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}

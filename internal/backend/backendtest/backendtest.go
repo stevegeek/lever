@@ -158,6 +158,7 @@ func (g Guest) ScriptRuntimes(f *proc.FakeRunner) {
 // ScriptEgress scripts what ApplyEgress needs, answering the alias resolve
 // with ahosts.
 func (g Guest) ScriptEgress(f *proc.FakeRunner, ahosts string) {
+	f.Script(g.Root+" /bin/bash -c # lever-egress-stamp", proc.Result{})
 	f.Script(g.User+" getent ahosts "+g.Alias, proc.Result{Stdout: ahosts})
 	g.scriptFirewall(f)
 }

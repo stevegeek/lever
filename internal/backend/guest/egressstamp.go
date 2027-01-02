@@ -21,7 +21,7 @@ const EgressStampPath = "/run/lever-egress.stamp"
 // The script stamps only rules that it finds in place itself, and else removes
 // the stamp: a reboot between the rules' commit and this call leaves the new
 // boot unstamped.
-const writeEgressStampScript = BootKeyScript + probeIptables + `set -e
+const writeEgressStampScript = "# lever-egress-stamp\n" + BootKeyScript + probeIptables + `set -e
 umask 022
 b=$(bootkey)
 in_place() {

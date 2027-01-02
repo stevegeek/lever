@@ -727,3 +727,17 @@ func TestResolveHostAliasRunsUnderTheGuestOutputLimit(t *testing.T) {
 		t.Fatalf("limit %d, err %v", r.limit, err)
 	}
 }
+
+// An apply that fails leaves the stamp to what is in the guest: the script
+// that writes it only for rules in place, and else removes it, still runs.
+func TestFailedApplyEgressRechecksTheStamp(t *testing.T) {
+	f := proc.NewFakeRunner()
+	limaGuest.ScriptEgress(f, "") // an alias lookup that finds nothing
+	l := New(f, vm, common.Options{})
+	if err := l.ApplyEgress(context.Background(), []int{8443}, false); err == nil {
+		t.Fatal("ApplyEgress with no host alias succeeded")
+	}
+	if !f.Called(proc.ArgvContains("lever-egress-stamp")) {
+		t.Fatalf("the stamp was not rechecked: %+v", f.Calls)
+	}
+}

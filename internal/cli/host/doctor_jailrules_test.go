@@ -11,11 +11,12 @@ import (
 func TestCheckJailRules(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		code int
 		ok   bool
-	}{{"in place", 0, true}, {"not in place", 3, false}} {
+	}{{"in place", true}, {"not in place", false}} {
 		f := proc.NewFakeRunner()
-		f.Script("timeout", proc.Result{Code: tc.code})
+		if tc.ok {
+			f.Script("timeout", proc.Result{})
+		} // else the call fails
 		r := checkJailRules(context.Background(), f)
 		if len(f.Calls) != 1 || f.Calls[0].Name != "timeout" {
 			t.Fatalf("calls %+v", f.Calls)

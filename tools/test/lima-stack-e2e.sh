@@ -2215,6 +2215,10 @@ say "the VM restarts under a running broker"
 # A guest reboots by itself after a kernel crash. Its network rules go with the
 # boot, so no agent may start until lever start puts them back.
 (cd "$INST" && timeout 900 "$LEVER" start --no-attach >/dev/null 2>&1)
+echo "Say hello, then wait." > "$WORK/reboot-task.md"
+# Already there after the sections before this one; run alone, it starts here.
+(cd "$INST" && "$LEVER" worker start worker --task-file "$WORK/reboot-task.md" 2>&1 | tail -1)
+checkx "the worker runs before the restart" 'await_agent worker'
 (cd "$INST" && "$LEVER" worker suspend worker 2>&1 | tail -1)
 boot_id() { timeout 20 limactl shell --workdir / "$VM" -- cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
 rules_in() { G sudo iptables -S LEVER_EGRESS 2>/dev/null | grep -q -- "-j REJECT\|-j DROP"; }
@@ -2234,7 +2238,8 @@ checkx "the network rules are gone with the old boot" '! rules_in'
 sed 's/^/      | /' "$WORK/resume-norules.json"
 checkx "a worker does not resume (exit $rc)" '[ "$rc" = 3 ] && grep -q "\"reason\": *\"jail-rules-missing\"" "$WORK/resume-norules.json"'
 checkx "and no container of it exists" '! X ps -a --format "{{.Names}}" | grep -qx lever--worker'
-GN=$(LA spawn gate --input stop --json); echo "      | $GN" | cut -c1-300
+gate_input reboot 'echo ran'
+GN=$(LA spawn gate --input reboot --json); echo "      | $GN" | cut -c1-300
 checkx "a command run does not start" 'grep -q jail-rules-missing <<<"$GN"'
 doctor_out=$(cd "$INST" && "$LEVER" doctor 2>&1 || :)
 checkx "doctor says so" 'grep -q "✗ jail network rules" <<<"$doctor_out"'

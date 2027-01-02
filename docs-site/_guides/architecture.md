@@ -4,18 +4,11 @@ nav_order: 4
 ---
 # Architecture
 
-Every agent's events (`COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`, `ERROR`, `DELETED`,
-`DELIVERY_FAILED`), the manager's included, come from the broker's event log; the operator skill
-relies on these names (internal/skills/lever-operator/SKILL.md).
-
-Lever is an orchestration-and-interface layer. Every agent, the manager included, runs on
-**Lever's own runtime**: a plain rootless podman container that Lever starts in the jail, with its
-record on the host and `lever-agent init` as its first process. One runtime serves every agent:
-the broker drives workers and spawned agents, and `lever start` and `lever apply` drive the manager.
-Around that runtime Lever has an **opinionated project model** (a project is a directory), a
-**security jail** that contains every agent, a **capability broker** (Lever's own host-side
-credential and tool-access broker), a **chat server** that stores every message, and a **single
-operator surface** (`lever`).
+Every agent, the manager included, is a plain rootless podman container that Lever starts in the jail,
+with its record on the host and `lever-agent init` as its first process. Around that runtime Lever has a
+**project model** (a project is a directory), a **jail** that contains every agent, a **capability
+broker** on the host for credentials, tools and messages, a **chat server** that stores every message, and
+one operator command, `lever`.
 
 ## 1. Layers
 
@@ -49,7 +42,7 @@ flowchart TB
     MGR --> FW
     WA -->|all egress| FW
     WB --> FW
-    FW ==>|"allowlisted only:<br/>broker + model API<br/>via the host alias"| BK
+    FW ==>|"allowlisted host ports only:<br/>the broker, allow_ports"| BK
     FW -. dropped .-x LAN
 
     classDef hostNode fill:#3b82f61f,stroke:#3b82f6,stroke-width:1.5px
@@ -76,23 +69,21 @@ flowchart TB
   (macOS or Linux) the jail is the Lima VM itself, with its own kernel. The jail and the containers
   inside it are kernel namespaces, so nesting adds no per-level CPU cost, and on either backend a
   single kernel is shared across the manager and all workers — a security trade noted in
-  [security-model.md §8](/security-model/compromise/).
+  [the security model](/security-model/compromise/).
 - **The jail is the containment boundary.** The egress allowlist is enforced in the
-  jail's network namespace, outside the agent containers. Allowlisted traffic reaches the broker
-  through the backend's host alias: `host.orb.internal` on OrbStack, `host.lima.internal` on Lima.
+  jail's network namespace, outside the agent containers. It drops the LAN and every host port but the
+  broker's and those in `manager.allow_ports`; the public internet is open unless `egress: closed`.
+  Agents reach the host by the backend's alias: `host.orb.internal` on OrbStack, `host.lima.internal`
+  on Lima.
 - **The jail is a contract, not a product.** OrbStack and Lima both implement it; see
   [containment backends](/reference/backends/).
 
 ## 2. The project model: a project is a directory
 
-A Lever **instance is one tree**. Each agent, the manager included,
-is a podman container named `<project>--<name>`, with its home in the jail user's
-`~/.lever/agents/<project>/<name>/home` and its record in the host's
-`.lever-state/runtime/agents.json`. The manager's record is of kind `manager`, and a file holds at
-most one. Each agent is bound to an explicit, in-place workspace: the
-manager's workspace is the whole tree root; a worker's is one subdirectory of it. There are no clones, no git worktrees, and no sync loop — an agent
-edits the real files. A worker's subdirectory may itself contain a git repository (to the runtime
-it is just files), but the **tree root itself must be non-git**, see below.
+A Lever **instance is one tree**. Each agent works in place on it: the manager in the whole tree, a worker
+in one subdirectory. There are no clones, no git worktrees and no sync. Each agent is a podman container named
+`<project>--<name>`, with its home in the jail (`~/.lever/agents/<project>/<name>/home`) and its record in
+the host's `.lever-state/runtime/agents.json`.
 
 {% raw %}
 ```mermaid
@@ -105,64 +96,52 @@ graph TD
 ```
 {% endraw %}
 
-- **Manager** — workspace is the whole tree root: the instance's knowledge base and tools, plus a
-  live view of every worker. Its `manager.read_only` entries are read-only binds over their own
-  place in the tree, and their parents and the worker directories are pinned (bind-mounted over
-  themselves). Lever checks those paths three times: on the host before every start (each must be
-  a real directory reached through no symbolic link), in the guest before `podman run` (each must
-  resolve to exactly its place in the tree), and after the start, against the guest kernel's mount
-  table; a mismatch removes the container and fails the start.
-- **Workers** — each an agent in the *same* project, bound to its own subdirectory. Isolation
-  between workers is **"defense by absence"**: a worker's container bind-mounts only its own
-  configured subdirectory, so a sibling's directory is never a mount source for it — not merely
-  hidden by convention. Lever resolves the subdirectory in the jail, refuses one that leaves the
-  tree, mounts the resolved path, and checks every mount of the created container against the
-  guest kernel's mount table before anything in it runs (create, init, check, start). This holds only on a **non-git tree root** (config validation
-  enforces it at load time); see [security-model.md §4](/security-model/worker-isolation/) for the full guarantee and its
-  residual.
-- **The manager's mounts overlap the workers' by design** — its workspace physically contains
-  every worker directory, so edits are live to all parties. File-level isolation between the
-  manager and a worker's subdirectory is convention, not enforcement: the manager is trusted with
-  whole-tree oversight. This is not an access control against a hostile *worker* — a worker cannot
-  reach outside its own subdirectory at all (previous bullet). The *dispatch* boundary is enforced
-  separately: the manager can start only workers declared in the config, and only via the broker
-  ([security-model.md §5.4](/security-model/config-trust/)).
-- The core requires only a tree root plus configured worker subdirectories; the `knowledge base +
-  tools` layout and the `workers/` nesting above are instance conventions.
-
-**The tree root is never a git repository.** A git tree root would defeat the defense-by-absence
-guarantee above. Config validation enforces a non-git tree root.
+- **The manager** sees everything, the worker directories included, so edits are live to all. Nothing but
+  convention keeps it out of a worker's files. `manager.read_only` makes chosen directories read-only to it.
+- **A worker** gets only its own subdirectory as a mount, so a sibling's files are absent from its
+  container, not hidden. Lever checks every container's mounts against the guest kernel's mount table before
+  anything in it runs, and removes one that differs
+  ([worker isolation](/security-model/worker-isolation/)).
+- **The tree root must not be a git repository**: that would defeat the isolation between workers, and the
+  config is refused. A worker's subdirectory may hold repositories.
+- **The manager can start only what the config declares**, and only through the broker
+  ([config trust](/security-model/config-trust/)).
 
 ## 3. Components
 
-| Component | Role | Core or instance |
-|---|---|---|
-| `lever` (Go binary) | operator CLI + entry point; drives the manager's lifecycle on the agent runtime; provisions the jail | **core** (runs on host) |
-| rootless podman | the container runtime of every agent (rootless, see security-model.md) | core (inside the jail) |
-| Agent runtime (`internal/podmanrt`) | one runtime for every agent, used by the capability broker and by `lever start`, `apply`, `stop`, `attach`, doctor and the conversation commands: one `podman create`, `podman init` and `podman start` per start, with the mount check, and a closed agent's network rules, between init and start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored. The manager's record follows the config: `lever start` and `lever apply` write it before every start of a manager that is not running; the broker never writes its shape | **core** (runs on host, drives the jail) |
-| `lever-agent init` | PID 1 of every agent container, the manager's included: enrols with the broker, writes Claude's first-run state, starts the gateway and renewal sidecars, runs Claude in tmux, reaps children. Claude's hooks and the `report_status` tool post the agent's activity to the broker's `/agent/status` | **core** (inside each agent) |
-| Lever capability broker | host-side: holds the real model credential, mints CN-bound capability tokens, proxies `/llm` and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), signs every message with the instance's key and posts it to the chat server before it delivers it, signs the record of every room it owns (`.lever-state/chat-records/`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
-| Chat server (`lever broker chat`, a hidden command) | the store of every room's record, messages, read marks and delivery states. Local by default: a sandboxed child of the broker on the host, on the Unix socket `.lever-state/chat.sock` (TLS with a key made at each start), with its store in `.lever-state/chat/store/`. The broker is its only client. Or central: the same child run by a [hub](/hub/) (`chat.serve`) with one TCP listener, for several instances whose rooms may hold agents of more than one. See [the chat system](/chat-server/) | **core** (runs on host) |
-| First-party broker tools | MCP servers the broker supervises on the host (`command:` in `broker.tools`): `lever-tool-github` ([github](/github-tool/)), `lever-tool-whisper` ([whisper](/whisper-tool/)), `lever-tool-tts` ([tts](/tts-tool/)); the jail holds none of their credentials | **core** (runs on host) |
-| Remote proxy (`lever remote serve`) | optional (`remote:`): the web front for the chat page, on loopback (default port 8445). It answers every request itself and forwards nothing. The front's verified header is the identity, and `lever.yaml` decides what each login may do. It reaches rooms, agent states, the live output, the terminal and the buttons only through the broker's operator socket | **core** (runs on host) |
-| Manager **runtime/role** | a singleton agent with the whole-tree workspace that dispatches work and watches events | **core role** |
-| Manager **prompt / skills / tool (MCP) config** | what makes it *this* manager | **instance-supplied config** |
-| Worker agents | podman containers on Lever's own runtime, each bound to its own subdirectory workspace; isolated from siblings by defense-by-absence (§2) | core lifecycle; instance defines the workers |
-| Agent base image | the coding-agent harness container | **core ships a generic minimal base; the instance extends/bakes its own** (see §6) |
-| Notification bridge | turns the broker's event stream into a file/sink the operator watches | core mechanism; **sink path is instance-configured** |
+On the host:
 
-The core knows the *manager* as a first-class role (singleton, whole-tree workspace, event-watcher),
-but everything that makes it a *particular* manager, its boot prompt, its skills, which tool/MCP
-ports it may reach, is configuration the instance supplies.
+| Component | Role |
+|---|---|
+| `lever` | The operator's command. It provisions the jail and drives the manager's lifecycle. |
+| Agent runtime | The code in `lever` and the broker that starts, suspends and stops agents with podman. Each agent's wanted state is one host record; its phase is computed from the record and `podman ps`, never stored. `lever start` and `lever apply` write the config into the manager's record before each start. |
+| Capability broker | Holds the model credential and adds it to each model call (`/llm`), mints capability tokens bound to an agent's certificate, gates tool calls, decides and signs every message, starts and stops workers and spawned agents, and keeps their event log (`.lever-state/runtime/events.jsonl`). It also runs the [operator directives](/operator-directives/) channel. |
+| Chat server | Stores every room's record, messages, read marks and delivery states. By default it is a sandboxed child of the broker, on a Unix socket; or one central server, run by a [hub](/hub/), serves several instances. The broker is its only client. See [the chat system](/chat-server/). |
+| Broker tools | MCP servers the broker supervises or fronts ([tools](/tools/)). The jail holds none of their credentials. |
+| Remote proxy | Optional (`remote:`). Serves the chat page on loopback, behind a front that says who the visitor is. It reaches rooms, agents and terminals only through the broker's operator socket. See [remote access](/remote-access/). |
+
+In the jail:
+
+| Component | Role |
+|---|---|
+| Rootless podman | Runs every agent container. |
+| `lever-agent init` | The first process of every agent: it enrols with the broker, starts the gateway and renewal sidecars and runs Claude in tmux. Claude's hooks and the `report_status` tool tell the broker what the agent does. |
+| `lever-manager` | The manager's command for workers, messages and events, a client of the broker. |
+| The agent image | Claude Code and lever's in-jail binaries; an instance may [extend it](/getting-started/install/#extend-the-image). |
+
+What belongs to Lever and what to your setup is in [core vs instance](/core-vs-instance/).
 
 ## 4. The dispatch / notification loop
 
-The manager dispatches a unit of work to a worker and then watches a typed event stream rather than
-polling. Two events matter most: `WAITING_FOR_INPUT` (the worker is waiting on a decision) and
-`COMPLETED`. The worker reports both itself with the `report_status` tool; the broker records them
-in its event log, marked as the worker's word. The manager reports the same way. Lever adds
-`ERROR` when an agent's container dies,
-`DELETED` when its record is removed, and `DELIVERY_FAILED` when a message could not be pasted.
+The manager dispatches work to a worker, then watches a stream of events instead of asking. Every agent's
+events, the manager's included, come from the broker's event log:
+
+| Event | Source |
+|---|---|
+| `COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE` | the agent's own word, from `report_status` and its hooks |
+| `ERROR` | Lever: the agent's container died |
+| `DELETED` | Lever: its record was removed |
+| `DELIVERY_FAILED` | Lever: a message to it could not be pasted |
 
 {% raw %}
 ```mermaid
@@ -188,75 +167,53 @@ sequenceDiagram
 ```
 {% endraw %}
 
-Messaging follows the same broker-mediated shape as dispatch: `lever-manager msg send`/`msg
-list`/`watch` are thin mTLS clients of the broker's `/msg/send` and `/msg/list`, never of
-podman directly. No agent can reach podman or another agent's container, so only the broker can
-address an agent's inbox: it runs the
-`podman exec` that pastes a message into an agent's pane (see
-[security-model.md §4](/security-model/worker-isolation/)). The broker records each send in a host-side sent ledger first, and a
-recipient learns who wrote a message only by asking the broker (`message_verify` with the
-message's ref); see [verified web chat](/remote-access/#verified-web-chat).
+No agent can reach podman or another agent's container. Dispatch and messages both go through the broker, and
+only it can put text in an agent's terminal.
 
 ### Rooms
 
 Two parties may message each other only if one room holds both. A party is an agent or a login in
-`remote.allowed_users`. Rooms come from four places: `lever.yaml`, the broker's record of each
-spawned agent, the rooms an operator made on the chat page, and, on a central server, the signed
-records of other instances that this instance's config lets its agents join. Each room has a record its owner
-signs, which lists its members and the time span of each; the room's id starts with the owner's
-instance id. There is a
-room of two for each login and agent it may message, a room for the manager and each worker (and
-each agent the manager spawned from a template that still lists it), the rooms of `rooms:` (agents
-and people), which templates may name, the page rooms, and, on a central server, the rooms of other instances this instance's config lets
-its agents join. A sealed agent is in no room. One broker
-function decides every send and every read; no agent and no contact can make a room or join one.
-See
+`remote.allowed_users`. An instance has:
+
+- a room of two for each login and each agent it may message;
+- a room for the manager and each worker, and each agent the manager spawned from a template that
+  still lists it;
+- the rooms of `rooms:` in `lever.yaml`, and those an operator makes on the chat page;
+- on a central server, the rooms of other instances that its own config lets its agents join.
+
+A sealed agent is in no room, and no agent or contact can make a room or join one. Each room has a record
+that its owner signs. The rules are in
 [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
 
 ### The path of a message
 
-Every message is a post in a room, and every post is stored on the chat server before anything is
-delivered. The broker takes the same steps for every sender: it checks that the sender may post in
-the room, reads the mentions to choose the recipients (no mention: every agent in the room but the
-sender), checks the limits, signs the message with the instance's key and posts it to the chat
-server. Then, for each recipient agent, it records a delivery in the sent ledger with a fresh ref and
-puts the message in the agent's tmux pane with one `podman exec`, for the manager as for every
-other agent. A recipient that is not running gets it from the broker's disk queue when it next
-runs, after a second room check. The recipient verifies the ref with `message_verify`.
+Every message is a post in a room, stored on the chat server before anything is delivered. For every sender
+the broker takes the same steps:
 
-**Agent to agent.** `lever-manager msg send` (the broker's `/msg/send`) is a post addressed to the
-target, in a room both share. `chat_send` posts in a room the agent names, to the members it
-mentions. Either way the text is stored in the room, and the room's other members can read it.
+1. Check that the sender may post in the room, and the limits.
+2. Choose the recipients: the agents mentioned, or with no mention every other agent in the room.
+3. Sign the message with the instance's key and store it on the chat server.
+4. For each recipient agent, record the delivery in the sent ledger under a fresh ref, and paste the
+   message into the agent's tmux pane. An agent that is not running gets it from the broker's disk queue when it
+   next runs, after a second room check.
 
-**A person to an agent.** The chat page posts to the remote proxy, which passes the front's
-verified login to the broker over the operator socket. The broker posts it as above (the ledger
-kind is `web:<tier>:<login>`) and answers the page with each recipient's delivery state. The agent
-verifies the ref and gets back `web`, the tier and the text.
+The recipient passes the ref to `message_verify`, which answers who wrote the message and its true text
+([verified web chat](/remote-access/#verified-web-chat)).
 
-**An agent to a person.** The agent calls `chat_send` in a room the person is in. The broker's
-event stream tells the proxy, which tells the open pages of that room's readers and, with push on,
-their devices.
+**Agent to agent.** `lever-manager msg send` posts to one agent in a room both share; `chat_send` posts in a
+room the agent names. The room's other members can read either.
 
-**Between instances.** On a [central chat server](/chat-server/#central), run by a [hub](/hub/), a
-room may hold agents and people of several instances. There are no special room kinds: such a room
-is a room whose record names more than one member instance.
+**A person to an agent.** The chat page posts to the remote proxy, which passes the front's verified
+login to the broker. The page shows each recipient's delivery state.
 
-- **The owner** (any instance on the server, such as the hub) makes the room on its page and signs
-  its record.
-- **The chat server** stores it, checks that only the owner writes the record and that each member
-  posts as itself, and serves each member only what its own span allows.
-- **Each other member instance** decides for itself, from its own config: it pins the instances it
-  trusts (`chat.instances`), and its agents take part only in rooms of an owner whose pin has a `join`
-  block, under the join rule. It checks every record and every message against its own pins.
+**An agent to a person.** The agent calls `chat_send` in a room the person is in. The open pages of that room's
+readers show it and, with push on, their devices.
 
-One post from a hub's operator to an agent of another instance: the page posts to the hub's proxy,
-its broker signs the message with the hub's key and posts it to the server. The agent instance's
-broker reads the room every 5 seconds, checks the record, the pinned key, the signature, the rate and
-the age, decides from its own config whether the person counts as its operator, and pastes the
-message to the running agent (or queues it, in that agent's `remote` room with the hub) with a first
-line that names the room and the sender's instance. The agent verifies the ref with `message_verify`
-(result `remote`) and answers with `chat_send` in the same room, with the ref
-as `reply_to`, so that the answer is addressed to the sender alone.
+**Between instances.** On a [central chat server](/chat-server/#central) a room may hold agents and people
+of several instances. The owner signs the room's record; the server checks that each member posts as itself
+and serves each only what it may read; and every other instance decides from its own config which owners'
+rooms its agents join, and checks each record and message against the keys it pinned. Its broker reads the
+server every 5 seconds. See [rooms with other instances](/chat-server/#rooms-with-other-instances).
 
 ```
 agent ──msg send / chat_send──▶ broker ──▶ chat server ──▶ sent ledger ──podman exec (paste)──▶ agent pane
@@ -265,68 +222,36 @@ broker ──events──▶ proxy ──▶ page
 hub page ──▶ hub proxy ──▶ hub broker ──▶ hub's chat server ◀──read every 5 s── other broker ──checks, paste──▶ agent pane
 ```
 
-**The task ↔ agent contract.** The core knows nothing about an instance's task records and carries
-no correlation id. The bridge relays agent messages verbatim; an instance that needs correlation
-instructs its workers to echo a task id in their messages (see [conventions](/conventions/)). The
-instance's records remain the authority on what was asked and whether it is done.
+Lever keeps no task records: see [track tasks yourself](/conventions/#track-tasks-yourself).
 
 ## 5. Entry point
 
-`lever start` is the everyday command an operator runs on the host. It:
+`lever start`, on the host:
 
-1. Ensures the jail (the OrbStack isolated machine or the Lima VM) is up, with rootless podman
-   and the egress allowlist applied, and the broker (with its chat server) running on the host.
-2. Ensures the manager agent is up: it writes the config into the manager's record, then resumes
-   the prior conversation if the manager was suspended or died, creates it if absent, and keeps it
-   if already running.
-3. Hands the terminal to the manager session (`podman exec … tmux attach -t lever` in the jail, from the
-   host). On detach, the manager keeps **running**; the next `lever start` or
-   `lever attach` re-attaches to the same conversation.
+1. brings up the jail, with rootless podman and the egress rules, and the broker with its chat
+   server;
+2. writes the config into the manager's record, then creates the manager, resumes it on its
+   conversation, or leaves it alone when it runs;
+3. attaches your terminal to the manager's tmux session. After you detach, the manager keeps running.
 
-Three lifecycle verbs, at increasing cost:
-
-- **detach** (`Ctrl-b d`) — leave the TTY. The manager keeps running (lever suspends nothing on
-  detach); the jail machine keeps running.
-- **`lever stop`** — suspend the manager and every running worker and spawned agent, and stop
-  every running command run (through podman; best-effort), stop the host broker, power the jail machine off. Disk and session are preserved; `lever start` powers back on and resumes the same
-  conversation.
-- **`lever destroy`** — delete the jail machine, with every agent home, and remove the agent
-  records (`.lever-state/runtime/agents.json`) and the manager's instructions file; `lever start` fully
-  re-provisions.
+[Detach, stop, or destroy](/getting-started/first-run/#7-detach-stop-or-destroy) says what each way out keeps.
 
 ## 6. Agent image & runtime provisioning
 
-The **core ships a generic, minimal base image** carrying only the coding-agent harness;
-it is deliberately language-agnostic. An **instance extends it** (or bakes its own) for whatever
-its workers need. Two patterns, both instance choices:
+Lever ships a minimal image with Claude Code; an instance extends it with the runtimes its workers need
+([extend the image](/getting-started/install/#extend-the-image)).
 
-- **Per-worker on demand:** agents install language runtimes inside their containers as needed (a
-  Ruby version manager, Node, Python). Keeps the image small; pays a cold-start.
-- **Baked:** the instance builds an image with its common runtimes pre-installed. Faster start; less
-  generic. (A baked toolchain is an *instance* artifact, not part of the core.)
+**Images are tagged by architecture** (`lever.local/lever-claude:arm64`, `:amd64`), never `:latest`. An
+image name without a tag in the config gets the jail's architecture, so one config works on an arm64
+laptop and an amd64 server. A name with a tag or digest is used as written.
 
-**Images are tagged by architecture.** Agent images carry an arch tag
-(`lever.local/lever-claude:arm64` / `:amd64`), never a shared `:latest`, so a host that cross-builds
-both — an arm64 laptop producing an amd64 server image — never clobbers one arch with the other. A
-**tagless** `manager.image` in the config auto-resolves to the jail's arch at apply time (the jail's
-arch equals its host's), so **one config is portable** across an arm64 laptop and an amd64 server; an
-explicitly-tagged or digest-pinned ref is honored verbatim as an escape hatch. `make lever-image
-LEVER_IMAGE_ARCH=<arch>` builds on Lever's base image (`image/lever-agent`) for that arch and tags
-the output to match.
+**One image serves every agent.** Lever starts each with `--entrypoint /usr/local/bin/lever-agent` and the
+argument `init`, so the image's own entrypoint never runs, and with `--pull=never`. A
+[command run](/operations/#command-runs) is the exception: it runs its template's `command` with no
+`lever-agent`.
 
-**One image serves every agent.** Every agent, the manager included, starts with
-`--entrypoint /usr/local/bin/lever-agent` and the argument `init`, so it does not depend on the
-image's entrypoint or command, and an instance image that extends Lever's needs no change. Lever runs the image the
-apply loaded, with `--pull=never`. A [command run](/operations/#command-runs) is the exception: it
-runs its template's `command` under podman's init (`--init`, the guest's catatonit) with the
-entrypoint cleared, and no `lever-agent` at all.
-
-**Filesystem performance note:** compute nesting is near-native, but files served from the host via
-the project-tree mount cross the VM's shared-folder mount (virtiofs on OrbStack and on Lima's
-`vz`), which is slow for metadata-heavy operations (large
-dependency installs). A worker that runs its *own* Docker compounds overlay filesystems; prefer
-sibling containers (sharing the jail's rootless podman) over a nested daemon. See
-[security-model.md §2.3](/security-model/jail/) for the rootless requirement.
+**Filesystem performance:** the project tree crosses the VM's shared-folder mount, which is slow for
+operations on many small files, such as large dependency installs.
 
 ## 7. Agent identity & the cert path
 

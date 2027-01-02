@@ -4,16 +4,12 @@ nav_order: 3
 ---
 # CLI reference
 
-Lever ships two binaries with user-facing commands: **`lever`**, the host control plane you run
-from an instance root, and **`lever-manager`**, the in-jail orchestration CLI the manager agent
-runs inside its container. (The other binaries have no operator-facing commands: `lever-agent`,
-baked into agent images and run by the container pre-start hook, and the capability-aware MCP
-tools the broker launches and supervises when a `broker.tools:` entry names them in its `command`:
-`lever-tool-db` (the reference tool), [`lever-tool-github`](/github-tool/),
-[`lever-tool-whisper`](/whisper-tool/) and [`lever-tool-tts`](/tts-tool/). Those tools take their settings as flags in that `command`.)
+Two binaries have user-facing commands: **`lever`**, which you run on the host from an instance root,
+and **`lever-manager`**, which the manager agent runs inside its container.
 
-All `lever` commands read `./lever.yaml` from the current directory when the config argument is
-omitted — there is no walk-up discovery, so run them from the instance root.
+Every `lever` command reads `./lever.yaml` when you leave out its `[config]` argument, and never
+searches parent directories. A command prints its usage only after a flag or argument error. Every
+command has `--help`.
 
 ## `lever` — host control plane
 
@@ -21,240 +17,508 @@ omitted — there is no walk-up discovery, so run them from the instance root.
 
 | Command | What it does |
 |---|---|
-| `lever start [config]` | Converge the application on `lever.yaml` as it is now, as `lever apply` does (create or start the jail, start or restart the broker and the remote proxy where they do not match the config, start or resume the manager), **and attach** the manager's TTY. A config change therefore takes effect at the next `start`, with no `lever apply`; before it starts, `start` says when the config or the lever binary changed since the last bring-up. Steps whose own check finds them done are skipped (a broker of this binary and config, an image already loaded and warmed), so a warm `start` changes nothing; the security fences run on every `start`. On Lima, when this bring-up started the VM (it was stopped, or new) and the guest's `grub.cfg` already carries lever's kernel parameters (such as `no-kvmapf`) that the running kernel lacks, `start` reboots the guest once before it provisions anything (`limactl stop`, then start; that start takes longer) and prints `jail: rebooted the guest once to apply …`; a VM that was already running is never rebooted and reports the reboot pending. Idempotent: re-running resumes a suspended manager, or one in phase `error` (its container exited or is gone), and re-attaches — same conversation, even across a `lever stop` or host reboot. Before it resumes a manager in phase `error`, `start` prints the exit code of its container and a fixed hint for it ([init's exit codes](/operations/#a-manager-that-died)). Before each start or resume of a manager that is not running, `start` writes the config into the manager's record: `manager.image`, `read_only`, `shared_folders`, `resources`, `model`, `instructions_file`, `even_more_dangerously_skip_permissions` and `nested_virt`. So `lever stop && lever start` applies a change to any of them on the same conversation, with no `--fresh`; a running manager is never changed, and `start` warns that the change waits for its next start. `--fresh` starts a new manager thread: it backs up the manager's conversation (`~/.claude/projects`) to `.lever-state/conversations/` (a running manager is suspended for the copy), then deletes the manager's record, its container and its home, and creates the manager anew. If the backup fails nothing is deleted. `--no-backup` skips the backup. A delete podman cannot confirm creates nothing and stages no ticket; run `lever start --fresh` again once podman no longer lists the container ([troubleshooting](/operations/#troubleshooting-quick-table)). The new manager's enrolment ticket is staged only after the old container is gone. `--keep-conversation` then restores the old conversation into the new home: use it to get a clean home with the old transcripts, never to evict a session you no longer trust. A config change does not need `--fresh`. See [the manager's conversation across `--fresh`](/operations/#the-managers-conversation-across---fresh). `--no-attach` brings up without taking your terminal. When `start` attaches, other terminals attached to the manager stay attached; `--detach-others` detaches them first, as for `lever attach` (it does nothing with `--no-attach`). On a terminal `start` attaches to a manager it has just created as soon as claude runs in it (its tmux pane is alive), and to a resumed manager after the wait below; after you detach it checks the manager again: a manager that died is reported then, with a non-zero exit. `--no-attach`, a stdin that is not a terminal, and every resume wait until claude reports that its session started (lever's `claude-ready` hook; after 2 min with no report over a pane that stays alive, `start` falls back to the 3 s settle window and, if claude is still alive after it, reports up with a warning that the readiness signal is missing) and return as soon as it has; a manager image without that hook (built by an older lever) gets a 3 s settle window instead. `--progress auto\|tty\|plain\|json\|quiet` (default from `LEVER_PROGRESS`, else `auto`) chooses how the steps are shown ([Watching a bring-up](/operations/#watching-a-bring-up)); `LEVER_TRACE=1` adds each external command. The everyday entry point. Refused while `manager.image` is unset, and while the state directory is inside the tree (the manager could rewrite its own record there). Refused with exit `6`, changing nothing, while another lever command changes the instance (see [the lifecycle lock](/operations/#the-lifecycle-lock)); `--wait <duration>` waits up to that long for it instead. |
-| `lever up [config]` | The old name of `lever start`, with the same flags. It prints a warning on standard error, and a later release removes it. |
-| `lever attach [name]` | Attach your TTY to the manager (default) or a named worker or spawned agent. Every agent, the manager included, runs on Lever's own podman runtime and is attached the same way: `podman exec -it --user lever <id> tmux attach -t lever` in the jail, where `<id>` is its running container as `podman ps` lists it with this instance's label and its record's id label (never a container that only has its name; with none the attach fails, saying to start or resume it). Strictly passive: fails fast with "run `lever start` first" if the jail isn't up — it never provisions. Detach with `Ctrl-b d`. The attach runs as a child of lever: when it ends, also when it dies (a dropped connection, a stopped container), lever restores the terminal's line settings and turns off the modes the agent's tmux left on (mouse reporting, focus events, bracketed paste, extended keys; after an attach that did not exit 0 also the alternate screen; `lever start` does the same), writing nothing when stdout is not a terminal, and exits with the attach's own status. Other terminals attached to the same agent stay attached, so a second terminal can watch alongside the first. `--detach-others` detaches them first (never the manager container's own tmux client; a worker's tmux has none) and prints the count: use it when an earlier attach whose terminal went away left a stale tmux client that froze the view ([a frozen attach view](/operations/#a-frozen-attach-view)). Detaching other terminals changes the jail, so it waits for the lifecycle lock, up to 2 minutes by default (`--wait <duration>`); the attach itself holds no lock. |
-| `lever msg send "…" --to NAME` | Host-side fire-and-forget note to the manager (use the app name) or a declared worker — no attach needed. The note goes through the running broker's operator socket, which records it (the agent verifies it as an `operator-note`) before it sends it; with no broker running the command refuses. The note lands as the agent's next user turn; it acts on it unattended and the exchange waits in the scrollback for your next attach. `--interrupt` injects it ahead of the agent's next turn. A recipient (worker or manager) that is not running is not refused: the broker queues the note and delivers it when the recipient next runs, and the command says `Queued for NAME, not delivered` with the phase and how many wait ([messages to an agent that is not running](/operations/#messages-to-an-agent-that-is-not-running)). `--wake` also resumes a worker to deliver now, when the running caps and the memory budget allow it; otherwise the note stays queued and the answer says why (the manager is never woken: `lever start` brings it back). A recipient with no record, or a full queue (`queue-full`), is refused with exit `9` and nothing is sent or queued; with the state directory inside the tree there is no queue and a recipient that is not running is refused with exit `9` as before ([driving workers from a host program](/operations/#driving-workers-from-a-host-program)). |
-| `lever msg list [--to NAME] [--json]` | The messages the broker holds for agents that are not running, oldest first per agent: recipient, sender kind (`worker:<slug>`, `manager`, `operator-note`), when it was queued, time left before it expires, size and the start of its text, which is the sender's own words, sanitised and cut short. `--to` shows one agent's queue (the manager or a worker). `--json` prints one object: `off` (no queue: the state directory is inside the tree), `max_messages`, `max_bytes`, `expiry`, `messages` (`id`, `to`, `kind`, `queued_at`, `expires_at`, `bytes`, `interrupt`, `sending`, `body`) and `unreadable` (the agents whose queue directory could not be read, for example one that is not private; they are left out and the broker's audit log says why). Read-only. |
-| `lever reload [config]` | Apply config changes (new worker, tool, or grant) to a **running** instance without a VM power cycle: stops the broker, re-runs the idempotent apply on the current config, spawns a fresh broker. The manager container keeps running, so its conversation is preserved and your TTY isn't taken. Unlike `apply` and `start`, which restart the broker only when a setting it uses or the lever binary changed, it always does: use it after a change to a file the config names, such as a tool's secret. Before it stops the broker it runs the same checks as `apply` and `start`: it fences remote logins, prints the remote-access warnings, and refuses on the contact gate, leaving the running broker as it was. Refused with exit `6`, changing nothing, while another lever command changes the instance (see [the lifecycle lock](/operations/#the-lifecycle-lock)); `--wait <duration>` waits up to that long for it instead. |
-| `lever stop` | Power the jail off but **keep its disk** — the daily "done for the day". Suspends the manager (conversation preserved) and every running worker and spawned agent, stops every running [command run](/operations/#command-runs) (it ends as `stopped`), stops the host broker; a later `lever start` powers it back on and resumes the same session. Installed runtimes, agent homes and records persist. `--machine`/`--backend` target another jail (the broker is then not stopped). `--keep-vm` suspends the agents and stops the broker and the remote proxy but leaves the VM running, so the next `lever start` skips the VM boot; the VM keeps its memory on the host meanwhile ([stopping without powering off](/operations/#stopping-without-powering-off)). It acts on the current instance only and refuses `--machine`. Refused with exit `6`, changing nothing, while another lever command changes the instance (see [the lifecycle lock](/operations/#the-lifecycle-lock)); `--wait <duration>` waits up to that long for it instead. While the broker holds the lock (its certificate heal of the manager), `stop` stops the broker first, which ends the hold, and goes on. |
-| `lever health [--json]` | Say whether the instance is up: seven of `lever doctor`'s checks (the broker answers, the manager runs, the manager's record runs the configured image, the VM resolves a public name when egress is open, the VM size, the memory budget, and the model credential: its file, and that the model API does not refuse it). Prints a row each, or with `--json` one object `{"ok": bool, "checks": [{"name", "ok", "detail", "fix"}]}`; exits `1` when a check fails. Changes nothing. See [Health](/operations/#health-is-the-instance-up). |
-| `lever destroy` | Full teardown: delete the isolated machine and everything in it. Every agent's home and container go with it, so it also removes the agent records (`.lever-state/runtime/agents.json`) and their stored instructions; conversation backups and the event log stay. Targets `lever-<name>` from config; override with `--machine`. From the instance root, or with `--machine` naming this instance's own machine, it holds the instance's lifecycle lock for the teardown: while another lever command changes the instance it exits `6`, names that command and its pid, and destroys nothing (`--wait <duration>` waits up to that long first); `--force` destroys the jail anyway, after a warning that names the holder, for a command that is stuck. |
-| `lever conversation new [config]` | Start the manager on a new conversation without recreating anything: it backs the conversation up (as `backup`; no backup, no change), stops the record so the old session ends, and starts the same record again in a new Claude session, with the boot prompt (`manager.prompt_file` as it is now, read before anything changes; with none, Claude starts with no task), through the same checks as any resume of the manager. A manager in the middle of a turn is left alone (exit `5`) unless `--force`; the manager must be running or suspended. A failure before the stop resumes a manager it suspended on its own conversation; one after it leaves the manager down and names the backup (`lever start` starts it in a new session, then `lever conversation restore <id>` puts the old one back). It takes the lifecycle lock (exit `6`; `--wait <duration>` waits up to that long first; the chat page's and the daily reset's new conversations wait 3 and 10 minutes). `--progress` as for `start`. See [start a new conversation](/operations/#start-a-new-conversation). |
-| `lever conversation list\|backup\|restore [ID]` | The manager's conversation backups in `.lever-state/conversations/` (0700, files 0600; the last 10 are kept; none when the state directory is inside the tree). `list` shows them, newest first. `backup` copies the manager's `~/.claude/projects` from the jail (which must be up). `restore` puts a backup (default: the newest) back into a running or suspended manager: it backs up the conversation it replaces (`--no-backup` skips that), suspends the manager, swaps the transcripts (the replaced ones stay in the manager's home as `~/.claude/projects.lever-replaced-<stamp>`), records the session with the lever skill the restored conversation started with, and resumes and gates the manager. Only the transcripts travel; `~/.claude.json` stays the record's own. `backup` and `restore` take the lifecycle lock (exit `6`, or `--wait <duration>`). |
-| `lever worker purge NAME` | Discard a declared worker's record, its container, its home (with its conversation) and its staged bootstrap ticket so it can be re-dispatched fresh with a new task — a worker's task is fixed at creation, so `lever-manager agent start` against an existing worker returns 409. Never touches the worker's workspace (its work product); requires `--force`. The broker does it on the operator socket, under the worker's lock (it never waits for it: `busy` while another start, resume, stop or heal holds it), whatever the worker's phase. Once the delete is confirmed, every client certificate of that name issued before the purge is refused on every jail route and its unspent enrolment tickets are dropped, while the name enrols afresh at its next start; a delete that fails or is not confirmed changes nothing else. A declared worker with no record is only cut off. `--orphan` deletes an agent record of the instance that is neither the manager nor a declared worker: a podman record through Lever's runtime (`lever worker list` and doctor's *orphan agent records* row name them; which names are workers is the running broker's call, so after removing a worker from `lever.yaml` run `lever reload` first): a worker removed from the config leaves one, and a running one counts against `broker.max_running_workers`. `--json` prints one object: worker, ok, was (the record's phase before), reason, error, exit; the exit codes are below. Host-side (operator) command. The in-jail manager cannot purge, but it can recycle a worker the config marks `recyclable: true` (`lever-manager agent recycle`, which runs the same teardown). |
-| `lever worker resume NAME [--json]` | Resume a declared worker that is not running (suspended, stopped, or in phase `error`) and wait until it is live, as the manager's `lever-manager agent resume` does: the same checks (role, workspace, shared folders, the running-worker cap), the same per-worker lock, a fresh bootstrap ticket. A running worker is left alone and the command succeeds. While another start, resume, stop, wake or heal of the same worker is under way, the command waits for it to finish, then acts on what it left. It asks the running broker over its operator socket (owner-only), and it can't resume the manager (`lever start` does) or start a worker that has no record (`lever worker start` does). `--json` prints one line on stdout: `{"worker","ok","phase","reason","error","exit"}` (not after a flag or argument error, which prints the usage instead). Exit codes and reasons: [`lever worker` exit codes](#lever-worker-exit-codes). See [driving workers from a host program](/operations/#driving-workers-from-a-host-program). |
-| `lever worker list [--json]` | List the declared workers as the broker sees them, read-only: name, phase, activity, last activity, container status, whether the worker is idle at its prompt, and its egress. The phase is computed from the worker's runtime record and podman's own list: `running`, `starting` (a container started under 2 minutes ago that is not running yet), `error` (it should run and does not: its container exited, died or is gone), `suspended`, `stopped`, or `none` for a worker with no record. The container status is podman's. **The activity is the worker's own word**: it comes from Lever's hooks inside the worker's container and from the worker's `report_status` calls, so it can show what it likes; lever's own checks (recycle, liveness) never trust it. The broker passes only known labels (anything else reads `unrecognised`) and the CLI bounds and sanitizes every string again. A worker's activity is one of `idle`, `working`, `waiting_for_input`, `blocked`, `completed` (reported) or `stalled` (working, and nothing heard for 15 minutes); `harness_error`, `quota_exhausted` and `degenerate_output` are not reported for workers. `idle_at_prompt` is derived from that activity: `true` for `waiting_for_input`, `completed` or `idle` on a running worker, `false` for a worker that is `working` or not running (no prompt to type at), and `null` when the activity doesn't settle it (`stalled`, `blocked`, or no activity yet). `queued_messages` counts the messages the broker holds for the worker until it runs again (lever's count, not the worker's word); the table names the workers with any below it. `egress` is lever's too, as in `lever agent list`: `closed`, `open`, or `unproven` for a worker that is to be closed while the container it runs in was not proven to be (resume it); absent for a worker with no record. `--json` prints one line on stdout: `{"ok","workers":[{"name","phase","activity","activity_source":"worker-reported","last_activity","container","idle_at_prompt","queued_messages","egress"}],"reason","error","exit"}`, with `last_activity` an RFC 3339 time or `null`. Exits `0`, `11` when no broker answers ([exit codes](#lever-worker-exit-codes)), or `1`. |
-| `lever worker start NAME [--task-file F] [--json]` | Start a declared worker and wait until it is live, as the manager's `lever-manager agent start` does: the same checks, the same per-worker lock, the running-worker cap, a fresh bootstrap ticket. A worker with **no record** is created with the task in `--task-file`, else its config's `task_file`, else no task. An **existing** record is resumed as by `lever worker resume` (its task is fixed at creation, so a `--task-file` then is refused with `task-fixed`: recycle or purge it to start fresh). A running worker is left alone. `--task-file` is read on the host: a regular file of at most 96 KiB, trimmed, non-empty, and never through a symbolic link inside the mounted tree (an agent could aim one at any file you can read); a refused file exits `10` with reason `task-file`, `bad-task` or `task-too-long`, and the broker is not asked. A revoked worker is refused. `--json` as for `resume`. |
-| `lever worker recycle NAME [--task-file F] [--json]` | Discard a worker's record and start it fresh, as the manager's `lever-manager agent recycle` does, for any declared worker (`recyclable: true` is the manager's authority to recycle, not yours): only one that is suspended, stopped or in phase `error` with its container down (`not-stopped`, exit `12`, otherwise: `lever worker stop` it first), and at most once a minute per worker, a count the manager's recycles share (`rate-limited`, exit `75`). The record, the container, the home and the staged ticket go, so the **conversation is lost**; the workspace is kept. The task is `--task-file`'s (read as for `start`), else the config's `task_file`, else none. Nothing is deleted when a check refuses. `--json` as for `resume`. |
-| `lever worker new-session NAME [--task-file F] [--json]` | Start a worker on a new conversation and keep its record and workspace, as `lever conversation new` does for the manager: the broker stops the worker (whatever phase the record shows), which ends its session, waits until the record reads stopped and its container is gone, reads the record once more, and resumes the stopped record in a new Claude session, then waits until it is live. Once the stop is under way the broker finishes the verb (within 10 minutes) even when the command is interrupted. The task is `--task-file`'s (read as for `start`), else the config's `task_file`, else none. The same per-worker lock as the other verbs (it waits for another start, resume, stop or heal to finish) and the checks of `resume` (role, workspace, shared folders, the running-worker cap), all run **before** the stop, so a refusal leaves the session as it was. A worker with no record exits `8` (`lever worker start` it); a stop that fails or is not confirmed in time, or a record that no longer reads stopped just before the resume, exits `3` and starts nothing (the worker may then be stopped); a revoke that lands during the stop exits `10` (`revoked`) and leaves the worker stopped. The old conversation is not backed up. The new session counts as a fresh start for contacts, as a fresh `start` does. There is no way to do this by message: a message is never turned into a slash command such as `/clear`. `--json` as for `resume`. |
-| `lever worker session switch NAME SESSION [--task-file F] [--with-queued] [--json]` | Put a worker on the named Claude session `SESSION`, saving the one it is on to the host first (the first time, as `default`). A stored session is installed alone in the worker's home and continued with its whole history, tool calls and results included; a new name starts a new session from an empty home with `--task-file`'s task, else the worker's `task_file`, as `new-session` does. Every check runs before the worker is suspended, and a failure leaves it suspended on the session it was on, never running it there again (fail closed). A stopped worker can switch only to a new session (`stopped`): resume it first. While messages wait for the worker, the switch is refused (`messages-queued`), unless `--with-queued` hands them to `SESSION`. Limits from `workers[].sessions`: a new session past `max_sessions` is refused (`session-limit`), and so is leaving a session past `max_size` (`session-too-large`; the worker stays on it), or one whose save would take the worker's stored sessions past `max_total` (`session-total`); sessions not saved for `expiry` are deleted at the next switch. See [named sessions](/operations/#named-worker-sessions). |
-| `lever worker session list NAME [--json]` | The worker's sessions, the one it is on marked, with each one's last save, files and size. Reads the host store (`.lever-state/worker-sessions/`). |
-| `lever worker session export NAME SESSION [--archive]` | Write the newest save of a session to stdout: its Claude transcript JSONL (the session's top-level transcripts, oldest first), or with `--archive` the stored gzip tar of its `.claude/projects`. The active session is as of its last switch away. |
-| `lever worker session delete NAME SESSION [--json]` | Delete a stored session. The one the worker is on is refused (`active-session`). |
-| `lever worker watch NAME [--json] [--idle-timeout D]` | Print a declared worker's events from now on, as they come, from the broker's event log (`.lever-state/runtime/events.jsonl`): the status it reports with `report_status` (`COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`) and what lever saw happen to it (`ERROR`: it entered phase `error`; `DELETED`: a purge, recycle or destroy deleted its record; `DELIVERY_FAILED`: a message to it could not be delivered). It long-polls the broker's operator socket (`POST /operator/worker/events`), which reads the log without moving any reader's unread cursor and passes on only the events of the worker's record it started on. **A reported event is the worker's own report**: its text (one line, at most 1 KiB, marked `worker-reported: `) and which status it reports; a status lever does not know reads `UNRECOGNISED`. A completion (`"kind":"completion"`) is a trigger to go and check the worker's work, never the result. Changes the hooks report (`idle`, `working`) are not logged. `--json` prints one event per line, `{"id","worker","kind","status","message","at","source":"worker-reported"}`, and when the watch ends for any reason but Ctrl-C a last line `{"worker","ok","reason","error","exit"}`. It ends on Ctrl-C (exit `0`, no last line), after `--idle-timeout` without an event (exit `0`, reason `idle-timeout`), or when the worker's record is purged or replaced (a recycle makes a new one; exit `8`, `no-record`, also when it has no record at the start), once it has printed that record's last events, `DELETED` among them. While the broker restarts (`lever reload`) it retries and goes on from where it was. Its text has runs of blanks collapsed to one space. |
-| `lever worker suspend NAME [--json]` / `lever worker stop NAME [--json]` | Suspend or stop a declared worker through the broker, under the worker's lock, as the manager's `agent suspend` and `agent stop` do. Both remove the worker's container and keep its record and home: a suspended worker continues its conversation at the next resume, a stopped one starts a new conversation. The container is stopped whatever phase the record shows; a worker with no record exits `8`. A revoked worker may still be stopped. A stop is the operator's decision: the remote chat page's wake does not undo it for a contact, while `lever worker resume` and `start` do (and so does `autostart` at the next `lever start`). `--json` as for `resume`. |
+| [`lever start [config]`](#lever-start) | Bring the instance up on `lever.yaml` as it is now, and attach to the manager. |
+| [`lever attach [name]`](#lever-attach) | Attach your terminal to the manager, a worker or a spawned agent. |
+| [`lever stop`](#lever-stop-and-lever-destroy) | Suspend the agents and power the jail off, keeping its disk and every conversation. |
+| [`lever reload [config]`](#lever-reload) | Restart the broker on the current config while the manager keeps running. |
+| [`lever msg send "…" --to NAME`](#lever-msg) | Send the manager, a worker or a spawned agent a note, without attaching. |
+| [`lever msg list`](#lever-msg) | Show the messages waiting for agents that cannot take them yet. |
+| [`lever health [--json]`](#lever-health) | Say whether the instance is up, for a script or a monitor. |
+| [`lever conversation …`](#lever-conversation) | Start a new manager conversation, or back up and restore one. |
+| [`lever worker …`](#lever-worker) | Drive the workers. |
+| [`lever destroy`](#lever-stop-and-lever-destroy) | Delete the jail and everything in it. |
 
-### Tree backups
+Commands that change the instance take its [lifecycle lock](/operations/#the-lifecycle-lock). While
+another one holds it they exit `6` and change nothing; `--wait <duration>` waits up to that long
+first.
 
-Snapshots of the instance tree in `.lever-state/tree-backups/`, when `tree_backup.enabled` is set
-(see [tree backups](/operations/#tree-backups)). A snapshot is named by its id, `latest` or
-`latest~N`; a path is given as raw bytes or as `q:` plus the quoted form lever prints. Every
-command refuses when the store, the state directory or its parent is inside the tree, or the tree
-inside the store, compared by file identity.
+#### `lever start`
+
+Creates or starts the jail, starts or restarts the broker and the remote proxy where they do not
+match the config, starts or resumes the manager, and attaches. Steps that are already done are
+skipped, so it is safe to run again: it resumes the same conversation after a `lever stop` or a host
+reboot. A running manager is never changed; `start` warns when a config change waits for its next
+start ([which settings](/operations/#manager-settings-applied-at-the-next-start)).
+
+| Flag | Meaning |
+|---|---|
+| `--no-attach` | Bring up without taking your terminal. |
+| `--detach-others` | Detach the manager's other terminals first. |
+| `--fresh` | Start a new manager thread: back up its conversation, delete its record, container and home, and create it anew. If the backup fails nothing is deleted. A config change does not need it. |
+| `--no-backup` | With `--fresh`: skip the backup. |
+| `--keep-conversation` | With `--fresh`: restore the old conversation into the new home. Never use it to evict a session you no longer trust. See [the conversation across `--fresh`](/operations/#the-managers-conversation-across---fresh). |
+| `--progress MODE` | `auto`, `tty`, `plain`, `json` or `quiet` (default `LEVER_PROGRESS`, else `auto`). See [watching a bring-up](/operations/#watching-a-bring-up). |
+| `--wait D` | Wait for the lifecycle lock. |
+
+`LEVER_TRACE=1` also prints each external command. Without an attach, `start` returns when Claude
+reports that its session started. When `start` itself starts a Lima VM, it may reboot the guest once
+to apply kernel parameters ([why](/operations/#what-needs-a-reboot)). It refuses without
+`manager.image`, and while the state directory is inside the tree. `lever up` is a deprecated name
+for it.
+
+#### `lever attach`
+
+Attaches to the agent's tmux; detach with `Ctrl-b d`, and the agent keeps running. It never brings
+anything up, and fails when the agent does not run. Other attached terminals stay attached, so
+several people can watch; `--detach-others` detaches them first, which also cures
+[a frozen attach view](/operations/#a-frozen-attach-view). It waits up to 2 minutes for the lifecycle
+lock before it attaches (`--wait`), and does not hold it while attached. It exits with the attach's
+own status.
+
+#### `lever stop` and `lever destroy`
+
+`lever stop` suspends the manager, every running worker and spawned agent, ends running
+[command runs](/operations/#command-runs), stops the broker and the remote proxy, and powers the VM
+off. `lever start` brings the manager back; workers and spawned agents stay suspended unless a worker
+sets `autostart`, so resume the ones you need.
+
+`lever destroy` deletes the machine with every agent's home and container. The tree, conversation
+backups and the rest of `.lever-state` stay on the host.
+
+| Flag | On | Meaning |
+|---|---|---|
+| `--keep-vm` | `stop` | Leave the VM running, so the next start is quicker ([when](/operations/#stopping-without-powering-off)). Not with `--machine`. |
+| `--force` | `destroy` | Destroy although another command holds the lifecycle lock. |
+| `--no-tree-backup` | both | Skip the [tree snapshot](#tree-backups) taken once the VM is off. |
+| `--machine NAME`, `--backend NAME` | both | Act on another jail than the one the config names. `stop` then leaves the broker alone. |
+| `--wait D` | both | Wait for the lifecycle lock. |
+
+#### `lever reload`
+
+Applies config changes (a worker, a tool, a grant) without a power cycle: it stops the broker, then
+runs what `lever apply` does. `start` and `apply` restart the broker only when a setting it uses or
+the `lever` binary changed; `reload` always does, so use it after changing a file the config names.
+The manager keeps running and your terminal is not taken. Takes `--wait`.
+
+#### `lever msg`
+
+`lever msg send "…" --to NAME` sends a note through the running broker, which the agent can verify as
+an `operator-note`. `NAME` is the app's name for the manager, a worker or a spawned agent. The note
+is the agent's next user turn.
+
+- `--interrupt` puts it ahead of the agent's next turn.
+- When the agent does not run, or a question waits for an answer in its terminal, the note is queued
+  and delivered later: the command says `Queued for NAME, not delivered` and exits `0`
+  ([details](/operations/#messages-to-an-agent-that-is-not-running)).
+- `--wake` also resumes the agent to deliver now, when the caps and the memory budget allow. It never
+  wakes the manager: use `lever start`.
+- Exit `9` means that nothing was sent or queued: the agent has no record, or its queue is full.
+
+`lever msg list [--to NAME] [--json]` shows the queued messages: recipient, sender kind, age, time
+left, size and the start of the text, which is the sender's own. `--json` prints `off`,
+`max_messages`, `max_bytes`, `expiry`, `messages` (`id`, `to`, `kind`, `queued_at`, `expires_at`,
+`bytes`, `interrupt`, `sending`, `body`) and `unreadable`, the agents whose queue could not be read.
+Exits `11` when no broker answers.
+
+#### `lever health`
+
+Runs the checks that say whether the instance works: broker, manager, the manager's image, guest DNS,
+VM size, memory budget and the model credential. It changes nothing, takes at most a minute and exits
+`1` when one fails. `--json` prints `{"ok": bool, "checks": [{"name", "ok", "detail", "fix"}]}`. See
+[health](/operations/#health-is-the-instance-up).
+
+#### `lever conversation`
+
+The manager's conversations. See [start a new conversation](/operations/#start-a-new-conversation) and
+[the conversation across `--fresh`](/operations/#the-managers-conversation-across---fresh).
 
 | Command | What it does |
 |---|---|
-| `lever tree snapshot [--full] [--pin] [--time D] [--no-wait] [-q]` | Take a snapshot now. `--full` re-reads every cached file (within the read budget), `--pin` keeps it until `lever tree delete`, `--time` sets a time budget (none by default), `--no-wait` exits 75 when another snapshot runs, `-q` prints nothing for a complete one. Exit `0` complete, `3` incomplete, `1` failed, `75` busy. Refused while `tree_backup.enabled` is off. |
-| `lever tree list` | The snapshots, oldest first: id, sequence number, time, trigger, label (`vm-off`, `suspended`, `none`), complete or not, files, size, pin. |
-| `lever tree ls <id> [<path>] [-r]` | What a snapshot holds: type, mode, size, short hash, state, path. |
-| `lever tree log [-n N] [--all] [-- <path>]` | One line per snapshot with its change counts and the first 20 changed paths (`--all`: every one), or, with a path, the snapshots in which it changed. |
-| `lever tree diff <a> [<b>] [--stat] [--meta] [--no-limit] [--full-diff] [-- <path>...]` | What changed between two snapshots (`<b>` defaults to `latest`): `A` added, `D` deleted, `M` content, `T` type, `L` link target, `P` mode, `?` unknown (with the reason), `~` modification time alone (with `--meta`). Summary first, then line diffs of text files. |
-| `lever tree cat <id> <path>` | One file's content to stdout, verified against its hash. Refuses a terminal. |
-| `lever tree restore <id> --to <dir> [--path <p>]... [--links=inside\|all\|none] [--keep-modes] [--keep-vcs]` | Restore into a new directory outside the tree, through `<dir>.lever-partial`, and print a report. Exit `0` only when everything selected was restored. |
-| `lever tree verify [--fix]` | Validate every snapshot and re-hash every stored file; `--fix` moves damaged ones to `blobs/corrupt/`. |
-| `lever tree delete <id>... [--yes]` | Delete snapshots, pinned or invalid ones too, then collect garbage. Asks first unless `--yes`. |
-| `lever tree gc` | Apply retention and remove content no snapshot references. Deletes nothing while a snapshot is invalid. |
-| `lever tree lock [--wait D] -- <cmd> [args...]` | Run an off-host copy tool while GC cannot change the store, with `LEVER_TREE_BACKUP_STORE`, `LEVER_TREE_BACKUP_LATEST` and a `PATH` without in-tree entries. Exits with the command's status, or `75` when the lock is not free within `--wait` (10 min). |
+| `lever conversation new [config] [--force] [--progress MODE] [--wait D]` | Back the conversation up, then start the manager in a new session with the boot prompt, keeping its record and home. A manager in the middle of a turn is left alone (exit `5`) unless `--force`. |
+| `lever conversation list` | The backups in `.lever-state/conversations/`, newest first. The last 10 are kept. |
+| `lever conversation backup [--wait D]` | Back the conversation up now. The jail must be up. |
+| `lever conversation restore [ID] [--no-backup] [--progress MODE] [--wait D]` | Put a backup (default: the newest) back into a running or suspended manager. It backs up the conversation it replaces first, unless `--no-backup`. |
+
+#### `lever worker`
+
+These go through the running broker, with the same checks and the same lock per worker as the
+manager's own verbs. `resume`, `suspend`, `stop`, `new-session` and `watch` also work on a
+[spawned agent](#spawned-agents). See
+[driving workers from a host program](/operations/#driving-workers-from-a-host-program), and the
+[exit codes](#lever-worker-exit-codes).
+
+| Command | What it does |
+|---|---|
+| `lever worker list` | The declared workers with phase, activity, container and egress ([fields](#lever-worker-list)). |
+| `lever worker start NAME [--task-file F]` | Create and start a worker with no record, on the task in `F`, else its `task_file`, else none. An existing record is resumed; its task is fixed, so a `--task-file` is then refused (`task-fixed`). |
+| `lever worker resume NAME` | Resume a worker that does not run, and wait until it is live. |
+| `lever worker suspend NAME` | Take it down; the next resume continues its conversation. |
+| `lever worker stop NAME` | Take it down; the next resume starts a new conversation. |
+| `lever worker new-session NAME [--task-file F]` | Start a new conversation on the same record and workspace. The old one is not backed up. |
+| `lever worker recycle NAME [--task-file F]` | Discard the record, home and **conversation** and start the worker fresh; its workspace is kept. It must be down first (`not-stopped`), and at most once a minute. The config's `recyclable` limits only the manager. |
+| `lever worker purge NAME --force` | Discard the record, home and conversation, and refuse every certificate issued for the name so far. Its workspace is kept. |
+| `lever worker purge NAME --orphan --force` | The same for a record that is neither the manager nor a declared worker, such as one of a worker you removed from the config. Run `lever reload` after removing it. |
+| `lever worker watch NAME [--idle-timeout D]` | Print the worker's events as they come ([below](#lever-worker-watch)). |
+| `lever worker session switch NAME SESSION [--task-file F] [--with-queued]` | Save the session it is on and continue `SESSION`, or start it when it is new. Refused while messages wait for it, unless `--with-queued` hands them over. |
+| `lever worker session list NAME` | Its sessions, with last save, files and size. |
+| `lever worker session export NAME SESSION [--archive]` | Write a session's transcript (JSONL) to standard output, or with `--archive` a gzip tar. The active one is as of its last switch away. Refuses a terminal. |
+| `lever worker session delete NAME SESSION` | Delete a stored session, not the active one. |
+
+`--task-file` is a regular file of at most 96 KiB that is not empty and not reached through a link
+inside the tree. Session names are 1 to 64 lower-case letters, digits, `.`, `_` or `-`, starting with
+a letter or digit ([named sessions](/operations/#named-worker-sessions)).
+
+Every verb but `export` takes `--json`. `list`, `watch` and `session list` print their own objects,
+and the others one line: `{"worker","ok","phase","reason","error","exit"}`. `purge` gives `was`, the phase before, instead of
+`phase`, and `cutoff_unsaved: true` when the refusal of old certificates could not be written to disk.
+
+#### `lever worker list`
+
+`--json` prints `{"ok","workers":[…],"orphans":[{"name","phase"}],"unnamed_orphans","reason","error","exit"}`.
+Each worker has:
+
+| Field | Meaning |
+|---|---|
+| `name`, `phase` | The phase is Lever's, from the record and podman: `running`, `starting`, `error` (it should run and does not), `suspended`, `stopped` or `none` (no record). |
+| `activity`, `activity_source`, `last_activity` | **The worker's own word**, so never decide anything that matters for security on it: `idle`, `working`, `waiting_for_input`, `blocked`, `completed`, or `stalled` (working, and silent for 15 minutes). |
+| `idle_at_prompt` | Derived from the activity: `true`, `false`, or `null` when it does not settle it. |
+| `container` | Podman's status. |
+| `queued_messages` | The messages waiting for it. |
+| `egress` | `closed`, `open`, or `unproven`: to be closed, but its container was not proven to be. Resume it. |
+
+#### `lever worker watch`
+
+Prints events from now on: the statuses the worker reports with `report_status` (`COMPLETED`,
+`WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`), and what Lever saw (`ERROR`, `DELETED`, `DELIVERY_FAILED`).
+**A reported event is the worker's own word**, marked `worker-reported: `: take a completion as a
+reason to check its work, not as the result.
+
+`--json` prints one `{"id","worker","kind","status","message","at","source"}` per line. It survives a
+`lever reload`. It ends on Ctrl-C or after `--idle-timeout` with no event (both exit `0`), or when the
+worker's record is purged or replaced (exit `8`), with a last line `{"worker","ok","reason","error","exit"}`
+except on Ctrl-C.
+
+### Tree backups
+
+Snapshots of the tree, when `tree_backup.enabled` is set ([guide](/operations/#tree-backups)). A
+snapshot is named by its id, `latest` or `latest~N`; a path is raw bytes, or the `q:"…"` form Lever
+prints.
+
+| Command | What it does |
+|---|---|
+| `lever tree snapshot [--full] [--pin] [--time D] [--no-wait] [-q]` | Take a snapshot now. `--full` re-reads cached files, `--pin` keeps it until `lever tree delete`, `--time` sets a time budget, `--no-wait` exits `75` when another snapshot runs, `-q` prints nothing for a complete one. |
+| `lever tree list` | The snapshots, oldest first, with trigger, label, completeness, files, size and pin. |
+| `lever tree ls <id> [<path>] [-r]` | What a snapshot holds. |
+| `lever tree log [-n N] [--all] [-- <path>]` | The changes in each snapshot, or the snapshots in which a path changed. `--all` lists every changed path. |
+| `lever tree diff <a> [<b>] [--stat] [--meta] [--no-limit] [--full-diff] [-- <path>...]` | What changed between two snapshots (`<b>` defaults to `latest`): `A` added, `D` deleted, `M` content, `T` type, `L` link target, `P` mode, `?` unknown, `~` time only (with `--meta`). |
+| `lever tree cat <id> <path>` | One file's content, verified against its hash. Refuses a terminal. |
+| `lever tree restore <id> --to <dir> [--path <p>]... [--links=inside\|all\|none] [--keep-modes] [--keep-vcs]` | Restore into a new directory outside the tree. Exit `0` only when everything selected was restored. |
+| `lever tree verify [--fix]` | Check every snapshot and stored file; `--fix` moves damaged files aside. |
+| `lever tree delete <id>... [--yes]` | Delete snapshots, pinned ones too. Asks first unless `--yes`. |
+| `lever tree gc` | Apply retention now. |
+| `lever tree lock [--wait D] -- <cmd> [args...]` | Run an off-host copy tool while the store cannot change, with `LEVER_TREE_BACKUP_STORE` and `LEVER_TREE_BACKUP_LATEST` set. Waits 10 minutes for the lock by default. |
 | `lever tree path` | Print the store's path. |
 
-`lever stop` and `lever destroy` take a snapshot after the VM is off when tree backups are on and
-`tree_backup.at_stop` is not `false`; `--no-tree-backup` skips it. Inside `lever tree lock`, the
-commands that write the store (`snapshot`, `gc`, `delete`, `verify --fix`, `lock`) refuse.
+Every command refuses when the store or the state directory is inside the tree, or the tree inside
+the store.
 
 ### Setup and diagnosis
 
 | Command | What it does |
 |---|---|
-| `lever init` | Scaffold/refresh the framework operator skills (SKILL.md) into the instance tree — `lever-operator` at the tree root, `lever-agent` in each declared worker dir — plus a marked reference block in the tree-root CLAUDE.md. Hash-guarded: files you've edited are left alone with a warning (`--force` overwrites); `--check` reports staleness without writing (non-zero exit); `--adopt` records your customizations as an accepted baseline so doctor and `--check` treat them as OK — later drift past that baseline still fails doctor (tamper detection: agents can write these files, the baseline lives host-side). Re-run after upgrading lever or adding a worker. |
-| `lever doctor` | Run real health checks — the Lima VM's real memory and CPUs beside the ones in `lever.yaml` (*VM size*: Lima applies `cpus` and `memory` only when it creates the VM, so a difference fails with the backup, destroy, start, restore sequence; a VM that cannot be read is not a failure; not applicable on OrbStack), and the memory budget worked out from the VM's real memory (*memory budget*), broker alive and serving, every declared tool backend reachable/resolvable (external servers dialed, supervised commands resolved on the supervisor PATH; a `host:` tool is left to its service host's row), one *service host &lt;name&gt;* row per `broker.service_hosts` entry (mutual TLS with the pinned keys, the tools it serves against the `host:` tools, operations outside its ceiling; see [service hosts](/service-hosts/#doctor)), the agent image's baked Claude Code version (read from the host Docker store, or from the `image_tar` archive when the image ships as one), the image's in-jail code matching the host `lever` (the image's `lever_jail_abi` label against the host's jail ABI: equal passes and shows a release difference as information, different fails; an image without that label falls back to comparing the release in its `lever_version` label, and an image with neither is not checked), the manager record's image matching `manager.image` (*manager image*: a drift points at `lever stop && lever start`, which starts the manager on the configured image on its conversation; it fails for any agent record, the manager's or a worker's, created on an unqualified image name or with none: the manager takes `manager.image` at its next start, and a worker is recreated with `lever worker recycle NAME`, or `lever worker purge NAME --force` then `lever worker start NAME`; and it fails while `manager.image` is unset: set it, e.g. to `lever.local/lever-claude`), model credential file (`broker.api_key_file` or `broker.oauth_token_file`) presence, size and mode, and whether the model API refuses the credential (*model credential*), the zram swap of `guest_profile: small` (*guest swap*, a warning when it is not on), no stray `.mcp.json` in the tree, operator-skills scaffold current, operator directives configured (signer key count, admin socket present), remote-access proxy when enabled (pid/listen, and an end-to-end load of `/lever/chat` through the proxy with the first `allowed_users` login in the identity header). Further rows cover the manager's liveness and activity (*manager agent*: it reads the manager's record and podman; for a manager in phase `error` it names the container's exit code and init's fixed hint for it, and says to run `lever start`, which resumes it on its conversation), each agent's certificate and network mode, worker ticket mounts and tree bootstraps, the workers the manager may recycle (*worker recycle*, never a failure), the image of each worker and spawned agent (*agent images*: it fails for one that runs on an image built for another jail ABI, and for one whose config names such an image too; it warns for a spawned agent on another image than its template names now), agent records that are neither the manager nor a declared worker (*orphan agent records*, a warning naming each with `lever worker purge NAME --orphan --force`), the last bring-up (*last bring-up*: its total time and slowest steps, from `.lever-state/logs/`; never a failure), the guest clock and guest DNS, the jail's podman store (*podman storage*: layers no image or container uses, layers flagged incomplete, and podman's own corruption warnings, read as the jail user without changing anything; a corruption warning fails, orphan layers warn, and the fix points at the [recovery runbook](/operations/#recovering-the-jails-podman-store)), `manager.read_only` mounts (*manager read-only paths*), each agent's `shared_folders` mounts (*shared folders*), `nested_virt` (*nested virt*), the Lima guest's crash recovery (*guest crash recovery*: `kernel.panic_on_oops=1`, `kernel.panic=10`, `kernel.softlockup_panic=1` and `kernel.hung_task_panic=0` read from `/proc/sys/kernel`, `efi_pstore.pstore_disable=1` on `/proc/cmdline` (and `no-kvmapf` on an x86_64 guest), and no EFI pstore backend registered, read from `/sys/module`; it warns with the fix "`lever apply`; reboot the VM for the kernel command line"), the Lima guest's kernel (*guest kernel*: the guest's Ubuntu release and the running kernel from `uname -r`; it warns when grub boots another kernel next (the first entry of `/boot/grub/grub.cfg` under grub's default entry 0, otherwise the newest `/boot/vmlinuz-*`: a reboot is pending), when `guest_kernel` is `hwe` and the release's HWE package (`linux-generic-hwe-26.04`, or `-24.04` on a VM created on 24.04) is not installed or the release has none lever knows, and when `nested_virt` runs on the 6.8 GA kernel; both rows say not applicable on OrbStack and are warnings, never failures), how the previous Lima guest boot ended (*last guest boot*: read from the guest journal through `sudo -n`; it warns when that boot did not end with a clean shutdown, with the time of its last journal entry, and when the newest console log set lever saved in `.lever-state/guest-logs/` holds a kernel panic, oops or `BUG:` line, which it prints sanitized and cut to 200 characters (see [saved guest console logs](/operations/#saved-guest-console-logs)); a warning, never a failure, and not applicable on OrbStack), the Lima VM's host swap (*VM host swap*, Linux hosts: the QEMU process's `VmSwap` and its cgroup's `memory.swap.max`; it warns above 1 GiB in host swap and while the host may swap the VM out without `host_swap: true`, see [keeping the VM out of host swap](/operations/#keeping-the-vm-out-of-host-swap)), guest tasks stuck on KVM async page faults (*guest async page faults*: tasks in D state in `kvm_async_pf_task_wait_schedule` whose context-switch count did not move over 5 s, read as root through `sudo -n`, and the kernel's hung-task traces in that function this boot; it warns with the fix `lever stop` (or `limactl stop -f <vm>`), then `lever start`; both rows are warnings, never failures, and not applicable on OrbStack), the remote proxy's exposure, *token usage* (the last 24 hours from the usage ledger: calls, agents and tokens; it fails when the ledger cannot be read or is unsafe, a directory or file another user can write), the records and settings behind the chat page (*sent ledger*; *chat server*: local, or the central server's host and fingerprint with what its operator can see and do, on a hub with `chat.serve` its listener and the instances served (a warning on a loopback address), a recent change of server, and a failure for a pinned card that carries this instance's own id or key; *peer addresses*: shown when a pinned instance has a `url`, it lists those addresses (the chat page's links to that instance's own page) and the pins with none, and calls nothing; *chat sandbox*: what confines the chat server child (Landlock, its network rule, the seccomp filter, or nothing), the mode, and what the running child reported; *chat server child*: up, with its process and starts, or why it is down; *chat keys*: the identity key, `retired.json`, `pins.json` and a hub's server key, proved by size and mode only, and a rotation that did not finish; *chat state*: the chat state's format, or the refusal of another format; *chat rooms*: this instance's own rooms (live, retired, made on the page, deleted), an own record that does not read and a chat server ahead of the local records (failures), and a warning at 80 percent of the 256 retired rooms; *chat messages*: of the newest rows of each room, how many are current, past, unverified and dropped; *message queue*: what waits, and messages for rooms this instance no longer has; *chat*: whether the running broker has chat on, when the chat server last answered, the messages read from it that failed their checks, by room, and for each pinned owner the rooms listed, joined and shown, the refusals by reason and a key not known yet, the messages of other instances not delivered, by reason, and the messages missed, by room; *operator record*: the record of other instances' messages counted as an operator's is a 0600 regular file of yours; *message store*: the local chat store is yours and not writable by group or others; *agent messages*, *files*, *push*, *chat labels*), and dictation: *voice* (off, or on with the socket, the clip limit and the logins with no dictation; it fails when the jail could reach the whisper tool's `-whisper-port`), *voice tool* (asks the tool's dictation socket for its health: not running, running with whisper-server not ready, or ready with the model) and *voice model* (the tool's `-model` in its `-models` directory: present, of the pinned size and sha256, and pinned in lever's table). The *voice tool* and *voice model* rows run for any configured `lever-tool-whisper` entry, also with `remote.voice` off (agents only: the first whisper tool and its own `-dictate-socket`); with voice on they check the tool that serves `remote.voice.socket`. The generic tool row covers the `lever-tool-whisper` process itself. *tts tool* (asks [`lever-tool-tts`](/tts-tool/)'s speech socket for its health: not running, not ready, or ready with the model, voice and longest text) and *tts model* (every file of the tool's `-model` in its `-models` directory: present, of the pinned size and sha256, and pinned in lever's table) run with `remote.voice.read_aloud: server` (for the tool that serves `speak_socket`) or for the first configured tts tool. Each failure prints a specific fix hint. Exits non-zero on any failure. `--machine`/`--backend` run the profile away from an instance root. In the directory of a [hub](/hub/) it runs the hub's rows only (*hub config*, *hub state*, *chat state*, *hub*, *remote access*, *remote exposure*, *push*, *chat server*, *peer addresses* (with a `url` on a pin), *chat sandbox*, *chat server child*, *chat keys*, *chat*, *files*) and needs no `limactl` or `podman`. |
-| `lever apply [config]` | Headless bring-up: runs the full ordered plan (jail → broker-up → load-image → mint-manager-bootstrap → start-manager → remote-proxy (only when `remote.enabled: true`) → worker-autostart (one step per worker that sets `autostart`: resumes or starts it through the broker; a failure warns and never fails the run)) with no attach. `--dry-run` prints the plan and exits with no side effects (a `load-image` step names the archive it streams from when `image_tar` is set). Images come from the host Docker store, or from a `docker save` archive named by `image_tar` (no host Docker needed). `--progress` and `LEVER_TRACE` as for `start`. The `load-image` step skips the image warm-up when a finished warm-up of the same image archive and lever binary is recorded in `.lever-state/lifecycle.json` and the jail still holds the image. The non-interactive half of `start`, for scripts and scheduled runs. Refused with exit `6` while another lever command changes the instance; `--wait <duration>` waits up to that long instead. |
-| `lever provision` | Low-level: provision the jail only (create the isolated machine, install rootless podman and the runtimes, apply egress rules). `--machine` (default `lever-jail`), `--tree` (required), `--backend`, `--allow-port` (repeatable). Idempotent; rarely needed directly — `start`/`apply` call it for you. |
-| `lever backends` | List the containment backends (orbstack, lima) and the guarantees each declares — the matrix config validation checks your `backend:` choice against. |
+| [`lever init`](#lever-init) | Write or refresh the skills that teach the agents to work in Lever. |
+| [`lever doctor`](#lever-doctor) | Check the instance, with a fix for each failure. |
+| [`lever apply [config]`](#lever-apply) | `lever start` without the attach, for scripts. |
+| `lever provision --tree DIR [--machine NAME] [--backend NAME] [--allow-port PORT]...` | Create the jail only, without reading `lever.yaml`. `start` and `apply` do this for you. |
+| `lever backends` | List the [containment backends](/reference/backends/) and what each guarantees. |
+| `lever version`, `lever --version` | Print the release and, in parentheses, the build: its commit (`-dirty` for uncommitted changes), module version or binary hash. |
+
+#### `lever init`
+
+Writes `lever-operator` at the tree root, `lever-agent` in each worker's directory, and a marked block
+in the tree root's `CLAUDE.md`. Run it again after upgrading Lever, adding a worker, or changing a
+setting that alters the skills. Files you edited are left alone with a warning.
+
+| Flag | Meaning |
+|---|---|
+| `--check` | Write nothing; exit `1` when something is stale or changed. |
+| `--force` | Overwrite edited files. |
+| `--adopt` | Accept your edits as the baseline. Later changes still fail doctor, since agents can write these files. Not with the others. |
+
+#### `lever apply`
+
+Runs the bring-up plan with no attach: jail, broker, `load-image`, `build-image` (for a template with
+`image_build`), the manager, the remote proxy when `remote` is on, then each `autostart` worker.
+`--dry-run` prints the plan and changes nothing. Also takes `--progress` and `--wait`, as
+[`lever start`](#lever-start).
+
+#### `lever doctor`
+
+Prints one row per check: `✓`, `!` (a warning) or `✗`, each problem with its fix. It exits `1` when a
+check failed; warnings do not count. `--machine` and `--backend` name another jail. Rows that do not
+apply say so or are left out.
+
+| Area | Rows |
+|---|---|
+| Broker and instance | *broker running*, *instance ports*, *last bring-up*, *model credential*, *token usage*, *tool backends*, *service host &lt;name&gt;*, *operator directives*, *operator skills*, *no stray .mcp.json in tree*, *daily reset*, *tree backup* |
+| VM | *VM size*, *memory budget*, *guest DNS*, *guest clock*, *podman storage*; on Lima also *nested virt*, *guest kernel*, *guest crash recovery*, *last guest boot*, *guest swap*, *VM host swap*, *guest async page faults* |
+| Images | *manager image*, *agent images*, *template image &lt;template&gt;*, *agent claude version*, *agent lever version* |
+| Agents | *manager agent*, *claude settings*, *claude background sessions*, *agent questions*, *agent certificate*, *agent network*, *worker egress*, *worker recycle*, *worker sessions*, *spawned agents*, *orphan agent records* |
+| Mounts | *manager read-only paths*, *shared folders*, *worker ticket mounts*, *worker tree bootstraps* |
+| Web page | *remote access*, *remote exposure*, *remote frames*, *chat frames*, *chat hooks*, *chat labels*, *push*, *files*, *voice*, *voice tool*, *voice model*, *tts tool*, *tts model*, *agent messages* |
+| Chat | *chat*, *chat server*, *chat server child*, *chat sandbox*, *chat keys*, *chat state*, *chat rooms*, *chat messages*, *message store*, *message queue*, *deliveries*, *peer addresses*, *operator record*, *sent ledger* |
+
+What a few of them tell you:
+
+- ***VM size*** fails when the VM's memory or CPUs differ from `lever.yaml`, which Lima applies only when
+  it creates the VM.
+- ***manager agent*** names the exit code of a manager that died
+  ([what each means](/operations/#a-manager-that-died)).
+- ***manager image*** fails when the manager runs on another image than `manager.image`: `lever stop &&
+  lever start`. ***agent images*** fails for an agent on an image built for another Jail ABI, and
+  ***agent lever version*** when the configured image is.
+- ***orphan agent records*** lists records to remove with `lever worker purge NAME --orphan --force`.
+- ***agent questions*** lists agents that wait for an answer in their terminal
+  ([why](/operations/#a-question-in-the-agents-terminal)), and ***deliveries*** agents that did not
+  react to a message.
+- ***podman storage*** fails on a corrupt store
+  ([runbook](/operations/#recovering-the-jails-podman-store)).
+- ***last guest boot*** warns when the guest crashed
+  ([console logs](/operations/#saved-guest-console-logs)).
+- ***VM host swap*** warns when the host swaps the VM out, or may
+  ([why](/operations/#keeping-the-vm-out-of-host-swap)).
+
+The chat rows are explained in [the chat system](/chat-server/#doctor), and the service host's in
+[service hosts](/service-hosts/#doctor). In a [hub's](/hub/) directory doctor runs the hub's rows
+only: *hub config*, *hub state*, *hub*, *wake commands*, and those of the web page and chat that
+apply.
 
 ### Broker operations
 
 | Command | What it does |
 |---|---|
-| `lever broker serve [config]` | Run the capability broker + first-party tools in the foreground (normally `start`/`apply` daemonize it for you — this is for debugging and supervised setups). |
-| `lever usage [config]` | Show the tokens the agents' Claude API calls used, read from the broker's usage ledger (`.lever-state/usage-ledger/`; see [token usage](/operations/#token-usage)). `--since` and `--until` take a duration back from now (`7d`, the default for `--since`; `24h`), a date (a UTC day; `--until 2026-11-30` includes that day), an RFC 3339 time, or `today`. `--by` groups the rows by `agent` (the default), `model` and `day`, comma-separated, or `none` for the total only. `--json` prints the summary as one object. It reads the files directly, so it works with the broker down. Refused while the state directory is inside `tree`, where the broker records nothing. |
-| `lever revoke <agent> [config]` | Revoke one agent on the running broker: its capability tokens stop verifying immediately. |
-| `lever broker bump-epoch [config]` | Revoke **all** outstanding tokens at once by raising the epoch floor. |
-| `lever service-host pair <name> [config] [--rotate]` | On the lever host: make the broker's client key for the declared [service host](/service-hosts/) `<name>` in `.lever-state/service-hosts/<name>/` (`client.key` `0600`) and print its fingerprint for the service host's `client_fingerprint`. An existing key is kept and its fingerprint printed again; `--rotate` replaces it, and the broker uses the new key from its next call. Refused while the state directory is inside `tree`. |
-| `lever service-host init <service-host config>` | On the service host: make its server key and self-signed certificate (the config's `cert` and `key`, default `server.crt` and `server.key` beside it; the config need not exist or be complete yet) unless both exist, and print the key's fingerprint for `broker.service_hosts[].fingerprint`. |
-| `lever service-host serve <service-host config>` | On the service host: serve its tools to the paired broker over mutual TLS, in the foreground, logging decisions to standard error. Refuses a wildcard `listen` without `allow_wildcard_listen`, and a config, certificate or key that others can write (or, for the key, read). |
-| `lever acceptance [config]` | Bring up a real jail and drive the six live capability/egress acceptance checks — delegated-read, three scope-envelope denials (a disallowed table, a dropped narrowing filter, a worker self-minting an un-granted cap), egress-refused (allowlisted broker port reachable, admin port blocked, the metadata address `169.254.169.254` rejected and a neighbouring link-local address dropped), and revocation (a token stops working after `bump-epoch`) — the merge gate for capability-layer changes. Before the checks it waits up to 30 s for each supervised tool to listen (not one held back by `manager.read_only`), and fails naming a tool that never does, with its log. It takes the lifecycle lock (exit `6`, or `--wait <duration>`). |
-| `lever version` / `lever --version` | Print the version: the release (`X.Y.Z`), plus the build's provenance in parentheses when there is one: the commit (first 12 hex digits, `-dirty` for an uncommitted tree) for a local build, the module version for a `go install …@vX` build. `make install` and the release build stamp the commit themselves, so a build in a git worktree reports its own commit too. A build with no commit (a plain `go build` in a git worktree, where Go records none) and a dirty build add `bin <hash>`, the first 12 hex digits of the binary's SHA-256, e.g. `X.Y.Z (bin 3f2a91c04e7b)`. `apply` restarts the broker and the remote proxy when this string changes. |
+| `lever broker serve [config]` | Run the broker in the foreground, for debugging or your own supervisor. `start` and `apply` run it for you. |
+| `lever revoke <agent> [config]` | Revoke one agent: its tokens stop working at once. |
+| `lever broker bump-epoch [config]` | Revoke **all** outstanding tokens at once. |
+| `lever usage [config] [--since W] [--until W] [--by F] [--json]` | The tokens the agents' model calls used ([token usage](/operations/#token-usage)). `W` is a duration back from now (`7d`, the default for `--since`), a UTC date (`2026-11-30`, inclusive), an RFC 3339 time or `today`. `--by` takes `agent` (the default), `model`, `day`, several with commas, or `none`. Works with the broker down. |
+| `lever service-host pair <name> [config] [--rotate]` | On the Lever host: make the broker's client key for a [service host](/service-hosts/) and print its fingerprint, or print that of the key it has. `--rotate` replaces it. |
+| `lever service-host init <service-host config>` | On the service host: make its server key and certificate unless they exist, and print the fingerprint. |
+| `lever service-host serve <service-host config>` | On the service host: serve its tools in the foreground. |
+| `lever voice fetch [MODEL] [CONFIG]` | Download a pinned model for the [whisper](/whisper-tool/#fetch-the-model) or [tts](/tts-tool/#fetch-the-model) tool into its `-models` directory. Without `MODEL`, the models the configured tools use. Nothing else downloads models. |
+| `lever acceptance [config] [--progress MODE] [--wait D]` | For developing Lever: bring up a real jail, run the capability, egress and revocation checks against it, and write a dated note under `docs/acceptance/`. |
 
 ### Spawned agents
 
-Agents spawned from the `templates:` in lever.yaml (see [templates](/reference/config/#templates)).
-Each verb asks the running broker over its operator socket. Once spawned, an agent is driven with
-the `lever worker` verbs (`resume`, `suspend`, `stop`, `new-session`, `watch`) and messaged with
-`lever msg send`; `purge` and `recycle` refuse it (`spawned`).
+Agents spawned from [`templates:`](/reference/config/#templates); see
+[the guide](/operations/#spawned-agents). Once spawned, drive one with `lever worker resume`, `suspend`,
+`stop`, `new-session` and `watch`, and write to it with `lever msg send`. All of these take `--json`,
+but for `tail`, `fetch` and `remote-verb`.
 
 | Command | What it does |
 |---|---|
-| `lever agent spawn TEMPLATE [--task-file F] [--label L] [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP,...] [--input NAME] [--json]` | Spawn a new agent from `TEMPLATE` and start it fresh with the task in `F` (a template of `kind: command` starts a [command run](/operations/#command-runs) instead, and refuses `--task-file` and `--obtain`, `command-run`) (read as for `lever worker start --task-file`, at most 96 KiB, and the agent's task as typed). `--budget` sets the most tokens the agent's calls may use, within the template's `max_budget` (`bad-budget` for more, for a template with none, or on an instance that records no token usage; the default is the template's maximum); see [`max_budget`](/reference/config/#templates). `--obtain` grants only these of the template's `obtain` (`bad-obtain` for one it does not grant); `--obtain none` grants none of them (alone: it is refused beside real grants), while leaving `--obtain` out grants all of them; the model grant lever adds is kept either way; the choice is kept in the record (`obtain` in `lever agent list --json`), across restarts and restores. The template's `delegate` grants are not narrowed. `--input` copies the directory `NAME` under the template's `input_root` into the workspace, read-only to the agent at `/workspace/input` (`bad-input`, before anything is created and before any busy answer, when the template takes none or it is missing, unsafe or too large; `runtime-error` when the host has too little free space or the copy fails; see [an input](/operations/#giving-an-agent-an-input)). The broker picks its name, `<prefix>-<6 characters>`, never used before, and prints it; creates its workspace `<dir_root>/<name>` (refusing anything already there or any link on the path) with its `lever-agent` skill; grants it the template's capabilities; and starts it. A start that fails is undone: the name is destroyed and revoked. The label (at most 60 printable characters) is shown in lists only. `--json` gives the agent's `egress` too. `--memory` picks one of the template's `memory_sizes` (default: its `resources.memory`; another size is refused, `bad-memory`); the spawn is refused before a name is drawn when the memory budget has too little free (`memory-busy`). |
-| `lever agent destroy NAME --force [--stop] [--no-backup] [--json]` | Destroy a spawned agent. A running one is refused (`running`, exit `12`) unless `--stop`. In order: its conversation is backed up to `.lever-state/agent-conversations/NAME/` (a failed backup stops here with nothing changed, `backup-failed`, exit `3`, unless `--no-backup`); its grants are dropped and its name revoked for good; its workspace is archived, removed or kept as the template's `on_destroy` says (only the directory spawn created: one swapped for a link or another directory is kept, with a warning); its runtime record and staged ticket are deleted; it stays in the registry as destroyed. A delete that fails leaves it `destroying` with its authority cut: run destroy again. The conversation backup then moves into the agent's archive, `.lever-state/agent-archives/NAME/` (0700), next to the workspace archive: `workspace.tar.gz` and `conversation.tar.gz`, each 0600. |
-| `lever agent archives [--json]` | The archives destroyed agents left: name, template, label, spawner, when it was destroyed, the compressed sizes of its workspace and transcript, and whether it can be restored (it holds either, and its template is still configured; otherwise restore with `--template`). Archives from before one archive per agent (`agent-archives/NAME.tar.gz` and the backups in `agent-conversations/NAME/`) are listed and restored too. |
-| `lever agent restore ARCHIVE [--template T] [--label L] [--memory SIZE] [--task-file F] [--continue] [--json]` | Spawn a new agent (a new name: names are never reused) from the archive of the destroyed agent `ARCHIVE`. It goes through a spawn's admission (the template's caps, the memory budget, `--memory` one of its `memory_sizes`) and gets only its template's grants. Its new workspace is seeded from the archived workspace, and the old conversation's transcripts are written into it at `.lever/conversation/ARCHIVE/`; its task (lever's note, then `F` if given) tells it to read the latest one. It starts a new Claude Code conversation and reads the transcript. With `--continue` it goes on with the old agent's last conversation itself (the newest transcript, at most 256 MiB, put alone in the new agent's home); not with another `--template` (`bad-request`), nor over ssh, and with no conversation to continue it is refused (`no-archive`; `archive-refused` when it is too large) before a name is drawn. The output names the conversation it took and when that last changed. Defaults: the old agent's template, label, and memory size when the template still offers it. The archive is read as hostile. Relative symbolic links that stay inside the workspace are kept, unless `..` follows a name in the target (`a/../b`) or they lead to the workspace's top or to a path the restore keeps for itself (`.claude`, `.lever`, the skill) or leaves out; other links, hard links, devices and FIFOs are skipped and counted; an absolute name, a `..` component, a name twice or beneath a file, more than 200,000 entries, 8 GiB, or 256 levels refuse it (`archive-refused`, exit `10`) before a name is drawn, and so does too little free space in the tree; a failure while seeding undoes the spawn. The template's `lever-agent` skill is written fresh, not restored. Restored into another template (`--template`), the old agent's own configuration is left out: every path through `.claude`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude.json`, `.lever`, `.envrc`, `.git` or `.gitmodules`, at any depth and in any case (so git repositories are not restored), since its hooks and MCP servers would run with the new template's grants. Names that differ only in case refuse the archive. The template, label and memory checks, the template's `max_running` and the memory budget refuse a restore before the archive is read whole. The archive stays until gc or archive-delete. |
-| `lever agent archive-delete NAME --force [--json]` | Delete the archive of the destroyed agent `NAME` (workspace and transcripts, in either layout) for good, and drop its record as gc does, keeping only its name. |
-| `lever agent gc [--older D] (--force \| --dry-run) [--json]` | For every agent destroyed at least `D` ago (default `30d`; `90d`, `12h`, `0`), delete its archive and its conversation backups from the state directory and drop its record, keeping only its name in `.lever-state/agents.json` so the name is never drawn again and stays revoked. A workspace kept in the tree (`on_destroy: keep`) is not touched. An agent whose files cannot be removed is left as it was, with a warning. `--dry-run` deletes nothing and lists what would go. |
-| `lever agent rebind NAME --force [--json]` | Record spawned agent `NAME`'s workspace again when the id of its filesystem changed, as a restored snapshot does, and on some filesystems a renumbered disk or a new mount (the agent is refused with "its filesystem's id changed"). It refuses anything but a real directory, reached with no link, that has the inode spawn recorded; check first that the directory is the agent's own (its birth time against its creation). Prints the old and new identity; `unchanged` when the record already matches. |
-| `lever agent remote-verb --templates T[,T...] --as NAME [--config PATH]` | The forced command of an ssh key in `authorized_keys`, for a caller on another machine (see [Spawning over ssh](/operations/#spawning-over-ssh)). It reads the caller's command from `SSH_ORIGINAL_COMMAND`, which must be `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP,...] [--input NAME] [LABEL...]` (the brief on stdin, at most 96 KiB, the agent's task as typed; for a command template stdin must be empty, else `command-run`), `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`, `restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME`, `update NAME` (as `lever agent update`, for an agent it spawned), `health` (the broker's own view as one JSON line: `ok`, the manager's phase, how many other agents run, are suspended or are otherwise, the memory budget, and `model_refused` while the model API refuses the credential; it names no agent and exits `1` when the manager is not running or the credential is refused), `tail NAME [--lines N]` (the last rows of the agent's screen as plain text on stdout, as `lever agent tail`; a refusal is a JSON line), `fetch NAME` (a tar of the agent's `results/` on stdout, as `lever agent fetch`) or `usage [--since WHEN]` (the tokens its own agents' calls through `/llm` used, live or destroyed, by agent; `WHEN` is a duration such as `7d`, the default, a UTC day or `today`), and prints one JSON line (`ok`, and on a refusal a fixed `error` per `reason`). The caller spawns from the listed templates only, as `ssh:NAME`, and lists, suspends, resumes and destroys only the agents it spawned; a destroy always backs up. It lists, restores (into the agent's own template, as a spawn with the same limits) and deletes only the archives of agents it spawned from a listed template. A key runs at most 4 commands at once (`busy`, exit `75`), each for at most 10 minutes. Any other command, or one with a control, formatting or non-space whitespace character, is refused (`bad-request`, exit `10`); run by hand, with no `SSH_ORIGINAL_COMMAND`, it refuses. |
-| `lever agent tail NAME [--lines N]` | Print the last rows (default 40, at most 200) of a running agent's screen as plain text: a read-only view, read by the broker from the agent's tmux window. The text is the agent's own, so every escape and control character is removed and the answer is cut to 32 KiB (whole rows, from the bottom) before it is shown. An ssh key may tail only the agents it spawned, 30 times a minute (`rate-limited`); an agent that is not running is `not-running`. |
-| `lever agent update NAME [--json]` | Put a suspended (or stopped) spawned agent on the image its template names now, keeping its name, home, workspace and conversation: the agent runs on the new image from its next `lever worker resume`, as the manager does after `lever stop` and `lever start`. The record keeps podman's id of the image it verified. The image is the template's, never the caller's. Refused for a running agent (`not-suspended`, exit `75`), for an agent whose template is gone, and when the VM does not hold the image (`image-not-loaded`: run `lever start`, exit `10`). |
-| `lever agent fetch NAME [-o FILE]` | Write a tar of spawned agent `NAME`'s `results/` directory (and a command run's output as `lever-run/output.log`, the first and last 1 MiB, see [command runs](/operations/#command-runs): always sent, outside the limits below; a run's `results/` past them is left out, with `lever-run/results-not-sent` saying why, a run with no output kept gives `lever-run/output-not-kept`, and a run being destroyed is refused, `busy`) to stdout, or to a new `FILE` (`0600`; refused when it exists or its directory is reached through a link, and made only once the broker answers): of a live agent from its workspace, of a destroyed one from its workspace archive. Directories and regular files only, never a link; at most 64 MiB, 10,000 entries and 16 levels (`results-too-large`); `no-results` when there is none (both exit `10`). |
-| `lever agent list [--all] [--json]` | The templates with their agent counts, caps and memory sizes (the default marked `*`), the memory budget (used, total and free), and the spawned agents with their state (`spawning`, `active`, `destroying`; `--all` adds `destroyed`), phase, memory size, egress, spawner, creation time and label. `--json` gives, for an agent whose container the memory limit killed (podman's own `OOMKilled`; a process killed inside a container that goes on is not seen), `end_state: "oom"` and `limit_bytes`, and the text table adds "out of memory (limit 8 GiB)" to its phase; each template's `egress` (`closed` when its agents reach only the broker, by `templates[].egress` or the instance's, else `open`), each agent's own `egress` (from its runtime record, absent when it has none; `unproven` when the record is closed but the container it runs in was not proven sealed, which a resume settles; remote-verb `list --json` gives both too), `takes_input: true` for a template with an `input_root` and the `input` an agent was spawned with (remote-verb too), each template's `memory_sizes` (objects `{name, bytes}`; remote-verb and `lever-manager` give the names only) and `memory_default`, each agent's `memory`, `memory_bytes` and `queued_messages` (the messages the broker holds for it until it runs again; remote-verb `list --json` gives it too), `waiting_since` while it waits at its prompt, `report: true` for a live agent once `results/report.json` is a regular file, and with the template's `max_runtime` its `deadline` and `on_deadline` (remote-verb `list --json` gives these too), and `memory: {budget_bytes, used_bytes, free_bytes}` (absent with no budget). An agent whose template is no longer configured is marked `template gone`: it can only be destroyed. A [command run](/operations/#command-runs) has `kind: "command"` (its template too) and, once it ended, phase `finished` and `run: {result, exit_code, ended_by, finished_at}` (`result` `passed`, `failed` or `unknown`; `ended_by` `exit`, `signal`, `oom`, `deadline`, `stopped` or `lost`; `exit_code` absent for `deadline`, `stopped` and `lost`); the table shows `finished: failed, exit 2`. Remote-verb `list --json` gives `kind` and `run` too. |
+| [`lever agent spawn TEMPLATE`](#lever-agent-spawn) | Create an agent from a template and start it. |
+| `lever agent list [--all]` | The templates with their counts and caps, the memory budget, and the agents ([fields](#lever-agent-list)). `--all` adds destroyed ones. |
+| `lever agent tail NAME [--lines N]` | The last rows of a running agent's screen as plain text: 40 by default, at most 200. It is the agent's own text, with control characters removed. |
+| `lever agent fetch NAME [-o FILE]` | A tar of the agent's `results/` directory, to standard output or a new `FILE`; also of a destroyed agent, from its archive. At most 64 MiB, 10,000 entries and 16 levels, and never a link. For a command run it includes `lever-run/output.log`. |
+| `lever agent update NAME` | Put a suspended or stopped agent on the image its template names now, from its next resume, keeping its home and conversation. |
+| `lever agent destroy NAME --force [--stop] [--no-backup]` | Back up the conversation, revoke the name for good, archive, remove or keep the workspace as `on_destroy` says, and delete the record. A running agent needs `--stop`. A destroy that fails midway leaves it `destroying`, with no authority: run it again. |
+| `lever agent archives` | What destroyed agents left, and whether it can be restored. |
+| [`lever agent restore ARCHIVE`](#lever-agent-restore) | Spawn a new agent from a destroyed one's archive. |
+| `lever agent archive-delete NAME --force` | Delete one archive for good. |
+| `lever agent gc [--older D] (--force \| --dry-run)` | Delete the archives, backups and records of agents destroyed at least `D` ago (default `30d`). Their names stay revoked. |
+| `lever agent rebind NAME --force` | Accept a workspace whose filesystem got a new id, after a restored snapshot for example ("its filesystem's id changed"). Check first that the directory is the agent's own. |
+| [`lever agent remote-verb`](#lever-agent-remote-verb) | The forced command of an ssh key, for a caller on another machine. |
 
-`lever agent spawn` and `destroy` exit with the `lever worker` codes below; their own reasons are
-`template-full`, `template-busy` and `memory-busy` (`75`), `no-template`, `bad-label`, `bad-memory`,
-`not-spawned`, `not-yours`, `bad-obtain`, `bad-input`, `no-results`, `results-too-large`, `past-deadline` (`10`; a start or resume of an agent past its template's `max_runtime`), `image-outdated` (`10`; a resume or restart of an agent whose image, and the one config names, were built for [another jail ABI](/operations/#moving-a-long-lived-agent-to-a-new-image)) and `command-run` (`10`; a task, `--obtain`, restore or agent verb for a [command run](/operations/#command-runs); `lever worker` and `lever msg send` give it too), `running` (`12`) and `backup-failed` (`3`). `lever agent restore` adds
-`no-archive` and `archive-refused` (`10`).
+#### `lever agent spawn`
+
+| Flag | Meaning |
+|---|---|
+| `--task-file F` | The task, as `lever worker start --task-file`. |
+| `--label L` | A title shown in lists, at most 60 printable characters. |
+| `--memory SIZE` | One of the template's `memory_sizes`; default its `resources.memory`. |
+| `--budget TOKENS` | The most tokens it may use, within the template's `max_budget`, which is the default. |
+| `--obtain TOOL.OP,...` | Only these of the template's `obtain` grants, or `none`. Without it, all. `delegate` grants are not narrowed, and the model grant is always kept. |
+| `--input NAME` | Copy this directory of the template's `input_root` to `/workspace/input` ([an input](/operations/#giving-an-agent-an-input)). |
+
+The broker picks the name and prints it. A start that fails is undone. A template of `kind: command`
+starts a [command run](/operations/#command-runs) and takes no `--task-file` or `--obtain`.
+
+`--json` gives the new agent's `name`, `template`, `label`, `memory`, `input`, `egress` and `phase`.
+
+#### `lever agent restore`
+
+Takes `--template T`, `--label L`, `--memory SIZE`, `--task-file F` and `--continue`. It spawns under a
+new name, with a spawn's caps and only its template's grants, and copies the old workspace in. The
+old transcripts go to `.lever/conversation/ARCHIVE/`, and the new agent is told to read them. With
+`--continue` it goes on with the old conversation itself instead; not with another `--template`.
+
+Restored into another template, the old agent's own configuration (`.claude`, `.mcp.json`,
+`CLAUDE.md`, `.envrc`, `.git` and the like, at any depth) is left out, since its hooks would run with
+the new template's grants; so no git repository comes along. Links that leave the workspace are
+skipped and counted. An archive past 200,000 entries, 8 GiB or 256 levels, or with an unsafe path, is
+refused (`archive-refused`). The archive stays.
+
+#### `lever agent list`
+
+`--json` prints `templates`, `agents` and `memory` (`budget_bytes`, `used_bytes`, `free_bytes`; absent
+with no budget). Fields that need a word:
+
+| Field | Meaning |
+|---|---|
+| `state` | `spawning`, `active`, `destroying` or `destroyed`. An agent marked `template gone` can only be destroyed. |
+| `egress` | A template's: `closed` or `open`. An agent's also `unproven`, as in [`lever worker list`](#lever-worker-list). |
+| `memory_sizes`, `memory_default`, `takes_input`, `max_budget` | What a spawn from the template may choose. |
+| `memory`, `memory_bytes`, `budget`, `budget_used`, `input`, `obtain` | What the agent was spawned with, and the tokens used. |
+| `deadline`, `on_deadline` | From the template's `max_runtime`. |
+| `waiting_since` | Since when it waits at its prompt, by its own report. |
+| `report` | `true` for a live agent once `results/report.json` is a regular file. |
+| `queued_messages` | The messages waiting for it. |
+| `end_state`, `limit_bytes` | `"oom"` and the limit, when the memory limit killed its container. |
+| `kind`, `run` | For a [command run](/operations/#command-runs): `"command"`, and once it ended `{result, exit_code, ended_by, finished_at}`, with `result` `passed`, `failed` or `unknown`. |
+
+#### `lever agent remote-verb`
+
+`lever agent remote-verb --templates T[,T...] --as NAME [--config PATH] [--allow-attach]` is set as the
+forced command of an ssh key in `authorized_keys`. The setup, what a key may do and the answers are in
+[spawning over ssh](/operations/#spawning-over-ssh).
+
+| Flag | Meaning |
+|---|---|
+| `--templates` | Required. The templates this key may spawn from. |
+| `--as` | Required. The caller's name; its agents are recorded as spawned by `ssh:NAME`, and it reaches only those. |
+| `--config` | The instance's `lever.yaml`. |
+| `--allow-attach` | Let the key attach a terminal to the agents it spawned. Its entry needs `pty`, and the client `ssh -t`. |
+
+The caller sends one of:
+
+```text
+spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP,...] [--input NAME] [LABEL...]   # the task on stdin
+list [--json]
+suspend NAME
+resume NAME
+update NAME
+destroy NAME [--stop]
+tail NAME [--lines N]
+fetch NAME
+attach NAME [--detach-others]
+archives [--json]
+restore NAME [--memory SIZE] [LABEL...]
+archive-delete NAME
+usage [--since WHEN]
+health
+```
+
+Options come in this order, before the label. Each answer is one JSON line, but for what `tail`,
+`fetch` and `attach` print. At most 4 commands run at once per key, for 10 minutes each (an attach is
+not bounded), and a key spawns at most 4 agents a minute and 200 a day.
 
 ### Exit codes
 
-`lever` exits `0` on success and `1` on an error, with these exceptions from `lever start`,
-`lever apply` and `lever conversation` that a script can tell apart by the code (never by the error text, which can carry
-text from the jail):
+`0` is success and `1` any other error. Never branch on the error text, which can quote a phase or a
+path. These are for `lever` outside the `worker`, `agent` and `msg` verbs:
 
 | Code | Meaning |
 |---|---|
-| `3` | lever could not start or resume the manager. The record and its conversation are kept. Run `lever start` again (a transient failure clears) and `lever doctor` for the cause; `lever start --fresh` starts a new conversation (it backs up the old one first). |
-| `5` | `lever conversation new`: the manager is in the middle of a turn. Nothing was changed; try again later, or pass `--force`. |
-| `6` | `lever conversation new`, `restore` or `backup`, `lever start`, `lever apply`, `lever stop`, `lever reload`, `lever destroy`, `lever acceptance`, `lever attach`: another command holds this instance's lifecycle lock; the message names it. Nothing was changed. With `--wait`, after waiting that long. |
-| `7` | `lever conversation new` as the broker's daily reset runs it: the manager is not running. Nothing was changed. |
+| `2` | `lever usage` and some `lever identity` commands: a flag value or a combination of flags is not valid. |
+| `3` | The manager did not start or resume. Its record and conversation are kept: run `lever start` again, and `lever doctor` for the cause. `lever tree snapshot`: the snapshot is incomplete. |
+| `5` | `lever conversation new`: the manager is in the middle of a turn. Nothing changed. |
+| `6` | Another command holds the [lifecycle lock](/operations/#the-lifecycle-lock). Nothing changed. |
+| `75` | `lever tree`: another snapshot runs, or the store's lock is busy. |
 
-A command prints its usage text only after a flag or argument error (an unknown or missing flag, a
-wrong combination of flags, the wrong number of arguments), not after a failure at run time.
+`lever attach` and `lever tree lock` exit with the status of what they ran.
 
 ### `lever worker` exit codes
 
-`lever worker start`, `resume`, `recycle`, `new-session`, `session switch`, `session delete`, `suspend`, `stop`, `purge` and `watch` (and `lever
-msg send`, for code `9`) exit with a code a script can branch on, and `--json` names the broker's
-reason as well. Never branch on the error text: it can quote a phase or a path.
+For `lever worker`, `lever agent` and `lever msg`. `--json` gives the same code as `exit`, and the
+broker's `reason`. Reason names are stable: new ones may be added, none is renamed.
 
-| Code | Reason (`--json` `reason`) | Meaning |
+| Code | Reasons | Meaning |
 |---|---|---|
-| `0` | | Done: the worker is running (started or resumed now, or it already was), or suspended or stopped. |
-| `3` | `not-live`, `runtime-error` | The start or resume ran but the worker did not come live, or a runtime or staging error stopped the verb. The record is kept (a recycle's purge that failed deleted nothing; so did a `purge` whose delete failed or was not confirmed, which leaves the certificates alone too); try again, then `lever doctor`. |
-| `4` | `hub-refused` | A resume with a task found the worker already running, so the task was not applied. The record is kept; try again shortly, or send the task as a message. |
-| `8` | `no-record` | `resume`, `new-session`, `suspend`, `stop`: the worker has no record (never started, or purged). Start it: `lever worker start NAME`. `purge --orphan`: there is no record of that name. `watch`: the record is gone or was replaced, so the watch is over. |
-| `9` | `not-running`, `no-record`, `queue-full` | `lever msg send` only: the recipient (a worker, or the manager) has no record, or is not running and its message queue is full (or there is no queue: the state directory is inside the tree), so nothing was sent or queued. A note to a recipient that is not running is otherwise queued, and exits `0`. |
-| `10` | `not-a-worker`, `not-orphan`, `no-force`, `revoked`, `image-unqualified`, `workspace-unsafe`, `workspace-missing`, `shared-access`, `task-file`, `bad-task`, `task-too-long`, `task-fixed`, `config-file`, `sessions-off`, `bad-session`, `no-session`, `active-session`, `session-limit`, `session-total`, `session-too-large`, `session-unsaveable`, `stopped` | Refused for a reason that won't pass by itself: an undeclared name (the manager's included), a declared worker named with `purge --orphan` (`not-orphan`), a `purge` without `--force` (`no-force`), a revoked identity, a worker with no image configured (`image-unqualified`: set `manager.image`, `workers[].image` or `templates[].image`), a workspace or shared folder that is missing or reached through a link, shared access the config has withdrawn, a `--task-file` the CLI refused (`task-file`: missing, not a regular file, over 96 KiB, empty, or reached through a link in the tree), a flag-shaped task or one over 96 KiB, a task given for a worker whose record exists (`task-fixed`), or an `instructions_file` or `task_file` the broker can't read or that is invalid (`config-file`). Fix the cause. |
-| `11` | `no-operator-socket`, `runtime-unavailable` | No broker answers on the operator socket (run `lever start`), the state directory is inside the tree (no socket is served there), or the broker has no agent runtime (no agent runs while the state directory is inside the tree). |
-| `12` | `not-stopped` | `recycle`: the worker is not suspended, stopped or in phase `error`, or its container is still live. Nothing was deleted. `lever worker stop NAME`, then recycle. |
-| `75` | `worker-cap`, `busy`, `rate-limited`, `messages-queued` | Too many workers are running (`max_running_workers`), so this one may not start now; another lifecycle action of the worker is under way (`recycle` and `purge` never wait for one; the other verbs wait for it to finish instead of returning `busy`); or the worker was recycled less than a minute ago (by you or the manager); or messages wait for the worker, and a session switch would hand them to another conversation (a running worker takes them by itself, a suspended one once it is resumed). Try again later. |
+| `0` | | Done, or it already was. |
+| `3` | `not-live`, `runtime-error`, `backup-failed` | It ran but failed: the agent did not come live, or a runtime step failed. The record is kept. Try again, then `lever doctor`. |
+| `4` | `hub-refused` | The agent was already running, so the task was not given to it. Send the task as a message. |
+| `8` | `no-record` | The worker has no record: `lever worker start NAME`. For `watch`: its record is gone or was replaced. |
+| `9` | `not-running`, `no-record`, `queue-full` | `lever msg send` only: nothing was sent or queued. |
+| `10` | see below | Refused for a reason that does not pass by itself. Fix the cause. |
+| `11` | `no-operator-socket`, `runtime-unavailable` | No broker answers (run `lever start`), or the state directory is inside the tree. |
+| `12` | `not-stopped`, `not-suspended`, `running` | The agent must be down first. Nothing changed. |
+| `75` | `busy`, `worker-cap`, `template-busy`, `template-full`, `memory-busy`, `rate-limited`, `messages-queued` | Not now. Try again later, or free a place or some memory. |
 | `1` | anything else | Any other error. |
 
-The broker sends the reason in an `X-Lever-Reason` response header (and the worker's phase in
-`X-Lever-Phase`, when the refusal depends on it) on these operator-socket routes
-(`/operator/worker/{list,start,resume,recycle,new-session,suspend,stop,events}` and
-`/operator/worker/session/{switch,delete,list,export}`; the remote chat
-page's resume for a chat login, on `/operator/worker/resume`, adds `not-asleep` and
-`stopped-by-operator`; the page's lifecycle buttons add `phase-changed` and `already-running` on a
-start, and mark a refusal that came after the agent was changed with `X-Lever-Changed: true`) and `lever msg send`'s `/operator/note`. The names are stable: new ones may
-be added, none is renamed. `X-Lever-Phase` (and `--json`'s `phase`) is one of `running`, `starting`, `error`, `suspended`
-and `stopped`. No agent, the manager included, reads any other phase.
+The reasons of code `10`:
 
-`lever doctor` and `lever init --check` exit `1` when a check fails. `lever tree snapshot` exits
-`3` for an incomplete snapshot and `75` when another snapshot holds the store, and
-`lever tree lock` exits with its command's status (`75` when the lock is busy).
+| About | Reasons |
+|---|---|
+| The name | `not-a-worker`, `not-orphan`, `not-spawned`, `not-yours`, `no-template`, `revoked`, `no-force` |
+| The task or a file | `task-file`, `bad-task`, `task-too-long`, `task-fixed`, `config-file` |
+| The workspace and image | `workspace-unsafe`, `workspace-missing`, `shared-access`, `image-unqualified`, `image-not-loaded`, `image-outdated` ([built for another Jail ABI](/operations/#moving-a-long-lived-agent-to-a-new-image)) |
+| Sessions | `sessions-off`, `bad-session`, `no-session`, `active-session`, `session-limit`, `session-total`, `session-too-large`, `session-unsaveable`, `stopped` |
+| A spawn | `bad-label`, `bad-memory`, `bad-budget`, `bad-obtain`, `bad-input`, `past-deadline`, `command-run` (not for a [command run](/operations/#command-runs)) |
+| Archives and results | `no-archive`, `archive-refused`, `no-results`, `results-too-large` |
+| Over ssh | `bad-request`, `attach-not-allowed` |
+
+A program that talks to the operator socket itself finds the reason in the `X-Lever-Reason` header,
+and the phase, when a refusal depends on it, in `X-Lever-Phase`.
 
 ### Operator directives
 
-Authenticated delivery of an operator-signed action to a target agent — see the `operator:` block
-in the [config reference](/reference/config/) for the signer trust anchor and expiry defaults, and
-[security-model.md](/security-model/) for the verification mechanism. Like most `lever`
-commands, `directive` subcommands resolve `[CONFIG]` from an explicit argument or `./lever.yaml`
-in the current directory.
+An action you sign, delivered to one agent and verified by the broker. Setup and use are in the
+[guide](/operator-directives/); the keys are in [`operator`](/reference/config/#operator).
 
 | Command | What it does |
 |---|---|
-| `lever directive send <agent> (--instruction TEXT \| --action JSON) [--expires DUR] [--key PATH] [--not-before RFC3339] [CONFIG]` | Sign and submit a directive to `<agent>` (the manager's app name, or a declared worker) over the broker's host-only admin socket. `--instruction`/`--action` are mutually exclusive, exactly one required. `--expires` defaults to `operator.directive_expiry`, capped by `operator.directive_expiry_max`. `--key` defaults to `operator.signing_key`. Prints the exact statement bytes it signs, for operator review, before sending. `<agent>` may also be the literal `manager`. A `--not-before` more than 2 minutes in the future is refused before the broker is contacted (the broker enforces the same limit). Exits non-zero when the target is not enrolled or not running, or when the notice does not reach the agent (the broker then revokes the directive). See [operator directives](/operator-directives/). |
+| `lever directive send <agent> (--instruction TEXT \| --action JSON) [--expires DUR] [--not-before RFC3339] [--key PATH] [CONFIG]` | Print the exact statement, sign it and submit it. `<agent>` is the app's name or `manager`, or a worker. `--expires` defaults to `operator.directive_expiry`, and `--not-before` may be at most 2 minutes ahead. Fails when the agent is not running or the notice does not reach it. |
 | `lever directive list [--state active\|consumed\|revoked\|invalidated\|expired] [--key PATH] [CONFIG]` | List directives and their state. |
-| `lever directive revoke <id> [--key PATH] [CONFIG]` | Revoke a directive by id. |
-| `lever directive selftest [--key PATH] [CONFIG]` | Round-trip a self-signed test directive (sign → verify) against the configured `allowed_signers`, to catch misconfiguration before it's needed for real. |
+| `lever directive revoke <id> [--key PATH] [CONFIG]` | Revoke one. |
+| `lever directive selftest [--key PATH] [CONFIG]` | Sign and verify a test directive, to find a misconfiguration early. |
 
 ### Remote access
 
-Serves lever's chat page to a Tailscale tailnet (or another authenticating front) from a host-side
-web front that forwards nothing — see the `remote:` block in the [config reference](/reference/config/) for the
-options, and the [remote access guide](/remote-access/) for the accepted security posture and full
-setup (including the one `tailscale serve` command lever asks you to run). Like most `lever`
-commands, `remote` subcommands resolve `[CONFIG]` from an explicit argument or the current
-directory.
+The chat page behind your authenticating front. See the [guide](/remote-access/) and
+[`remote`](/reference/config/#remote).
 
 | Command | What it does |
 |---|---|
-| `lever remote serve [CONFIG]` | Run the proxy in the foreground. Normally `start`/`apply` daemonize this for you when `remote.enabled: true` (`lever stop` stops it alongside the rest of the instance); this is for debugging. Refuses to start with remote access disabled. Prints the remote-settings warnings (a non-loopback `bind`, `trust_forwarded_host`) to stderr, which is `.lever-state/remote.log` when daemonized. |
-| `lever remote status [CONFIG]` | Proxy liveness (pid + listening on its bind address), the identity header, the `tailscale serve` command to run (loopback bind only), any remote-settings warnings, and the serve URL from `base_url`. |
-| `lever voice fetch [MODEL] [CONFIG]` | Download a Whisper model for the [whisper tool](/whisper-tool/) (the chat page's [dictation](/remote-access/#dictation-and-read-aloud)), or a speech model for the [tts tool](/tts-tool/) (its [server voices](/remote-access/#server-voices)). It goes into the `-models` directory of the `lever-tool-whisper` entry in `broker.tools` (an absolute path outside the tree; config load refuses one inside it); with no such entry, into `.lever-state/voice-models/`, and then point the tool's `-models` at that absolute path. The directory is `0700`, the file `0600`. `MODEL` is a name from lever's pinned table (default: the tool's `-model`, else `large-v3-turbo`). The URL names a fixed commit of the model repository on Hugging Face; the download goes to a temporary file, and only a file of the pinned size and sha256 is renamed into place. A redirect to a host that is not Hugging Face's own is refused. Refuses a table entry that is not verified yet, and a state directory inside the tree. A file already there that verifies is kept. Never run by `start`, `apply` or the tool; the running tool picks up a fetched model within a minute. A speech model (`kokoro-multi-lang-v1_0`, `piper-en_GB-alba-medium`) is one `.tar.bz2` archive from sherpa-onnx's `tts-models` GitHub release and the separate English lexicon `lexicon-en-us.txt` of the same release, each pinned by size and sha256 (a redirect to a host other than `github.com` and GitHub's release-asset hosts is refused). Only a verified archive is unpacked, and only its directories (`0700`) and regular files (`0600`) below its top directory; a link, a device or a path outside it refuses the archive. It is unpacked into `<models>/<model>/` of the `lever-tool-tts` entry's `-models`, or of `.lever-state/voice-models/` with none, with a manifest of every file's size and sha256, replacing an old copy, and the archive is deleted. Without `MODEL` it fetches the whisper tool's model (or `large-v3-turbo`) and, when a tts tool is configured, that tool's `-model` too; with only a tts tool, only its model. |
+| `lever remote status [CONFIG]` | Whether the proxy runs, its URL and identity header, warnings, and the `tailscale serve` command to run. |
+| `lever remote serve [CONFIG]` | Run the proxy in the foreground, for debugging. `start` and `apply` run it for you. |
 
 ### Chat and identity
 
-Every room's record and messages are kept by a chat server, local or a hub's; the instance's identity
-signs them. See [the chat system](/chat-server/) for the design.
+See [the chat system](/chat-server/) for what these are for.
 
 | Command | What it does |
 |---|---|
-| `lever hub serve [CONFIG]` | Run a [hub](/hub/) (`hub: {}` in `lever.yaml`) in the foreground, for a service manager: its broker on a 0600 operator socket in the state directory, its chat page on `127.0.0.1:<remote.port>` (loopback in code) and, with `chat.serve`, the central chat server child on `chat.serve.listen`, with no backend, jail, manager or agent. It takes the directory's lifecycle lock for its whole life, and refuses root. Exits non-zero on any failure: chat off (`hub: chat is off: <reason>; a hub serves nothing without it`), either part stopping, another hub on the directory, a state directory that is a link, open to other users or holds anything a hub does not write, chat state of another format, or a config that is not a hub. SIGTERM stops it (exit 0). `lever start`, `apply`, `reload`, `stop`, `destroy`, `health` and every other command that acts on a jail refuse a hub's directory in one line; `lever doctor` runs the hub's rows, with no backend; `lever identity` and `lever remote status` work as on any instance. |
-| `lever identity show [--hub \| --server] [CONFIG]` | Print this instance's identity card and its fingerprint. With `--hub`, print instead the `chat.instances` entry, with a `join` block (`agents` empty and required, `operators`, `max_rooms: 16`, `wake: false`), that another instance merges into its `lever.yaml` to take part in the rooms this one makes ([joining another instance's rooms](/chat-server/#joining-another-instances-rooms)). With `--server`, on a hub with `chat.serve`, print the chat server's card and its fingerprint, which every instance it serves pins as `chat.server`. |
-| `lever identity card [--server] [CONFIG]` | Print the card only (it holds no secret): this instance's, to put in a hub's `chat.serve.instances` or another instance's `chat.instances[].card`; with `--server`, a hub's chat server card. |
-| `lever identity check FILE` | Print a card's kind, id, name, description and fingerprint, changing nothing. |
-| `lever identity rotate [--forget \| --server] [CONFIG]` | Make a new key; the UUID stays. The old private key is not kept; its public key goes to `.lever-state/identity/retired.json`, so its messages stay readable on the page as past messages, which no agent reads. At the next start the broker signs this instance's room records again with the new key. Every instance that pins this one must pin the new fingerprint. `--forget` (a leaked key) records the old key as forgotten: its messages are dropped, on the page too; choose it at the rotation. `--server`, on a hub with `chat.serve`, replaces the chat server's key instead: every served instance must pin the new server card. Run with the instance stopped (`lever stop`): the broker holds the identity's lock, and the command refuses with "a broker is running: run `lever stop` first". Then `lever start`. On a [hub](/hub/), stop its service instead ("the hub is running: stop its service first"), and start it again after. A rotation that stopped midway is finished by running it again. |
-| `lever identity new [--force] [CONFIG]` | Make a new UUID and key: for a copied state directory. Its rooms are new; the old identity's history is not shown, and every instance that pins it must pin the new card. An identity that is already this directory's own is replaced only with `--force` (use `rotate` for a new key alone). Instance stopped, as for `rotate`. |
-| `lever identity keep [CONFIG]` | Bind the identity to this state directory: after a move or a restore, when the broker turned chat off because the directory was moved or copied. Instance stopped, as for `rotate`. |
-| `lever identity records [--diff] [--room ID]... [--all [--yes]] [--accept-server \| --keep-local] [--force] [CONFIG]` | Show where the chat server's records of this instance's own rooms differ from the local ones (after a restore or a rollback), and choose ([records after a restore](/chat-server/#records-after-a-restore)). `--diff` (the default) prints, per room, both revisions, the instances, agents and logins the server's record would add or remove, and what each choice does. A choice names its rooms with `--room` (repeatable) or `--all` (asks for confirmation; `--yes` answers it, and without a terminal it is required), and prints its plan before it writes. `--accept-server` takes the server's record, only one that verifies as this instance's own at or above the local revision; a live room the server holds with no local record needs `--force` too. `--keep-local` signs the local record above the server's revision (only above a revision this instance signed); with `--force` it deletes a live room the server holds with no local record, at most 16 in one run and 64 in 24 hours. Run it with the broker stopped. |
-| `lever identity pins [--forget INSTANCE] [CONFIG]` | Print the pin history (`.lever-state/identity/pins.json`): every key config ever pinned for another instance, with its fingerprint and since and until when it was the pin (`current` for the pin now). Messages signed by an old pin's key are past messages, which no agent reads. `--forget` removes that instance's old keys: their messages stay on the page, marked unverified, and neither push nor count as unread. The current pin stays. Run it with the broker stopped. |
+| `lever hub serve [CONFIG]` | Run a [hub](/hub/) in the foreground, for a service manager. Refuses root. SIGTERM stops it. |
+| `lever identity show [--hub \| --server] [CONFIG]` | This instance's card and fingerprint. `--hub` prints the `chat.instances` entry another instance needs to join its rooms; `--server`, on a hub, the chat server's card. |
+| `lever identity card [--server] [CONFIG]` | The card alone, to give to a hub or another instance. It holds no secret. |
+| `lever identity check FILE` | Print what a card says, with its fingerprint. |
+| `lever identity rotate [--forget \| --server] [CONFIG]` | Make a new key for the same identity. Every instance that pins this one must then pin the new fingerprint. `--forget`, for a leaked key, also drops the messages the old one signed. `--server` rotates a hub's chat server key. See [rotation](/chat-server/#rotation). |
+| `lever identity new [--force] [CONFIG]` | Make a new identity, for a copied state directory. Its rooms are new. Replacing this directory's own identity needs `--force`. |
+| `lever identity keep [CONFIG]` | Keep the identity after [moving or restoring](/chat-server/#a-moved-or-copied-state-directory) the state directory. |
+| `lever identity records [--diff] [--room ID]... [--all [--yes]] [--accept-server \| --keep-local] [--force] [CONFIG]` | After a restore, show where the chat server's room records differ from the local ones (`--diff`, the default), and choose which to keep. Read [records after a restore](/chat-server/#records-after-a-restore) first. |
+| `lever identity pins [--forget INSTANCE] [CONFIG]` | The keys ever pinned for other instances ([pin history](/chat-server/#pin-history)). `--forget` drops an instance's old ones. |
 
-The chat server child is started by the broker (and by `lever hub serve`) as `lever broker chat
---instance ID`, a hidden command for lever's own use; it is not listed in `lever --help`.
+`rotate`, `new`, `keep`, `records` and `pins` need the instance stopped (`lever stop`; on a hub, its
+service).
 
 ## `lever-manager` — in-jail orchestration
 
-Run by the manager agent inside its container (baked into the agent image, on `PATH`). Every call
-is authenticated by the broker over mTLS and validated against the instance config — the manager
-can only reach workers the operator declared and the agents it spawned itself.
+The manager agent runs it inside its container. The broker authenticates every call and checks it
+against the config: the manager reaches only the declared workers and the agents it spawned. Workers
+have it too, for `msg` and `version`.
 
 | Command | What it does |
 |---|---|
-| `lever-manager agent start NAME --task "…"` | Dispatch a declared worker that has **no** existing record. The broker resolves the worker's image and workspace from the config host-side; `--task` is the only routine flag and fixes the worker's task at creation; it defaults to `"Read your context, then begin."`, so `agent start` never sends an empty task. Against an **existing** worker `agent start` returns HTTP 409 (its task can't be changed in place) — use `agent resume` to re-run its original task, `msg send` to give a running worker new work, or, to start it fresh with a new task, `agent recycle` it (a `recyclable` worker) or ask the operator to `lever worker purge` it. Confirms the worker is live before reporting success. |
-| `lever-manager agent recycle NAME --task "…"` | Discard a worker's record and start it fresh with a new task, in one call: the same teardown as `lever worker purge` (the record, the container, the home and the staged ticket; **never the workspace**), then the same start as `agent start`. The worker's old conversation is lost. Only for a worker with `recyclable: true` in the config (403 otherwise), and only for one that is suspended, stopped or in phase `error` (409 otherwise, nothing deleted: `agent stop` it first); a worker with no record is simply started. Refused with 503 while another start, resume, stop, wake or heal of the worker is under way, and with 429 (and `Retry-After`) within a minute of the worker's last recycle. Every recycle is in the broker audit log (`op=worker`, `recycle NAME`, the task's size and its first 60 bytes only). `--task` defaults as for `agent start`. |
-| `lever-manager agent list` | List worker agents and their phases. |
-| `lever-manager agent spawn TEMPLATE --task "…" [--label L] [--memory SIZE]` | Spawn a new agent from a template whose `spawners` lists `manager` (404 `no-template` otherwise), as `lever agent spawn` does, with `--memory` one of the template's sizes; at most 4 a minute and 200 a day (429). The manager then drives it with the `agent` verbs and `msg send`; it reaches no spawned agent the operator spawned. |
-| `lever-manager agent destroy NAME [--stop]` | Destroy an agent the manager spawned (403 `not-yours` for any other), as `lever agent destroy` does. The conversation is always backed up. |
-| `lever-manager agent spawned` | The templates the manager may spawn from, with their counts, caps and memory sizes, the memory budget, and the agents it spawned with their sizes. |
-| `lever-manager agent stop NAME` / `suspend NAME` / `resume NAME` | Worker lifecycle, broker-routed. Suspend and stop both remove the container and keep the record and home: a resume after a suspend continues the conversation, one after a stop starts a new one. Resume answers when the worker is live (it recovers an `error`-phase record, and is a no-op for a running one); the messages queued for it go out once it is. |
-| `lever-manager msg send "…" --to NAME [--wake]` | Message an agent. `NAME` is `<name>` or `agent:<name>` for a worker, or `user:manager` to reach the manager (the form taught to workers). `--interrupt` injects the message ahead of the recipient's next turn; only the manager may (to a worker it may resume), and from any other sender the flag is dropped and the message sent without it. The caller and the recipient must share a [room](/reference/config/#rooms); an unknown name and a name outside the caller's rooms get the same refusal, which names the addresses the caller may use. To a recipient that is not running the broker queues the message and delivers it when the recipient next runs; the answer says `Queued for NAME, not delivered`, the phase and how many wait. `--wake` asks the broker to resume the recipient to deliver now: only the manager may (for a worker it may resume), and only when the running caps and memory budget allow; otherwise the message stays queued and the answer says why. A full queue is refused (409 `queue-full`) and nothing is queued. A note to the caller's own name is checked as a post: its text (400) and the caller's hourly budgets (429 `rate`; [limits](/remote-access/#verified-web-chat)). |
-| `lever-manager msg recipients` | List the addresses the calling agent may pass to `msg send --to`, one per line, as the broker's rooms have them: the manager sees itself and every agent it shares a room with; a worker sees `user:manager` when it shares a room with the manager, itself while it is in any room, and the agents it shares a room with ([`rooms`](/reference/config/#rooms)). Read-only. |
-| `lever-manager msg list` | Read the typed agent-event inbox; `--worker <name>` reads a worker's inbox (manager only). `--all` includes already-read events. A worker's or spawned agent's inbox is its event log: `COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED` and `IDLE` from its `report_status` calls, and lever's `ERROR`, `DELETED` and `DELIVERY_FAILED`; an unread read moves the caller's own cursor. An unread read answers at most 200 events, the oldest unread first, and the rest stay unread for the next read; `--all` answers the newest 200. A deleted or recycled agent's last record is read too: an unread read answers its unread events (its `DELETED` among them) before the current record's, and `--all` for an agent with no record answers that last record's. The manager's own inbox is its own event log, as for any agent. Each reported event's message starts with `worker-reported:` (the agent's own text, sanitized and cut to 1 KiB); lever's own events are not marked; a status lever does not know shows as `UNRECOGNISED`. |
-| `lever-manager watch --events-file PATH` | Bridge the manager's event inbox (the broker's event log, as `msg list` reads it) into a file, appending as they arrive (`--interval` seconds between polls, default 5). The manager tails this to get live worker notifications. A poll the broker does not answer, or answers with 5xx, 408 or 429, is logged to stderr and retried with backoff up to a minute; any other error ends the command. |
-| `lever-manager version` / `lever-manager --version` | `--version` prints this binary's build, as `lever version` does, and the Jail ABI it was built with: `lever-manager X.Y.Z (<commit>), jail ABI N`. `version` prints that line, then asks the broker (`GET /version`) for the host lever's and prints `host lever X.Y.Z (<commit>), jail ABI N` and a verdict: `match` (the same build), `compatible` (the same Jail ABI, so no rebuild is needed) or `mismatch` with the fix, e.g. `mismatch: image 0.50.0 (<commit>) (ABI 6), host 0.51.0 (<commit>) (ABI 7): rebuild the agent image, then lever start --fresh --keep-conversation` (a worker is told to ask the operator for it). A host lever that predates the route is a mismatch. Fails when the broker does not answer. Workers run it too. |
+| `lever-manager agent list` | The workers and their phases. |
+| `lever-manager agent start NAME [--task "…"]` | Start a worker that has **no** record, on this task (default `Read your context, then begin.`), and wait until it is live. An existing worker is refused (409): resume it, message it, or recycle it. |
+| `lever-manager agent resume NAME` | Resume a worker, and wait until it is live. After a suspend it continues its conversation, after a stop it starts a new one. |
+| `lever-manager agent suspend NAME`, `agent stop NAME` | Take a worker down, keeping its record and home. |
+| `lever-manager agent recycle NAME [--task "…"]` | Discard the record and conversation of a [`recyclable`](/reference/config/#workers) worker that is down, and start it fresh on a new task. Its workspace is kept. At most once a minute per worker. |
+| `lever-manager agent spawn TEMPLATE [--task "…"] [--label L] [--memory SIZE]` | Spawn from a template that lists `manager` in `spawners`: at most 4 a minute and 200 a day. |
+| `lever-manager agent spawned` | The templates it may spawn from, the memory budget, and the agents it spawned. |
+| `lever-manager agent destroy NAME [--stop]` | Destroy an agent it spawned, backing up its conversation. |
+| `lever-manager msg send "…" --to NAME [--interrupt] [--wake]` | Message an agent it shares a [room](/reference/config/#rooms) with: `<name>`, `agent:<name>`, or `user:manager` for the manager. A message to an agent that cannot take it now is queued. Only the manager may use `--interrupt` and `--wake`. |
+| `lever-manager msg recipients` | The addresses the caller may use. |
+| `lever-manager msg list [--worker NAME] [--all]` | The caller's event inbox, or for the manager a worker's: statuses agents reported and what Lever saw. An unread read returns the oldest 200 unread events and marks them read; `--all` returns the newest 200. |
+| `lever-manager watch --events-file PATH [--interval SECONDS]` | Append the manager's events to a file as they arrive, polling every 5 seconds by default. |
+| `lever-manager version` | This binary's build and the host's, and whether they fit: `match`, `compatible` (the same Jail ABI) or `mismatch`, with the fix. `--version` prints this binary's only. |
 
 ## Inside agent containers
 
-Two more surfaces exist inside every agent container, wired up automatically at boot:
+Every agent container also has, set up at boot:
 
-- **`lever-capability`** — an MCP tool (not a shell command) the agent's harness calls to mint
-  capability tokens: `request {tool, op}` returns a token to pass as the `_capability` argument on
-  gated tool calls; `delegate` mints a token bound to another agent. It also has the agent's other
-  broker calls: the directive tools, `message_verify {ref}`, `chat_rooms`, `chat_send {room,
-  text, reply_to, files}` and `chat_history {room}` (see [tools](/tools/#levers-own-agent-tools)). The scaffolded
-  operator skills ([`lever init`](#setup-and-diagnosis)) teach agents this flow.
-- **`lever-agent`** — the boot/enrolment binary the pre-start hook runs (key generation, broker
-  enrolment, MCP registration, token renewal). Not for interactive use, except `lever-agent
-  --version` and `lever-agent version`, which print the same report as the `lever-manager` forms
-  for lever-agent's own build (`dev` when built without the Makefile's stamp). Unlike
-  `lever-manager`, it needs a readable bootstrap file and does not fall back to the agent gateway.
+- **`lever-capability`**, the MCP server through which an agent gets capability tokens and calls the
+  broker: `request`, `delegate`, the chat and directive tools. See
+  [Lever's own agent tools](/tools/#levers-own-agent-tools).
+- **`lever-agent`**, which enrols the agent, renews its certificate and runs Lever's hooks. Nothing to
+  run by hand, except `lever-agent version`.

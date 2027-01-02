@@ -4,99 +4,92 @@ nav_order: 2.2
 parent: Getting started
 permalink: /getting-started/first-run/
 ---
-Part of [getting started](/getting-started/). Steps keep their original numbering.
+# First run
 
-## 2. Look at the instance
+Part of [getting started](/getting-started/). You have `lever` on your `PATH` and have
+[built the agent image](/getting-started/install/#1a-build-the-agent-image).
 
-`examples/hello-worker` is a complete, minimal instance. The **root** holds the config and boot
-prompt (host-only); only the **`workspace/`** subdir is bind-mounted into the jail:
+## 2. Set up the instance
+
+Copy the example out of the checkout, so that your instance is a directory of its own:
+
+```sh
+cp -r examples/hello-worker ~/hello-worker
+cd ~/hello-worker
+```
+
+This is the **instance root**. Run every `lever` command from here: `lever` reads `./lever.yaml` and does
+not look in parent directories. Only `workspace/` is mounted into the jail:
 
 ```
-hello-worker/             # instance root, run `lever` here; NOT mounted
+hello-worker/             # instance root; NOT mounted
 ├── lever.yaml           # the config
-├── manager.md           # the manager's boot prompt (host-only)
-└── workspace/           # tree: the bind-mounted subdir (agents edit this)
+├── manager.md           # the manager's boot prompt
+└── workspace/           # tree: what the agents see and edit
     └── workers/
-        └── worker/      # the worker's workspace
+        └── worker/      # all that the worker sees
 ```
+
+The config and prompt lie outside the mount, so a compromised agent cannot rewrite them.
 
 ```yaml
-# examples/hello-worker/lever.yaml
+# lever.yaml
 name: hello-worker
 backend: orbstack
-tree: workspace          # a confined SUBDIR; the root itself is never mounted
-# The broker pays for every agent's model calls. This demo uses your Claude
-# subscription's token, which stays on the host; api_key_file takes a Console
-# API key instead.
+tree: workspace
 broker:
-  oauth_token_file: ~/.config/lever/oauth-token  # YOU supply this: `claude setup-token`, mode 0600
+  oauth_token_file: ~/.config/lever/oauth-token
 manager:
   image: lever.local/lever-claude
-  prompt_file: manager.md   # resolved at the root (host-only), not inside the mount
+  prompt_file: manager.md
   allow_ports: []
 workers:
   - name: worker
-    dir: workers/worker      # relative to tree, i.e. workspace/workers/worker
+    dir: workers/worker      # relative to tree
 ```
 
-The `oauth_token_file` is the one thing you add: mint a token with `claude setup-token`, write it
-alone into the file and `chmod 600` it. The broker reads it on the host; no container ever holds it.
+**With Lima** (on Linux, or on a Mac without OrbStack), change `backend: orbstack` to `backend: lima`.
 
-The config and prompt live at the root, *outside* the mount, so a compromised agent can't rewrite
-them. See [config-reference.md](/reference/config/) for every key.
-
-There's nothing more to stage: the image you built in
-[step 1a](/getting-started/install/#1a-build-the-agent-image) already
-has `lever-manager` baked in at `/usr/local/bin`, so it's on `PATH` the moment the manager container
-boots.
-
-## 3. Preview the bring-up plan (no side effects)
-
-Run `lever` from the **instance root** (where `lever.yaml` lives, there's no walk-up discovery):
+**Add your Claude token.** Run `claude setup-token`, then write the token it prints, alone, to the file the
+config names:
 
 ```sh
-cd examples/hello-worker
+mkdir -p ~/.config/lever
+(umask 077; cat > ~/.config/lever/oauth-token)    # paste the token, press Enter, then Ctrl-D
+```
+
+The file must have mode `0600`; `lever` refuses the config without it. The broker reads it on the
+host, and no container ever holds it.
+
+## 3. Preview the plan
+
+```sh
 lever apply --dry-run
 ```
 
-You'll see a `backend: <profile summary>` line, then the ordered plan:
+This changes nothing. It checks the config and prints the backend and the steps:
 
 ```
   broker-up
-  load-image              lever.local/lever-claude:arm64
-  mint-manager-bootstrap  /…/hello-worker/workspace
-  start-manager           hello-worker
+  load-image       lever.local/lever-claude:arm64
+  mint-manager-bootstrap /…/hello-worker/workspace
+  start-manager    hello-worker
 ```
 
-(With `manager.image_tar` set, the `load-image` line also names the archive it streams in:
-`load-image  lever.local/lever-claude:arm64 (from /…/hello-worker/images/lever-claude.tar)`.)
-
-`broker-up` starts the capability broker on the host, `load-image` copies the agent image into
-the jail's podman store, and `mint-manager-bootstrap` stages the
-manager's one-time enrolment ticket in its start directory in the guest, outside the tree.
-`start-manager` creates the manager as a podman container Lever starts itself, with
-`lever-agent init` as its first process. No model credential goes in: the
-manager calls the model through the broker. Workers are not started here; the manager dispatches them on demand
-(step 6).
+So `lever start` will start the broker on the host, copy the agent image into the jail, stage the manager's
+one-time enrolment ticket, and start the manager. The manager starts the workers itself, when it
+needs them.
 
 ## 4. Scaffold the operator skills (`lever init`)
-
-Lever ships SKILL.md files that teach your agents how to operate inside the
-jail — the capability flow (mint via `lever-capability`, attach the token as
-`_capability` on every gated call), messaging, and worker dispatch. Scaffold
-them into your instance tree:
 
 ```sh
 lever init
 ```
 
-This writes `.claude/skills/lever-operator/` at the tree root, `.claude/skills/lever-agent/`
-inside each declared worker directory, and a marked reference block in your tree-root `CLAUDE.md`.
-The files are plain markdown in your tree, stamped with the lever version they came from.
-
-Re-run `lever init` after upgrading lever or adding a worker. Edited files are left alone with a
-warning; `--force`, `--check` and `--adopt` are described in the
-[CLI reference](/reference/cli/#setup-and-diagnosis).
+This writes skills that teach your agents how to use tools, send messages and dispatch workers:
+`.claude/skills/lever-operator/` at the tree root, `.claude/skills/lever-agent/` in each worker's
+directory, and a marked block in the tree's `CLAUDE.md`. Run it again after you upgrade lever or add
+a worker; it leaves files you edited alone ([the flags](/reference/cli/#setup-and-diagnosis)).
 
 ## 5. Bring it up
 
@@ -104,93 +97,70 @@ warning; `--force`, `--check` and `--adopt` are described in the
 lever start
 ```
 
-`lever start` runs the plan from step 3 (creating the jail if needed), starts the manager, and hands
-you its terminal. **First boot takes ~10-15 minutes** (runtimes + a multi-GB image load); after
-that a `lever start` after `lever stop` typically takes 1-2 minutes, and one with the manager already
-running only seconds. [System requirements & sizing](/getting-started/requirements/) has the
-numbers per backend and what the first boot downloads.
+This creates the jail, runs the plan and attaches your terminal to the manager. **The first boot takes
+about 10-15 minutes**: it downloads the guest's packages and loads the image. Later starts take a minute or two, or
+seconds when the manager already runs ([typical times](/getting-started/requirements/#typical-bring-up-times)).
 
-`start` is idempotent: re-running it resumes a suspended manager and re-attaches. Detach with
-`Ctrl-b d`; the manager keeps running in the jail, and `lever attach` or the next `lever start`
-re-attaches to the same conversation.
-`--fresh` starts a new manager thread; `--no-attach` brings up without attaching.
+Detach with `Ctrl-b d`. The manager keeps running; `lever attach` or `lever start` takes you back to the same
+conversation. `lever start --no-attach` and `lever apply` bring everything up without attaching.
 
-To reattach without re-provisioning, run `lever attach` from the instance root in a separate
-terminal. It is strictly passive: if the jail is not up it fails with "run `lever start` first".
+**If it fails**, run `lever start` again: it goes on from where things are. If it fails again, run
+`lever doctor`, which prints a fix for each failing check, and see the
+[troubleshooting table](/operations/#troubleshooting-quick-table).
 
-If something looks wrong, run `lever doctor`; each failing check prints a fix hint (the full check
-list is in the [CLI reference](/reference/cli/#setup-and-diagnosis)).
+## 6. Watch the worker
 
-## 6. Dispatch a worker (inside the manager session)
-
-You're now talking to the manager agent. It drives workers with the in-jail `lever-manager` binary
-(baked into the image, already on `PATH`). A dispatch looks like:
+The example's boot prompt (`manager.md`) tells the manager to give its worker a small task at once: create
+a file `HELLO` with the date. In the manager's session you see it run something like
 
 ```sh
-lever-manager agent start worker --task "Write a haiku to haiku.md"
+lever-manager agent start worker --task "Create a file HELLO containing the current date"
 ```
 
-Notes:
-- **`worker` is the worker's configured name**, not a path. The command is a
-  thin client of the capability broker: the broker authenticates the manager, validates the name
-  against the config, and starts the worker host-side (with operator identity) — as a podman
-  container Lever starts itself, like the manager, mounted at its own
-  `workers/worker/` subdir rather than the manager's whole tree.
-- There is no `--image` flag: the broker resolves the worker's image from the config
-  (`workers[].image`, else the manager image).
-
-`agent start` is for a fresh worker only; a worker's task is fixed at creation, so `agent start`
-against an existing record returns HTTP 409. Use `lever-manager agent resume|suspend|stop NAME` for
-lifecycle, and `lever worker purge NAME --force` (host) to discard the record before starting it again with
-a new task.
-
-Watch progress and relay events:
+`lever-manager` is the manager's own command, in its container. It asks the broker, which checks that the
+config declares `worker` and starts it in its own container. When the worker is done, the manager
+says so, and the file is on your host:
 
 ```sh
-lever-manager watch --events-file events.jsonl &   # appends the manager's inbox events to a file you can tail
-lever-manager agent list        # phases of the workers: running, starting, error, suspended, stopped
-lever-manager msg list --worker worker   # the worker's events (COMPLETED, WAITING_FOR_INPUT, BLOCKED, IDLE, ERROR, …)
-lever-manager msg send "answer" --to worker
+cat workspace/workers/worker/HELLO
 ```
 
-`msg` and `watch` are mTLS clients of the broker (`/msg/send`, `/msg/list`), never of podman
-directly ([architecture §4](/architecture/)). The worker
-reports its own status (done, blocked, waiting for you) with the `report_status` tool. `--to` takes
-`agent:<name>`, a bare `<name>`, or `user:manager` for the manager. Routing is identity-derived and
-default-deny; the policy is under `broker.messaging` in the [config reference](/reference/config/).
+Now ask the manager, in plain words, for something else: "have worker write a haiku to haiku.md". It sends
+the running worker a message.
 
-To see a worker's session directly, run `lever attach worker` from your host (another terminal,
-instance root). To message an agent from the host without attaching, use `lever msg send "…" --to
-worker` (or `--to hello-worker` for the manager); the note lands as the agent's next user turn.
+From another terminal on the host, in the instance root:
 
-Messages between agents (`lever-manager msg send`) are posts in a **room** the two share, kept by
-the [chat server](/chat-server/) (local to the host; nothing to set up). A host note from
-`lever msg send` is not a room post. This example does not turn on the web page. With `remote.enabled` you can read and post in the rooms from a browser, mention
-agents with `@name`, watch their live output, open a terminal, start and stop them, make rooms and
-start agents: see [remote access](/remote-access/#the-chat-page).
+```sh
+lever worker list                                 # each worker's phase and activity
+lever attach worker                               # the worker's own session (Ctrl-b d to leave)
+lever msg send "also write a limerick" --to worker      # a note, without attaching
+lever msg send "how is it going?" --to hello-worker     # the same to the manager
+```
 
-When `worker` finishes, the file it wrote (`workers/worker/haiku.md`) is there on your host; it was
-mounted in place.
+A worker's task is fixed when it is created, so a second `agent start` for the same worker is refused (HTTP
+409). Send it a message instead, or discard its conversation with `lever worker purge worker --force` and
+let the manager start it with a new task; its files stay. For a worker whose slot the manager reuses by
+itself, see [recyclable workers](/operations/#worker-slots-the-manager-recycles). The manager's other commands
+are in the [CLI reference](/reference/cli/).
 
-## 8. Detach, stop, or destroy
+## 7. Detach, stop, or destroy
 
-Three levels, from lightest to heaviest:
-
-| | detach | `lever stop` | `lever destroy` |
+| | detach (`Ctrl-b d`) | `lever stop` | `lever destroy` |
 |---|---|---|---|
-| What happens | leave your TTY (`Ctrl-b d`) | power the jail machine off | delete the jail machine |
-| Manager state | still running | suspended, then the VM halts | gone |
-| Disk (image, containers) | untouched | untouched | deleted |
-| Host broker (and remote proxy) | still running | stopped | stopped, staged state cleared |
-| Resume with | `lever start` / `lever attach` | `lever start` (powers back on, **same conversation**) | `lever start` (full re-provision) |
+| What happens | you leave the terminal | the agents are suspended and the jail powers off | the jail is deleted |
+| Your files | kept | kept | kept |
+| Conversations, and the image in the jail | kept | kept | deleted |
+| Broker on the host | runs on | stopped | stopped |
+| `lever start` then | re-attaches | powers on and resumes the **same conversation** | builds a new jail and a new manager |
 
-`stop` stops the host broker (and the remote proxy), suspends the manager and every running worker
-(best-effort), then powers the jail off; the
-next `lever start` resumes the same manager conversation. `destroy` removes the jail machine
-`lever-<name>`; your tree on disk is untouched, and the next `lever start` re-provisions from scratch.
-See the [CLI reference](/reference/cli/#everyday-lifecycle).
+After `lever stop` and `lever start`, workers stay suspended until the manager resumes them
+(`lever-manager agent resume worker`) or you do (`lever worker resume worker`).
 
-`lever stop --keep-vm` does everything `stop` does except power the VM off: the agents are
-suspended and the broker stopped, so the next `lever start` skips the VM boot. The VM
-keeps its memory on the host until you power it off; see
-[stopping without powering off](/operations/#stopping-without-powering-off).
+To keep the manager's conversation across a `destroy`, run `lever conversation backup` before it and
+`lever conversation restore` after the next start. To skip the VM boot next time, use `lever stop --keep-vm`
+([stopping without powering off](/operations/#stopping-without-powering-off)).
+
+After you edit `lever.yaml`, run `lever reload` for workers and grants, or `lever stop && lever start` for
+new tools and the manager's own settings ([changing config](/operations/#changing-config-on-a-running-instance)).
+
+Next: [give your agents tools](/getting-started/mcp-tools/).

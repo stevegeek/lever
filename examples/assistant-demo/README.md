@@ -32,24 +32,22 @@ assistant-demo/
 
 ## Run it
 
-From a checkout of lever (`lever` on your PATH — `make all` — and the agent image
-built — `make lever-image`; see the [getting-started guide](../../docs-site/_guides/getting-started.md)):
+In this checkout, with `lever` on your PATH and the agent image built
+([install](../../docs-site/_guides/getting-started-install.md)). With Lima, set `backend: lima` in `lever.yaml`.
 
-1. **Build the two demo tools.** The broker spawns `lever-tool-todo` with a fixed
-   PATH of `/usr/local/bin:/usr/bin:/bin`; it does not use your shell PATH, and
-   `lever apply` / `lever start` fail at config load if the command does not resolve
-   there. Build it into `/usr/local/bin`, or build it anywhere and set an absolute
-   path in `command:` in `lever.yaml`. You run `weather-stub` from your shell, so
-   it may go in `~/.local/bin` (on your shell PATH) or run as `./weather-stub`:
+1. **Build the two demo tools.** The broker looks for `lever-tool-todo` in
+   `/usr/local/bin:/usr/bin:/bin` only, not on your shell's PATH, and the config does
+   not load without it. If you cannot write to `/usr/local/bin`, build it elsewhere and
+   set its absolute path in `command:` in `lever.yaml`.
 
    ```sh
    cd examples/assistant-demo
    go build -o /usr/local/bin/lever-tool-todo ./tools/lever-tool-todo
-   go build -o ~/.local/bin/weather-stub       ./tools/weather-stub
+   go build -o ~/.local/bin/weather-stub ./tools/weather-stub
    ```
 
 2. **Provide a Claude OAuth token** at `~/.config/lever/oauth-token` (0600), as in the
-   getting-started guide (`broker.oauth_token_file`; it never enters the jail).
+   [first run](../../docs-site/_guides/getting-started-first-run.md).
 
 3. **Scaffold the operator skills** so the agents know the capability flow:
 
@@ -66,7 +64,7 @@ built — `make lever-image`; see the [getting-started guide](../../docs-site/_g
 5. **Bring the instance up and greet it:**
 
    ```sh
-   lever start              # first boot pulls runtimes + loads the image (~10-15 min)
+   lever start              # the first boot takes about 10-15 minutes
    ```
 
    In the manager session, type **`morning`**. The manager will mint a `weather`

@@ -6,18 +6,20 @@ nav_order: 1
 # What Lever is
 
 Lever runs LLM coding agents on your own machine, each in a rootless podman
-container inside a jail, and relays every message through its own broker. It
-is what it takes to run agents safely:
+container inside a jail, and relays every message through its own broker. Its
+parts are:
 
-- a **jail** that contains the whole stack,
-- a **capability broker** that keeps real credentials out of every container,
+- a **jail** (a VM) that contains every agent,
+- a **capability broker** on the host that keeps real credentials out of every
+  container and gates every tool call,
 - a **chat server** that keeps every message as a post in a room: local to
-  the host by default, or one central server that a hub runs for several
-  instances, pinned by its card ([the chat system](/chat-server/)),
+  the host by default, or one central server for several instances
+  ([the chat system](/chat-server/)),
 - a **web page**, opt-in with `remote.enabled`, that serves the rooms to you
   behind Tailscale or another authenticating front
   ([remote access](/remote-access/)),
-- and a small **operator surface** (`lever.yaml`, `lever apply`, `lever start`).
+- and a small **operator surface**: one config file, `lever.yaml`, and one
+  command, `lever`.
 
 ## What you can do from the web page
 
@@ -40,32 +42,28 @@ and does not protect is in
 ## The problem it solves
 
 An autonomous agent that reads untrusted content (web pages, dependencies,
-issue text, tool output) can be steered into running arbitrary code. The
-moment that agent also holds your model API key and has open internet access,
-a single prompt injection can exfiltrate the key and impersonate you.
+issue text, tool output) can be steered into running arbitrary code. If that
+agent also holds your model API key and has open internet access, a single
+prompt injection can send out the key and impersonate you.
 
-A plain container orchestrator contains agents in containers, but not
-*itself*: it runs on your host, and it usually injects credentials into the
-container in cleartext. Lever closes that gap.
-
-## What Lever adds over a plain container orchestrator
+A plain container orchestrator contains its agents but not *itself*: it runs on
+your host, and it usually injects credentials into the containers in cleartext.
 
 | | A plain orchestrator | With Lever |
 |---|---|---|
-| **Containment** | runs on your host | the whole stack runs in an isolated VM (OrbStack isolated machine, or a Lima VM on Linux/non-OrbStack macOS); agents run in rootless podman |
-| **Network egress** | open by default | LAN and non-allowlisted host ports dropped; public internet open by default, or `egress: closed` to seal the jail, one worker or one template's agents to the broker alone |
-| **Model credential** | injected into every container in cleartext | held host-side, the broker injects it, agents never see it: a Console API key or a Claude subscription's token |
-| **Tool access** | a coarse, shared token | per-agent, capability-gated MCP calls with pinned constraints |
-| **Operator→agent instructions** | unauthenticated — any text claiming to be "the operator" | SSH-signed, host-verified [operator directives](/operator-directives/), delivered to agents as pointers, never raw content |
+| **Containment** | runs on your host | the whole stack runs in a VM (an OrbStack isolated machine, or a Lima VM); agents run in rootless podman |
+| **Network egress** | open by default | the LAN and every host port you did not allow are dropped; the public internet is open by default, or `egress: closed` leaves the jail, one worker or one template's agents only the broker |
+| **Model credential** | injected into every container in cleartext | held on the host; the broker adds it to each model call and no agent sees it |
+| **Tool access** | a coarse, shared token | per agent, each MCP call gated by a capability that can pin its arguments |
+| **Operator's instructions to an agent** | unauthenticated: any text can claim to be "the operator" | SSH-signed, host-verified [operator directives](/operator-directives/), delivered as pointers, never raw content |
 
-Orchestration itself (starting and attaching agents, the directory-project
-model, messaging) is Lever's own: one agent runtime on rootless podman, and the
-capability broker for every message.
+Open egress has a cost: an agent can send out whatever it can read. See
+[what a compromised agent can do](/security-model/compromise/).
 
 ## Where to go next
 
-- **[Getting started](/getting-started/)**, install, configure, and run your
+- **[Getting started](/getting-started/)**: install, configure, and run your
   first jailed agent.
-- **[Security model](/security-model/)**, the threat model and exactly what the
+- **[Security model](/security-model/)**: the threat model and exactly what the
   jail and broker do (and don't) guarantee.
-- **[Configuration reference](/reference/config/)**, every `lever.yaml` field.
+- **[Configuration reference](/reference/config/)**: every `lever.yaml` field.

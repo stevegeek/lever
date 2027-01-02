@@ -8,23 +8,17 @@ Part of the [security model](/security-model/). Sections keep their original § 
 
 ## 11. Operator directives: an authenticated human channel
 
-Every other section of this page treats the operator's own instructions as out of scope for
-attack — §5 protects the *config* the operator wrote, §6 protects the *credentials* the operator
-provisioned, but nothing so far gives a running agent a way to verify that a piece of text claiming
-operator authority actually came from the operator. In practice every human→agent instruction
-(`lever msg`, a relayed email, a file dropped in the tree) arrives as unauthenticated text; the
-marker on a message's first line is a hint, not a verified identity. A
-correctly hardened agent that treats "email the owner" or "run this" as untrusted content when it
-appears mid-conversation is *right* to refuse it — but that leaves the operator with no genuine way
-in short of `lever stop` → edit the boot prompt → restart, which destroys session state.
+Every human-to-agent instruction (`lever msg`, a relayed email, a file dropped in the tree) arrives as
+text, and a correctly hardened agent is *right* to refuse a sensitive one. Operator directives give
+the operator a channel an agent can treat as authoritative **without that becoming a prompt-injection
+backdoor**.
 
-**Operator directives are a channel an agent can treat as authoritative without that becoming a
-prompt-injection backdoor.** The load-bearing design constraint: you cannot use the model's own
-judgment as the security boundary for a feature whose entire purpose is to override that judgment.
-Authoritative-*sounding* prose is exactly what a prompt injection also produces, so the override
-cannot be persuasive text the model is talked into trusting. It has to be a **signed, host-verified
-artifact**, delivered as a pointer, fetched by the agent over its own already-authenticated channel.
-The model never checks a signature; all cryptography is host-side.
+The load-bearing constraint: the model's own judgment cannot be the security boundary for a feature
+whose purpose is to override that judgment. Authoritative-*sounding* prose is exactly what a prompt
+injection also produces. So the override is a **signed, host-verified artifact**, delivered as a
+pointer and fetched by the agent over its own authenticated channel. The model never checks a
+signature; all cryptography is host-side. How to set it up and use it is in the
+[operator directives](/operator-directives/) guide.
 
 ### 11.1 Three layers and the limit of each
 
@@ -44,15 +38,12 @@ The model never checks a signature; all cryptography is host-side.
 > operator intent it would otherwise refuse for lack of a verifiable requester — for actions already
 > within its standing grants. For the `tool_call` and `approval` kinds, the *execution* boundary
 > is model discipline (bar-raising, not host-enforced); call-time enforcement and `approval`'s
-> operator-approval gate are not implemented. `tool_call` is not a host-enforced capability.
+> operator-approval gate are not implemented.
 
-Three directive kinds exist: `tool_call` (a fully-bound call — tool, op, and args all fixed at
-signing, so injected text has no argument left to steer, subject to the scope note above),
-`approval` (permits a call the agent's *standing* grants already allow but policy flagged for
-operator sign-off; never elevates beyond standing grants; its distinguishing enforcement is
-not implemented), and `instruction` (free-text advisory guidance with **no host enforcement** —
-explicitly the lowest-trust, escape-hatch kind; the bootstrap treats it as the operator's steer,
-never as authority that overrides a refusal of a sensitive or outbound action).
+The three [kinds](/operator-directives/#directive-kinds) differ in what injected text could steer: a
+`tool_call` fixes tool, op and args at signing; an `approval` never elevates beyond standing grants;
+an `instruction` is free text with **no host enforcement**, the lowest-trust kind, never authority
+that overrides a refusal of a sensitive or outbound action.
 
 ### 11.2 Trust model
 
@@ -70,36 +61,25 @@ matters, and why delivery alone does not defend against it.
 
 ### 11.3 Mechanism, in brief
 
-The operator signs a canonical JSON statement with an SSH key (`ssh-keygen -Y sign`, a fixed
-namespace) naming the target agent, a time window, and an action. `lever directive send` submits
-the exact bytes and signature over a 0600 unix-domain admin socket in the instance state
-dir — genuinely unreachable from inside the jail; every admin operation that carries a statement or an envelope (send, list, revoke, selftest) is operator-signed; the
-read-only `/directive/resolve` lookup of an agent's `{cn, generation}` is gated by the socket's
-0600 mode alone and returns no authority. The socket is defence in depth, not the trust boundary. The broker verifies the
-signature against an `allowed_signers` file (fixed principal, fixed namespace, only exit 0
-accepted) over the exact received bytes, parses those same bytes (rejecting duplicate JSON keys, no
-re-serialize step to smuggle a mismatch through), validates the time window and instance name, and
-stores the directive active in persistent host-side state. It then delivers a **pointer only** — a
-notice with the directive id, the fixed `directive_consume` call form and a sent-ledger ref — to the
-target agent's ordinary message channel; no action content ever transits that untrusted channel.
-The broker refuses the send, and stores nothing, while the target is not running; if the notice
-still fails to go out, it revokes the directive, so no active directive exists that its target was
-never told about. If (and only if) the agent independently decides to act, it
-calls the `directive_consume(id)` tool over its own mTLS connection to the broker, which performs an
-atomic compare-and-swap: the action is returned, and the directive flipped to consumed, only if the
-caller's verified identity and current generation (§11.4) match the
-directive's target and it is unconsumed and in its time window. Every failure mode — unknown id,
-wrong target, stale generation, already consumed, expired — returns a byte-identical opaque
-`{"error":"not found"}`; there is no existence, target, or state oracle.
+The steps are in [the guide](/operator-directives/#how-it-works-end-to-end). What each one protects:
 
-**Preview.** Before it decides, the target may call `directive_preview(id)`. The broker applies the
-consume gate unchanged (target CN, current generation, active, inside the time window) and answers
-every miss with the same opaque not-found, so preview is no wider an oracle than consume. It returns
-the validated action in a reply of its own shape (`"consumed": false`, content under `preview`) and
-does not flip the directive: the compare-and-swap, and with it the single use, stays with consume
-alone. A preview is not operator origin. It returns no token or grant, and any later call-time
-enforcement (Layer 3) must key on the consumed state, which a preview never sets. Each preview is
-audited with the caller and counted; the count is persisted and capped at 5 per directive.
+- **The signature is the trust boundary.** The broker verifies it against `allowed_signers` (fixed
+  principal, fixed namespace, only exit 0 accepted) over the exact received bytes and parses those
+  same bytes, rejecting duplicate JSON keys, so no re-serialize step can smuggle a mismatch through.
+- **The socket is defence in depth.** Admin operations arrive on a 0600 Unix socket in the instance
+  state directory, unreachable from inside the jail. Every one that carries a statement or an envelope
+  (send, list, revoke, selftest) is operator-signed all the same. The read-only `/directive/resolve`
+  lookup of an agent's `{cn, generation}` is gated by the socket's mode alone and returns no
+  authority.
+- **Only a pointer is delivered.** No action content transits the message channel. The broker refuses
+  the send, and stores nothing, while the target is not running; if the notice still fails to go out,
+  it revokes the directive, so no active directive exists that its target was never told about.
+- **Consume is an atomic compare-and-swap** on the caller's verified identity, current generation
+  (§11.4), state and time window. Every miss returns a byte-identical opaque `{"error":"not found"}`:
+  there is no existence, target or state oracle.
+- **A preview is not operator origin.** It passes the same gate with the same miss, returns no token
+  or grant, and never sets the consumed state, which any later call-time enforcement (Layer 3) must
+  key on. Each is audited and counted, at most 5 per directive.
 
 ### 11.4 Identity binding: `{cn, generation}`
 
@@ -109,9 +89,9 @@ slug name. The broker keeps a persistent per-CN generation counter:
 - **Bumped** on every genuine `/enrol` — a new occupant of a recycled agent slug — which
   invalidates the predecessor's still-active directives.
 - **Established** (set to 1 if unset) on `/renew`, because an agent that restarts with a persisted
-  certificate, or whose certificate predates this feature, refreshes via `/renew` and never re-hits
-  `/enrol`. Renew never *bumps* the counter — that would invalidate an agent's own directives on
-  every routine 12h leaf refresh ([§6.3](/security-model/credentials/)).
+  certificate refreshes via `/renew` and never re-hits `/enrol`. Renew never *bumps* the counter —
+  that would invalidate an agent's own directives on every routine 12h leaf refresh
+  ([§6.3](/security-model/credentials/)).
 
 Consume requires the caller's *live* CN and current generation to match the directive's
 `target_agent`, so one agent cannot consume a directive addressed to another, and a recycled slug
@@ -127,10 +107,9 @@ could present as another agent's identity.
   signatures carry real non-repudiation.
 - **Key stored on the broker host** is equivalent to "the operator's own machine" *only when that
   host genuinely is the operator's own machine* (e.g. a single-user workstation running the
-  instance). Understand its effective trust honestly: it reduces to "whoever can invoke the CLI or
-  read the key file on that host," it is not hardware-backed, and a compromised host-side tool
-  subprocess could read it. Reasonable on a personal workstation; document the posture wherever it's
-  deployed rather than assuming the stronger default.
+  instance). Its effective trust reduces to "whoever can invoke the CLI or read the key file on that
+  host," it is not hardware-backed, and a compromised host-side tool subprocess could read it.
+  Reasonable on a personal workstation.
 - **SSH agent forwarding to the broker host is forbidden.** A forwarded agent is a signing oracle: a
   compromised host could use it to sign arbitrary directives without ever extracting the key
   material.
@@ -154,7 +133,7 @@ could present as another agent's identity.
 | Replay of an observed directive id | Single-use atomic compare-and-swap plus persistent tombstones plus expiry. |
 | Replay after a broker restart | Directive state, tombstones, and per-CN generations persist to disk with atomic writes, loaded before the broker starts. |
 | Cross-agent redirection via slug recycling | `{cn, generation}` binding; re-enrolment bumps the generation and invalidates the predecessor's directives (§11.4). |
-| Cross-instance replay | The signed statement carries `instance`; a directive for one instance does not verify against another's `allowed_signers`/state. |
+| Cross-instance replay | The signed statement carries `instance`, the app's **name**, and the broker refuses another name. Two instances of the same name that trust the same key are not told apart by it; what is left is the target's CN and generation. Give instances that share a key different names. |
 | Manager→worker authority laundering | Authority does not launder — a directive that must reach a worker is signed for that worker directly; a manager's own message is manager-tier, never operator-tier. |
 | Something in the jail reads a directive id off the wire | The broker delivers the pointer into the agent's pane through Lever's runtime. Ids are treated as public anyway, and nothing acted-on ever travels with the pointer. |
 | Notification flood (spam ids at an agent) | Per-agent rate limiting; the bootstrap carve-out treats a flood of ids as inert, not a work queue. |
@@ -184,11 +163,8 @@ could present as another agent's identity.
 
 ### 11.7 Where this fits
 
-Operator directives sit on top of, and depend on, containment already covered elsewhere on this
-page: the [jail](/security-model/jail/) (§2) for the environment agents run in, and the
-[per-agent network namespace](/security-model/worker-isolation/) (§4.3) specifically, without which
-the mTLS identity that consume binds to would not be trustworthy. The capability broker and its
-grant checks ([§6](/security-model/credentials/)) are what a consumed action's *execution* still
-goes through — a directive authenticates the requester, it does not widen what the
-requester may do. For CLI usage, the `operator:` config block, and worked examples, see the
-[operator directives](/operator-directives/) feature guide.
+Directives depend on the [jail](/security-model/jail/) (§2) and on the [per-agent network
+namespace](/security-model/worker-isolation/) (§4.3), without which the mTLS identity that consume
+binds to would not be trustworthy. What a consumed action's *execution* goes through is the
+capability broker ([§6](/security-model/credentials/)): a directive authenticates the requester, it
+does not widen what the requester may do.

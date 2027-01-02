@@ -31,7 +31,7 @@ Follow these rules in every session.
 
 ## Safety
 
-- Never run `claude` inside the agent container of a nested Lever (#156).
+- Never run `claude` inside the agent container of a nested Lever.
 - Claude Code can offer to run `claude` in a workspace directory (the
   background-agent view, or a trust prompt). Never accept it. Never run
   `claude` inside an agent container.

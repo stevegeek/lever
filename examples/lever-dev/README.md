@@ -6,7 +6,7 @@ The manager develops Lever in `jail-src/`. It pushes through the `github` host t
 Rules for the host:
 
 - Never `cd` into `~/lever-dev/jail-src` on the host. Agent-written git config and hooks can run there.
-- Build host binaries only from the clones in `~/lever-release`.
+- Build host binaries only from the clone in `~/lever-release`.
 
 ## 1. Host packages
 
@@ -22,7 +22,7 @@ Rules for the host:
    ```
 3. Confirm nested virtualization: `cat /sys/module/kvm_amd/parameters/nested` (AMD) or `cat /sys/module/kvm_intel/parameters/nested` (Intel) must print `1` or `Y`.
 
-## 2. Host-only build clones
+## 2. Host-only build clone
 
 1. `mkdir -p ~/lever-release && cd ~/lever-release`
 2. `git clone --branch vX.Y.Z https://github.com/stevegeek/lever`
@@ -87,13 +87,14 @@ tool creates it again on the next push.
 1. Read `LIMA_SHA256` for the x86_64 tarball from the release `SHA256SUMS`.
 2. Pick the Playwright version: `npm view playwright version`.
 3. `cd ~/lever-dev/image && LIMA_VERSION=... LIMA_SHA256=... PLAYWRIGHT_VERSION=... ./build.sh`
+   This builds `lever.local/lever-dev-claude:amd64`, the image `lever.yaml` names.
    Playwright's Chromium is installed in `/opt/ms-playwright` (`PLAYWRIGHT_BROWSERS_PATH`), not under
    the home, which lever mounts over at runtime.
 
 ## 8. Bring-up
 
-1. `cd ~/lever-dev && lever apply && lever start && lever doctor`
-2. All rows must be green. The `nested virt` row must be green.
+1. `cd ~/lever-dev && lever init && lever start`. Detach with `Ctrl-b d`.
+2. `lever doctor`: every row must be green, `nested virt` included.
 
 ## 9. Chat page
 

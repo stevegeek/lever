@@ -6,11 +6,10 @@ permalink: /getting-started/requirements/
 ---
 # System requirements & sizing
 
-What a host needs to run a lever instance, how to size the jail for the agents you run, and a
-profile for small machines. The times and sizes below are typical values, not guarantees: they
-depend on the disk, the network and the agent image. `lever doctor`'s *last bring-up* row shows the
-total and the slowest steps of your own last `apply` or `start`, and `LEVER_TRACE=1` times every
-command.
+What a host needs to run a lever instance, how to size the jail for your agents, and a profile for
+small machines. The times and sizes are typical values, not guarantees. `lever doctor`'s
+*last bring-up* row shows the total and the slowest steps of your own last `apply` or `start`, and
+`LEVER_TRACE=1` times every command.
 
 ## Host requirements
 
@@ -43,40 +42,32 @@ A starting point for the jail VM's `memory`:
 | Manager + 2 workers | 4 GiB with `guest_profile: small` and per-agent limits, else 5 GiB |
 | Each further worker | + 1 GiB, more for heavy workloads |
 
-`memory` below 2 GiB is refused. CPU matters less than memory: agents mostly wait on the model.
-Their bursts are builds and tests; Lever limits each container to 2 CPUs unless you set
-`resources.cpu`. A CPU limit only slows a busy container and never stops a job, so on a host that
-runs nothing else you can give the VM all of the host's threads (`cpus`) and set `cpu: none` on
-each agent: they then share every vCPU, and only `resources.memory` stays a hard limit.
+`memory` below 2 GiB is refused. CPU matters less: agents mostly wait on the model, with bursts for
+builds and tests. Lever limits each container to 2 CPUs unless you set `resources.cpu`. A CPU limit
+only slows a container, so on a host that runs nothing else you can give the VM all of the host's
+threads (`cpus`) and set `cpu: none` on each agent.
 
 ## Disk
 
-- **The agent image** is the largest item: about 1 GB (see
-  [building the image](/getting-started/install/)), more for an instance image that adds
-  toolchains. It is stored three times: in the host's Docker store, in the jail's podman store, and
-  once more when podman first prepares it for the rootless user. Budget three times its size, and
-  more while an old and a new image coexist after a rebuild.
+- **The agent image** is the largest item: about 1 GB, more for an instance image that adds
+  toolchains. It is stored three times (the host's Docker store, the jail's podman store, and
+  podman's copy for the rootless user), and more while an old and a new image coexist.
 - **The Lima VM disk** is sparse and grows up to `disk` (default `24GiB`). The Ubuntu cloud image
   Lima caches on the host is about 0.9 GB.
 - **On the host:** the instance's `.lever-state` (logs, ledgers and the chat store, small).
-
-On a slow disk the image's first load and preparation take minutes. An SSD is the single biggest help on an older machine.
 
 ## What the first boot downloads
 
 - **Lima:** the Ubuntu 26.04 LTS cloud image (about 0.9 GB), once per host. **OrbStack:**
   OrbStack's Ubuntu 26.04 (`ubuntu:resolute`) machine image.
-- **In the guest, with apt:** `podman`, `uidmap`, `passt`, `fuse-overlayfs`, `slirp4netns`,
-  `dbus-user-session`, `iptables`, `curl` and `netcat-openbsd` when any is missing, and the
+- **In the guest, with apt:** `podman`, `uidmap`, `passt`, `fuse-overlayfs`, `dbus-user-session`,
+  `iptables`, `curl` and `netcat-openbsd` when any is missing, and the
   guest release's HWE kernel (`linux-generic-hwe-26.04`) with `guest_kernel: hwe`.
-- **The agent image** is never pulled from inside the jail: `make lever-image` builds it on the host
-  (that build downloads its base images and Claude Code), and `lever apply` copies it in. A host
-  that only runs an instance can take it as a `docker save` archive (`manager.image_tar`).
-- Optional tools download their own files, e.g. the whisper models for dictation
-  (`lever voice fetch`).
+- **The agent image** is not downloaded by the jail: `lever start` copies it in from the host. Building
+  it with `make lever-image` downloads its base image, Debian packages and Claude Code.
 
-Under `egress: closed` the guest cannot reach the Ubuntu mirrors, so do the first apply with the
-open posture or with an image and packages already in place.
+With `egress: closed` the first boot works the same: lever installs the packages before it applies the
+egress rules. Afterwards the guest cannot reach the Ubuntu mirrors.
 
 ## Typical bring-up times
 
@@ -87,8 +78,8 @@ open posture or with an image and packages already in place.
 | `lever start` with the manager running (check and attach) | 5-15 seconds | a few seconds |
 | A worker start | 10-30 seconds | 10-30 seconds |
 
-The VM boot is most of the difference: 20-40 seconds for Lima, a few seconds for OrbStack. A
-changed agent image adds its load and preparation time to the next apply, minutes on a slow disk.
+The VM boot takes 20-40 seconds on Lima and a few seconds on OrbStack. A changed agent image adds its
+load time to the next apply, minutes on a slow disk.
 
 ## The `examples/lever-dev` sizing is not a guide
 
@@ -114,7 +105,7 @@ manager:
 ```
 
 For a guest sized like `examples/lever-dev` (24 GiB and 8 CPUs, a manager that starts Lima VMs
-and compiles large Go packages; the example itself sets no limit), 18 GiB and 6 CPUs leave about
+and compiles large Go packages), 18 GiB and 6 CPUs leave about
 6 GiB and 2 CPUs for the guest and a worker. Size the limit as the guest's `memory` minus the guest and the workers
 you run at once (the table [above](#where-the-memory-goes)); a nested VM's memory counts against
 the manager's limit, since its QEMU runs inside the manager's container. Limit the jobs too where
@@ -124,14 +115,8 @@ it.
 A change to the limits reaches the manager at its next start: `lever stop && lever start` applies
 it, on the same conversation.
 
-A guest panic that reads "Host injected async #PF in kernel mode", or guest tasks stuck in
-`kvm_async_pf_task_wait_schedule`, has another cause: the host swapped the VM's memory out, and no
-limit inside the guest prevents that. Since 0.50.0 lever addresses it on its own: it starts the VM
-outside host swap on a Linux host and boots x86_64 guests with `no-kvmapf` (see [keeping the VM
-out of host swap](/operations/#keeping-the-vm-out-of-host-swap)). From 0.51.0 one `lever stop`,
-then `lever start`, applies `no-kvmapf` to a guest that does not have it yet: that bring-up reboots
-the guest once. Keep `manager.resources` set anyway on a nested-virt dev instance: it is what keeps
-a guest out-of-memory kill inside the manager's container.
+These limits do not stop the *host* from swapping the VM's memory out, which can hang the guest: see
+[keeping the VM out of host swap](/operations/#keeping-the-vm-out-of-host-swap).
 
 ## A small-machine profile
 
@@ -142,45 +127,41 @@ cpus: 2
 memory: 4GiB
 guest_profile: small        # trim the guest's services, add zram swap
 manager:
-  image: lever.local/lever-claude:arm64
+  image: lever.local/lever-claude
   resources: { memory: 1536MiB, cpu: "1.5" }
 workers:
   - name: worker
     dir: workers/worker
     resources: { memory: 1GiB, cpu: "1" }
 broker:
-  max_running_workers: 1    # 2 if your workers are light
+  max_running_workers: 1
 ```
 
 What each part does:
 
-- **`guest_profile: small`** disables the guest services a jail does not use (snapd, unattended
-  upgrades and the apt timers, multipathd, ModemManager), which saves memory and keeps apt from
-  competing with a bring-up for CPU and the dpkg lock. It adds zram swap, half of the VM's memory
-  compressed in RAM, so a short memory spike swaps instead of the kernel killing an agent.
-  `lever doctor`'s *guest swap* row warns when that swap is not on. The
-  guest then no longer installs security updates by itself: update it now and then
-  (`limactl shell lever-<name> sudo apt-get update` and `... apt-get upgrade`) or recreate the
-  VM. Switching back to `standard` restores what lever disabled. See the
-  [`guest_profile` row](/reference/config/).
-- **`resources`** caps each agent container (podman `--memory` and `--cpus`). A worker that hits
-  its memory limit is killed alone and does not take the manager with it. With zram swap a
-  container may also use up to its limit again in swap first (Lever sets no separate swap
-  limit). A change reaches the manager at its next start (`lever stop && lever start`, on the same
-  conversation), and a worker at its next fresh start.
-- **`broker.max_running_workers`** makes the broker refuse a worker start, resume, recycle or wake
-  past the cap with a message the manager can act on (suspend or stop a worker first), instead of letting
-  the VM run out of memory.
+- **`guest_profile: small`** disables guest services a jail does not use, which saves memory and CPU,
+  and adds zram swap (half of the VM's memory, compressed in RAM), so a short memory spike swaps
+  instead of the kernel killing an agent. `lever doctor`'s *guest swap* row warns when that swap is
+  not on. The guest then no longer installs security updates by itself: update it now and then
+  (`limactl shell lever-<name> sudo apt-get update`, then `... apt-get upgrade`). The full contract is
+  in the [`guest_profile` row](/reference/config/#top-level).
+- **`resources`** caps each agent container. A worker that hits its memory limit is killed alone and
+  does not take the manager with it. A change reaches the manager at its next start
+  (`lever stop && lever start`, on the same conversation), and a worker only when it is recycled, or
+  purged and started again.
+- **`broker.max_running_workers`** makes the broker refuse another worker with a message the manager
+  can act on (suspend or stop one first), instead of letting the VM run out of memory.
 
-The guest budget for this profile is about 2-2.5 GB: the guest about 0.3 GB, the manager
-and one worker 0.4-0.5 GB each, their work and the page cache the rest. That leaves room in 4 GiB
-for a second light worker or a memory spike.
+The broker also counts memory limits: all running workers' `resources.memory` must fit in `memory`
+less the manager's limit and 1 GiB for the guest
+([`broker.memory_budget`](/reference/config/#broker)). Here that is 1.5 GiB, so a second worker needs
+`max_running_workers: 2` and `resources.memory` of 768 MiB or less on each.
 
-`lever apply` and `lever start` warn, and `lever doctor` and `lever health` fail their *VM size* row, when an existing VM was created with other `cpus` or `memory`:
-those apply only when Lima creates the VM. To recreate it and keep the manager's conversation:
-`lever conversation backup`, `lever destroy`, `lever start`, then `lever conversation restore`. `guest_profile` applies to an existing VM at the next `apply` or
-`start`.
+`cpus` and `memory` apply only when Lima creates the VM. When an existing VM differs, `lever apply` and
+`lever start` warn, and the *VM size* row of `lever doctor` and `lever health` fails. To recreate the VM
+and keep the manager's conversation: `lever conversation backup`, `lever destroy`, `lever start`, then
+`lever conversation restore`. Workers' conversations go with the VM. `guest_profile` applies to an
+existing VM at the next `apply` or `start`.
 
-On OrbStack, the VM is OrbStack's own: set its memory and CPU limits in OrbStack's settings.
-`resources` and `max_running_workers` work there too; `cpus`, `memory` and `guest_profile` are
-Lima only.
+On OrbStack, set the memory and CPU limits in OrbStack's own settings. `resources` and
+`max_running_workers` work there too; `cpus`, `memory` and `guest_profile` are Lima only.

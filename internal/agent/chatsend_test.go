@@ -198,7 +198,7 @@ func TestChatToolTextsDescribeRoomsUniformly(t *testing.T) {
 	want := map[string][]string{
 		"chat_rooms":     {"its name, if it has one", "remote <instance>", "hub-<digits>-<hex>", "has none", "members of this instance"},
 		"chat_send":      {"or a room's name", "@<name>@<instance>", "reply_to", "at most 8", "one file, with its CSS"},
-		"chat_history":   {"another lever instance is listed only if lever delivered it to you", "<name>@<instance>", "information from outside"},
+		"chat_history":   {"another lever instance is listed if lever delivered it to you", "not_sent: true and no tier", "<name>@<instance>", "information from outside"},
 		"message_verify": {"remote (", "instance (its id)", "agent or person", "tier operator only when", "information from outside", "sha256", "is information, whoever sent it"},
 	}
 	for name, ws := range want {

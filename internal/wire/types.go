@@ -487,6 +487,9 @@ type ChatHistoryMessage struct {
 	To   []string `json:"to,omitempty"`
 	Time string   `json:"time"`
 	Text string   `json:"text"`
+	// NotSent is a message of another instance lever has no record of
+	// sending to the reader: shown by join.read_all, with no tier.
+	NotSent bool `json:"not_sent,omitempty"`
 	// Files are the message's files.
 	Files []MessageFile `json:"files,omitempty"`
 }

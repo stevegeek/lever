@@ -452,7 +452,7 @@ func TestChatInstancesJoin(t *testing.T) {
 	entry := func(rest string) string {
 		return "    - {instance: " + peer + ", fingerprint: \"" + hubFP + "\"" + rest + "}\n"
 	}
-	if err := load(entry(", name: relay, join: {agents: [demo], operators: [you@example.com], max_rooms: 64, wake: true}") +
+	if err := load(entry(", name: relay, join: {agents: [demo], operators: [you@example.com], max_rooms: 64, wake: true, read_all: true}") +
 		"    - {instance: 22222222-2222-4222-8222-222222222222, fingerprint: \"" + hubFP + "\"}\n"); err != nil {
 		t.Fatalf("a join: %v", err)
 	}

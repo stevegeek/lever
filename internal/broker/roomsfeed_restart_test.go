@@ -15,6 +15,8 @@ import (
 	"github.com/stevegeek/lever/v2/internal/identity"
 	"github.com/stevegeek/lever/v2/internal/ids"
 	"github.com/stevegeek/lever/v2/internal/msgstore"
+	"github.com/stevegeek/lever/v2/internal/rooms"
+	"github.com/stevegeek/lever/v2/internal/sentledger"
 	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
@@ -310,5 +312,103 @@ func TestJoinedInformationLogin(t *testing.T) {
 	}
 	if n := strings.Count(audit.String(), "not delivered: not running"); n != 1 {
 		t.Fatalf("%d audit lines for three rows to a stopped agent\n%s", n, audit)
+	}
+}
+
+// join.read_all: an agent reads the rows of a shared room it was not sent,
+// marked and with no tier. Nothing is delivered for it.
+func TestJoinReadAll(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16, ReadAll: all})
+		ctx := context.Background()
+		joint := x.create(t, "joint")
+		a := x.start()
+		a.b.recRooms.joinPass(ctx)
+		a.b.roomsFeedPass(ctx)
+		stopWorker(a)
+		x.post(t, opLogin, joint, "said while it was off", "k1")
+		a.b.roomsFeedPass(ctx)
+		settle(a.b)
+		sent := len(a.rt.sends())
+		h, raw := historyAs(t, a.b, "worker", wire.ChatHistoryRequest{Room: joint})
+		if !all {
+			if len(h.Messages) != 0 {
+				t.Fatalf("off: %s", raw)
+			}
+			continue
+		}
+		if len(h.Messages) != 1 || !h.Messages[0].NotSent || h.Messages[0].Tier != "" || h.Messages[0].Text != "said while it was off" || !strings.HasSuffix(h.Messages[0].From, "@relay") {
+			t.Fatalf("on: %s", raw)
+		}
+		if n := len(a.rt.sends()); n != sent || a.b.queue.count("worker") != 0 {
+			t.Fatalf("reading delivered something: %d sends, %d queued", n-sent, a.b.queue.count("worker"))
+		}
+	}
+}
+
+// Whose setting counts: in a room of another owner that owner's, in a room
+// of this instance's own the sender's instance's. Never for a row that is
+// not current, or not of another instance.
+func TestReadsAll(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, MaxRooms: 16, ReadAll: true})
+	a := x.start()
+	const third = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	slot := ids.PageSlot("0123456789abcdef0123456789abcdef")
+	for _, c := range []struct {
+		name, owner, from, tier, kind string
+		want                          bool
+	}{
+		{"the owner's agent", x.hub.ID(), sentledger.RemoteKind(x.hub.ID(), "planner"), "", msgstore.KindMsg, true},
+		{"a third instance in the owner's room", x.hub.ID(), sentledger.RemoteKind(third, "planner"), "", msgstore.KindMsg, true},
+		{"the owner's person", x.hub.ID(), sentledger.RemotePersonKind(x.hub.ID(), opLogin, true), "", msgstore.KindMsg, true},
+		{"the pinned instance in an own room", x.a.ID(), sentledger.RemoteKind(x.hub.ID(), "planner"), "", msgstore.KindMsg, true},
+		{"a third instance in an own room", x.a.ID(), sentledger.RemoteKind(third, "planner"), "", msgstore.KindMsg, false},
+		{"a room of a third owner", third, sentledger.RemoteKind(x.hub.ID(), "planner"), "", msgstore.KindMsg, false},
+		{"unverified", x.hub.ID(), sentledger.RemoteKind(x.hub.ID(), "planner"), tierUnverified, msgstore.KindMsg, false},
+		{"past", x.hub.ID(), sentledger.RemoteKind(x.hub.ID(), "planner"), tierPast, msgstore.KindMsg, false},
+		{"this instance's own", x.hub.ID(), "agent:worker", "", msgstore.KindMsg, false},
+		{"a system line", x.hub.ID(), partySystem, "", msgstore.KindSystem, false},
+	} {
+		if got := a.b.readsAll(msgstore.Message{Room: ids.Room(c.owner, slot), From: c.from, Tier: c.tier, Kind: c.kind}); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// With join.read_all the agent's bound still holds, and a row another
+// instance dated back to before it is left out without ending the read or
+// the count of missed messages.
+func TestJoinReadAllBound(t *testing.T) {
+	x := newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16, ReadAll: true})
+	ctx := context.Background()
+	joint := x.create(t, "joint")
+	a := x.start()
+	a.b.recRooms.joinPass(ctx)
+	now := time.Now()
+	at := func(d time.Duration, text string) {
+		t.Helper()
+		x.hb.clock = func() time.Time { return now.Add(d) }
+		x.post(t, opLogin, joint, text, strings.ReplaceAll(text, " ", "-"))
+	}
+	at(time.Second, "of before")
+	at(3*time.Second, "first")
+	at(time.Second, "dated back")
+	at(4*time.Second, "second")
+	a.b.mu.Lock()
+	a.b.superseded["worker"] = now.Add(2 * time.Second)
+	a.b.mu.Unlock()
+	a.b.clock = func() time.Time { return now.Add(time.Minute) }
+	// None was sent, and none has a state: the feed never ran.
+	if n, _ := a.b.missed(ctx, joinedKey(joint), rooms.Agent("worker"), 0); n != 2 {
+		t.Errorf("missed %d, want 2", n)
+	}
+	h, raw := historyAs(t, a.b, "worker", wire.ChatHistoryRequest{Room: joint})
+	if got := texts(h); len(got) != 2 || got[0] != "second" || got[1] != "first" {
+		t.Errorf("read %q: %s", got, raw)
+	}
+	// Right after it was said a row may still be on its way.
+	a.b.clock = func() time.Time { return now.Add(5 * time.Second) }
+	if n, _ := a.b.missed(ctx, joinedKey(joint), rooms.Agent("worker"), 0); n != 0 {
+		t.Errorf("on its way: missed %d", n)
 	}
 }

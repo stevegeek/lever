@@ -752,6 +752,38 @@ func (b *Broker) deliveredForeign(reader rooms.Party, m msgstore.Message) (msgst
 	return m, true
 }
 
+// readsAll reports whether this instance's agents may read m, a row of
+// another instance in its local form that was not sent to them: a plain
+// message of class current, where join.read_all is on for the owner of its
+// room, or in a room of this instance's own for the sender's instance. It
+// opens reading only: nothing here delivers, queues or wakes, and the row
+// counts as nobody's order.
+func (b *Broker) readsAll(m msgstore.Message) bool {
+	if b.recRooms == nil || m.Kind != msgstore.KindMsg || m.Tier != "" {
+		return false
+	}
+	inst, _, foreign := sentledger.ParseRemoteKind(m.From)
+	if !foreign {
+		if inst, _, _, foreign = sentledger.ParseRemotePersonKind(m.From); !foreign {
+			return false
+		}
+	}
+	return b.readAllIn(m.Room, inst)
+}
+
+// readAllIn is the join.read_all that holds in the room id for what
+// instance inst wrote there.
+func (b *Broker) readAllIn(id, inst string) bool {
+	owner, ok := ids.RoomOwner(id)
+	if !ok || b.recRooms == nil {
+		return false
+	}
+	if owner != b.recRooms.cfg.Self {
+		inst = owner
+	}
+	return b.recRooms.joins[inst].ReadAll
+}
+
 // foreignName is how an agent's read names a sender of another instance:
 // its agent name or login (in the envelope's form, markerLogin), "@", and
 // the local name this instance's config gives that instance (or its id's

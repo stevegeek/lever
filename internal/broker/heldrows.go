@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
@@ -229,8 +230,16 @@ func (f *sharedFeed) told(agent, id string, n int) {
 	}
 }
 
+// holds is whether the row id waits for agent.
+func (f *sharedFeed) holds(agent, id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.held[agent], func(r *foreignRow) bool { return r.m.ID == id })
+}
+
 // undeliveredLine tells an agent of n rows given up, "" for none.
-// chat_history does not show them: it lists only what was delivered.
+// chat_history does not show them, unless join.read_all is on: then the
+// line of missed messages tells of them instead, when there is one.
 func undeliveredLine(n int) string {
 	switch n {
 	case 0:

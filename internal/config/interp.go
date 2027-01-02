@@ -351,6 +351,8 @@ func interpreterPaths(family string, argv []string) []interpPath {
 		case takesValue, noScript:
 			add(name+" value", val)
 			if role == noScript {
+				// python looks for pkg.mod as pkg/mod in its working directory.
+				add(name+" module", strings.ReplaceAll(val, ".", "/"))
 				return out
 			}
 		case inlineCode:

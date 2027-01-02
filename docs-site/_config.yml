@@ -1,7 +1,7 @@
 title: Lever
 description: >-
   Run coding agents in a sealed jail where the real API key never enters
-  the container and the agent can reach nothing but a capability broker.
+  the container, and every tool call and credential goes through a capability broker.
 url: ""
 baseurl: ""
 

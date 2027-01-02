@@ -565,6 +565,8 @@ func TestSecurityImagePolicy(t *testing.T) {
 		{"allowlist not fooled by prefix", mk(allowlist, "lever.localevil/x:latest"), false},
 		{"require digest rejects tag", mk(digest, "lever.local/lever-claude:latest"), false},
 		{"require digest accepts pin", mk(digest, pinned), true},
+		{"require digest rejects another algorithm", mk(digest, "lever.local/lever-claude@md5:"+strings.Repeat("a", 32)), false},
+		{"require digest rejects a short digest", mk(digest, "lever.local/lever-claude@sha256:"+strings.Repeat("a", 32)), false},
 		{"both accept allowed+pinned", mk(both, pinned), true},
 		{"both reject allowed+unpinned", mk(both, "lever.local/lever-claude:latest"), false},
 	}

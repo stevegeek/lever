@@ -30,7 +30,7 @@ of it:
   ([§4.5](/security-model/worker-isolation/#45-opt-in-shared-folders)).
 - **A spawned agent:** its own workspace, with its input directory mounted over itself read-only
   ([§4.6](/security-model/worker-isolation/#46-spawned-agents)), and its template's caches,
-  read-only.
+  read-only. Under its template's `nested_virt`, `/dev/kvm` too (§2.4).
 - **Every agent:** its start directory (its enrolment ticket and its start file) read-only at
   `/run/lever`, from the guest run user's tmpfs, and its home at `/home/lever`, from
   `~/.lever/agents/<project>/<name>/home` in the VM. Neither comes from the tree, so no other agent

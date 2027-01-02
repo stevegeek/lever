@@ -72,7 +72,7 @@ create time only: an existing VM without `/dev/kvm` needs a recreate. Inside the
 into the same bind mount), after checking that it is a character device reached through no
 symbolic link. It is applied at the manager's next start: `lever stop && lever start` gives an
 existing manager the device or takes it away, on the same conversation. When the
-key is off, apply removes the rule and sets the device back to mode 0660. `lever doctor` has a *nested virt* row. The key is rejected on OrbStack and on darwin.
+key is off and no template has it, apply removes the rule and sets the device back to mode 0660. `lever doctor` has a *nested virt* row. The key is rejected on OrbStack and on darwin.
 With `nested_virt` the guest kernel defaults to Ubuntu's HWE kernel (`guest_kernel`), and every
 Lima guest is set to reboot rather than hang on a kernel crash; see
 [nested virtualization](/operations/#nested-virtualization).

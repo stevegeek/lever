@@ -38,7 +38,7 @@ its tools fail.
 
 ## Threat model
 
-- **A hostile agent** reaches only the broker. The jail's egress drops the tailnet ranges
+- **A hostile agent** reaches the service host only through the broker. The jail's egress drops the tailnet ranges
   (`100.64.0.0/10` and IPv6 ULA) in every posture, and the service host refuses any peer without the
   broker's client key, which lives in the host's `.lever-state` and never enters the VM. A call still
   needs a capability for the tool and operation, as for any broker tool.

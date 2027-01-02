@@ -251,7 +251,7 @@ apply say so or are left out.
 | Area | Rows |
 |---|---|
 | Broker and instance | *broker running*, *instance ports*, *last bring-up*, *model credential*, *token usage*, *tool backends*, *service host &lt;name&gt;*, *operator directives*, *operator skills*, *no stray .mcp.json in tree*, *daily reset*, *tree backup* |
-| VM | *VM size*, *memory budget*, *guest DNS*, *guest clock*, *podman storage*; on Lima also *nested virt*, *guest kernel*, *guest crash recovery*, *last guest boot*, *guest swap*, *VM host swap*, *guest async page faults* |
+| VM | *VM size*, *memory budget*, *guest DNS*, *guest clock*, *podman storage*; on Lima also *nested virt*, *agents' nested virt* (the templates and spawned agents that have it), *guest kernel*, *guest crash recovery*, *last guest boot*, *guest swap*, *VM host swap*, *guest async page faults* |
 | Images | *manager image*, *agent images*, *template image &lt;template&gt;*, *agent claude version*, *agent lever version* |
 | Agents | *manager agent*, *claude settings*, *claude background sessions*, *agent questions*, *agent certificate*, *agent network*, *worker egress*, *worker recycle*, *worker sessions*, *spawned agents*, *orphan agent records* |
 | Mounts | *manager read-only paths*, *shared folders*, *worker ticket mounts*, *worker tree bootstraps* |

@@ -120,6 +120,6 @@ check per call and no audit. Use it only for a quick trial of a trusted, read-on
 ## Tools you get with lever
 
 Every agent has lever's own MCP server, `lever-capability`, which mints capabilities, verifies messages,
-reports status and posts in rooms ([the tools every agent has](/tools/#the-tools-every-agent-has)). Lever also ships
+reports status and posts in rooms ([lever's own agent tools](/tools/#levers-own-agent-tools)). Lever also ships
 broker tools you can turn on: [github](/github-tool/), [whisper](/whisper-tool/) (speech to text) and
 [tts](/tts-tool/) (text to speech).

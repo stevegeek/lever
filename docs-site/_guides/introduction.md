@@ -52,7 +52,7 @@ your host, and it usually injects credentials into the containers in cleartext.
 | | A plain orchestrator | With Lever |
 |---|---|---|
 | **Containment** | runs on your host | the whole stack runs in a VM (an OrbStack isolated machine, or a Lima VM); agents run in rootless podman |
-| **Network egress** | open by default | the LAN and every host port you did not allow are dropped; the public internet is open by default, or `egress: closed` leaves the jail, one worker or one template's agents only the broker |
+| **Network egress** | open by default | the LAN and every host port you did not allow are dropped; the public internet is open by default, or `egress: closed` leaves one worker or one template's agents only the broker, and the whole jail only the broker and `manager.allow_ports` |
 | **Model credential** | injected into every container in cleartext | held on the host; the broker adds it to each model call and no agent sees it |
 | **Tool access** | a coarse, shared token | per agent, each MCP call gated by a capability that can pin its arguments |
 | **Operator's instructions to an agent** | unauthenticated: any text can claim to be "the operator" | SSH-signed, host-verified [operator directives](/operator-directives/), delivered as pointers, never raw content |

@@ -28,7 +28,7 @@ manager  ── dispatches ──▶  archivist   (reads & writes your notes)
 name: assistant
 backend: orbstack
 tree: workspace
-egress: closed                            # seal the jail: agents reach only the broker
+egress: closed                            # seal the jail: agents reach only the broker (and manager.allow_ports)
 manager:
   image: lever.local/lever-claude
   prompt_file: manager.md

@@ -150,16 +150,13 @@ It holds for `manager.image`, `read_only`, `shared_folders`, `resources`, `model
   mount on the old one until its next start. Each start checks the mounts and fails on a mismatch,
   and doctor's *manager read-only paths* row checks the running manager. Rules and limits:
   [`read_only`](/reference/config/#manager).
-- **`nested_virt`** (Lima on an x86_64 Linux host) — gives the **manager** container `/dev/kvm`;
-  workers do not get it. `lever apply` checks the host's KVM `nested` module and
-  installs the guest udev rule (`/dev/kvm` mode 0666); a jail VM created without `/dev/kvm` needs a
-  recreate (`lever conversation backup`, `lever destroy`, `lever start`, `lever conversation restore`). Doctor's `nested virt` row
-  checks the guest device, the manager's device, and that the old podman drop-in that gave every
-  container the device is gone (`lever apply` removes it). Lever passes the device as a bind of
-  the guest's `/dev/kvm` to itself, after it checks that the guest's `/dev/kvm` is a character
-  device and not a link. Turned on or off, it takes effect at the manager's next start; until
-  then the row fails while a running manager still holds the device. See
-  [`nested_virt`](/reference/config/#top-level).
+- **`nested_virt`** (Lima on an x86_64 Linux host): the manager container gets `/dev/kvm`. Workers do not,
+  and spawned agents only from a template with its own `nested_virt`
+  ([VMs in a template's agents](#vms-in-a-templates-agents)). `lever start` checks the host and sets up
+  the guest's device; a VM created without `/dev/kvm` needs a recreate (`lever conversation backup`,
+  `lever destroy`, `lever start`, `lever conversation restore`). Doctor's *nested virt* row checks the
+  guest's device and the manager's, and fails while a running manager still holds one it should not.
+  See [`nested_virt`](/reference/config/#top-level).
 
 ## Stopping without powering off
 
@@ -618,7 +615,7 @@ templates:
     resources: {memory: 4GiB, cpu: "2"}
     max_instances: 8          # at most 8 exist at once
     max_running: 2            # at most 2 run at once
-    obtain: [{tool: github, op: "*"}]
+    obtain: [{tool: github, op: push}]
     on_destroy: {workspace: archive}
     # Optional:
     spawners: [operator, manager]   # let the manager spawn too

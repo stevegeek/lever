@@ -119,15 +119,15 @@ apply.
 
 **Limits of the jail-wide chain:**
 
-- **It does not survive a guest reboot.** The rules are not persisted in the guest. `lever start`
-  and `lever apply` apply egress before they start any agent, but **nothing else checks the chain**:
-  if the VM reboots, or is started by hand, while the host's broker still runs, an agent that the
-  broker then starts or resumes (a dispatch, a queued message that wakes it, a spawn, **Start** on
-  the page) runs with no jail chain. It then has open egress whatever `egress:` says, the LAN is no
-  longer firewalled off, and every host loopback service is reachable, the broker's unauthenticated
-  admin listener ([§6.2](/security-model/credentials/)) included. An agent with its own
-  `egress: closed` (below) keeps its own rules. A Lima guest reboots by itself after a kernel crash.
-  After any guest reboot, run `lever start`.
+- **It does not survive a guest reboot, so no agent starts until it is back.** The rules are not
+  persisted in the guest, and a Lima guest reboots by itself after a kernel crash while the host's
+  broker runs on. Once the rules are in place, lever writes the guest's boot id and pid 1's start time
+  to `/run/lever-egress.stamp`, a file only root can write. Every start of an agent's or command run's
+  container first compares it with the running boot. When it is missing, names another boot, or cannot
+  be read, the start is refused (`jail-rules-missing`) and queued messages stay queued, until
+  `lever start` or `lever apply` puts the rules back. Nothing runs in between: a reboot ends every
+  container, and podman restarts none. The stamp says that lever put the rules in place in this boot,
+  not that nobody removed them since; removing them takes root in the guest.
 - **It reads the chains as `iptables -S` prints them.** On an nf_tables guest, a rule written into
   the chain with `nft` itself, in a form `iptables` cannot print back, may not show in that listing
   and is then not noticed. Writing such a rule takes root in the guest.

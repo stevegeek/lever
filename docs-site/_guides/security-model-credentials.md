@@ -72,7 +72,7 @@ The capability model itself (identities, minting, delegation, revocation) is des
   `/bootstrap`, `/epoch` and `/worker-ticket` are protected solely by the loopback bind:
   `Broker.ServeListeners` **refuses to serve** unless the listener it was handed reports a loopback
   address. Any process on the host can call them. The jail is kept from them by the egress chain
-  alone, since the host alias reaches all host loopback; see the guest-reboot limit in
+  alone, since the host alias reaches all host loopback; its limits are in
   [§2.2](/security-model/jail/).
 - **Operator actions are not on the admin port at all.** The routes that write host records for the
   operator or act for the operator (`lever msg send`'s operator note, `lever worker resume`, and the

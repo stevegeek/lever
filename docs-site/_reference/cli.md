@@ -251,7 +251,7 @@ apply say so or are left out.
 | Area | Rows |
 |---|---|
 | Broker and instance | *broker running*, *instance ports*, *last bring-up*, *model credential*, *token usage*, *tool backends*, *service host &lt;name&gt;*, *operator directives*, *operator skills*, *no stray .mcp.json in tree*, *daily reset*, *tree backup* |
-| VM | *VM size*, *memory budget*, *guest DNS*, *guest clock*, *podman storage*; on Lima also *nested virt*, *agents' nested virt* (the templates and spawned agents that have it), *guest kernel*, *guest crash recovery*, *last guest boot*, *guest swap*, *VM host swap*, *guest async page faults* |
+| VM | *VM size*, *memory budget*, *jail network rules*, *guest DNS*, *guest clock*, *podman storage*; on Lima also *nested virt*, *agents' nested virt* (the templates and spawned agents that have it), *guest kernel*, *guest crash recovery*, *last guest boot*, *guest swap*, *VM host swap*, *guest async page faults* |
 | Images | *manager image*, *agent images*, *template image &lt;template&gt;*, *agent claude version*, *agent lever version* |
 | Agents | *manager agent*, *claude settings*, *claude background sessions*, *agent questions*, *agent certificate*, *agent network*, *worker egress*, *worker recycle*, *worker sessions*, *spawned agents*, *orphan agent records* |
 | Mounts | *manager read-only paths*, *shared folders*, *worker ticket mounts*, *worker tree bootstraps* |
@@ -425,7 +425,7 @@ broker's `reason`. Reason names are stable: new ones may be added, none is renam
 | Code | Reasons | Meaning |
 |---|---|---|
 | `0` | | Done, or it already was. |
-| `3` | `not-live`, `runtime-error`, `backup-failed` | It ran but failed: the agent did not come live, or a runtime step failed. The record is kept. Try again, then `lever doctor`. |
+| `3` | `not-live`, `runtime-error`, `backup-failed`, `jail-rules-missing` | It ran but failed: the agent did not come live, or a runtime step failed. The record is kept. Try again, then `lever doctor`. For `jail-rules-missing` the VM has restarted: run `lever start`. |
 | `4` | `hub-refused` | The agent was already running, so the task was not given to it. Send the task as a message. |
 | `8` | `no-record` | The worker has no record: `lever worker start NAME`. For `watch`: its record is gone or was replaced. |
 | `9` | `not-running`, `no-record`, `queue-full` | `lever msg send` only: nothing was sent or queued. |

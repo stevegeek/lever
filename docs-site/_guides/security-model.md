@@ -51,7 +51,7 @@ asked for, it cannot exceed what that environment holds.
 | `~/.ssh`, cloud creds, host `$HOME` | mountable by a compromised agent via the container runtime | **not in the environment**, nothing to mount |
 | runtime's own host-side secrets | reachable via mount escape | absent from the jail |
 | arbitrary host path bind-mount | accepted by the runtime | bounded to the project tree |
-| host LAN / business network | full reach via host networking | **unreachable** (firewall rules in the jail; see the guest-reboot limit in [§2.2](/security-model/jail/)) |
+| host LAN / business network | full reach via host networking | **unreachable** (firewall rules in the jail; its limits are in [§2.2](/security-model/jail/)) |
 | host loopback (local tools) | n/a | only the broker's port and `manager.allow_ports`; rest dropped |
 | real LLM credential in every container | ambient, shared, long-lived | no real credential in any container, only a CN-bound, short-lived `capability(llm)` token; the broker injects the Console key or the subscription token host-side ([§6.1](/security-model/credentials/)) |
 | exfiltration of in-tree data | n/a | **not bounded** under open egress; narrowed (not eliminated) under closed egress, see [§8](/security-model/compromise/) |

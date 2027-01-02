@@ -7,6 +7,19 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Security
+
+- No agent or command run starts after the jail VM restarts until the jail's network rules are back. The rules go with a
+  reboot, and a Lima VM reboots by itself after a kernel crash while the broker runs on. An agent the broker then started
+  or resumed had no firewall: it could reach the host's loopback services and the LAN, whatever `egress:` said. Such a
+  start is now refused (`jail-rules-missing`), messages stay queued, doctor's new *jail network rules* row fails, and
+  `lever start` puts the rules back.
+
+### Upgrade
+
+- Run `lever stop && lever start` on each instance. Until then a new broker starts no agent, since the running VM has no
+  record of its rules.
+
 ## [2.0.0-beta.7] - 2027-01-02
 
 ### Upgrade

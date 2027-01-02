@@ -139,8 +139,9 @@ model, mounts and limits are fixed when its record is created, so a change waits
 (`lever worker recycle`, or `lever worker purge` and a new start). See
 [changing config on a running instance](/operations/#changing-config-on-a-running-instance).
 
-**Sizes and durations.** Memory and disk sizes are `1536MiB`, `3GiB`; durations are Go's `90s`,
-`10m`, `24h`.
+**Sizes and durations.** Memory and disk sizes are `1536MiB`, `3GiB`. In the
+top-level `memory` and `disk`, `MB` and `GB` mean the same as `MiB` and `GiB`; a container's `memory`
+refuses them. Durations are Go's `90s`, `10m`, `24h`.
 
 ### Top level
 
@@ -202,7 +203,8 @@ release pins. See [system requirements and sizing](/getting-started/requirements
 ### `manager`
 
 Every key here is applied at the manager's next start, on the same conversation, unless its row says
-otherwise.
+otherwise. `allow_ports`, `obtain` and `delegate` are applied by the next `lever apply` or `lever
+reload`, without a restart of the manager.
 
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|

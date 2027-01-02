@@ -930,8 +930,9 @@ decides that status, so pass a reviewed checkout, or a command that does not tru
 
 **The output** is stdout and stderr, merged, kept where the command cannot rewrite it. Lever keeps
 the first and the last 1 MiB and marks the cut. While the run goes on a fetch has the first 1 MiB so
-far. It is always sent: when `results/` is past the fetch limits, `lever-run/results-not-sent` says
-why. After a destroy it is in the run's archive directory whatever `on_destroy` says. Treat it as
+far. It is sent even when `results/` is past the fetch limits; `lever-run/results-not-sent` then says
+why. A run with no output to send, such as one not started yet, has `lever-run/output-not-kept`.
+After a destroy the output is in the run's archive directory whatever `on_destroy` says. Treat it as
 untrusted text.
 
 ### Moving a long-lived agent to a new image
@@ -1239,7 +1240,9 @@ host only if you want that text kept.
 
 With the [chat server](/chat-server/) on another host, the store is there, and while that server
 cannot be reached chat and messages between agents are
-[off](/chat-server/#on-an-instance-that-uses-it).
+[off](/chat-server/#on-an-instance-that-uses-it). If it stays away, set `chat.server: local` and run
+`lever apply`: this instance's rooms start empty on the local server, the history stays on the
+central one, and rooms of other instances are not there.
 
 ### Running under systemd or launchd
 
@@ -1477,7 +1480,8 @@ if it has [named sessions](#named-worker-sessions) or you copied its home: back 
 1. Install the same `lever`, or a newer one.
 2. Put back the config and its files, `.lever-state/` and the tree, at the path the instance had. At
    another path it is [another instance](#two-instances-on-one-host).
-3. `lever start`. It creates the VM and starts the manager on a new conversation.
+3. `lever start`. It creates the VM and starts the manager on a new conversation. An agent whose
+   record came back with `.lever-state/` but whose home did not starts with an empty home.
 4. `lever conversation restore` puts the manager's newest backup into it.
 5. `lever agent archives`, then `lever agent restore NAME` for each agent to bring back, under a new
    name.

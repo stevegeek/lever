@@ -141,9 +141,8 @@ tier `contact` and reaches only a running agent whose session started fresh on t
     instance cannot name a file another one put, or learn by its hash that the server has it.
   - A fetch names a message. The caller must be able to read that message by the history's rule, its
     spans and the room's cut included, and the message must name the file. Every other request gets
-    one
-    404. A message of 30 days ago answers 410 to its readers, whatever is still kept, so a past member
-    does not learn that the file was sent again later.
+    one 404. A message of 30 days ago answers 410 to its readers, whatever is still kept, so a past
+    member does not learn that the file was sent again later.
   - Paths are made only from checked ids and 64 hex digits. An upload goes to a temporary file in the
     store, inside the sandbox, and gets its name once its size and hash are right and the sender may
     still post.
@@ -345,6 +344,19 @@ keeps the instance local.
   a JSON body has 30 seconds to arrive), except the terminal's WebSocket, below. Each
   login's writes, and its reads of rooms and history, are bounded in number at once, and those reads
   in rate.
+- **Requests from other sites.** An `Origin`, when sent, must be exactly `https://` and the host of
+  `base_url`, and a `Sec-Fetch-Site` must be `same-origin` or `none`. The one exception lets a link
+  open a page: a `GET` or `HEAD` with no `Origin`, one `Sec-Fetch-Mode: navigate` and one
+  `Sec-Fetch-Dest: document`, for `/`, the chat page, a terminal page or a stable link only. Those
+  pages change nothing on that request and may not be framed. Pages for a frame have their own rule,
+  below. A request with neither header passes this check; the `Host` and login checks still cover
+  it. An upload must also carry `X-Lever-Upload: 1`, and dictated audio or a request
+  for speech `X-Lever-Voice: 1`. A page on another site cannot send such a header without a CORS
+  preflight, which Lever never grants.
+- **The `Host` check** stops DNS rebinding, where another site's name is pointed at the proxy. With
+  `remote.trust_forwarded_host`, `X-Forwarded-Host` counts only when `Host` is an IP address,
+  because a rebound page always sends a name there. Beside a name, repeated, or with several values,
+  it is refused. Whatever reaches the listener without the front can forge it.
 - **Headers.** Every answer, a refusal before any route included, carries a Content-Security-Policy,
   `nosniff`, `X-Frame-Options: DENY` (but for the pages that may be framed, below),
   `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`. `script-src` names

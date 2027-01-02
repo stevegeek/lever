@@ -113,7 +113,7 @@ instance under each of its agents. They open in a new tab, after a question that
 your login on that instance.
 
 The hub never calls that address, so it cannot tell whether you can sign in. The states it shows for agents are what
-each instance reports through the chat server. "No address configured for this instance" means that the pin has no
+each instance reports through the chat server. "no address configured for this instance" means that the pin has no
 `url`. The `peer addresses` row of `lever doctor` lists them.
 
 On an agent instance, `chat.instances[].url` does the same for the other instances it pins.

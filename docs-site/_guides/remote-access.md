@@ -108,6 +108,9 @@ When a page is refused, the last lines of `.lever-state/remote-audit.jsonl` say 
 | `deny-origin` | The request came from another site's page, or the front changes `Origin` |
 | `deny-user` | The login in `ts_login` is not in `allowed_users`, or the front sent none |
 | `deny-revoked` | The login was changed or removed since the proxy started: run `lever apply` |
+| `deny-action` | The login's tier may not do this: a contact tried something for operators only |
+| `deny-write` | A change with the wrong method, origin or body, or too many at once: the `reason` says which |
+| `deny-path`, `deny-prefix` | The path is malformed, or the front's [`X-Forwarded-Prefix`](#under-a-path-prefix) is repeated or malformed |
 
 ## `allowed_users`: who can connect
 
@@ -183,8 +186,8 @@ row for as long as `bind` is not loopback.
 
 The proxy admits the host of `base_url`, loopback with its port, and `bind` with its port when that is one
 specific address. A front that puts anything else in `Host` gets `deny-host`. If it sends an IP address there and
-the browser's host in `X-Forwarded-Host`, set `trust_forwarded_host: true`. A front that rewrites
-`Host` to another name is not supported.
+the browser's host in `X-Forwarded-Host`, set `trust_forwarded_host: true`. The header must then hold one value, and a
+request that has it beside a name in `Host` is refused. A front that rewrites `Host` to another name is not supported.
 
 ### Under a path prefix
 
@@ -237,8 +240,8 @@ client sent: clear the client's first, with a `headers` middleware that sets `X-
   the address. `tailscale serve --set-path` sends none: give each instance its own port there.
 - **Notifications do not work** under a prefix, and `chat.instances[].url` cannot name such an address.
 - **A prefix does not separate instances.** Every page on one origin can call the others with your login, and
-  they share the browser's storage. Serve together only instances with the same operators, and nothing an agent
-  can write a script for.
+  they share the browser's storage, a tab's unsent messages included. Serve together only instances with the same
+  operators, and nothing an agent can write a script for.
 
 ### Worked example: exe.dev
 
@@ -270,7 +273,8 @@ keyboard, each start and stop, each change of a room. Neither log holds the text
 
 The proxy refuses every request that another site's page makes, with one exception: a link may open the chat, a terminal
 page or a [stable link](#spawned-agents-and-stable-links) as a whole page. Those pages change nothing when they open, and the
-audit line has the `reason` `cross-site-navigation` or `same-site-navigation`.
+audit line has the `reason` `cross-site-navigation` or `same-site-navigation`. The
+[security model](/security-model/chat-and-web/#128-the-web-side) has the exact conditions.
 
 ## Verified web chat
 
@@ -430,7 +434,7 @@ An agent's own report decides between working, waiting and idle, so read those a
 ### The live output
 
 The **Terminal** tab shows the last 80 lines of the agent's screen as plain text, up to 2 to 5 seconds old. It sends no
-key. "Too much to show" means that the pane is over 256 KiB: open the terminal.
+key. "The pane is too large to show" means over 256 KiB: open the terminal.
 
 You can watch 4 agents at once, and all logins together 8.
 
@@ -727,8 +731,10 @@ and a current Chrome, Edge, Firefox or Safari. Dictation is for your chats with 
 
 - **Hiding the page while you record** throws the clip away.
 - **Limits** for each login: 30 clips and 60 attempts an hour, 60 minutes of audio a day, one clip at a time.
-- **Nothing is stored.** No audio or transcript goes to disk or to a log. An unsent draft stays in the browser.
-- **Turn it on only on a host where you trust every local user**: whisper-server listens on loopback with no login
+- **Nothing is stored.** Lever writes no audio or transcript to disk or to a log. An unsent draft stays in the browser.
+  If whisper-server crashes, a core dump can hold audio: turn core dumps off on the host if that matters.
+- **Turn it on only on a host where you trust every local user**: whisper-server listens on loopback with no login. A
+  local user can read its secret path in the process list and make it load any model file as your user
   ([trust boundaries](/whisper-tool/#trust-boundaries)).
 
 ### The settings panel

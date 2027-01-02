@@ -72,15 +72,15 @@ own status.
 off. `lever start` brings the manager back; workers and spawned agents stay suspended unless a worker
 sets `autostart`, so resume the ones you need.
 
-`lever destroy` deletes the machine with every agent's home and container. The tree, conversation
-backups and the rest of `.lever-state` stay on the host.
+`lever destroy` deletes the machine with every agent's home and container, and then the agents' records.
+The tree, conversation backups and the rest of `.lever-state` stay on the host.
 
 | Flag | On | Meaning |
 |---|---|---|
 | `--keep-vm` | `stop` | Leave the VM running, so the next start is quicker ([when](/operations/#stopping-without-powering-off)). Not with `--machine`. |
 | `--force` | `destroy` | Destroy although another command holds the lifecycle lock. |
 | `--no-tree-backup` | both | Skip the [tree snapshot](#tree-backups) taken once the VM is off. |
-| `--machine NAME`, `--backend NAME` | both | Act on another jail than the one the config names. `stop` then leaves the broker alone. |
+| `--machine NAME`, `--backend NAME` | both | Act on another jail than the one the config names. With `--machine`, the broker is left running. |
 | `--wait D` | both | Wait for the lifecycle lock. |
 
 #### `lever reload`
@@ -488,8 +488,8 @@ See [the chat system](/chat-server/) for what these are for.
 | `lever identity records [--diff] [--room ID]... [--all [--yes]] [--accept-server \| --keep-local] [--force] [CONFIG]` | After a restore, show where the chat server's room records differ from the local ones (`--diff`, the default), and choose which to keep. Read [records after a restore](/chat-server/#records-after-a-restore) first. |
 | `lever identity pins [--forget INSTANCE] [CONFIG]` | The keys ever pinned for other instances ([pin history](/chat-server/#pin-history)). `--forget` drops an instance's old ones. |
 
-`rotate`, `new`, `keep`, `records` and `pins` need the instance stopped (`lever stop`; on a hub, its
-service).
+`rotate`, `new`, `keep`, `records` and `pins --forget` need the instance stopped (`lever stop`; on a
+hub, its service).
 
 ## `lever-manager` — in-jail orchestration
 

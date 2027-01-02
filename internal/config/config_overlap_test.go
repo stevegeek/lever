@@ -41,6 +41,14 @@ func TestValidateRejectsOverlappingWorkerDirs(t *testing.T) {
 	}
 }
 
+// Two entries with one name are one certificate and one record, whatever
+// their directories.
+func TestValidateRejectsOneWorkerNameTwice(t *testing.T) {
+	app := testApp(t, "workers/x", "workers/y")
+	app.Workers[1].Name = app.Workers[0].Name
+	testutil.WantErrContaining(t, app.Validate(), app.Workers[0].Name, "declared twice")
+}
+
 func TestValidateAllowsDisjointWorkerDirs(t *testing.T) {
 	for _, tc := range []struct{ name, a, b string }{
 		{"siblings", "workers/x", "workers/y"},

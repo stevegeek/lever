@@ -296,7 +296,7 @@ var toolNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 // imageRE admits no whitespace or shell metacharacters.
 var imageRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]*$`)
 
-var digestRE = regexp.MustCompile(`@[a-z0-9]+:[0-9a-fA-F]{32,}$`)
+var digestRE = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 
 func (s Security) validateImage(field, ref string) error {
 	if !imageRE.MatchString(ref) {
@@ -421,10 +421,15 @@ func (a *App) Validate() error {
 	if err := a.validateMessageQueue(); err != nil {
 		return err
 	}
+	named := map[string]bool{}
 	for _, g := range a.Workers {
 		if err := a.validateWorker(g); err != nil {
 			return err
 		}
+		if named[g.Name] {
+			return fmt.Errorf("config: worker %q is declared twice", g.Name)
+		}
+		named[g.Name] = true
 	}
 	if err := a.validateWorkerDirsDisjoint(); err != nil {
 		return err

@@ -275,6 +275,10 @@ func TestToolHostPaths(t *testing.T) {
 		{"broker.tools[t] -W value", "ignore", hostProgram},
 		{"broker.tools[t] script", "/t/x.py", hostProgram},
 	})
+	check("python -m pkg.mod", paths("python3", "-m", "pkg.mod"), []got{
+		{"broker.tools[t] -m value", "pkg.mod", hostProgram},
+		{"broker.tools[t] -m module", "pkg/mod", hostProgram},
+	})
 	check("python -m", paths("python3", "-m", "pkg", "/t/x"), []got{{"broker.tools[t] -m value", "pkg", hostProgram}})
 	// Value flags the first table missed (node, deno, bun).
 	check("node --env-file", paths("node", "--env-file", ".env", "--title", "t", "--inspect-port=9", "/t/x.js"), []got{
@@ -370,6 +374,8 @@ func TestHostPathInterpreterVariantsRefused(t *testing.T) {
 		"[bash, +e, -c, \"ROOT/ws/tools/bin\"]",
 		"[sh, -ce, \"ROOT/ws/tools/bin\"]",
 		"[env, -C, ws, python3, tools/bin]",
+		"[python3, -m, ws.tools.bin]",
+		"[env, -C, ws, python3, -m, tools.bin]",
 		"[node, --env-file, x.env, ws/tools/bin]",
 	} {
 		p, root := hostPathsInstance(t, "")

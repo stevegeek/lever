@@ -7,6 +7,12 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Fixed
+
+- Two `workers:` entries with one name are refused. `security.require_image_digest` takes sha256 digests only, as it
+  always said. The code of a tool run with `python -m pkg.mod` is checked as the file it names, so one inside the
+  agents' tree is refused, as a script there is.
+
 ## [2.0.0-beta.8] - 2027-01-02
 
 ### Security

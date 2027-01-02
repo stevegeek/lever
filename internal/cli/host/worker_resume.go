@@ -190,7 +190,7 @@ func newWorkerResumeCmd() *cobra.Command {
 		Use:   "resume NAME",
 		Args:  cobra.ExactArgs(1),
 		Short: "Resume a declared worker that is not running, and wait until it is live",
-		Long: "Resume a declared worker that is not running (suspended, stopped, completed, or error) through the broker,\n" +
+		Long: "Resume a declared worker that is not running (suspended, stopped or error) through the broker,\n" +
 			"with the checks and the per-worker lock of the manager's `agent resume`, and wait until it is live.\n" +
 			"A running worker is left alone (success). Exit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -485,7 +485,7 @@ func newAgentRemoteVerbCmd(bf BackendFactory) *cobra.Command {
 			"and prints one JSON line. The caller may spawn from the --templates listed only, and may list, suspend,\n" +
 			"resume and destroy only the agents it spawned, which are recorded as created by ssh:<--as>; and list,\n" +
 			"restore and delete only the archives those agents left. A restore is a spawn: the same caps and limits.\n" +
-			"A destroy always backs up the conversation. See docs/operations.md, Spawning over ssh.",
+			"A destroy always backs up the conversation. See Spawning over ssh in the operations guide.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runRemoteVerb(cmd, bf, templates, as, configPath, allowAttach)
 		},

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 	"github.com/stevegeek/lever/v2/internal/jail"
 	"github.com/stevegeek/lever/v2/internal/proc"
 )
@@ -169,6 +170,8 @@ func stepOf(argv []string) string {
 			return "start-attached"
 		case strings.Contains(s, "{{json .State}}"):
 			return "observe"
+		case strings.Contains(s, guest.EgressStampPath):
+			return "jail-rules"
 		case strings.Contains(s, "bootkey"):
 			return "boot"
 		case strings.Contains(s, "wc -c"):
@@ -334,7 +337,7 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 	case "remove-home":
 		delete(g.outputs, argv[5])
 		return proc.Result{}, nil
-	case "stage-start", "sweep-env", "remove-ticket", "check-char":
+	case "stage-start", "sweep-env", "remove-ticket", "check-char", "jail-rules":
 		return proc.Result{}, nil
 	}
 	g.t.Errorf("unexpected guest call %q", argv)
@@ -513,7 +516,7 @@ func TestStart(t *testing.T) {
 	if err := r.Start(context.Background(), startOpts("worker")); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
+	want := []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
@@ -583,23 +586,23 @@ func TestStartFailurePoints(t *testing.T) {
 		wantSteps []string
 		wantErr   error
 	}{
-		{name: "resolve", fail: "resolve", wantSteps: []string{"ps", "resolve", "ps"}},
-		{name: "home", fail: "ensure-home", wantSteps: []string{"ps", "resolve", "ensure-home", "ps"}},
-		{name: "stage start", fail: "stage-start", wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "ps"}},
+		{name: "resolve", fail: "resolve", wantSteps: []string{"jail-rules", "ps", "resolve", "ps"}},
+		{name: "home", fail: "ensure-home", wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "ps"}},
+		{name: "stage start", fail: "stage-start", wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "ps"}},
 		{name: "create", fail: "create",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "ps", "ps"}},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "ps", "ps"}},
 		{name: "init", fail: "init",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}},
 		{name: "start", fail: "start",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "start", "rm-force", "ps"}},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "start", "rm-force", "ps"}},
 		{name: "mount problem", mounts: &mountStub{problems: []jail.LiveMountProblem{{Target: "/workspace", Reason: jail.LiveMountReplaced}}},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "mount check error", mounts: &mountStub{err: errors.New("cannot read")},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "tree mount elsewhere", mounts: &mountStub{treeProblems: []jail.LiveMountProblem{{Target: "/workspace", Reason: jail.LiveMountElsewhere}}},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "tree check error", mounts: &mountStub{treeErr: errors.New("cannot read")},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -736,7 +739,7 @@ func TestResumeModes(t *testing.T) {
 	if err := r.Resume(ctx, "worker", ""); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "ps", "rm", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
+	want := []string{"ps", "jail-rules", "ps", "rm", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
@@ -1277,5 +1280,40 @@ func TestResumeClearsActivity(t *testing.T) {
 	}
 	if rec := mustRecord(t, r, "worker"); rec.Activity != "" || !rec.ActivityAt.IsZero() {
 		t.Fatalf("activity after a resume = %q at %v", rec.Activity, rec.ActivityAt)
+	}
+}
+
+// With no stamp of the jail's rules for the running boot, no start of any
+// kind reaches podman: a first start, a resume and a command run.
+func TestNoStartWithoutTheJailsRules(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.Start(ctx, startOpts("asleep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Suspend(ctx, "asleep", ""); err != nil {
+		t.Fatal(err)
+	}
+	g.fail["jail-rules"] = 3
+	g.calls = nil
+	for name, start := range map[string]func() error{
+		"start":   func() error { return r.Start(ctx, startOpts("worker")) },
+		"resume":  func() error { return r.Resume(ctx, "asleep", "") },
+		"command": func() error { return r.StartCommand(ctx, commandOpts("g-aaaaaa")) },
+	} {
+		if err := start(); !errors.Is(err, guest.ErrNoEgressRules) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, s := range g.steps() {
+		if s == "create" || s == "init" || s == "start" || s == "start-attached" {
+			t.Errorf("a refused start ran %s", s)
+		}
+	}
+	mustRecord(t, r, "asleep")
+
+	delete(g.fail, "jail-rules")
+	if err := r.Resume(ctx, "asleep", ""); err != nil {
+		t.Fatalf("resume once the rules are back: %v", err)
 	}
 }

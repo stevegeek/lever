@@ -36,7 +36,7 @@ import (
 //
 // The rules are not persisted in the guest: after a guest reboot there is no
 // LEVER_EGRESS chain until the next apply or start, which always applies egress
-// before it starts agents.
+// before it starts agents. Until then no agent starts (EgressStampPath).
 //
 // rebuilt reports whether a new ruleset was committed. On the I2 skip path v6
 // is always "" (only the v4 alias is parsed from the live chain); callers MUST

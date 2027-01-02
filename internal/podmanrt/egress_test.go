@@ -31,7 +31,7 @@ func TestClosedStartSealsBetweenInitAndStart(t *testing.T) {
 	if err := startClosed(r, "s-aaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	want := slices.Concat([]string{"ps", "resolve", "ensure-home", "stage-start", "create", "init"}, sealSteps, []string{"start", "inspect"})
+	want := slices.Concat([]string{"jail-rules", "ps", "resolve", "ensure-home", "stage-start", "create", "init"}, sealSteps, []string{"start", "inspect"})
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q\nwant    %q", got, want)
 	}

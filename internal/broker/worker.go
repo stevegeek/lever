@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 	"github.com/stevegeek/lever/v2/internal/fsutil"
 	"github.com/stevegeek/lever/v2/internal/wire"
 )
@@ -103,6 +104,33 @@ func (b *Broker) startAgent(ctx context.Context, spec WorkerSpec, o agentrt.Star
 		return ss.StartSpawned(ctx, o)
 	}
 	return b.runtime.Start(ctx, o)
+}
+
+// JailRulesChecker is a runtime that can say, before anything is changed,
+// whether it would refuse a start for the jail's network rules. Each start
+// checks them again itself.
+type JailRulesChecker interface {
+	CheckJailRules(ctx context.Context) error
+}
+
+// jailRulesMissing is the error of a start that the jail's network rules
+// forbid now, nil when nothing does or the runtime cannot tell.
+func (b *Broker) jailRulesMissing(ctx context.Context) error {
+	if c, ok := b.runtime.(JailRulesChecker); ok {
+		return c.CheckJailRules(ctx)
+	}
+	return nil
+}
+
+// refuseJailRules answers a start the runtime refused because the jail's
+// network rules are not in place (guest.ErrNoEgressRules), and reports
+// whether err was one.
+func refuseJailRules(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, guest.ErrNoEgressRules) {
+		return false
+	}
+	refuse(w, ReasonJailRules, "not started: "+guest.ErrNoEgressRules.Error(), http.StatusServiceUnavailable)
+	return true
 }
 
 // unsealedRunning reports whether spec's agent, which reads running, is to be
@@ -904,6 +932,9 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 			refusePhase(w, ReasonBusy, phase, "another lifecycle operation holds worker "+spec.Name+"; its record was kept, nothing was deleted. Resume it again shortly", http.StatusServiceUnavailable)
 			return
 		}
+		if refuseJailRules(w, err) {
+			return
+		}
 		refusePhase(w, ReasonRuntimeError, phase, "runtime error: worker "+spec.Name+" (phase "+phase+") did not resume. "+b.purgeHint(spec.Name), http.StatusBadGateway)
 		return
 	}
@@ -1001,6 +1032,12 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 	if err := b.checkSharedAccess(ctx, spec, true); err != nil {
 		b.audit("worker", actor, "deny", "resume "+spec.Name+": "+err.Error())
 		refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(spec.Name, err)+"; the record was kept", http.StatusForbidden)
+		return false
+	}
+	// Asked here too, so a verb that stops the worker first leaves it alone.
+	if err := b.jailRulesMissing(ctx); err != nil {
+		b.audit("worker", actor, "deny", "resume "+spec.Name+": "+err.Error())
+		refuse(w, ReasonJailRules, "not started: "+guest.ErrNoEgressRules.Error()+"; nothing was changed", http.StatusServiceUnavailable)
 		return false
 	}
 	return true
@@ -1121,6 +1158,9 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 	}
 	if err := b.startAgent(ctx, spec, opts); err != nil {
 		b.audit("worker", actor, "error", "start "+spec.Name+": "+err.Error())
+		if refuseJailRules(w, err) {
+			return
+		}
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}

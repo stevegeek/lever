@@ -76,6 +76,9 @@ func TestBrokerRuntimeShape(t *testing.T) {
 	if _, ok := rt.(broker.ImageLabeler); !ok {
 		t.Fatal("podmanrt.Runtime must be a broker.ImageLabeler: without it no agent leaves an outdated image")
 	}
+	if _, ok := rt.(broker.JailRulesChecker); !ok {
+		t.Fatal("podmanrt.Runtime must be a broker.JailRulesChecker: without it a recycle deletes the record before its start is refused")
+	}
 	if _, ok := rt.(broker.SpawnedStarter); !ok {
 		t.Fatal("the broker's runtime does not tell a spawned agent from a worker")
 	}

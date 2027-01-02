@@ -68,6 +68,7 @@ const (
 	ReasonNotSuspended       = "not-suspended"       // 409 (update): the agent has a container; suspend it first
 	ReasonImageNotLoaded     = "image-not-loaded"    // 409 (update): the guest does not hold the template's image
 	ReasonImageOutdated      = "image-outdated"      // 409 (start, resume): the agent's image was built for another Lever, and so is the one config names
+	ReasonJailRules          = "jail-rules-missing"  // 503 (spawn, start, resume): the jail VM restarted and its network rules are not back; lever start
 	ReasonBadMemory          = "bad-memory"          // 400 (spawn): a memory size the template does not offer
 	ReasonBadBudget          = "bad-budget"          // 400 (spawn): a token budget the template does not allow, or an instance that records no usage
 	ReasonBudgetSpent        = "budget-spent"        // 403 (/llm): the agent has used its token budget

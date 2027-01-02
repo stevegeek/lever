@@ -1,39 +1,28 @@
 # two-agents-comms
 
-A lever example with two workers that exchange a message, coordinated by the manager.
-
-## What it demonstrates
-
-- Agent-to-agent messaging routed through the manager
-- The manager acting as a message broker between isolated workers
-- The notification loop: manager waits for producer output, then feeds it to consumer
-
-## Structure
+Two workers that exchange a value through the manager. The manager's boot prompt tells it to have `producer`
+emit a value, pass it to `consumer`, and report when `consumer` has it. The workers share no room, so
+neither can message the other directly; a [`rooms:`](../../docs-site/_reference/config.md#rooms) entry would
+let them.
 
 ```
 two-agents-comms/
-├── lever.yaml          # Application config (host-side)
-├── manager.md          # Manager system prompt (host-side)
-└── workspace/          # the bind-mounted tree
+├── lever.yaml          # the config (not mounted)
+├── manager.md          # the manager's boot prompt (not mounted)
+└── workspace/          # the mounted tree
     └── workers/
-        ├── producer/   # Produces a value
-        └── consumer/   # Consumes the value
+        ├── producer/
+        └── consumer/
 ```
 
 ## How to run
 
-From inside this directory (`lever` reads `./lever.yaml`; there is no walk-up):
+Set it up as in [getting started](../../docs-site/_guides/getting-started-first-run.md): the agent image, and
+a Claude token in `~/.config/lever/oauth-token` (mode `0600`). With Lima, set `backend: lima` in
+`lever.yaml`. Then, in this directory:
 
 ```sh
-lever start                # bring up the instance + attach the manager
-# or, headless:
-lever apply
-lever apply --dry-run   # preview the bring-up plan only
+lever init              # scaffold the agents' skills
+lever apply --dry-run   # preview the plan
+lever start             # bring it up and attach to the manager
 ```
-
-The broker pays with the Claude token in `~/.config/lever/oauth-token`
-(`broker.oauth_token_file`): mint it with `claude setup-token` and `chmod 600` the file. See
-[getting-started-first-run.md](../../docs-site/_guides/getting-started-first-run.md).
-
-The manager instructs `producer` to emit a value, relays it to `consumer`, and
-reports when the consumer acknowledges receipt.

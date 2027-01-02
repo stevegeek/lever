@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 )
 
 func postOperatorResume(t *testing.T, b *Broker, body string) *httptest.ResponseRecorder {
@@ -90,6 +91,9 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 		"agent lock held": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
 			rt.resumeErr = fmt.Errorf("podmanrt SECRET: %w", agentrt.ErrAgentBusy)
 		}, http.StatusServiceUnavailable, ReasonBusy},
+		"no jail rules": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
+			rt.resumeErr = fmt.Errorf("podmanrt SECRET: %w", guest.ErrNoEgressRules)
+		}, http.StatusServiceUnavailable, ReasonJailRules},
 		"task not applied": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
 			rt.resumeErr = fmt.Errorf("podman start worker: %w", agentrt.ErrTaskNotApplied)
 		}, http.StatusConflict, ReasonHubRefused},
@@ -109,7 +113,7 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 		if (tc.reason == ReasonBusy || tc.reason == ReasonHubRefused) && strings.Contains(rec.Body.String(), "purge") {
 			t.Errorf("%s: a kept record must not invite a purge: %s", name, rec.Body)
 		}
-		if tc.reason != ReasonHubRefused && tc.reason != ReasonRuntimeError && tc.reason != ReasonBusy && (len(rt.resumed) != 0 || len(rt.staged) != 0) {
+		if tc.reason != ReasonHubRefused && tc.reason != ReasonRuntimeError && tc.reason != ReasonBusy && tc.reason != ReasonJailRules && (len(rt.resumed) != 0 || len(rt.staged) != 0) {
 			t.Errorf("%s: a refusal must change nothing: resumed=%d staged=%d", name, len(rt.resumed), len(rt.staged))
 		}
 	}

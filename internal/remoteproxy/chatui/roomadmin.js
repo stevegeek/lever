@@ -98,6 +98,7 @@ export const SPAWN_WORDS = {
   'template-full': 'the template already has as many agents as it allows',
   'template-busy': 'the template already has as many agents running as it allows',
   'memory-busy': 'not enough memory is free: stop or suspend an agent first',
+  'jail-rules-missing': "the jail's VM has restarted: run lever start on its host",
   'task-too-long': 'the task is too long',
   'too-long': 'the task is too long',
   'rate-limited': 'at most 10 agents an hour may be started from the page: try again later',

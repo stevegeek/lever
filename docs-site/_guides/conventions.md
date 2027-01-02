@@ -4,26 +4,18 @@ nav_order: 8
 ---
 # Conventions (recommended, not enforced)
 
-Lever's core ships **no opinion in code** about how you organise your tree. The `lever` binary
-requires only `name`, `backend`, and `tree`, plus `broker.api_key_file` or
-`broker.oauth_token_file` (workers are optional); everything below is
-a *pattern*, not a rule.
+`lever` requires little of your tree: it must be a subdirectory of the instance root and not itself a git
+repository, and each worker needs a directory in it. These patterns are only recommendations.
 
-Two conventions are framework-relevant: **workers** and the **task ↔ agent invariant**.
+## One directory per worker
 
-## Workers (framework-relevant)
+Keep each worker's directory at `workers/<name>/`, a plain directory. Put its git repositories *inside*
+it: one worker can then hold one repository or several. Keep what the workers must not see, such as your
+knowledge base and tools, elsewhere in the tree: only the manager sees the whole tree.
 
-A **worker** is an agent bound to a subdirectory of the instance's tree (`workers/<name>/`), in
-the one instance the manager and every worker run in. The worker's subdirectory is a plain,
-non-git directory; any git repositories live *inside* it. This keeps the runtime's project model
-simple (one instance, one tree, in-place subdirectory workspaces) and lets a worker's
-directory hold one or several repos. Workers are how the manager hands isolated, bounded work to
-agents.
+## Track tasks yourself
 
-## Task ↔ agent invariant (framework-relevant)
-
-When the manager dispatches work to a worker, record it as a tracked task in your instance. The core
-relays the agents' events verbatim; correlating an event back to your task is an instance
-convention (e.g. have the agent echo a task id in its messages), not something the core tracks. The
-live agent stream tells you *how it's going*; your task records remain the authority on *what* and
-*whether done*. (See [architecture.md §4](/architecture/) for the dispatch model.)
+Lever keeps no task records and no link between a task and an agent. When the manager dispatches work,
+have it record a task in your instance, and have the worker repeat the task's id in its messages. The
+events tell you *how it is going*; your records say *what* was asked and *whether it is done*. See
+[the dispatch loop](/architecture/#4-the-dispatch--notification-loop).

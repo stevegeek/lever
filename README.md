@@ -13,19 +13,17 @@ compromised or prompt-injected agent cannot read host secrets or reach your loca
 Every agent is a rootless podman container that Lever starts itself; a host-side broker holds the
 credentials, relays every message and gates every tool call. You talk to one tool, `lever`.
 
-The threat model assumes the agent is hostile and lets the OS contain it: the bound is a single
-directory subtree and an allowlist of network endpoints, enforced by the operating system, not by
-the agent behaving. What that bound does and does not cover (e.g. data exfiltration over allowed
-internet egress) is in the [security model](docs-site/_guides/security-model.md).
+The threat model assumes the agent is hostile. The operating system, not the agent's good
+behaviour, bounds it to one directory subtree and to the host ports you allow. The public internet is
+open by default, so an agent can still send out what it can read; `egress: closed` leaves it only the
+broker. The [security model](docs-site/_guides/security-model.md) says what is and is not covered.
 
 ## The model
 
-A **project is a directory.** You register a directory with Lever and every agent working on it
-gets that directory bind-mounted in place; no clones, no sync. The **manager**'s workspace is the
-whole tree; each **worker** is confined to its own subdirectory, isolated from the manager and from
-its siblings. The manager dispatches work to workers, watches a typed event stream for progress and
-questions, and is the agent a human mainly talks to; on the web page a person can also talk to
-any agent it shares a room with.
+A **project is a directory**, bind-mounted in place: no clones, no sync. The **manager**'s workspace
+is the whole tree; each **worker** sees only its own subdirectory. The manager dispatches work to
+workers, watches their events for progress and questions, and is the agent you mainly talk to; on
+the web page you can also talk to any agent you share a room with.
 
 ```mermaid
 graph TB
@@ -53,7 +51,7 @@ graph TB
     CO -->|"dispatch · capabilities · LLM · tools<br/>(mTLS via the jail's host alias)"| FW
     GA -->|capabilities · LLM · tools| FW
     GB -->|capabilities · LLM · tools| FW
-    FW -->|"allowlisted: broker + model API"| BK
+    FW -->|"allowlisted host ports only"| BK
     BK --- TOOLS
     BK -->|"/worker/start → podman"| RT
     RT --> CO
@@ -66,100 +64,70 @@ graph TB
 
 ## The parts
 
-- **The jail**: a Lima VM or an OrbStack isolated machine that holds rootless podman and every
-  agent container.
+- **The jail**: a [Lima](https://lima-vm.io) VM (macOS or Linux) or an [OrbStack](https://orbstack.dev)
+  isolated machine (macOS), chosen with `backend:`. It holds rootless podman and every agent
+  container, sees only the project tree of the host's files, and cannot reach the LAN. See
+  [containment backends](docs-site/_reference/backends.md).
 - **The broker**: a host process outside the jail. It holds the credentials, gates every tool call
   and relays every message.
-- **The chat server**: keeps every message as a post in a room, and every room as a record its owner
-  signs. By default it is local, a child of the broker on the host (sandboxed on Linux), with nothing to set up.
-  Several instances can instead share one central server, run by a hub (`lever hub serve` with
-  `chat.serve`) and pinned in `chat.server` by its card and fingerprint, so a room can hold agents of
-  more than one instance (`lever identity ...` shows and checks cards). See [the chat
-  system](docs-site/_guides/chat-server.md).
-- **The web page**: with `remote.enabled`, `lever remote serve` serves a chat page on the host,
-  behind Tailscale or another authenticating HTTPS front. See [remote access](docs-site/_guides/remote-access.md).
+- **The chat server**: keeps every message as a post in a room. By default it is a child of the
+  broker on the host, with nothing to set up; several instances can share one central server, run by
+  a [hub](docs-site/_guides/hub.md), so that a room can hold agents of more than one. See
+  [the chat system](docs-site/_guides/chat-server.md).
+- **The web page**, with `remote.enabled`: a chat page served from the host, behind Tailscale or
+  another authenticating HTTPS front. You talk in rooms with people and agents, watch live output,
+  open a terminal (on Lima), and start and stop agents. See
+  [remote access](docs-site/_guides/remote-access.md).
 
-From the web page an operator can:
+## Core and instance
 
-- talk in [rooms](docs-site/_guides/remote-access.md#rooms-and-mentions) with people and agents,
-  and choose who gets a message with `@mentions`;
-- watch an agent's [live output](docs-site/_guides/remote-access.md#the-live-output) and open a
-  [terminal](docs-site/_guides/remote-access.md#the-terminal) into it (the terminal runs on Lima);
-- [start, suspend, restart, stop](docs-site/_guides/remote-access.md#the-buttons) an agent, or
-  start it on a new conversation;
-- [make rooms](docs-site/_guides/remote-access.md#rooms-made-on-the-page) and add or remove
-  their members;
-- [start an agent](docs-site/_guides/remote-access.md#starting-an-agent) from a template.
-
-Agents post and read with the `chat_rooms`, `chat_send` and `chat_history`
-[tools](docs-site/_guides/tools.md#levers-own-agent-tools). Contacts, chat-only logins, can be let
-into rooms with `remote.room_contacts` ([contacts in rooms](docs-site/_guides/contacts-in-rooms.md)).
-What this side does and does not protect is in
-[the chat server, rooms, and the web side](docs-site/_guides/security-model-chat-and-web.md).
-
-## How it stays contained
-
-The runtime and every agent run inside **one jail**: a [Lima](https://lima-vm.io) VM (macOS or
-Linux) or an [OrbStack](https://orbstack.dev) *isolated machine* (macOS), chosen with `backend:` in
-`lever.yaml`. Either way the jail shares none of the host's files and has its own network namespace. The
-`lever` binary and the **capability broker** (which holds the real credentials) run on the host;
-the container runtime and all agents run inside the jail as rootless containers. The jail mounts
-only the project tree you choose and cannot route to the LAN; only an explicit allowlist of host
-ports and the model API is reachable. Containment is enforced from outside the agents.
-
-The jail is a contract, not one product: Lima and OrbStack both implement it. See [containment backends](docs-site/_reference/backends.md) and the
-[security model](docs-site/_guides/security-model.md).
-
-## Core + instance
-
-`lever.diaconou.com` ships the **generic core**: the orchestration engine, the manager role, jail
-provisioning, the project model, and these docs. Your own setup is an **instance** built on top
-(knowledge base, tools, workers, the manager's prompt/skills), consuming the `lever` binary as a
-dependency. See [core vs instance](docs-site/_guides/core-vs-instance.md).
+This repository is the generic **core**. Your own setup is an **instance**: a directory with one
+`lever.yaml` at its root, describing the manager and its workers, and your knowledge base, tools and
+prompts. Only its `tree:` subdirectory is mounted into the jail. See
+[core vs instance](docs-site/_guides/core-vs-instance.md) and the
+[config reference](docs-site/_reference/config.md).
 
 ## Build & run
 
-```bash
-brew install stevegeek/tap/lever  # release binaries: lever + the lever-tool-* host tools (macOS)
-# — or:
-go install github.com/stevegeek/lever/v2/cmd/lever@latest   # host `lever` onto your GOBIN/PATH
-# — or from a clone (requires Go 1.26.9+):
-make install              # build host `lever` + the host tools lever-tool-github, lever-tool-whisper, lever-tool-tts → ~/.local/bin (must be on PATH)
-make lever-image          # build the agent image lever.local/lever-claude:<arch>
+You need a jail backend (Lima 2.0.0 or later, or OrbStack on an Apple Silicon Mac), and Docker and
+Go 1.26.9+ to build the agent image.
 
-cd path/to/my-instance && lever start        # bring up jail + broker + manager, attach the manager TTY
-lever start path/to/my-instance/lever.yaml   # or pass an explicit config path
-lever apply                               # headless; --dry-run prints the plan only
+```bash
+git clone https://github.com/stevegeek/lever && cd lever
+make install        # lever and the lever-tool-* host tools → ~/.local/bin (must be on PATH)
+make lever-image    # the agent image, lever.local/lever-claude:<arch>
+
+cp -r examples/hello-worker ~/hello-worker && cd ~/hello-worker
+# put a Claude token in ~/.config/lever/oauth-token; on Linux set `backend: lima`
+lever init          # scaffold the agents' skills
+lever start         # bring up the jail, broker and manager, and attach to the manager
 ```
 
-Runnable examples: [hello-worker](examples/hello-worker), [assistant-demo](examples/assistant-demo),
-[multi-project](examples/multi-project), [two-agents-comms](examples/two-agents-comms).
+[Getting started](docs-site/_guides/getting-started.md) has each step in full, with the other ways to
+install (Homebrew, release archives). Commands read `./lever.yaml` in the current directory unless
+you name a config.
 
-Build details for the agent image (the base image, arch tags, extending the image for an
-instance) are in [install & build the image](docs-site/_guides/getting-started-install.md).
-Repository layout, binaries, and test targets are in [CONTRIBUTING.md](CONTRIBUTING.md).
-
-An **instance** is one `lever.yaml` at the instance **root** describing the manager and its workers.
-The root is not mounted; only the `tree:` subdirectory is bind-mounted into the jail. Commands with
-no config argument read `./lever.yaml` from the current directory; there is no walk-up discovery.
-See [config reference](docs-site/_reference/config.md) for every key.
+More examples: [assistant-demo](examples/assistant-demo) (two brokered tools),
+[multi-project](examples/multi-project), [two-agents-comms](examples/two-agents-comms) and
+[lever-dev](examples/lever-dev) (Lever developed inside Lever). To work on Lever itself, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Commands
 
-The everyday surface: `lever start` (bring up and attach), `lever apply` (headless), `lever attach`,
-`lever msg send`, `lever reload` (apply config changes to a running instance), `lever stop`,
-`lever destroy`, `lever init` (scaffold operator skills), `lever doctor`, `lever remote status`
-(the web page), `lever identity show` (the instance's identity card). Inside the manager
-container, `lever-manager agent|msg|watch` dispatches and steers workers through the broker. Every
+| Command | What it does |
+|---|---|
+| `lever start` | Bring everything up and attach to the manager |
+| `lever apply` | The same without attaching; `--dry-run` prints the plan only |
+| `lever reload` | Apply config changes to a running instance |
+| `lever attach [NAME]` | Attach to the manager or a worker |
+| `lever msg send "…" --to NAME` | Send an agent a note |
+| `lever stop` | Suspend the agents and power the jail off |
+| `lever destroy` | Delete the jail; your tree stays |
+| `lever init` | Scaffold or refresh the agents' skills |
+| `lever doctor` | Check everything, with a fix for each failure |
+
+Inside the manager's container, `lever-manager agent|msg|watch` dispatches and steers workers. Every
 command and flag is in the [CLI reference](docs-site/_reference/cli.md).
-
-## Requirements
-
-- A jail backend: [Lima](https://lima-vm.io) ≥ 2.0.0 (macOS or Linux), or
-  [OrbStack](https://orbstack.dev) (macOS on Apple Silicon). See
-  [containment backends](docs-site/_reference/backends.md).
-- Docker, to build the agent image locally.
-- An LLM coding-agent harness (the agent image bakes Claude Code).
 
 ## Documentation
 

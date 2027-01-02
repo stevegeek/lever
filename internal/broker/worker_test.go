@@ -34,23 +34,24 @@ func (f *fakeRuntime) RecordModel(agent string) (string, error) {
 
 type fakeRuntime struct {
 	// mu makes the fake safe for concurrent calls (parallel spawns).
-	mu          sync.Mutex
-	agents      map[string][]agentrt.Agent // project -> agents (for List)
-	models      map[string]string          // agent -> its record's model (RecordModel)
-	started     []agentrt.StartOpts
-	resumed     []string
-	resumeProj  []string
-	resumeTasks []string // the task of every ResumeTask, which also counts as a resume
-	stopErr     error
-	resumeErr   error // a runtime error whose text carries the container env
-	stopped     []string
-	stopProj    []string
-	suspend     []string
-	reimaged    []string // "agent image" of every Reimage
-	reimageErr  error
-	suspendProj []string
-	startErr    error
-	listErr     error // every List fails with it
+	mu           sync.Mutex
+	agents       map[string][]agentrt.Agent // project -> agents (for List)
+	models       map[string]string          // agent -> its record's model (RecordModel)
+	started      []agentrt.StartOpts
+	resumed      []string
+	resumeProj   []string
+	resumeTasks  []string // the task of every ResumeTask, which also counts as a resume
+	stopErr      error
+	jailRulesErr error // CheckJailRules's answer
+	resumeErr    error // a runtime error whose text carries the container env
+	stopped      []string
+	stopProj     []string
+	suspend      []string
+	reimaged     []string // "agent image" of every Reimage
+	reimageErr   error
+	suspendProj  []string
+	startErr     error
+	listErr      error // every List fails with it
 	// listFirst, when non-empty, is consumed one entry per List call before
 	// any other modelling: a record seen in a phase that then changes on its
 	// own (a resume already under way).
@@ -89,6 +90,9 @@ type fakeRuntime struct {
 	// not loaded); an image not named here has no label.
 	abi map[string]string
 }
+
+// CheckJailRules satisfies JailRulesChecker.
+func (f *fakeRuntime) CheckJailRules(context.Context) error { return f.jailRulesErr }
 
 func (f *fakeRuntime) ImageLabel(_ context.Context, image, _ string) (string, error) {
 	f.mu.Lock()

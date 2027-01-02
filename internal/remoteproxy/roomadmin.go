@@ -212,6 +212,7 @@ var spawnWords = map[int][]string{
 	http.StatusConflict:              {"template-full", "template-busy", "memory-busy"},
 	http.StatusRequestEntityTooLarge: {"task-too-long"},
 	http.StatusTooManyRequests:       {"rate-limited"},
+	http.StatusServiceUnavailable:    {"jail-rules-missing"},
 }
 
 // adminRefusal is the page's status and body for a backend error: a listed

@@ -113,6 +113,9 @@ func TestCheckGuestKernel(t *testing.T) {
 			"nested_virt runs on the 24.04 GA kernel", "guest_kernel: ga is set explicitly"},
 		{"nested on 6.8 by default", lima(true, ""), probeWith("6.17.0-5-generic", "6.8.0-146-generic", "6.17.0-5-generic", "6.8.0-146-generic"),
 			"nested_virt runs on the 24.04 GA kernel", "run `lever apply`, then reboot"},
+		{"a template nested on ga", &config.App{Backend: config.BackendLima, GuestKernel: "ga", Templates: []config.Template{{Name: "vm", NestedVirt: true}}},
+			probeWith("6.17.0-5-generic", "6.8.0-146-generic", "6.17.0-5-generic", "6.8.0-146-generic"),
+			"nested_virt runs on the 24.04 GA kernel", "guest_kernel: ga is set explicitly"},
 		{"orbstack", &config.App{Backend: config.BackendOrbstack}, probeWith(), "running 6.17.0-5-generic (OrbStack manages its kernel)", ""},
 	}
 	for _, c := range cases {

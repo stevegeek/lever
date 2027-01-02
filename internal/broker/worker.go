@@ -43,6 +43,8 @@ type SpawnShape struct {
 	EgressClosed bool
 	// Input: the workspace's InputDir is mounted read-only.
 	Input bool
+	// NestedVirt gives the agent /dev/kvm.
+	NestedVirt bool
 	// Conversation, when set, is a gzip tar for the agent's
 	// .claude/projects, which its first start continues.
 	Conversation io.Reader
@@ -64,18 +66,21 @@ type ShapedRuntime interface {
 	// CloseEgress closes agent's record for its next start on. No verb
 	// opens one.
 	CloseEgress(agent string) error
+	// SetNestedVirt has the spawned agent's next start give it /dev/kvm, or
+	// not.
+	SetNestedVirt(agent string, on bool) error
 	// EgressState: whether agent's record is closed, and whether containerID
 	// (its running container, as List gives it) was proven to be.
 	EgressState(agent, containerID string) (closed, sealed bool, err error)
 }
 
-var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input or a conversation")
+var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input, a conversation or nested_virt")
 
 // startAgent starts a new worker or spawned agent with spec's shape. A
 // closed one is refused by a runtime that cannot close it, never started
 // open.
 func (b *Broker) startAgent(ctx context.Context, spec WorkerSpec, o agentrt.StartOpts) error {
-	sh := SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input}
+	sh := SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input, NestedVirt: spec.NestedVirt}
 	if spec.conversation != nil {
 		rc, err := spec.conversation()
 		if err != nil {
@@ -130,15 +135,23 @@ func (b *Broker) unsealedRunning(ctx context.Context, spec WorkerSpec) bool {
 // resumeAgent is the one way the broker resumes an agent's record. An agent
 // whose config (a worker's own, or its template) is closed now has its record
 // closed first, so it starts closed however it was created; one whose config
-// is no longer closed keeps its record, and stays closed.
+// is no longer closed keeps its record, and stays closed. A spawned agent's
+// nested_virt is its template's now, on or off.
 func (b *Broker) resumeAgent(ctx context.Context, name, task string) error {
-	if spec, ok := b.workers.get(name); ok && spec.EgressClosed {
-		sr, ok := b.runtime.(ShapedRuntime)
-		if !ok {
+	if spec, ok := b.workers.get(name); ok {
+		sr, shaped := b.runtime.(ShapedRuntime)
+		if !shaped && (spec.EgressClosed || spec.NestedVirt) {
 			return errNoShapedRuntime
 		}
-		if err := sr.CloseEgress(name); err != nil {
-			return fmt.Errorf("closing its egress, as its config says now: %w", err)
+		if spec.EgressClosed {
+			if err := sr.CloseEgress(name); err != nil {
+				return fmt.Errorf("closing its egress, as its config says now: %w", err)
+			}
+		}
+		if shaped && spec.spawned {
+			if err := sr.SetNestedVirt(name, spec.NestedVirt); err != nil {
+				return fmt.Errorf("setting its nested virtualization, as its template says now: %w", err)
+			}
 		}
 	}
 	if task != "" {
@@ -211,6 +224,9 @@ type WorkerSpec struct {
 	// EgressClosed is the worker's or the template's egress: closed as
 	// configured now.
 	EgressClosed bool
+	// NestedVirt is the template's nested_virt (spawnedSpec); never set for a
+	// config worker.
+	NestedVirt bool
 	// Input: the agent was spawned with one (AgentRecord.Input).
 	Input bool
 	// spawned is set by the registry for an agent spawned from a template.

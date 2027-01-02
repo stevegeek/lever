@@ -199,6 +199,8 @@ type TemplateSpec struct {
 	// MaxRuntime bounds an agent's life from its spawn (0: no bound), and
 	// OnDeadline is "stop" or "destroy" (AgentRecord.Deadline).
 	MaxRuntime time.Duration
+	// NestedVirt gives the template's agents /dev/kvm.
+	NestedVirt bool
 	OnDeadline string
 	// MaxBudget bounds the tokens an agent may use (0: no budget); a spawn
 	// may choose a lower one.
@@ -360,7 +362,7 @@ func bareSpec(rec AgentRecord, tree string) WorkerSpec {
 func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
-	s.EgressClosed, s.Input = t.EgressClosed, rec.Input != ""
+	s.EgressClosed, s.Input, s.NestedVirt = t.EgressClosed, rec.Input != "", t.NestedVirt
 	if rec.Sealed {
 		s.MessageMode = agentrt.MessageModeOwner
 	}

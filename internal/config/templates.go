@@ -98,6 +98,10 @@ type Template struct {
 	// Command is a command run's argv, run in /workspace by the image's
 	// PATH. Only lever.yaml sets it.
 	Command []string `yaml:"command" json:",omitempty"`
+	// NestedVirt gives the template's agents the guest's /dev/kvm, so they
+	// can run VMs. It gives the device to no other agent; the manager's own
+	// is the top-level nested_virt.
+	NestedVirt bool `yaml:"nested_virt" json:",omitempty"`
 }
 
 // Template kinds.
@@ -489,6 +493,7 @@ func validateTemplateKind(who string, t Template) error {
 		{"messaging", t.Messaging != ""},
 		{"idle_suspend", t.IdleSuspend != 0},
 		{"even_more_dangerously_skip_permissions", t.SkipRmConfirm},
+		{"nested_virt", t.NestedVirt},
 	} {
 		if k.set {
 			return fmt.Errorf("config: %s is kind: command and sets %s, which only a Claude agent has; remove it", who, k.key)
@@ -510,6 +515,9 @@ func validateTemplateKind(who string, t Template) error {
 // itself. Every capability a manager-spawnable template obtains or
 // delegates, the manager must obtain itself.
 func (a *App) notWiderThanManager(t Template) error {
+	if t.NestedVirt && !a.NestedVirt {
+		return fmt.Errorf("config: template %q lists manager in spawners and sets nested_virt, which the manager does not have (the top-level nested_virt); a manager may not spawn an agent wider than itself", t.Name)
+	}
 	mgr := map[[2]string]Grant{}
 	for _, g := range a.Manager.Obtain {
 		mgr[[2]string{g.Tool, g.Op}] = g

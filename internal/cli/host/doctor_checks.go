@@ -948,6 +948,22 @@ func checkGuestDNS(ctx context.Context, closedEgress bool, jr proc.Runner) check
 		"in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows which DROP the lookups hit; on lima the resolver path is the LIMADNS DNAT to the host alias, which `lever apply` ACCEPTs in the open posture (lever#34) — re-run `lever apply`, then `lever start`"}
 }
 
+// guestKVMFix is what to do about a guestKVMProblem.
+const guestKVMFix = "`lever apply` installs the rule; if /dev/kvm is missing the VM was created before nested_virt or the host nested module is off: `lever conversation backup`, `lever destroy`, `lever start`, `lever conversation restore`"
+
+// guestKVMProblem is what keeps the guest's /dev/kvm from the run user, or "".
+func guestKVMProblem(ctx context.Context, jr proc.Runner) string {
+	res, err := jr.Run(ctx, nil, "stat", "-c", "%F %a", podmanrt.KVMDevice)
+	got := strings.TrimSpace(res.Stdout)
+	if err == nil && got == "character special file 666" {
+		return ""
+	}
+	if got == "" {
+		got = "missing"
+	}
+	return "guest /dev/kvm: " + got
+}
+
 // checkNestedVirt reports whether nested_virt reached the jail and only the
 // manager: on, /dev/kvm in the guest with mode 0666 and in the manager's
 // container (only the exit code of `test -c` is read). Off, a Lima manager created while
@@ -958,14 +974,8 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 		return checkResult{check, true, "not applicable (nested_virt off)", ""}
 	}
 	if on {
-		res, err := jr.Run(ctx, nil, "stat", "-c", "%F %a", "/dev/kvm")
-		got := strings.TrimSpace(res.Stdout)
-		if err != nil || got != "character special file 666" {
-			if got == "" {
-				got = "missing"
-			}
-			return checkResult{check, false, "guest /dev/kvm: " + got,
-				"`lever apply` installs the rule; if /dev/kvm is missing the VM was created before nested_virt or the host nested module is off: `lever conversation backup`, `lever destroy`, `lever start`, `lever conversation restore`"}
+		if bad := guestKVMProblem(ctx, jr); bad != "" {
+			return checkResult{check, false, bad, guestKVMFix}
 		}
 	}
 	if probe == nil || managerRef == "" {

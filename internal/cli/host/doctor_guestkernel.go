@@ -189,7 +189,7 @@ func checkGuestKernel(app *config.App, p guestKernelProbe, perr error) checkResu
 	case flavour == config.GuestKernelHWE && !p.hwe:
 		return warnResult(name, detail+"; "+p.hwePkg+" is not installed",
 			"run `lever apply` (it installs the package; under the closed egress posture the guest may not reach the Ubuntu mirrors), then reboot the VM ("+lima.RebootAdvice+")")
-	case app.NestedVirt && strings.HasPrefix(p.running, "6.8."):
+	case app.AnyNestedVirt() && strings.HasPrefix(p.running, "6.8."):
 		fix := "run `lever apply`, then reboot the VM (" + lima.RebootAdvice + ")"
 		if app.GuestKernel == config.GuestKernelGA {
 			// An explicit choice: say what it costs, do not override it.

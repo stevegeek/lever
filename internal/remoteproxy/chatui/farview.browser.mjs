@@ -129,7 +129,8 @@ check('and that instance lets nobody type there', (await beside.isHidden('#type'
 if (shots) await page.screenshot({ path: `${shots}/beside-far.png` });
 await page.click('#tabterm');
 check('the tab takes it over', await page.isHidden('#termside'));
-const term = await until(async () => frameAt('terminal'));
+// Not the one beside the chat, which may be closing still.
+const term = await until(async () => page.frames().length === 2 && frameAt('terminal') !== beside && frameAt('terminal'));
 check('the terminal\'s frame loads', term);
 check('it shows the screen', await until(async () => (await term.textContent('#term')).includes('hello from w1')), await term.textContent('body').catch(String));
 check('it says it only watches', (await term.textContent('#status')) === 'Watching, live');

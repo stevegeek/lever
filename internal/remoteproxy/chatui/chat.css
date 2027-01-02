@@ -2,6 +2,7 @@
    or a dark one. --accent marks what can be pressed or is chosen, --hot what
    is new. .c0 to .c5 are the instances' colours, .cp a person's. */
 :root {
+  --top: env(safe-area-inset-top, 0px);
   --bg: #ffffff;
   --panel: #ffffff;
   --soft: #f3f7f6;
@@ -122,6 +123,8 @@ body {
   #pane-list { flex: 0 0 19rem; }
   #back { display: none; }
 }
+/* In another page's frame, that page keeps clear of the top of the phone. */
+body.framed { --top: 0px; }
 /* The framed page of one chat: no list, and no way back to it. */
 body.one #pane-list, body.one #back { display: none; }
 @media (max-width: 719.98px) {
@@ -140,7 +143,7 @@ body.one #pane-list, body.one #back { display: none; }
   background: var(--side);
   color: var(--side-text);
 }
-#pane-list header { position: relative; padding-top: calc(16px + env(safe-area-inset-top)); padding-bottom: 12px; border-bottom: 0; }
+#pane-list header { position: relative; padding-top: calc(16px + var(--top)); padding-bottom: 12px; border-bottom: 0; }
 #pane-list h1 { font-size: 22px; font-weight: 700; }
 #newmenu { width: 44px; height: 44px; border: 0; background: var(--side-on); }
 .listfoot { flex: none; padding: 8px 16px calc(12px + env(safe-area-inset-bottom)); }
@@ -264,8 +267,8 @@ header {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: calc(68px + env(safe-area-inset-top));
-  padding: calc(8px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  min-height: calc(68px + var(--top));
+  padding: calc(8px + var(--top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
@@ -546,6 +549,7 @@ body.termview #contactmark, body.termview #contactroom, body.termview #scroll, b
 .termaway { flex: 1; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 14px; width: 100%; max-width: 30rem; margin: 0 auto; padding: 28px; }
 .termaway.framed { max-width: none; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 12px 16px; min-height: 0; }
 .termaway.framed h2 { font-size: 16px; }
+.termaway:not(.framed) .farbar { order: 1; }
 .termaway.framed .primary { min-height: 44px; font-size: 14px; }
 .farbar { display: flex; flex-wrap: wrap; gap: 10px; }
 .farbar button { min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
@@ -554,7 +558,18 @@ body.termview #contactmark, body.termview #contactroom, body.termview #scroll, b
 .farbox { flex: 1; min-width: 0; display: flex; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .farbox.side { flex: 0 0 300px; }
 .farbox iframe { flex: 1; width: 100%; border: 0; }
-@media (max-width: 700px) { .farframes { flex-direction: column; } .farbox.side { flex: 0 0 45%; } }
+/* On a phone the screen has the height; where there is too little of it, the
+   pane scrolls instead of squeezing the screen. A phone on its side is wide. */
+@media (max-width: 719.98px), (max-height: 500px) {
+  .termaway.framed { padding: 8px; gap: 6px; overflow-y: auto; }
+  .termaway.framed > * { flex-shrink: 0; }
+  .termaway.framed h2 { font-size: 14px; }
+  .termaway.framed .farbar { gap: 6px; }
+  .termaway.framed .farbar > * { min-height: 40px; padding: 0 12px; font-size: 13px; }
+  .farframes { flex: 1 0 auto; flex-direction: column; }
+  .farbox { flex: 1 0 320px; }
+  .farbox.side { flex: 0 0 240px; }
+}
 .termaway h2 { margin: 0; font-size: 22px; line-height: 1.3; overflow-wrap: anywhere; }
 .termaway p { margin: 0; color: var(--muted); }
 .termaway .primary { display: inline-flex; align-items: center; min-height: 48px; padding: 0 20px; border-radius: 12px; background: var(--accent); color: var(--accent-text); font-weight: 700; text-decoration: none; }
@@ -634,7 +649,7 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
    terminal's place (chat.js syncFile). */
 .fileview { position: fixed; inset: 0; flex-direction: column; width: 100vw; height: var(--vvh, 100dvh); max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); }
 .fileview[open] { display: flex; }
-.pvbar { flex: none; display: flex; align-items: center; gap: 6px; min-height: calc(60px + env(safe-area-inset-top)); padding: calc(6px + env(safe-area-inset-top)) 12px 6px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.pvbar { flex: none; display: flex; align-items: center; gap: 6px; min-height: calc(60px + var(--top)); padding: calc(6px + var(--top)) 12px 6px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .pvbar h1, .pvbar h2 { margin: 0; font-size: 15px; line-height: 1.35; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pvbar p { margin: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pvbar .iconbtn .shut { display: none; }

@@ -18,6 +18,13 @@ version bump moves the block under the new version heading.
   instance was off. They are marked `not_sent` and are information only. Off by default
   ([how](/chat-server/#reading-a-whole-shared-room)).
 
+### Fixed
+
+- **An agent's terminal in the framed chat is readable on a phone.** The screen had about one line. It now has most of
+  the height, and never less than about 240 px: the pane scrolls when there is no room. The help for an empty frame is
+  behind **Empty or refused?**, and a framed chat leaves no gap for the phone's status bar, which the page around it
+  covers already.
+
 ## [2.0.0-beta.5] - 2027-01-01
 
 ### Upgrade

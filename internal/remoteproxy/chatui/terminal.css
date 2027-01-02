@@ -156,3 +156,16 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .framed header button { height: 34px; padding: 0 12px; font-size: 13px; }
 .framed .banner, .framed .note { padding: 6px 12px; font-size: 12px; }
 .framed .screen { min-height: 0; padding: 8px; gap: 6px; }
+/* The warning is in the banner while someone types, where it stays in view. */
+.framed .banner.on ~ .screen .secret { display: none; }
+/* A phone: what is under the header and the banner scrolls before the screen
+   gets too small to read. */
+@media (pointer: coarse) {
+  .framed .screen { overflow-y: auto; }
+  .framed .screen > * { flex-shrink: 0; }
+  .framed .termbox { flex-basis: 240px; }
+}
+/* Little height, and only watching: the status says so, and nobody types. */
+@media (pointer: coarse) and (max-height: 620px) {
+  .framed .banner:not(.on), .framed .banner:not(.on) ~ .screen .secret { display: none; }
+}

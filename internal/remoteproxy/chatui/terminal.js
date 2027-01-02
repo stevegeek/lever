@@ -289,11 +289,15 @@ function start() {
     const closed = mode === 'stopped' || mode === 'paused';
     term.options.disableStdin = !typing;
     el.keys.hidden = !(typing && coarse);
+    el.banner.className = typing ? 'banner on' : 'banner';
     el.banner.hidden = closed || (framed && mode === 'connecting');
     el.banner.textContent = !framed ? (typing ? typingBanner : watchBanner)
-      : typing ? 'Your keys go to the agent. Messages to it wait until you stop.'
+      : typing ? 'Your keys go to the agent, and messages to it wait until you stop. Never type a secret here: the agent owns this screen and can draw a false prompt.'
         : mayType ? 'Watch only until you start typing.' : 'Watch only: this instance does not allow typing from this page.';
-    el.open.textContent = mayType ? 'Open in a tab' : 'Open in a tab to type';
+    // In a frame as wide as a phone the whole text would cut the status.
+    const narrow = framed && !!(window.matchMedia && window.matchMedia('(max-width: 420px)').matches);
+    el.open.title = mayType ? 'Open in a tab' : 'Open in a tab to type';
+    el.open.textContent = narrow ? el.open.title.replace(' in a tab', '') : el.open.title;
     el.status.className = 'status ' + (mode === 'watch' || typing ? 'live' : closed ? 'off' : '');
     el.status.textContent = { connecting: 'Connecting', watch: 'Watching, live', typing: 'Typing', paused: 'Paused', stopped: 'Closed' }[mode];
     el.type.textContent = typing ? (framed ? 'Stop typing' : 'Watch') : closed ? 'Reconnect' : mode === 'watch' && takePending ? 'Asking…' : 'Start typing';

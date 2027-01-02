@@ -56,15 +56,15 @@ const posts = [];
 // frame of this test's local address would be refused before its policy counts.
 const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--disable-features=LocalNetworkAccessChecks'] });
 const errors = [];
-async function open(path, outer = site, size = { width: 1200, height: 800 }, outerPage = '/board') {
-  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: size });
+async function open(path, outer = site, size = { width: 1200, height: 800 }, outerPage = '/board', touch = false) {
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: size, hasTouch: touch, isMobile: touch });
   await ctx.addInitScript(() => {
     window.__violations = [];
     document.addEventListener('securitypolicyviolation', (e) => window.__violations.push(`${e.effectiveDirective} ${e.blockedURI}`));
   });
   await ctx.route((url) => ![base, labURL, shyURL].some((b) => url.href.startsWith(`${b}/`)), (route) => {
     const u = new URL(route.request().url());
-    const body = u.pathname === '/signal' ? `<!doctype html><title>Board</title><script>window.got = []; addEventListener('message', (e) => got.push({ origin: e.origin, source: e.source === document.getElementById('f').contentWindow, data: e.data }));</script><iframe id="f" hidden src="${base}${path}"></iframe>` : u.pathname === '/board' ? `<!doctype html><title>Board</title><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style><iframe id="f" src="${base}${path}"></iframe>` : `<!doctype html><title>elsewhere</title>${u.href}`;
+    const body = u.pathname === '/signal' ? `<!doctype html><title>Board</title><script>window.got = []; addEventListener('message', (e) => got.push({ origin: e.origin, source: e.source === document.getElementById('f').contentWindow, data: e.data }));</script><iframe id="f" hidden src="${base}${path}"></iframe>` : u.pathname === '/board' ? `<!doctype html><title>Board</title><meta name="viewport" content="width=device-width"><style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style><iframe id="f" src="${base}${path}"></iframe>` : `<!doctype html><title>elsewhere</title>${u.href}`;
     return route.fulfill({ status: 200, contentType: 'text/html', body });
   });
   await ctx.route(`${base}/lever/api/**`, (route) => {
@@ -209,6 +209,70 @@ together = true;
   await watch('w5');
   check('an instance that does not list the site refuses', await until(async () => failed.some((x) => x.includes(`${shyURL}/lever/embed/terminal/w5`) && x.includes('BLOCKED_BY_RESPONSE'))), failed);
   check('terminals: no policy violation', await clean(f), await f.evaluate(() => window.__violations));
+  await ctx.close();
+}
+// On a phone the screen keeps most of the height: a whole phone, a frame
+// with little room, which scrolls, and a phone on its side.
+for (const [name, size] of [['phone', { width: 390, height: 700 }], ['short phone', { width: 375, height: 420 }], ['phone on its side', { width: 844, height: 390 }]]) {
+  const { ctx, page, f } = await open('/lever/embed/chat', site, size, '/board', true);
+  // A phone's top inset: the page around the frame keeps clear of it.
+  await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59 } });
+  await until(async () => (await f.$$('#rooms li, #direct li, #others li')).length === 4);
+  await f.click('#rooms button:has-text("both")');
+  await until(() => shown(f, '#showmembers'));
+  await f.click('#showmembers');
+  await f.click('#members button.mrow:has-text("w1")');
+  await f.click('#members button:has-text("Watch here")');
+  const far = () => page.frames().find((x) => x.url() === `${labURL}/lever/embed/terminal/w1`);
+  check(`${name}: the terminal shows`, await until(async () => (await far().textContent('#status')) === 'Watching, live'));
+  const term = far();
+  // What of it shows with nothing scrolled: where a warning must be.
+  const inView = (sel) => term.$eval(sel, (n) => {
+    const r = n.getBoundingClientRect();
+    return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight;
+  });
+  const height = () => term.$eval('.termbox', (n) => n.getBoundingClientRect().height);
+  const sizes = async () => ({ screen: await height(), frame: await term.evaluate(() => innerHeight), page: size.height });
+  check(`${name}: the screen is readable`, (await height()) >= 240, await sizes());
+  if (name === 'phone') check('phone: it has most of the height', (await height()) >= size.height / 2, await sizes());
+  check(`${name}: its status is not cut`, await term.$eval('#status', (n) => n.scrollWidth <= n.clientWidth));
+  const top = await f.$eval('#pane-chat header',(n) => getComputedStyle(n).paddingTop);
+  check(`${name}: no inset on top`, top === '8px', top);
+  check(`${name}: the help is folded`, !(await shown(f, '#termaway-note')) && (await shown(f, '#farhelp')));
+  check(`${name}: no wider than its frame`, await f.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.getElementById('termaway').scrollWidth <= innerWidth));
+  // Its bottom edge can be brought into view.
+  const reach = (fr, sel, box) => fr.evaluate(([s, b]) => {
+    const n = document.querySelector(s);
+    n.scrollIntoView({ block: 'end' });
+    const r = n.getBoundingClientRect();
+    return r.height > 0 && r.bottom <= document.querySelector(b).getBoundingClientRect().bottom + 1 && r.bottom <= innerHeight + 1;
+  }, [sel, box]);
+  if (shots) await page.screenshot({ path: `${shots}/framed-terminal-${name.replaceAll(' ', '-')}.png` });
+  check(`${name}: all of the frame can be reached`, await reach(f, '#farterm', '#termaway'));
+  await f.click('#farhelp');
+  check(`${name}: the help opens`, (await shown(f, '#termaway-note')) && (await f.getAttribute('#farhelp', 'aria-expanded')) === 'true' && (await height()) >= 240, await sizes());
+  await f.click('#farhelp');
+  await page.waitForTimeout(800);
+  await term.click('#type');
+  await page.waitForTimeout(800);
+  await term.click('#type');
+  check(`${name}: it types`, await until(async () => (await term.textContent('#status')) === 'Typing'), await term.textContent('#note'));
+  check(`${name}: and warns about secrets, in view`, (await inView('#banner')) && (await term.textContent('#banner')).includes('Never type a secret'), await term.textContent('#banner'));
+  check(`${name}: with the key bar`, await shown(term, '#keys'));
+  check(`${name}: the screen stays readable`, (await height()) >= 240, await sizes());
+  if (shots) await page.screenshot({ path: `${shots}/framed-typing-${name.replaceAll(' ', '-')}.png` });
+  check(`${name}: the key bar can be reached`, await reach(term, '#keys', '.screen'));
+  check(`${name}: and the warning stays in view`, await inView('#banner'));
+  await ctx.close();
+}
+// On its own the page keeps clear of the top itself.
+{
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 700 } });
+  const page = await ctx.newPage();
+  await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59 } });
+  await page.goto(`${base}/lever/chat`);
+  const top = () => page.$eval('#pane-list header', (n) => getComputedStyle(n).paddingTop);
+  check('on its own the page keeps its inset', await until(async () => (await top()) === '75px'), await top());
   await ctx.close();
 }
 together = false;

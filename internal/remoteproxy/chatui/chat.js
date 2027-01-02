@@ -228,6 +228,7 @@ const el = {
   tabchat: $('tabchat'),
   tabterm: $('tabterm'),
   fardetails: $('fardetails'),
+  farhelp: $('farhelp'),
   farframes: $('farframes'),
   farterm: $('farterm'),
   farpanel: $('farpanel'),
@@ -395,6 +396,7 @@ let toMeOnly = false; // the To me filter
 // or null; its details beside the terminal.
 let farMember = null;
 let farDetails = false;
+let farHelp = false; // what to do about an empty frame, folded until asked for
 let sideTerm = kept(SIDE_KEY) !== '0'; // the terminal beside the chat shows, kept on the device
 let sideUrl = ''; // the page beside the chat, or on its way there
 let sideTimer = 0;
@@ -1240,6 +1242,9 @@ function syncTabs() {
   setText(el.termawayTitle, `${m.name}'s terminal is on ${at}`);
   el.farframes.hidden = !page;
   el.fardetails.hidden = !page;
+  el.farhelp.hidden = !page;
+  el.farhelp.setAttribute('aria-expanded', farHelp ? 'true' : 'false');
+  el.termawayNote.hidden = !!page && !farHelp;
   if (page) el.termaway.classList.add('framed');
   else el.termaway.classList.remove('framed');
   if (page) {
@@ -1253,7 +1258,7 @@ function syncTabs() {
   }
   // In another site's frame, that site must be listed there as well.
   const listed = framed ? ` ${hubOrigins(at)}` : '';
-  setText(el.termawayNote, page ? `Empty or refused? Open it on ${at}'s own page: you sign in there.${listed}` : p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
+  setText(el.termawayNote, page ? `Open it on ${at}'s own page: you sign in there.${listed}` : p && p.chat ? `It opens on ${at}'s own page, in a new tab. You may have to sign in there.` : (p && p.note) || '');
   el.termawayOpen.hidden = !(p && p.chat);
   if (p && p.chat) el.termawayOpen.setAttribute('data-ext', p.terminal);
   else el.termawayOpen.removeAttribute('data-ext');
@@ -3785,6 +3790,10 @@ el.termstrip.addEventListener('click', () => {
 });
 el.fardetails.addEventListener('click', () => {
   farDetails = !farDetails;
+  syncView();
+});
+el.farhelp.addEventListener('click', () => {
+  farHelp = !farHelp;
   syncView();
 });
 el.tabchat.addEventListener('click', () => setView('chat'));

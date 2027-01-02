@@ -44,9 +44,13 @@ func TestStoreManagerRecordRoundTrips(t *testing.T) {
 
 func TestStoreRefusesManagerFieldsElsewhere(t *testing.T) {
 	for name, mut := range map[string]func(*Record){
-		"worker workspace .":   func(r *Record) { r.Workspace = "." },
-		"worker tree mounts":   func(r *Record) { r.TreeMounts = []TreeMount{{Rel: "kb", ReadOnly: true}} },
-		"worker nested virt":   func(r *Record) { r.NestedVirt = true },
+		"worker workspace .": func(r *Record) { r.Workspace = "." },
+		"worker tree mounts": func(r *Record) { r.TreeMounts = []TreeMount{{Rel: "kb", ReadOnly: true}} },
+		"worker nested virt": func(r *Record) { r.NestedVirt = true },
+		"command nested virt": func(r *Record) {
+			r.Kind, r.NestedVirt = KindCommand, true
+			r.Command, r.Run = []string{"true"}, &Run{TimeoutSeconds: 600}
+		},
 		"spawned tree mounts":  func(r *Record) { r.Kind = KindSpawned; r.TreeMounts = []TreeMount{{Rel: "kb"}} },
 		"manager workspace":    func(r *Record) { r.Kind = KindManager },
 		"manager rel .":        func(r *Record) { *r = managerRecord(); r.TreeMounts = []TreeMount{{Rel: "."}} },

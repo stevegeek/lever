@@ -785,7 +785,7 @@ func backendConfigFor(app *config.App, machine string) backend.Config {
 		Disk:           app.Disk,
 		CPUs:           app.CPUs,
 		Memory:         app.Memory,
-		NestedVirt:     app.NestedVirt,
+		NestedVirt:     app.AnyNestedVirt(),
 		HostSwap:       app.HostSwap,
 		GuestKernel:    app.EffectiveGuestKernel(),
 		GuestProfile:   app.EffectiveGuestProfile(),

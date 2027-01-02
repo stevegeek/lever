@@ -96,7 +96,7 @@ type Record struct {
 	ActivityAt  time.Time         `json:"activity_at,omitzero"`
 	CreatedAt   time.Time         `json:"created_at"`
 	TreeMounts  []TreeMount       `json:"tree_mounts,omitempty"` // manager only
-	NestedVirt  bool              `json:"nested_virt,omitempty"` // manager only: /dev/kvm
+	NestedVirt  bool              `json:"nested_virt,omitempty"` // /dev/kvm: the manager or a spawned agent (SetNestedVirt)
 	// Egress is "" (as the jail is) or EgressClosed: the container's own
 	// network rules, installed at every start (egress.go). Never the
 	// manager's. Fixed at create but for CloseEgress, which only closes.
@@ -308,8 +308,9 @@ func (r Record) check() error {
 }
 
 // checkManagerFields keeps the manager's broad shape to the manager: the
-// whole tree as workspace, tree mounts and /dev/kvm are refused for every
-// other kind, so a damaged or forged record cannot hand them to a worker.
+// whole tree as workspace and tree mounts are refused for every other kind,
+// and /dev/kvm for every kind but a spawned agent's, so a damaged or forged
+// record cannot hand them to a worker.
 // The manager's workspace is always the tree itself.
 func (r Record) checkManagerFields() error {
 	if r.Kind != KindManager {
@@ -318,8 +319,8 @@ func (r Record) checkManagerFields() error {
 			return fmt.Errorf("agent %q: only the manager's workspace is the whole tree", r.Name)
 		case len(r.TreeMounts) > 0:
 			return fmt.Errorf("agent %q: only the manager has tree mounts", r.Name)
-		case r.NestedVirt:
-			return fmt.Errorf("agent %q: only the manager has nested virtualization", r.Name)
+		case r.NestedVirt && r.Kind != KindSpawned:
+			return fmt.Errorf("agent %q: only the manager or a spawned agent has nested virtualization", r.Name)
 		}
 		return nil
 	}

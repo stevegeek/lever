@@ -63,9 +63,10 @@ is dropped, and agents reach the broker by address. `lever doctor`'s *guest DNS*
 
 **Nested virtualization (`nested_virt`).** On an x86_64 Linux host, `nested_virt: true` gives the manager
 container `/dev/kvm`, so the manager can run KVM guests (for example Lima, to test lever itself).
-Workers do not get the device. Apply refuses on a host that is not x86_64, and when the
+Workers do not get the device; the agents of a template with
+[`templates[].nested_virt`](/reference/config/#templates) do, in the same way. Apply refuses on a host that is not x86_64, and when the
 host's `kvm_amd`/`kvm_intel` `nested` parameter is off. The template renders `vmOpts.qemu.cpuType: host`, which Lima reads at
-create time only: an existing VM needs a recreate. Inside the guest, lever writes a udev rule
+create time only: an existing VM without `/dev/kvm` needs a recreate. Inside the guest, lever writes a udev rule
 (`/etc/udev/rules.d/65-lever-kvm.rules`, mode 0666). lever passes the device to the manager's
 `podman run` as a bind of the guest's `/dev/kvm` to itself (rootless podman turns a `--device`
 into the same bind mount), after checking that it is a character device reached through no

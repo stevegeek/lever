@@ -64,6 +64,19 @@ func TestCheckRegistryNames(t *testing.T) {
 
 // A template's caches reach each instance's spec read-only, from the
 // in-jail tree, at /cache/<name>; a template with none mounts none.
+// nested_virt is the template's alone: the other template's spec has none,
+// and a worker's spec, which a template's agent is built from, never does.
+func TestTemplateSpecsNestedVirt(t *testing.T) {
+	app := &config.App{Backend: config.BackendLima, NestedVirt: true, Templates: []config.Template{{Name: "plain"}, {Name: "vm", NestedVirt: true}}}
+	specs := TemplateSpecs(app, "/lever", "1000", "v1")
+	if specs[0].NestedVirt || !specs[1].NestedVirt {
+		t.Fatalf("plain %v, vm %v", specs[0].NestedVirt, specs[1].NestedVirt)
+	}
+	if specs[0].Worker("p-aaaaaa").NestedVirt || specs[1].Worker("v-aaaaaa").NestedVirt {
+		t.Fatal("a worker's spec has nested_virt")
+	}
+}
+
 func TestTemplateSpecsCache(t *testing.T) {
 	app := &config.App{Name: "app", Tree: "/tree", Templates: []config.Template{
 		{Name: "ci", DirRoot: "runs", Resources: config.Resources{Memory: "1GiB"}, MaxInstances: 1, MaxRunning: 1,

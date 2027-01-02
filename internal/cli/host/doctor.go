@@ -185,6 +185,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkNestedVirt(ctx, app.NestedVirt, app.Backend == config.BackendLima, jr, jail.ContainerName(projectKey(b.MountDest()), app.Name), probeDevice)
 		},
 		func() checkResult {
+			return checkAgentNestedVirt(ctx, b.MountDest(), app, jr, spawnedState, spawnedErr, listAgents, probeDevice)
+		},
+		func() checkResult {
 			p, err := guestKernel()
 			return checkGuestCrashRecovery(app.Backend, p, err)
 		},

@@ -7,6 +7,13 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **One template's agents can run VMs.** `templates[].nested_virt: true` gives `/dev/kvm` to that template's agents and to
+  no other agent. Off by default, for Lima on an x86_64 Linux host. An existing agent gains or loses it at its next
+  resume, and an existing VM that has `/dev/kvm` need not be created again. `lever doctor` names the templates and agents
+  that have it ([how, and what it exposes](/operations/#vms-in-a-templates-agents)).
+
 ## [2.0.0-beta.6] - 2027-01-02
 
 ### Upgrade

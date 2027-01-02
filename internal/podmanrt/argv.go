@@ -34,7 +34,8 @@ const (
 	startPath         = containerStartDir + "/start.json"
 )
 
-// KVMDevice is the device nested virtualization gives the manager: a bind
+// KVMDevice is the device nested virtualization gives the manager, or a
+// spawned agent whose template has it: a bind
 // of the guest's /dev/kvm to itself, as rootless podman turns --device into
 // the same bind. It is a constant, switched by Record.NestedVirt, never a
 // path from a record or the config.

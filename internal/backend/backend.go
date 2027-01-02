@@ -43,7 +43,8 @@ type Config struct {
 	// package default. Ignored by OrbStack.
 	Disk string
 	// CPUs and Memory size the Lima guest (0 / "" = Lima default).
-	// NestedVirt makes the guest /dev/kvm usable by the run user (Lima on a
+	// NestedVirt (any agent of the instance has nested_virt) makes the guest
+	// /dev/kvm usable by the run user (Lima on a
 	// Linux host); apply bind-mounts it into the manager container only.
 	// All three are ignored by OrbStack; config load rejects them there.
 	CPUs       int

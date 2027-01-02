@@ -38,6 +38,7 @@ const (
 	homeExitNotOwned = 24 // not a real directory of the run user
 	homeExitLeft     = 25 // still there after the removal
 	homeExitNotChar  = 26 // not a character device
+	homeExitNoAccess = 27 // the run user may not read and write the device
 )
 
 const (
@@ -108,6 +109,8 @@ func homeExitError(res proc.Result, err error) error {
 		return errors.New("still there after the removal")
 	case homeExitNotChar:
 		return errors.New("not a character device in the guest")
+	case homeExitNoAccess:
+		return errors.New("the run user may not read and write it in the guest")
 	}
 	return err
 }
@@ -168,16 +171,30 @@ const checkCharDeviceScript = `p=$1; d=${p%/*}; [ -n "$d" ] || d=/; b=${p##*/}; 
 	`cd -P -- "$d" 2>/dev/null || exit 22; [ "$(pwd -P)" = "$d" ] || exit 23; ` +
 	`[ ! -L "./$b" ] || exit 23; [ -c "./$b" ] || exit 26`
 
+// checkUsableDeviceScript is checkCharDeviceScript, and the run user may
+// read and write the device.
+const checkUsableDeviceScript = checkCharDeviceScript + `; [ -r "./$b" ] && [ -w "./$b" ] || exit 27`
+
+// CheckUsableCharDevice is CheckCharDevice, and fails also when the guest's
+// run user may not open device for reading and writing.
+func CheckUsableCharDevice(ctx context.Context, r proc.Runner, device string) error {
+	return checkDevice(ctx, r, checkUsableDeviceScript, device)
+}
+
 // CheckCharDevice fails unless device in the guest is a character device
 // reached through no symbolic link. The error is fixed text: no guest output
 // reaches it.
 func CheckCharDevice(ctx context.Context, r proc.Runner, device string) error {
+	return checkDevice(ctx, r, checkCharDeviceScript, device)
+}
+
+func checkDevice(ctx context.Context, r proc.Runner, script, device string) error {
 	if err := checkGuestDir("device", device); err != nil {
 		return fmt.Errorf("checking a device: %w", err)
 	}
 	ctx, cancel := homeCtx(ctx, homeTimeout)
 	defer cancel()
-	res, err := runGuestBounded(ctx, r, "sh", "-c", checkCharDeviceScript, "_", device)
+	res, err := runGuestBounded(ctx, r, "sh", "-c", script, "_", device)
 	if err != nil {
 		return fmt.Errorf("checking device %s in the jail: %w", device, homeExitError(res, err))
 	}

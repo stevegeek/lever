@@ -2249,7 +2249,7 @@ say "teardown"
 if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$VM"; then bad "VM $VM still present after destroy"; else ok "VM torn down"; fi
 
 if [ "$FOCUS" = 0 ]; then
-say "nested virtualization (a second small instance with nested_virt: true)"
+say "nested virtualization (a second small instance: a template's agents, then the manager)"
 # Only an x86_64 Linux host with KVM's nested parameter on passes the device
 # down; elsewhere apply refuses nested_virt, and the podman runtime's live
 # test (make test-lima-e2e) covers how the record passes the device.
@@ -2273,7 +2273,6 @@ backend: lima
 cpus: 2
 memory: 4GiB
 egress: open
-nested_virt: true
 guest_kernel: ga
 guest_profile: small
 tree: workspace
@@ -2287,6 +2286,9 @@ workers:
     dir: workers/worker
     obtain: []
     resources: {memory: 1GiB}
+templates:
+  - {name: plain, prefix: p, dir_root: plain, resources: {memory: 768MiB}, max_instances: 1, max_running: 1}
+  - {name: vm, prefix: v, dir_root: vm, nested_virt: true, resources: {memory: 768MiB}, max_instances: 1, max_running: 1}
 broker:
   jail_port: $NJP
   admin_port: $NAP
@@ -2296,16 +2298,66 @@ EOF
 	(cd "$NV" && "$LEVER" init >/dev/null 2>&1)
 	(cd "$NV" && timeout 3600 "$LEVER" apply > "$WORK/nv-up.log" 2>&1); rc=$?
 	tail -3 "$WORK/nv-up.log" | mask_secrets | sed 's/^/      | /'
-	checkx "an instance with nested_virt comes up ($rc)" '[ "$rc" = 0 ]'
+	checkx "an instance with nested_virt on one template comes up ($rc)" '[ "$rc" = 0 ]'
 	checkx "guest_profile small has its zram swap on the first boot" 'limactl shell --workdir / "$NV_VM" -- grep -q "^/dev/zram" /proc/swaps'
 	nv_doctor=$(cd "$NV" && timeout 900 "$LEVER" doctor 2>&1) || :
 	checkx "lever doctor reports it" 'grep "guest swap" <<<"$nv_doctor" | grep -q "zram swap is on"'
 	limactl shell --workdir / "$NV_VM" -- sudo journalctl -b -u lever-zram-swap.service --no-pager 2>/dev/null | tail -4 | sed 's/^/      | /'
 	check "the guest has /dev/kvm" limactl shell --workdir / "$NV_VM" -- test -c /dev/kvm
+	# nvspawn <template>: an agent of it, its name.
+	nvspawn() { (cd "$NV" && timeout 900 "$LEVER" agent spawn "$1" --task-file brief.md --json 2>> "$WORK/nv-spawn.log") | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null; }
+	nvhas() { NVP exec --user lever "lever--$1" test -e /dev/kvm; }
+	# nvguest <agent>: runs a VM in its container.
+	nvguest() { NVP exec -i --user lever "lever--$1" timeout 60 python3 -I - < "$REPO_ROOT/tools/test/kvmguest.py" 2>&1 | tail -1; }
+	nvagain() { (cd "$NV" && timeout 900 "$LEVER" worker suspend "$1" && timeout 900 "$LEVER" worker resume "$1") >> "$WORK/nv-spawn.log" 2>&1; }
+	nvup() { (cd "$NV" && GOPROXY=off timeout 1800 "$LEVER" start --no-attach > "$WORK/nv-up2.log" 2>&1); }
+	nvrow() { (cd "$NV" && timeout 900 "$LEVER" doctor 2>&1) | grep "agents' nested virt"; }
+	echo "Say hello, then wait." > "$NV/brief.md"
+	VA=$(nvspawn vm); PL=$(nvspawn plain)
+	checkx "an agent of each template runs ($VA, $PL)" '[[ "$VA" == v-* && "$PL" == p-* ]] && [ "$(NVP ps --format "{{.Names}}" | grep -cxE "lever--($VA|$PL)")" = 2 ]'
+	tail -2 "$WORK/nv-spawn.log" 2>/dev/null | mask_secrets | sed 's/^/      | /'
+	o=$(nvguest "$VA")
+	checkx "the agent of the template with nested_virt runs a VM in its container ($o)" '[ "$o" = "guest says 4" ]'
+	checkx "the other template's agent has no /dev/kvm" '! nvhas "$PL" && NVP exec "lever--$PL" true'
+	checkx "and the manager has none" '! nvhas "$NVNAME" && NVP exec "lever--$NVNAME" true'
+	row=$(nvrow); echo "      | $row"
+	checkx "lever doctor names the template and the agent" '[[ "$row" == "✓"*"nested_virt: vm"*"have /dev/kvm: $VA"* && "$row" != *"$PL"* ]]'
+
+	# The key moves from the template to the instance.
+	nvconv() { NVP exec --user lever "lever--$VA" sh -c 'ls /home/lever/.claude/projects/*/*.jsonl' 2>/dev/null | sort; }
+	conv=$(nvconv)
+	sed -i.bak -e 's/, nested_virt: true//' -e 's/^egress: open$/egress: open\nnested_virt: true/' "$NV/lever.yaml"
+	(cd "$NV" && timeout 900 "$LEVER" stop --keep-vm > /dev/null 2>&1)
+	nvup; rc=$?
+	checkx "lever start takes the instance's nested_virt ($rc)" '[ "$rc" = 0 ]'
 	checkx "the manager sees /dev/kvm as a character device" 'NVP exec --user lever "lever--$NVNAME" test -c /dev/kvm'
+	# The small VM's memory budget has no room for all three.
+	(cd "$NV" && timeout 900 "$LEVER" agent destroy "$PL" --stop > /dev/null 2>&1)
 	(cd "$NV" && timeout 900 "$LEVER" worker start worker > "$WORK/nv-worker.log" 2>&1); rc=$?
 	checkx "the worker starts ($rc)" '[ "$rc" = 0 ] && NVP ps --format "{{.Names}}" | grep -qx lever--worker'
 	checkx "the worker has no /dev/kvm" '! NVP exec --user lever lever--worker test -e /dev/kvm'
+	nvagain "$VA"
+	checkx "the agent lost the device at its next start" 'NVP exec "lever--$VA" true && ! nvhas "$VA"'
+	checkx "on the same conversation" '[ -n "$conv" ] && [ "$(nvconv)" = "$conv" ]'
+
+	# And back: the agent gets it again, the manager's start takes it away.
+	cp "$NV/lever.yaml.bak" "$NV/lever.yaml"
+	(cd "$NV" && timeout 900 "$LEVER" stop --keep-vm > /dev/null 2>&1)
+	nvup; rc=$?
+	nvagain "$VA"
+	o=$(nvguest "$VA")
+	checkx "the template's key back, the agent runs a VM again ($rc, $o)" '[ "$rc" = 0 ] && [ "$o" = "guest says 4" ]'
+	checkx "and the manager has no device" '! nvhas "$NVNAME" && NVP exec "lever--$NVNAME" true'
+
+	# Nobody's: the device goes back to its own mode, and a running agent
+	# that still holds it can open it no more.
+	sed -i.bak -e 's/, nested_virt: true//' "$NV/lever.yaml"
+	nvup; rc=$?
+	checkx "with no nested_virt left the guest's device is 0660 again ($rc)" '[ "$rc" = 0 ] && [ "$(limactl shell --workdir / "$NV_VM" -- stat -c %a /dev/kvm)" = 660 ]'
+	o=$(nvguest "$VA")
+	checkx "a running agent cannot open it ($o)" '[[ "$o" == *"Permission denied"* ]]'
+	row=$(nvrow); echo "      | $row"
+	checkx "and lever doctor names that agent" '[[ "$row" == "✗"*"no longer gives: $VA"* ]]'
 	(cd "$NV" && "$LEVER" destroy 2>&1 | tail -1)
 	if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$NV_VM"; then bad "VM $NV_VM still present after destroy"; else ok "nested virtualization VM torn down"; fi
 fi

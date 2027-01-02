@@ -9,6 +9,9 @@ import (
 	"github.com/stevegeek/lever/v2/internal/agentrt"
 	"github.com/stevegeek/lever/v2/internal/broker"
 	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/jail"
+	"github.com/stevegeek/lever/v2/internal/podmanrt"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 // liveSpawned is the spawned agents the registry holds that are not
@@ -67,6 +70,93 @@ func checkWorkerEgress(ctx context.Context, project string, app *config.App, lis
 	if len(open) > 0 {
 		return warnResult(check, detail+"; running but not known to be closed: "+strings.Join(open, ", "),
 			"`lever worker resume NAME` starts it again closed")
+	}
+	return checkResult{check, true, detail, ""}
+}
+
+// checkAgentNestedVirt names the templates with nested_virt and the running
+// spawned agents that hold /dev/kvm, and finds one that holds it against its
+// template, or lacks it. No row when no template has it and no agent holds
+// it; off Lima no agent can.
+func checkAgentNestedVirt(ctx context.Context, project string, app *config.App, jr proc.Runner, st broker.AgentsState, loadErr error, list agentLister, probe func(context.Context, string, string) (bool, error)) checkResult {
+	const check = "agents' nested virt"
+	if app.Backend != config.BackendLima {
+		return checkResult{}
+	}
+	on := app.NestedVirtTemplates()
+	detail, bad := "templates with nested_virt: "+strings.Join(on, ", "), ""
+	if len(on) == 0 {
+		detail = "no template has nested_virt"
+	} else if bad = guestKVMProblem(ctx, jr); bad != "" {
+		detail += "; " + bad
+	}
+	recs, err := list(ctx, project)
+	if loadErr != nil {
+		err = loadErr
+	}
+	if err != nil {
+		if len(on) == 0 {
+			return checkResult{}
+		}
+		detail += "; the running agents are not checked: " + firstLine(err.Error())
+		if bad != "" {
+			return checkResult{check, false, detail, guestKVMFix}
+		}
+		return warnResult(check, detail, "see the other rows for why the agents could not be read")
+	}
+	var gone bool
+	var with, extra, without, unread []string
+	for _, r := range st.Agents {
+		if r.State == broker.AgentDestroyed || !broker.IsAgentName(r.Name) {
+			continue
+		}
+		rec := agentrt.FindAgent(recs, r.Name)
+		if rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
+			continue
+		}
+		has, err := probe(ctx, jail.ContainerName(projectKey(project), r.Name), podmanrt.KVMDevice)
+		want := slices.Contains(on, r.Template)
+		switch {
+		case err != nil:
+			unread = append(unread, r.Name)
+		case has && want:
+			with = append(with, r.Name)
+		case has:
+			extra = append(extra, r.Name)
+			if _, ok := app.TemplateByName(r.Template); !ok {
+				gone = true
+			}
+		case want:
+			without = append(without, r.Name)
+		}
+	}
+	if len(on) == 0 && len(extra) == 0 {
+		return checkResult{}
+	}
+	for _, p := range []struct {
+		what  string
+		names []string
+	}{
+		{"running agents that have /dev/kvm: ", with},
+		{"running agents that still have it, which their template no longer gives: ", extra},
+		{"running agents started without it: ", without},
+		{"not checked: ", unread},
+	} {
+		if len(p.names) > 0 {
+			detail += "; " + p.what + strings.Join(p.names, ", ")
+		}
+	}
+	fix := "an agent gains or loses it at its next start, on the same conversation: `lever worker suspend NAME`, then `lever worker resume NAME`"
+	if gone {
+		fix += "; one whose template is no longer configured cannot be resumed: `lever agent destroy NAME --stop`, or declare the template again"
+	}
+	switch {
+	case bad != "":
+		return checkResult{check, false, detail, guestKVMFix}
+	case len(extra) > 0:
+		return checkResult{check, false, detail, fix}
+	case len(without) > 0:
+		return warnResult(check, detail, fix)
 	}
 	return checkResult{check, true, detail, ""}
 }

@@ -212,14 +212,14 @@ func validateLimaKeys(a *App, goos string) error {
 		for _, k := range []struct {
 			key string
 			set bool
-		}{{"nested_virt", a.NestedVirt}, {"cpus", a.CPUs != 0}, {"memory", a.Memory != ""}, {"guest_kernel", a.GuestKernel != ""}, {"guest_profile", a.GuestProfile != ""}, {"host_swap", a.HostSwap}} {
+		}{{"nested_virt", a.AnyNestedVirt()}, {"cpus", a.CPUs != 0}, {"memory", a.Memory != ""}, {"guest_kernel", a.GuestKernel != ""}, {"guest_profile", a.GuestProfile != ""}, {"host_swap", a.HostSwap}} {
 			if k.set {
 				return fmt.Errorf("config: %s is Lima-only; OrbStack manages its own machine resources", k.key)
 			}
 		}
 		return nil
 	}
-	if a.NestedVirt && goos == "darwin" {
+	if a.AnyNestedVirt() && goos == "darwin" {
 		return fmt.Errorf("config: nested_virt needs the qemu driver on a Linux host; Lima's vz nestedVirtualization is not supported yet")
 	}
 	switch a.GuestKernel {

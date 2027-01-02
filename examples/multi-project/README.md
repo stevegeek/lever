@@ -1,40 +1,29 @@
 # multi-project
 
-A lever example with three independent workers running in parallel under one manager.
-
-## What it demonstrates
-
-- Dispatching work to multiple isolated workers simultaneously
-- Worker isolation: each worker has its own workspace and cannot see the others
-- Parallel orchestration: manager collects completion events from all three before reporting
-
-## Structure
+Three workers under one manager. The manager's boot prompt tells it to dispatch work to `svc-a`, `svc-b` and
+`svc-c` in parallel, wait for all three and sum up the results. Each worker sees only its own directory.
 
 ```
 multi-project/
-├── lever.yaml          # Application config (host-side)
-├── manager.md          # Manager system prompt (host-side)
-└── workspace/          # the bind-mounted tree
+├── lever.yaml          # the config (not mounted)
+├── manager.md          # the manager's boot prompt (not mounted)
+└── workspace/          # the mounted tree
     └── workers/
-        ├── svc-a/      # Independent worker
-        ├── svc-b/      # Independent worker
-        └── svc-c/      # Independent worker
+        ├── svc-a/
+        ├── svc-b/
+        └── svc-c/
 ```
 
 ## How to run
 
-From inside this directory (`lever` reads `./lever.yaml`; there is no walk-up):
+Set it up as in [getting started](../../docs-site/_guides/getting-started-first-run.md): the agent image, and
+a Claude token in `~/.config/lever/oauth-token` (mode `0600`). With Lima, set `backend: lima` in
+`lever.yaml`. Then, in this directory:
 
 ```sh
-lever start                # bring up the instance + attach the manager
-# or, headless:
-lever apply
-lever apply --dry-run   # preview the bring-up plan only
+lever init              # scaffold the agents' skills
+lever apply --dry-run   # preview the plan
+lever start             # bring it up and attach to the manager
 ```
 
-The broker pays with the Claude token in `~/.config/lever/oauth-token`
-(`broker.oauth_token_file`): mint it with `claude setup-token` and `chmod 600` the file. See
-[getting-started-first-run.md](../../docs-site/_guides/getting-started-first-run.md).
-
-The manager dispatches independent tasks to `svc-a`, `svc-b`, and `svc-c` in
-parallel, waits for all three completion events, and summarises the results.
+Tell the manager what each worker should do.

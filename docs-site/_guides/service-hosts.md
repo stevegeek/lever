@@ -14,7 +14,7 @@ lever host.
 
 ```
 agent (jail, in the VM)
-  │  mTLS, capability token          (unchanged: the jail reaches only the broker)
+  │  mTLS, capability token          (the jail reaches only the broker)
   ▼
 broker (lever host)                  checks the capability, strips the token
   │  mutual TLS, both sides pinned   (tailnet, only the lever host may connect)
@@ -38,13 +38,10 @@ its tools fail.
 
 ## Threat model
 
-The service host is built so that losing any one machine costs as little as possible.
-
-- **A hostile agent** reaches only the broker, as before. The jail's egress drops the tailnet
-  ranges (`100.64.0.0/10` and IPv6 ULA) in every posture, and even a peer that reaches the
-  service host's port is refused at the TLS handshake without the broker's client key, which
-  lives in the host's `.lever-state` and never enters the VM. A call still needs a capability
-  for the tool and operation, as for any broker tool.
+- **A hostile agent** reaches the service host only through the broker. The jail's egress drops the tailnet ranges
+  (`100.64.0.0/10` and IPv6 ULA) in every posture, and the service host refuses any peer without the
+  broker's client key, which lives in the host's `.lever-state` and never enters the VM. A call still
+  needs a capability for the tool and operation, as for any broker tool.
 - **A hostile tailnet or LAN peer** has no client key, so the service host refuses it during the
   handshake. It cannot pose as the service host either: the broker pins the service host's key.
   The tailnet ACL below keeps everyone but the lever host away from the port in the first place.
@@ -54,17 +51,16 @@ The service host is built so that losing any one machine costs as little as poss
   the broker allowed. It never sees the credentials, which the service host adds to its own child
   processes or upstream requests. It can still call an allowed operation with any arguments, so
   keep each `allow` list to what the instance needs.
-- **A compromised service host** gets **nothing in the jail**. It sees the tool calls the broker
-  forwards (the operation, the arguments and, for its audit log, the calling agent's name), and it
-  answers them. It never gets a capability token (the broker strips it), the client key (TLS never
-  sends it), the broker's CA, an agent certificate or the LLM key. Nothing on the lever host
-  accepts a connection from it: the broker only dials out. What it can do is what any tool can do:
-  answer with false or hostile content, which reaches the agent as a tool result, or refuse and
-  delay its own tools. Treat a service host's tool output as you treat any tool's output.
+- **A compromised service host** gets **nothing in the jail**. It sees what the broker sends with each
+  call to its tools: the operation, the arguments, the calling agent's name, its template's name and
+  the host path of its workspace. It never gets a capability token (the broker strips it), the client
+  key, the broker's CA, an agent certificate or the LLM key. Nothing on the lever host accepts a
+  connection from it: the broker only dials out. It can do what any tool can do: answer with false or
+  hostile content, which reaches the agent as a tool result, or refuse and delay its own tools.
 
-The service host is a second ceiling, not a replacement for the broker's grants. The broker still
-decides which agent may call which operation, with which argument constraints; the service host
-only bounds what the whole instance may ever reach there.
+The ceiling does not replace the broker's grants. The broker decides which agent may call which
+operation, with which argument constraints; the service host bounds what the whole instance may ever
+reach there.
 
 ## Pairing and auth
 
@@ -112,10 +108,9 @@ lever service-host serve ~/lever-service-host/service-host.yaml
 Run `lever apply` (or `lever reload`) on the lever host, then `lever doctor`: its *service host
 laptop* row should be green.
 
-`pair` keeps an existing key and prints its fingerprint again; `pair --rotate` makes a new one.
-The broker reads the key again whenever its files change, so after a rotation update
-`client_fingerprint` on the service host and restart `serve` there; calls fail with `503` in
-between. `init` never replaces a server key: delete `server.key` and `server.crt` yourself to make
+**To replace a key.** `pair` keeps an existing key and prints its fingerprint again; `pair --rotate`
+makes a new one. The broker reads the new key by itself: update `client_fingerprint` on the service
+host and restart `serve` there. Calls fail with `503` in between. `init` never replaces a server key: delete `server.key` and `server.crt` yourself to make
 a new one, then update `fingerprint` in `lever.yaml` and run `lever apply`.
 
 ## Config
@@ -168,26 +163,23 @@ tools:
 | `tools[].allow` | Required. The ceiling: the MCP tools (operations) this instance may call. `["*"]` allows every operation the server offers. |
 | `allow_wildcard_listen` | Allows a wildcard `listen`, which also listens on every other network the machine is on. |
 
-A stdio server runs once, on the first call, and is shared by every call; the service host starts
-it again on the next call after it exits. The service host initializes it itself and keeps no MCP
-session of its own, so an agent never has to re-initialize after a restart of either side.
-Requests the server makes back to the client (sampling, roots) are refused, and its notifications
-are dropped. Each server runs in its own process group: when it exits, or `serve` stops, whatever
-it started is stopped with it. After a server fails to start, calls fail at once for two seconds
-instead of starting it again each time.
+**Which calls pass.** `tools/list` answers list only the operations in `allow`. A `tools/call` for any
+other operation is refused with `403` before it reaches the server. Only `initialize`, `ping`,
+`tools/list`, `tools/call` and `notifications/initialized` are served; any other request gets
+JSON-RPC "method not found", any other notification is accepted and dropped, and every HTTP method
+but `POST` gets `405`. Any other path gets `404`. Of a `tools/call` the server gets the tool's `name`
+and `arguments` only (`_meta` is dropped). A message with a repeated key, or two keys equal under
+Unicode case folding, is refused with `400`.
 
-The service host forwards only the message fields MCP defines (for `tools/call`, the tool's
-`name`, `arguments` and `_meta`), re-encoded from what it checked, and refuses with `400` a message
-with a repeated key, or two keys equal under Unicode case folding (`params` and `paramſ`), as the
-broker does: a server written in Go matches keys that way, and would otherwise read another call
-than the one checked. A stdio server that does not read a call within `call_timeout` is stopped,
-and started again on a later call.
+**Stdio servers.** A server starts at the first call and is shared by every call; the service host
+starts it again on the next call after it exits. Agents do not have to re-initialize. Requests the
+server makes back to the client (sampling, roots) are refused, and its notifications are dropped.
+When it exits, or `serve` stops, whatever it started is stopped with it. After a server fails to
+start, calls fail at once for two seconds. A server that does not read a call within `call_timeout` is
+stopped, and started again on a later call.
 
-`tools/list` answers list only the operations in `allow`. A `tools/call` for any other operation is
-refused with `403` before it reaches the server. Only `initialize`, `ping`, `tools/list`,
-`tools/call` and `notifications/initialized` are served; any other request gets JSON-RPC "method
-not found", any other notification is accepted and dropped, and every HTTP method but `POST` gets
-`405`. Any other path gets `404`.
+**Bounds.** A request is at most 4 MiB and an answer 16 MiB. One tool takes at most 64 calls at a
+time; the next gets `503` (`tool <name>: busy; try again later`).
 
 ### On the lever host
 
@@ -223,14 +215,15 @@ manager:
 A tool with `host:` is an external tool: it implies `external: true` and `allow_non_loopback: true`,
 and takes `gate`, `operations` and `allowed_values` as any external tool does. Config load refuses a
 `host:` tool that also sets `command`, `backend` or `allow_non_loopback`, a `host:` that names no
-declared service host, and two service hosts with the same name or address. The
-broker refuses to start while a service host that a tool uses is not paired, or its client key is
+declared service host, and two service hosts with the same name or address.
+
+The broker refuses to start while a service host that a tool uses is not paired, or its client key is
 readable by group or others, and refuses service hosts altogether while the state directory is
 inside the tree (an agent could read the client key there); `pair` refuses that too.
 
-The broker sends each call to `https://<address>/mcp/<tool>`, presenting the client key, and sets
-`X-Lever-Caller` to the calling agent so the service host's audit log can name it; the service host
-uses it for nothing else.
+The broker sends each call to `https://<address>/mcp/<tool>` with the client key and
+[headers that say who is calling](/capabilities/#using-a-token-calling-a-brokered-tool). The service
+host uses the agent's name in its audit log only, and passes none of them on to the MCP server.
 
 ## Tailnet ACL
 
@@ -249,8 +242,7 @@ grant just that port:
 }
 ```
 
-Keep any broader rule from also admitting other devices to `tag:lever-service:7443`. The mutual
-TLS refuses them anyway; the ACL keeps them from trying. Do not run `tailscale serve` or `funnel`
+Keep any broader rule from also admitting other devices to `tag:lever-service:7443`. Do not run `tailscale serve` or `funnel`
 on that port: the service host terminates TLS itself.
 
 ## Failure modes
@@ -261,6 +253,7 @@ on that port: the service host terminates TLS itself.
 | An agent's MCP client starts or reconnects while the service host is away, or while the host answers `502`, `503` or `504` for the tool | The tool's tools are still listed: the broker answers `initialize` and `tools/list` from the last good answers it kept for that tool, and `notifications/initialized` with `202`. Calls get `503` until the host is back, then work. See [Discovery while a host is away](#discovery-while-a-host-is-away) for when no copy exists. | `broker.log`: `gateway.discovery_from_copy` with the tool and method. |
 | The service host restarted | Nothing: the service host keeps no sessions. For an `upstream` tool, a restarted upstream's own `404` for an unknown session reaches the client, which opens a new session. | |
 | A stdio server exited | Calls in flight get `503`; the next call starts it again. | Service host log: the exit. |
+| A tool has 64 calls running | The next call gets `503` (`busy; try again later`). | |
 | A call ran past `call_timeout` | `504`. | Service host log. |
 | An operation outside the ceiling | `403`; the server never sees the call. | Both: the broker's `allow` line, then `deny` on the service host and `service_host.refused` in `broker.log`. |
 | The service host's key changed (re-`init`, or a machine pretending to be it) | `503`, as for a down host. | `broker.log`: the certificate pin mismatch. *service host* doctor row fails. |
@@ -272,24 +265,21 @@ on that port: the service host terminates TLS itself.
 The broker asks each service host for its info page once a minute, and a failed tool call checks
 its host at once. When a host it saw down answers again, the broker sends the manager one
 message, marked `[lever: service host back]`, naming the host and its tools, so an agent that held
-back work for them (for example writes queued while a laptop slept) knows to try again. The
-manager's skill reads it as the `service-host-notice` kind of lever message. The first check after
-the broker starts announces nothing, a host that comes and goes is announced at most once every 10
-minutes, and a manager that is not running is not messaged: it lists the tools afresh when it
-starts. `broker.log` audits each notice, sent or skipped.
+back work for them knows to try again. A host that comes and goes is announced at most once every 10
+minutes. The first check after the broker starts announces nothing, and a manager that is not running
+is not messaged. `broker.log` has a line for each notice, sent or skipped.
 
 ### Discovery while a host is away
 
 The broker keeps each service-host tool's last good `initialize` and `tools/list` answers in
 `.lever-state/service-hosts/<host>/discovery-<tool>.json` (`0600`), and replaces them whenever a
-live answer differs. It serves them only while the host cannot answer. There is no copy, and an
-agent's client fails to start that tool as before, when:
+live answer differs. It serves them only while the host cannot answer. There is no usable copy, and an
+agent's client fails to start that tool, when:
 
 - the tool has not answered `initialize` and `tools/list` since it was configured;
 - the tool's server opens sessions (its `initialize` sets `Mcp-Session-Id`): a copied `initialize`
   has no session, so later calls would be refused for it;
-- the server answers over an event stream instead of plain JSON (some `upstream` servers do; stdio
-  tools always answer JSON);
+- the answer is larger than 1 MiB (`initialize`);
 - the client asks for another MCP `protocolVersion` than the copy's, or for a later page of a
   paginated `tools/list`.
 

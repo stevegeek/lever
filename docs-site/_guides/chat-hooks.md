@@ -5,15 +5,15 @@ permalink: /chat-hooks/
 ---
 # Chat hooks
 
-A **chat hook** lets a service of your own add links to the messages on the chat page. The service
-reads the messages of the rooms you choose and answers with words to link: a ticket number becomes a link
-to your ticket system, with the ticket's title shown when you point at it. Lever knows nothing of what the
-words mean. It works on an instance's chat page and on [a hub's](/hub/).
+A **chat hook** lets a service of your own add links to the messages on the chat page. The service reads the
+messages of the rooms you choose and answers with words to link: a ticket number becomes a link to your ticket
+system, with the ticket's title shown when you point at it. It works on an instance's chat page and on
+[a hub's](/hub/).
 
 A hook can only add a link and a line of text to words that are already in a message. It cannot change, hide or
 send a message, and agents never see what it adds.
 
-Hooks are off until you name one in `lever.yaml`:
+Name one in `lever.yaml`:
 
 ```yaml
 chat:
@@ -25,30 +25,28 @@ chat:
       links: ["https://tickets.example.com/t/"]
 ```
 
-Then restart the chat page: `lever apply` on an instance, or the hub's service. Each key is in the
+Then run `lever apply`, or restart the hub's service. Every key is in the
 [configuration reference](/reference/config/#chat).
+
+**When no links show**, look at the *chat hooks* row of `lever doctor`: it says which rooms each hook reads and
+whether its service listens. The page's log (`.lever-state/remote.log`, or the journal of the hub's service) has a line
+when a hook starts to fail, when it answers again, and when links were dropped.
 
 ## What to know before you turn one on
 
-- **The service reads the messages** of the rooms you name, everybody's. Name only rooms it may read.
-  A room of two has no name and is named by its id, and so is a room another instance owns. A room's name means
-  only a room of this instance.
-- **`all_rooms: true`, instead of `rooms`, is every room on the chat page**, those made later included: your rooms, direct
-  chats, agents' own rooms, and rooms that an instance you added makes with yours. The service then reads what every operator
-  writes, so use it only for a service you trust with all of it.
-- **A room with a contact in it is left out** unless the hook has `contacts: true`. The contact then sees the links
-  and their titles too. Once the contact has left, the hook reads the room, what the contact wrote included. A room that is no longer used is left out as well. Each call says whether the room holds a contact, so the service can leave titles out.
-- **Links go only where you say.** An address that does not start with an entry of `links` is dropped. Such a link opens
-  at once, in a new tab, with no "This link leaves Lever" question: list only addresses you trust.
-- **The socket is the lock.** The service gets no login and no key from Lever. The socket must
-  belong to the user Lever runs as, or to root, in a directory that nobody else can write to, outside the
-  agents' tree. A service that runs as another user can take its socket from a
-  systemd socket unit, which root makes, with `SocketUser=`, `SocketGroup=` and `SocketMode=` that let Lever's user connect.
+- **The service reads everybody's messages** in the rooms you name. A name means a room of this instance. A room of two,
+  or one that another instance owns, is named by its id.
+- **`all_rooms: true`, instead of `rooms`, is every room on the chat page**, later ones included: direct chats, rooms
+  between agents, and rooms other instances make with yours. Use it only for a service you trust with all of that.
+- **A room with a contact in it is left out** unless the hook has `contacts: true`. The contact then sees the links and
+  their titles too. Once the contact has left, the hook reads the room, what the contact wrote included.
+- **Links go only where you say.** An address that does not start with an entry of `links` is dropped. The others open at
+  once in a new tab, without the "This link leaves Lever" question: list only addresses you trust.
+- **The socket is the lock.** The service gets no login and no key from Lever. The socket must belong to the user Lever
+  runs as, or to root, in a directory that nobody else can write to, outside the agents' tree. For a service that runs as
+  another user, let a systemd socket unit make the socket, with `SocketUser=`, `SocketGroup=` and `SocketMode=` that let
+  Lever's user connect.
 - **A service that is slow or down costs only its links.** Messages show without waiting for it.
-
-`lever doctor`'s *chat hooks* row says which rooms each hook reads and whether its service listens. The page's
-log (`remote.log` in the state directory, or the hub service's journal) has a line when a hook starts to fail, when it answers again,
-and when some of its links were dropped.
 
 ## The contract
 
@@ -99,13 +97,15 @@ The answer is status 200 and, within 2 seconds:
 | `notes[].href` | An `http` or `https` address that starts with an entry of `links`: plain ASCII, at most 2048 characters, with no user name and no `.` or `..` part, `//` or escaped slash, dot or percent sign in its path. |
 | `notes[].title` | Optional: one line of text of at most 200 characters, shown when a person points at the link. |
 
-At most 20 notes for one message, one for the same words, 200 links drawn in one message, and 256 KiB for the answer. A note that breaks a rule
-is dropped and the others stay. With any other status or body, or no answer in time, there are no links; Lever then waits 5 seconds
-before it asks about that room again, and twice as long after each further failure, up to 5 minutes. When it cannot connect, the wait is for every
-room of the hook. So handle a message your code cannot read, and answer for the others: agents write the text.
+At most 20 notes for one message, one for the same words, 200 links drawn in one message, and 256 KiB for the answer. A
+note that breaks a rule is dropped and the others stay.
 
-The links on the last 50 messages of an open room are asked for again when their `ttl` is over. Earlier messages are asked about when
-they are loaded.
+**A failed call** (another status or body, or no answer in time) gives no links. Lever waits 5 seconds before it asks about
+that room again, and twice as long after each further failure, up to 5 minutes. When it cannot connect, that holds for
+every room of the hook. So when your code cannot read one message, still answer for the others: agents write the text.
+
+**Lever asks again** about the last 50 messages of an open room when the `ttl` is over, and about earlier ones when they
+are loaded.
 
 ## A sample service
 

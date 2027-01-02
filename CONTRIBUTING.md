@@ -7,85 +7,40 @@ Developer notes for working on lever itself. For using lever, start at the
 
 | Path | What |
 |---|---|
-| `cmd/lever` | Host control plane: provisioning and lifecycle (`start`, `apply`, `stop`, `doctor`, ...). |
-| `cmd/lever-manager` | In-jail orchestration CLI the manager agent runs (`agent`, `msg`, `watch`). |
-| `cmd/lever-agent` | In-jail capability helper. Baked into the agent image; every agent's PID 1 (`lever-agent init`): it enrols the agent's mTLS identity, serves the capability MCP tool and runs claude in tmux. `cmd/lever-agent/toolshell/` holds the tool shell (copied into the image by `make lever-image`). |
-| `cmd/lever-tool-db` | Reference first-party capability tool (optional). |
-| `cmd/lever-tool-github` | Host-side broker tool: pushes an agent's git bundle to one `agent/*` branch with a short-lived GitHub App token; opt-in PR, merge and release operations (`-ops`). |
-| `cmd/lever-tool-whisper` | Host-side broker tool: runs whisper.cpp's `whisper-server` for the chat page's dictation (over a Unix socket) and an optional agent `transcribe` operation. |
-| `cmd/lever-tool-tts` | Host-side broker tool: runs sherpa-onnx's `sherpa-onnx-offline-tts` once per text for the chat page's read-aloud with server voices (over a Unix socket). |
-| `captool/` | Public SDK for first-party capability tools (independent token verification + backstop). Imported by `examples/`; the only non-`internal` package. |
-| `internal/` | Shared packages for all eight binaries (listed below). |
-| `internal/agent` | In-jail lever-agent core: keypair, enrolment, capability MCP server, loopback gateway, token renewal. |
-| `internal/agentledger` | Host record of each contact message the broker authorized an agent to send. |
-| `internal/apply` | `lever apply`/`start` bring-up: the pure `Plan` and the `Run` executor. |
-| `internal/backend` | The containment `Backend` contract. `common` (shared machinery for reach-the-guest backends), `guest` (the in-guest half of provisioning: argv-prefix transport, in-guest scripts, installing what `internal/provision` built), `lima`, `orbstack`, `registry` (name → constructor, jail argv, and the `Candidates` guarantee matrix), `backendtest` (shared fakes for backend tests). |
-| `internal/buildstamp` | The build's provenance every lever binary reports: the commit (stamped with `-ldflags -X` by the Makefile and the release build, else Go's VCS stamp), dirty state and binary hash. Stdlib only. |
-| `internal/bridge` | Poll-based agent-event → events-file bridge the manager watches. |
-| `internal/broker` | The capability broker: enrol, request/delegate, MCP gateway, llm proxy, directives. `registry` (tool/operation registry and constraint mapping), `rules` (obtain/delegate policy), `brokertest` (test-only: a broker under test with its CA, server and mTLS clients). |
-| `internal/brokerctl` | Host-side controller for the broker daemon: keys, `serve`, tool supervisor, stop. |
-| `internal/chatfiles` | The files of messages (`remote.files`): allowed names and types, the walk that opens an agent's file, private copies, and where received files lie. |
-| `internal/chatledger` | Host record of the web chat posts the remote proxy forwarded (verified web chat). |
-| `internal/cap` | Capability primitives: `ca` (instance CA, mTLS, rotation), `token` (Ed25519 capability tokens). |
-| `internal/cli` | Shared by both binaries: the release `Version` constant and the `version` command. |
-| `internal/cli/host` | Cobra commands for `lever` (host control plane). |
-| `internal/cli/manager` | Cobra commands for `lever-manager` (runs inside the agent container). |
-| `internal/cli/clitest` | Test-only helpers shared by `cli/host` and `cli/manager` tests. |
-| `internal/cmdrun` | A command run's result (how podman says it ended, judged and checked), its output's bound and cut, and the check of a configured command. Shared by `podmanrt` and the broker. |
-| `internal/daemon` | Pid-file and listener bookkeeping shared by the host-side daemons. |
-| `internal/config` | `lever.yaml` schema, loading and validation. |
-| `internal/egress` | Jail egress allowlist, and a closed agent's own ruleset, as iptables/ip6tables rules. |
-| `internal/fsutil` | File helpers (`WriteFileAtomic`, tree-confined access, `InsideByIdentity`); stdlib only, plus `golang.org/x/sys/unix` for the identity check. |
-| `internal/ghpush` | Host side of `lever-tool-github`: request checks, bundle import into a host mirror, the push, and the opt-in PR and release operations over the GitHub REST API. |
-| `internal/hostledger` | Safe JSON-lines file handling shared by the host-side ledgers. |
-| `internal/proc` | The single seam to external commands (`Runner`, `FakeRunner`). |
-| `internal/httpjson` | JSON-over-HTTP client helper (`Post`, typed decode, the one error shape) used by every broker caller. |
-| `internal/jail` | `JailRunner`: a `proc.Runner` that runs commands inside the jail. |
-| `internal/mcp` | JSON-RPC 2.0 framing and the `tools/call` projection shared by the agent MCP server and `captool`; `MaxBodyBytes`. |
-| `internal/opsig` | Operator-directive signature protocol. |
-| `internal/provision` | Host-side build helpers that produce a local artefact for the guest (the shared `GoBinary` resolver). |
-| `internal/retry` | `retry.Until`: the one bounded poll loop every wait-for-ready path uses. |
-| `internal/remoteproxy` | `lever remote serve`: the authenticating reverse proxy, the assertion sign-in, chat page, file exchange and web push. |
-| `internal/servicehost` | `lever service-host`: the service host's config, its stdio bridge and upstream proxy behind pinned mutual TLS with a per-tool ceiling, and the pairing, transport and probe the broker and `lever doctor` use. |
-| `internal/sentledger` | Host record of every message lever itself sends to an agent. |
-| `internal/sessionrec` | Host record of when each agent's session last started fresh, and with which skill text. |
-| `internal/skills` | Framework-authored SKILL.md files scaffolded into instances. |
-| `internal/state` | The `.lever-state` directory layout and its file helpers: JSON state, 0600 secrets, pid files, the remote-proxy stamp. |
-| `internal/termsafe` | Makes guest-supplied strings safe to print on the operator's terminal. |
-| `internal/testutil` | Stdlib-only assertion helpers shared by test packages (`WantErrIs`, `WantErrContaining`). |
-| `internal/voice` | Speech on the host. Speech to text: the pinned Whisper models and `lever voice fetch`, the `whisper-server` supervisor and adapter, the dictation socket and the agent operation of `lever-tool-whisper`. Text to speech: the pinned speech model archives (unpacked with a manifest of every file), the sherpa-onnx adapter, the per-text runner and the speech socket of `lever-tool-tts`. |
-| `internal/webpush` | Web Push (RFC 8030/8291/8292) sender for the chat page's notifications, stdlib only. |
-| `internal/wire` | Leaf package: agent⇄broker request/response types, route paths and bootstrap material. Imports no other lever package. |
-| `image/lever-claude` | Build context of the lever layer of the generic agent image (`lever.local/lever-claude:<arch>`). |
-| `image/lever-agent` | The agent image's base (`lever-agent-base:<arch>`): the agent user and Debian packages. |
-| `image/contract` | The agent-image contract check (`make image-contract IMAGE=...`) and its tests. |
-| `examples/` | Runnable instances used by docs and tests. |
-| `docs-site/` | Jekyll site for lever.diaconou.com (`_guides`, `_reference`). |
-| `tools/test` | Live end-to-end test scripts and the fake LLM upstream. |
-| `docs/` | Design specs, plans, and audits. Historical records, not user docs. |
+| `cmd/lever` | The host command: provisioning, lifecycle, the broker, the remote proxy and the chat server. |
+| `cmd/lever-manager` | In the jail: the manager agent's command (`agent`, `msg`, `watch`). |
+| `cmd/lever-agent` | In the jail: the first process of every agent (`lever-agent init`), its enrolment, gateway and capability MCP server. `toolshell/` holds the shell wrapper for its tool commands. |
+| `cmd/lever-tool-github`, `-whisper`, `-tts` | The broker tools shipped for the host. |
+| `cmd/lever-tool-db` | A reference first-party capability tool, baked into the image. |
+| `captool/` | Public SDK for first-party capability tools; the only public package. |
+| `internal/` | Everything else, below. |
+| `image/` | The agent image: its base (`lever-agent`), the lever layer (`lever-claude`) and the contract check (`contract`). |
+| `examples/` | Runnable instances; tests load their configs. |
+| `docs-site/` | The Jekyll site (`_guides`, `_reference`). |
+| `tools/test` | Live end-to-end scripts and the fake services they use. |
 
-All binaries are built from one Go module (Go 1.26.9+, the `go` line of `go.mod`). The three in-jail binaries are cross-compiled
-for `linux/<arch>` with `CGO_ENABLED=0` and copied to `/usr/local/bin` in the agent image.
+The main parts of `internal/`; each package's doc comment says what it holds:
 
-After the release assets are uploaded, goreleaser writes the Homebrew cask (`homebrew_casks` in
-`.goreleaser.yaml`) and pushes it to `Casks/lever.rb` in
-[stevegeek/homebrew-tap](https://github.com/stevegeek/homebrew-tap). The workflow's
-`GITHUB_TOKEN` cannot write to another repository, so this needs a repository secret
-`HOMEBREW_TAP_TOKEN` on the lever repo: a fine-grained personal access token limited to the
-`homebrew-tap` repository, with only **Contents: read and write**. Anyone holding it can change
-what `brew install` runs on users' machines, so keep it to that one repository and renew it before
-it expires (a fine-grained token lasts at most a year). Without the secret, or for a prerelease tag
-(`v1.2.3-rc1`), goreleaser skips the push and the release still succeeds. If the push fails after
-the release is published, the job fails but the release stands; do not re-run the job (the assets
-already exist). Fix the token and update `Casks/lever.rb` in the tap by hand: the new `version`
-and, for each of the four archives, its `sha256` from the release's `checksums.txt`.
+| Area | Packages |
+|---|---|
+| Commands | `cli` (`host`, `manager`), `config`, `state`, `progress`, `skills` |
+| Bring-up and the jail | `apply`, `backend` (`lima`, `orbstack`, `guest`), `egress`, `jail`, `imagebuild`, `imageref`, `jailabi` |
+| Agent runtime | `agentrt` (the model), `podmanrt` (podman), `agent` (in the container), `bridge`, `cmdrun` |
+| Broker | `broker`, `brokerctl`, `cap` (CA and tokens), `mcp`, `opsig`, `servicehost`, `sentledger`, `usageledger` |
+| Chat | `chatserver`, `chatclient`, `msgstore`, `rooms`, `identity`, `ids`, `mention`, `chatfiles`, `chathook` |
+| Web page | `remoteproxy`, `termframe`, `webpush`, `voice` |
+| Backups | `convbackup`, `workersession`, `treebackup` |
+| Shared | `wire` (agent and broker types; imports no lever package), `proc` (the one way to run external commands), `fsutil`, `hostledger`, `httpjson`, `logging`, `termsafe`, `wait`, `retry` |
+
+All binaries come from one Go module. The three in-jail binaries (`lever-agent`, `lever-manager`,
+`lever-tool-db`) are cross-compiled for `linux/<arch>` with `CGO_ENABLED=0`.
 
 ## Build
 
 ```bash
 make install          # host `lever`, `lever-tool-github`, `lever-tool-whisper`, `lever-tool-tts` → $PREFIX (default ~/.local/bin)
 make lever-image      # cross-compile in-jail binaries + docker build the agent image (LEVER_IMAGE_ARCH, default: host Go arch)
-make lever-image-bins # cross-compile in-jail binaries into an instance's image build context only
+make lever-image-bins # cross-compile in-jail binaries into an instance's image build context only (LEVER_IMAGE_CTX)
 make image-contract   # check a built image (IMAGE=..., default lever.local/lever-claude:<arch>) against what lever needs
 ```
 
@@ -106,19 +61,22 @@ make test-integration  # `-tags integration` tests; each skips unless its env/to
 make test-apikey-e2e   # live api-key /llm path with a fake upstream; needs OrbStack + podman
 make test-lima-e2e     # live lima backend gate; needs Lima >= 2.0
 make test-lima-stack-e2e # live whole stack (agent image, remote access); needs Lima >= 2.0
+make test-lima-shared-e2e # live rooms between two instances and a hub; needs IMAGE_TAR or IMAGE_CACHE
+make test-lima-github-e2e # live github tool against a stub GitHub; needs IMAGE_TAR or IMAGE_CACHE
+make test-hub-e2e      # a hub with no jail, on the host alone
+make test-browser      # the web pages in Playwright's Chromium; the Makefile says how to install it
 make test-lima-chaos-e2e # live lifecycle races and faults (kill broker, lever, guest mid-start); needs IMAGE_TAR or IMAGE_CACHE
 lever acceptance       # six-check live gate against a running instance
 ```
 
-The three `test-lima-*` targets need util-linux `flock` and run one at a time: each holds
-`${XDG_CACHE_HOME:-~/.cache}/lever-e2e.lock` and refuses while another run holds it. Each script
-deletes and recreates its own VM, `lever-<name>`, where the name comes from `LIMA_E2E_NAME`,
-`STACK_NAME` or `CHAOS_NAME` (never `NAME`) and must end in `e2e`; `KEEP=1` leaves
-the VM for inspection.
+The `test-lima-*` and `test-hub-e2e` targets need util-linux `flock` and run one at a time: each holds
+`${XDG_CACHE_HOME:-~/.cache}/lever-e2e.lock` and refuses while another run holds it. Each Lima script
+deletes and recreates its own VMs, `lever-<name>`; the name (`LIMA_E2E_NAME`, `STACK_NAME`,
+`CHAOS_NAME`) must end in `e2e`, and `KEEP=1` leaves the VM for inspection. Each script's header has the
+rest of its settings.
 
 CI (`.github/workflows/ci.yml`) runs `gofmt -l .` (must be empty), `go vet ./...`, `go build ./...`
-and `go test -race ./...`. A release is a `v*` tag; the release workflow refuses a tag that does not
-match `const Version` in `internal/cli/root.go` or that is not on `main`.
+and `go test -race ./...`.
 
 ### Live test plan for guest hardening and nested virt
 
@@ -205,9 +163,10 @@ invariant, a gotcha, or a contract a caller must keep. Keep it short.
   directives (`//go:`, `//nolint`) and comments that state a security assumption.
 - In tests, a comment may say what a non-obvious test proves.
 
-## Release checklist
+## Release
 
-Before tagging, besides a green CI:
+A release is a `v*` tag. The release workflow refuses a tag that does not match `const Version` in
+`internal/cli/root.go` or that is not on `main`. Before tagging, besides a green CI:
 
 - `CHANGELOG.md` has the release's section, and `const Version` matches the tag.
 - One live end-to-end run (`make test-lima-e2e`) on the release candidate.
@@ -216,8 +175,18 @@ Before tagging, besides a green CI:
   (the owner of the files boot wrote). Under rootless podman boot runs as the agent user (uid
   1000), not root; a review that relies on boot's uid must name the check it made.
 
+goreleaser then writes the Homebrew cask and pushes it to
+[stevegeek/homebrew-tap](https://github.com/stevegeek/homebrew-tap), with the repository secret
+`HOMEBREW_TAP_TOKEN`: a fine-grained token limited to that repository, with only **Contents: read and
+write**. Anyone holding it can change what `brew install` runs on users' machines. Renew it before it
+expires (a year at most). Without the secret, or for a prerelease tag, the push is skipped. If the push
+fails after the release is published, do not re-run the job, since the assets already exist: fix the token
+and update `Casks/lever.rb` by hand with the new `version` and the four `sha256` values from
+`checksums.txt`.
+
 ## Docs
 
-`docs-site/` builds with `cd docs-site && bundle exec jekyll build`. Docs describe the current
+`docs-site/` builds with `cd docs-site && bundle exec jekyll build`; `node tools/check-links.mjs` then
+checks the built site's internal links. Docs describe the current
 implementation only: no status notes, roadmap, or changelog content. Record changes in
 `CHANGELOG.md`.

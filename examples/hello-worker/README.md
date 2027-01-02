@@ -1,35 +1,27 @@
 # hello-worker
 
-The minimal lever example: a manager agent plus one worker.
-
-## What it demonstrates
-
-- Loading a `lever.yaml` config
-- Dispatching a simple task from the manager to a single worker
-- Relaying progress and surfacing a completion event back to the manager
-
-## Structure
+The smallest instance: a manager and one worker. The manager's boot prompt tells it to dispatch a small task
+to `worker`, wait for its completion and report. It is the worked example of
+[getting started](../../docs-site/_guides/getting-started.md).
 
 ```
 hello-worker/
-├── lever.yaml          # Application config (host-side, not mounted)
-├── manager.md          # Manager system prompt (host-side)
-└── workspace/          # the bind-mounted tree (`tree: workspace`)
-    └── workers/
-        └── worker/     # The single worker (agent workspace)
+├── lever.yaml          # the config (not mounted)
+├── manager.md          # the manager's boot prompt (not mounted)
+└── workspace/          # the mounted tree
+    └── workers/worker/ # the worker's workspace
 ```
 
 ## How to run
 
-From inside this directory (`lever` reads `./lever.yaml`; there is no walk-up):
+Set it up as in [getting started](../../docs-site/_guides/getting-started-first-run.md): the agent image, and
+a Claude token in `~/.config/lever/oauth-token` (mode `0600`). With Lima, set `backend: lima` in
+`lever.yaml`. Then, in this directory:
 
 ```sh
-lever start                # bring up the jail + attach the manager
-# or, headless:
-lever apply
-lever apply --dry-run   # preview the bring-up plan only
+lever init              # scaffold the agents' skills
+lever apply --dry-run   # preview the plan
+lever start             # bring it up and attach to the manager
 ```
 
-The manager dispatches a task to `worker`, waits for the completion event, and reports the
-result. This example is the worked example in
-[getting started](../../docs-site/_guides/getting-started.md).
+The result is in `workspace/workers/worker/HELLO`.

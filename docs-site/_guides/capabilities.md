@@ -8,150 +8,135 @@ Agents hold no ambient authority: no API keys in the environment, no open ports 
 services. Everything an agent may do outside its own workspace is a revocable, identity-bound
 **capability token** minted by the host-side **broker**; every use is checked and audited.
 
-This page describes the model end to end. For the *why* (threat model, what containment alone
-can't buy), see [security-model §6](/security-model/credentials/); for the *config keys*, see the
-[config reference](/reference/config/); for the hands-on walkthrough, see
-[getting started §7](/getting-started/mcp-tools/).
+To set up a tool step by step, see [give agents MCP tools](/getting-started/mcp-tools/). For the
+config keys, see the [config reference](/reference/config/). For the threat model, see
+[security model §6](/security-model/credentials/).
 
 ## Identities: enrolment
 
 Every agent container proves who it is before it can ask for anything:
 
-1. At first boot, `lever-agent` (baked into the image, run by `lever-agent init`, the container's first process) generates a
-   keypair **inside the container** — the private key never leaves it.
+1. At first boot, `lever-agent init` (the container's first process) generates a key pair **inside
+   the container**. The private key never leaves it.
 2. It enrols with the broker using a **one-shot bootstrap ticket** the host staged for exactly
-   this agent (single-latch: spent on first use, re-armed only by the host).
-3. The broker issues an mTLS client certificate whose **CN is the agent's identity** — `manager`
-   for the manager, the worker name for a worker.
+   this agent.
+3. The broker issues an mTLS client certificate whose **CN is the agent's identity**: `manager`
+   for the manager, the worker's name for a worker.
 
-From then on, every request the agent makes to the broker — minting, brokered tool calls,
-messaging — is authenticated by that certificate. There is nothing to steal that
-works anywhere else: the key is container-local and the identity is pinned.
+Every later request the agent makes to the broker is authenticated by that certificate. See
+[agent identity](/agent-identity/) for renewal.
 
 ## Tokens: minting
 
-A capability token is a signed structure (Ed25519, verified offline by the broker and
-re-verifiable by first-party tools) naming: the **tool**, the **operation**, the agent it is
-**bound to**, optional **constraints**, and the issue **epoch**. It is not a bearer secret that
-works for anyone: it only works over the mTLS session of the agent it names, so leaked token
-text is useless without that container's private key. Its lifetime (`broker.grant_ttl`, default
-`24h`) is a backstop, not the real control — every call re-checks the epoch and revocation
-state, so revocation cuts access immediately regardless of TTL.
+A capability token is signed by the broker (Ed25519) and names the **tool**, the **operation**, the
+agent it is **bound to**, optional **constraints** and the issue **epoch**. It works only over the
+mTLS session of the agent it names. It expires after `broker.grant_ttl` (default `24h`), and every
+call also checks the epoch and the revocation state, so a revocation does not wait for the expiry.
 
-Agents mint through the **`lever-capability`** MCP tool (available in every agent container):
+Agents mint through the **`lever-capability`** MCP server, which every agent container has
+([its other tools](/tools/#levers-own-agent-tools) mint nothing):
 
-- `request {tool, op}` — mint bound to self. The broker's **obtain policy** — the `obtain:` lists
-  you wrote in `lever.yaml` — decides whether *this* agent may have *this* capability. The result
-  text is the token.
-- `delegate {tool, op, to}` — mint bound to *another* agent, to hand off. Gated by the
-  delegator's `delegate:` list; a delegated token is strictly narrower than what the delegator
-  holds, and extra `key=value` arguments become constraints baked into the token.
+- `request {tool, op}` mints a token bound to the caller. The agent's `obtain:` list in
+  `lever.yaml` decides whether it may have it. The result text is the token.
+- `delegate {tool, op, to}` mints a token bound to *another* agent, to hand off. The caller's
+  `delegate:` list decides which capabilities it may mint and for whom. The caller need not hold
+  the capability itself.
 
-The same server has the agent's other broker calls, none of which mints or widens a capability:
-`directive_consume`, `directive_check` and `directive_preview` ([operator
-directives](/operator-directives/)); `message_verify {ref}`, which asks the broker who wrote a
-message; and `chat_rooms`, `chat_send {room, text, reply_to, files}` and `chat_history {room}`
-([messages agents start](/remote-access/#messages-agents-start), [files in the
-chat](/remote-access/#files-in-the-chat)). While files are off, `chat_send` with `files` refuses with
-`off`.
+With both, extra `key=value` arguments become constraints fixed in the token. Nobody can change a
+token after it is minted.
 
-Two **gate grains** exist for an `external: true` tool (`gate:` in the tool's config entry); a
-broker-supervised first-party tool is always fine-gated:
+An `external: true` tool has one of two **gate grains** (`gate:` in its config entry). A first-party
+tool is always `fine`.
 
-- `coarse` — one capability covers the whole tool. Mint requests are coerced to `op: "*"`; any
-  operation passes. Right for personal external servers where per-verb control adds nothing.
-- `fine` (default) — the token names one operation, and `allowed_values` constraints can pin
-  parameters at mint time (e.g. a `db` capability valid only for `table: users`). The broker
-  chooses the required operation **server-side**, so a coarse `"*"` token can never widen a
-  fine-gated tool.
+- `coarse`: one capability covers the whole tool. Mint requests become `op: "*"`, and any operation
+  passes.
+- `fine` (default): the token names one operation, and `allowed_values` can pin parameters when it
+  is minted (for example a `db` capability valid only for `table: users`). A `"*"` token does not
+  pass for a fine-gated tool.
 
 ### Limiting a grant to values: one tool for several templates
 
 A grant may list the values its holder's tokens are limited to, so a single tool serves several agents
-or templates, each held to its own repositories, projects or tables:
+or templates, each held to its own repositories, projects or tables. Only the grants are shown here;
+a template has [other required keys](/reference/config/):
 
 ```yaml
 templates:
-  - name: leuropeo
+  - name: site
     obtain:
-      - {tool: github, op: push, values: {repo: [stevegeek/leuropeo-app]}}
-  - name: other
+      - {tool: github, op: push, values: {repo: [your-org/site]}}
+  - name: api
     obtain:
-      - {tool: github, op: push, values: {repo: [stevegeek/other-app]}}
+      - {tool: github, op: push, values: {repo: [your-org/api]}}
 ```
 
-For each key listed, a token minted with that grant must carry that constraint with one of the values; a
-request that leaves the key out, or names another value, is refused (`the grant of ... does not allow`),
-since a token without the constraint would allow any. A grant with no `values` is limited only by the
-tool's own `allowed_values`, as before. The limit also holds for a token a delegator mints for such an
-agent. A template the manager may spawn must hold no more than the manager does: where the manager's
-grant lists values, the template's must list the same key with some of them. If the operation declares its
-`params`, the keys must be among them (a coarse tool declares none, so there a key nothing ever
-carries makes the token unusable, which is safe). List a `(tool, op)` once per agent when you use values.
+- For each key listed, a token minted with that grant must carry that constraint with one of the
+  values. A request that leaves the key out, or names another value, is refused
+  (`the grant of ... does not allow`).
+- A grant with no `values` is limited only by the tool's own `allowed_values`.
+- The limit also holds for a token another agent delegates to the holder.
+- A template the manager may spawn must hold no more than the manager does: where the manager's
+  grant lists values, the template's must list the same key with some of them.
+- If the operation declares its `params`, the keys must be among them. A coarse tool declares none,
+  so there a key that no call carries makes the token unusable.
+- List a `(tool, op)` once per agent when you use values.
 
 ## Using a token: calling a brokered tool
 
-Brokered tools are MCP servers the broker fronts over mTLS at `/mcp/<name>/`: your own external
-servers, and the first-party tools lever ships, such as [`github`](/github-tool/) (op `push`, and the opt-in `fetch`, `pr_open`, `pr_status`,
-`pr_merge`, `release`, `tags`, `ci_runs`, `ci_log` and the `issue_*` operations),
-[`whisper`](/whisper-tool/) (`transcribe`) and [`tts`](/tts-tool/) (`voices`). To call a
-gated operation, the agent passes the token as an extra **`_capability`** string argument on the
-tool call (the broker advertises this argument in every tool schema). The broker then:
+The broker fronts each brokered tool, yours and [the ones lever ships](/tools/), at `/mcp/<name>/`.
+The agent passes the token as an extra **`_capability`** string argument on the tool call; the broker
+adds this argument to every tool's schema. The broker then:
 
 1. authenticates the caller's certificate,
-2. verifies the token — signature, expiry, epoch, tool/op match, **bound-to matches the caller
-   CN**, constraints satisfied,
-3. **strips `_capability`** and proxies the call — external servers never see tokens; first-party
-   tools receive the token plus a forge-proof caller header so they can independently re-verify,
+2. verifies the token: signature, expiry, epoch, tool and operation, that it is bound to the caller,
+   and its constraints,
+3. removes `_capability` and forwards the call. External servers never see tokens. First-party
+   tools receive the token and check it again,
 4. writes a `broker.decision` line (allow or deny, with the reason) to `.lever-state/broker.log`.
 
-**The tool is told who is calling.** On every call the broker sets three request headers itself (after
-removing any an agent sent): `X-Lever-Agent` (the calling agent's name), `X-Lever-Template` (its template,
-when it was spawned from one) and `X-Lever-Workspace` (the host path of its workspace; the instance tree
-for the manager). A first-party, an external and a service-host tool all get them, so one tool can act for
-the agent calling it (for example, pick that agent's own folder) instead of needing one instance per
-project. They say who is calling; the token still decides what the call may do. A tool should trust them
-only when the call comes from the broker (first-party tools check the broker's secret header as for
-`X-Lever-Caller`; keep an external tool's port reachable by the broker only). Note that the workspace header tells a
-third-party tool the agent's host path, and so the host's layout.
+**When a call is refused** the agent gets a bare `forbidden` (HTTP 403). The reason, such as
+`missing capability`, an expired token or a wrong binding, is only in `broker.log`. The agent's fix is
+to mint a new token, attach it and try again; if that fails too, read the log. A refused `request` or
+`delegate` does tell the agent the reason.
 
-A denial reads `missing capability` (no token attached — mint one and attach it) or names the
-policy reason (not granted, expired, wrong binding). Agents re-mint on an expiry-shaped denial;
-tokens are cheap, and the grant policy — not the token — is what persists.
+**The token passes through the model's context**, and so through transcripts and logs. That is safe:
+it works only with the private key of the container it is bound to. A leaked token shows which tool
+and operation an agent was granted, and gives no authority.
 
-**The token deliberately rides through the LLM.** Because `_capability` is a tool-call argument,
-the token text passes through the model's context window, transcripts, and logs. This is safe
-because tokens are **CN-bound**: the broker only accepts one over the mTLS session of the agent it
-names. Token text that leaks through a transcript, a log file, or a prompt-injection exfiltration
-is inert without that container's private key, which never leaves the container. A leaked token
-reveals metadata (which tool/op an agent was granted), not authority.
+**The tool is told who is calling.** On every call the broker sets three request headers itself,
+after removing any the agent sent:
+
+| Header | Value |
+|---|---|
+| `X-Lever-Agent` | the calling agent's name |
+| `X-Lever-Template` | its template, when it was spawned from one |
+| `X-Lever-Workspace` | the host path of its workspace; the instance tree for the manager |
+
+First-party and external tools get them, so one tool can act for the agent that calls it (for example,
+pick that agent's own folder). A [service host](/service-hosts/) gets them too, but does not pass them
+on to the MCP servers behind it. They say who is calling; the token still decides what the call may do.
+A tool should trust them only when the call comes from the broker: first-party tools check the
+broker's secret header, and you should keep an external tool's port reachable by the broker only. The
+workspace header tells a third-party tool a path on your host.
 
 ## Operator directives are not a capability grant
 
 [Operator directives](/operator-directives/) authenticate *who is asking*; they do not widen
 *what the agent may do*. A consumed directive returns an action descriptor, and the agent still
-mints and calls through the path above under the same `obtain:`/`delegate:` policy.
+mints and calls under the same `obtain:` and `delegate:` lists.
 
 ## The LLM as a capability
 
-An agent's own model access is a capability too: every agent, the manager included, holds only
-a `capability(llm)` token (auto-granted as `obtain: [{tool: llm, op: generate}]`), carried as its
-`ANTHROPIC_AUTH_TOKEN`. The broker's `/llm` endpoint verifies and strips it, injects the real
-credential **host-side**, and streams to the fixed upstream. The real credential is in no
-container. A renewal sidecar re-mints the token before expiry.
-
-By default that fixed upstream is `https://api.anthropic.com`; set `broker.llm_upstream` to point
-`/llm` at an LLM proxy that speaks the Anthropic Messages API instead (logging, caching,
-a compliance boundary, etc). The security properties are unchanged: the broker still injects the
-real credential host-side and strips the capability token before forwarding. `llm_upstream` is a
-host-side config value the agent can never influence, and the jail still only ever talks to the
-broker.
+An agent's model access is a capability too. Every agent, the manager included, holds only a
+`capability(llm)` token, granted automatically and renewed before it expires. The broker's `/llm`
+endpoint verifies and strips it, adds the real credential on the host, and streams to the upstream:
+`https://api.anthropic.com`, or the proxy you name in
+[`broker.llm_upstream`](/reference/config/). The real credential is in no container.
 
 ### Who pays: a Console key or a subscription
 
-Set exactly one of the two under `broker:`. Both are `0600` files the broker reads on the host, and
-neither reaches an agent. `egress: closed`, token budgets, the usage ledger and `lever revoke` work the same
-with either.
+Set exactly one of the two under `broker:`. Both are `0600` files the broker reads on the host.
+`egress: closed`, token budgets, the usage ledger and `lever revoke` work the same with either.
 
 | | `api_key_file` | `oauth_token_file` |
 |---|---|---|
@@ -162,37 +147,32 @@ with either.
 
 ## Revocation
 
-Three independent handles, all host-side:
+All of these act on the host:
 
-- **Expiry** — the backstop: tokens die on their own after `broker.grant_ttl` (default `24h` —
-  session-scale on purpose, because the per-call revocation check below is the real cut).
-- **`lever revoke <agent>`** — cuts that agent off immediately (persisted, survives broker
-  restarts). Enforcement is by **caller identity at use time**, on every path a revoked agent could
-  act through *or observe from*: tool calls (brokered tools + `/llm` proxy), minting *and*
-  delegating (it can't hand a fresh token to a still-valid agent), messaging (send + inbox list), worker
-  dispatch/teardown/list and enrolment tickets (for the manager), tool-catalog listing, and cert
-  renewal — renew is refused, so the agent's existing cert simply expires and revocation is
-  terminal. A revoked agent gains nothing by re-minting, re-messaging, reconnecting, or enumerating.
-  (Removing a worker from the config is *not* revocation — see the
-  [operations guide](/operations/#changing-config-on-a-running-instance) for cutting off a removed worker.)
-- **`lever broker bump-epoch`** — raise the epoch floor and every outstanding token dies at once.
-- **Purge** — `lever worker purge` (and a recycle) cuts off the certificates of the record it
-  deleted: from then on every client certificate of that name issued before the purge is refused on
-  every jail route and its unspent enrolment tickets are dropped, so a copy of the old agent's key,
-  certificate or staged ticket carries nothing, while the name enrols afresh at its next start. Unlike `lever revoke`, the name stays usable. The cutoff is kept
-  in `.lever-state/revocation.json`. A delete that fails or is not confirmed leaves the certificates
-  alone, since the record may still be resumed.
-- **Destroy** — `lever agent destroy` (and `lever-manager agent destroy`) ends a
-  [spawned agent](/operations/#spawned-agents): it drops the agent's grants from the policy, then
-  revokes its name as `lever revoke` does, before it touches the workspace or the record. A
-  revocation that is not saved stops the destroy. The name is never drawn again, so nothing the
-  agent held ever names another agent. A spawned agent's grants are its template's, added to the
-  policy when it is spawned and dropped when it is destroyed; a `delegate` to `template:<name>`
-  holds only for that template's active agents, and the manager's only for those it spawned.
+- **Expiry.** A token dies after `broker.grant_ttl`.
+- **`lever revoke <agent>`** cuts that agent off at once, and the cut survives a broker restart. It is
+  enforced by the caller's identity on every path: tool calls and `/llm`, minting and delegating,
+  messages, worker dispatch, teardown and listing, enrolment tickets, tool listing and certificate
+  renewal. Removing a worker from the config is *not* a revocation: see
+  [operations](/operations/#changing-config-on-a-running-instance).
+- **`lever broker bump-epoch`** makes every outstanding token of every agent invalid at once.
+- **`lever worker purge`** (and a recycle) cuts off the certificates of the record it deleted: every
+  client certificate of that name issued before the purge is refused, and its unspent enrolment
+  tickets are dropped. Unlike after `lever revoke`, the name stays usable and enrols afresh at its
+  next start. A delete that fails or is not confirmed leaves the certificates alone, since the record
+  may still be resumed.
+- **`lever agent destroy`** (and `lever-manager agent destroy`) ends a
+  [spawned agent](/operations/#spawned-agents). It drops the agent's grants and revokes its name
+  before it touches the workspace or the record; a revocation that is not saved stops the destroy.
+  The name is never used again.
+
+A spawned agent's grants are its template's, from its spawn until it is destroyed. A `delegate` to
+`template:<name>` holds only for that template's active agents, and the manager's only for those it
+spawned.
 
 ## Teaching agents the flow
 
-Agents don't know any of this innately. `lever init` scaffolds **operator skills** into your
-instance tree — SKILL.md files that teach the manager (and each worker) the mint-then-attach flow,
-how to read denials, and when to stop and ask the operator. Run it once per instance and re-run
-after upgrades; see [getting started §4](/getting-started/first-run/#4-scaffold-the-operator-skills-lever-init).
+Agents do not know any of this by themselves. `lever init` writes **operator skills** into your
+instance tree: SKILL.md files that teach the manager and each worker to mint and attach a token, to
+read refusals, and to know when to ask the operator. Run it once per instance, and again after an
+upgrade; see [getting started](/getting-started/first-run/#4-scaffold-the-operator-skills-lever-init).

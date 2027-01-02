@@ -12,26 +12,20 @@ goes only to your host, never to a cloud speech service. Part of [tools](/tools/
 
 ## What it does
 
-For each part of a message the page reads aloud, the remote proxy sends the text to the tool's
-Unix socket (`-speak-socket`, the same path as `remote.voice.speak_socket`). The tool runs
+For each part of a message the page reads aloud, the remote proxy sends the text to the tool's Unix
+socket (`-speak-socket`), not through the broker. The tool runs
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)'s `sherpa-onnx-offline-tts` once, as its
 child, with a speech model from lever's pinned table, and answers the audio as WAV. The default
-model is Kokoro v1.0 (`kokoro-multi-lang-v1_0`: lever offers its 28 English voices, American and
-British, such as `bf_emma` and `bm_george`).
-
-The socket is not reached through the broker. It is `0600` in a private `0700` directory, so only
-processes of your user can connect. There is no long-running engine and no TCP port: nothing
-listens but the socket and the tool's MCP backend.
+model is Kokoro v1.0, with 28 English voices.
 
 **The guarantees:** text and audio are never stored or logged. The jail cannot reach the socket,
-and the engine has no port. The tool runs the engine only with model files unpacked from an archive whose size and
-sha256 match lever's table, each unchanged since, and only from a program file that no one but you or root can change. The
-engine gets a reduced environment and no stdin, and its output is discarded (it prints the text it
-speaks).
+and the engine has no port. The tool runs the engine only with model files unpacked from an archive
+whose size and sha256 match lever's table, each unchanged since, and only from a program file that no
+one but you or root can change. The engine gets a reduced environment and no stdin, and its output is
+discarded (it prints the text it speaks).
 
 **For agents** the tool offers one read-only MCP operation, `voices` (the model, its voices and the
-default). The broker needs a tool to register at least one operation; `voices` gives an agent
-nothing to speak with, and no agent can call it without an `obtain` grant.
+default). It gives an agent nothing to speak with, and needs an `obtain` grant like any other.
 
 ## Requirements
 
@@ -41,11 +35,9 @@ nothing to speak with, and no agent can call it without an `obtain` grant.
   `piper-en_GB-alba-medium`, the shared English lexicon included, and as much again while `lever
   voice fetch` unpacks it (the archives are 350 MB and 67 MB, and the lexicon 6 MB). The engine
   runs on the CPU.
-- sherpa-onnx 2.0 or later (2.0.1 is what lever was checked with). 2.0 dropped espeak-ng: a model
-  now reads text only through pronunciation lexicons, which lever passes. A 1.x release refuses
-  these arguments ("Errors in config!"). The tool speaks a short probe text with the program and
-  model before it serves, and reports itself not ready, with the reason in its log, if that fails.
-  An older sherpa-onnx is the usual cause.
+- sherpa-onnx 2.0 or later (lever was checked with 2.0.1). A 1.x release refuses lever's arguments
+  ("Errors in config!"). The tool speaks a short probe text before it serves, and reports itself not
+  ready, with the reason in its log, if that fails; it tries again a minute later.
 - Install the tool with `make install`. Releases ship it for darwin and linux.
 - [Remote access](/remote-access/) with the chat page and `remote.voice` on (read-aloud is part of
   it).
@@ -70,27 +62,25 @@ A static build (`BUILD_SHARED_LIBS=OFF`) is one file. With a shared build or a p
 keep the program with its `lib/` directory, for example under `/opt/sherpa-onnx/`, owned by root,
 and point `-server` at `/opt/sherpa-onnx/bin/sherpa-onnx-offline-tts`. Check it with
 `sherpa-onnx-offline-tts --help`. The tool checks the program file and its directory, not the
-libraries next to it: keep `lib/` as safe from other users as the program. The tool resolves the program's real path once at start and
-refuses it if it later resolves to another file; restart the tool (`lever reload`) after an
-upgrade.
+libraries next to it: keep `lib/` as safe from other users as the program. Run `lever reload` after
+an upgrade: the tool refuses a program path that resolves to another file than at its start.
 
 ### A CPU-only Linux host
 
-The engine always runs on the CPU, so a headless Linux host with no GPU needs nothing more. On
-x86-64 Linux, sherpa-onnx's prebuilt `linux-x64` archive from its GitHub releases, the PyPI
-`sherpa-onnx-bin` program and a build from source as above all work; pick 2.0 or later.
+The engine always runs on the CPU, so a host with no GPU needs nothing more.
 
-**Expected latency.** Measured with sherpa-onnx 2.0.1 (the PyPI `sherpa-onnx-bin` x86-64 Linux
-program) on an AMD Ryzen 9 9950X, best of three runs with lever's arguments. With
-`kokoro-multi-lang-v1_0` and voice `bf_emma`, a 41-character sentence (2.3 s of audio) took 1.9 s
-with the default 2 threads and 1.8 s with 4, and a 207-character paragraph (10.9 s of audio) took
-3.7 s and 2.9 s. With `piper-en_GB-alba-medium` the same took 1.1 s and 1.6 s on 2 threads. About a
-second of each Kokoro run is loading its two lexicons, which the engine does on every run. An older
-6-core Intel CPU is slower per core: expect two to three times these times, still about as fast as
-the audio plays and well inside the 2-minute bound of one run. On a host with cores to spare,
-raise `-threads` to 4. This was not measured on such a host.
+**Expected latency.** Measured with sherpa-onnx 2.0.1 on an AMD Ryzen 9 9950X, best of three runs:
 
-## 1. Configure the tool
+| Model, threads | 41 characters (2.3 s of audio) | 207 characters (10.9 s of audio) |
+|---|---|---|
+| `kokoro-multi-lang-v1_0`, 2 (default) | 1.9 s | 3.7 s |
+| `kokoro-multi-lang-v1_0`, 4 | 1.8 s | 2.9 s |
+| `piper-en_GB-alba-medium`, 2 | 1.1 s | 1.6 s |
+
+An older 6-core Intel CPU is slower per core: expect two to three times these times, still about as
+fast as the audio plays. This was not measured on such a host. With cores to spare, raise `-threads`.
+
+## Configure the tool
 
 ```yaml
 broker:
@@ -116,7 +106,7 @@ remote:
 
 The broker adds `-backend` and `-admin` itself. Every other setting is a flag in `command`. Lever
 recognises the tool by its program's base name, `lever-tool-tts` (also behind an `env` prefix), or a
-command that takes `-speak-socket`, and reads these flags only in its command:
+command that takes `-speak-socket`:
 
 | Flag | Required | Meaning |
 |---|---|---|
@@ -128,89 +118,72 @@ command that takes `-speak-socket`, and reads these flags only in its command:
 | `-speed` | no | Speaking rate, `0.5` to `2.0`. Default `1`, the model's own pace. |
 | `-threads` | no | CPU threads of one run, `1` to `16`. Default `2`. |
 | `-max-chars` | no | The longest text of one request, in characters, `100` to `2000`. Default `600`. The page splits a message into parts of at most this many. |
-| `-speak-socket` | yes | Absolute path of the speech socket, outside the tree, at most 103 bytes. Its directory must be yours and private (`0700`); the tool creates it when it is missing. `remote.voice.speak_socket` must be the same path, and it must not be a dictation socket. |
+| `-speak-socket` | yes | Absolute path of the speech socket, outside the tree, at most 103 bytes. Its directory must be yours and private (`0700`); the tool creates it when it is missing. `remote.voice.speak_socket` must be the same path, and it must not be a dictation socket or another tts tool's. |
 | `-name` | no | Tool name. Default `tts`. It must equal the `name` in the config. |
 
-Config load checks each of these (the model and voice against lever's table, the numbers against
-their ranges) and refuses the program, the models and the socket inside the tree. The voices lever
-offers of `kokoro-multi-lang-v1_0` are its English ones, with the speaker ids the model records:
-`af_alloy`, `af_aoede`, `af_bella`, `af_heart`, `af_jessica`, `af_kore`, `af_nicole`, `af_nova`,
-`af_river`, `af_sarah`, `af_sky`, `am_adam`, `am_echo`, `am_eric`, `am_fenrir`, `am_liam`,
-`am_michael`, `am_onyx`, `am_puck`, `am_santa` (American, ids 0 to 19) and `bf_alice`, `bf_emma`,
-`bf_isabella`, `bf_lily`, `bm_daniel`, `bm_fable`, `bm_george`, `bm_lewis` (British, ids 20 to 27).
-Its other voices (Spanish, French, Hindi, Italian, Japanese, Portuguese, Chinese) are not offered.
+Config load checks each of these, and refuses the program, the models and the socket inside the tree.
 
-**How text is read.** sherpa-onnx 2.x turns a word into speech only through its lexicons, and skips
-a word it finds in none of them. Each voice gets sherpa-onnx's separate English lexicon
-(`lexicon-en-us.txt`, which has inflected forms and common technical words) and then its accent's
-own lexicon from the model (`lexicon-gb-en.txt` or `lexicon-us-en.txt`), which wins where both
-have a word. Before the engine sees the text, the tool rewrites what would still be skipped:
-numbers become words ("3.5%" is "three point five percent", "1st" is "first", a version's
-"1.0.2" is "one point zero point two"); a word in no lexicon is split where its case changes
-("GitHub" is "Git Hub") and any part still unknown is spelled letter by letter ("PRs" is "p r s",
-"gofmt" is "g o f m t"); and symbols other than sentence punctuation become spaces (a branch
-name's "/" and "-"). Names the lexicons lack are therefore spelled, not guessed.
+**Voices.** Of `kokoro-multi-lang-v1_0` lever offers the English voices only:
 
-## 2. Fetch the model
+- American: `af_alloy`, `af_aoede`, `af_bella`, `af_heart`, `af_jessica`, `af_kore`, `af_nicole`,
+  `af_nova`, `af_river`, `af_sarah`, `af_sky`, `am_adam`, `am_echo`, `am_eric`, `am_fenrir`,
+  `am_liam`, `am_michael`, `am_onyx`, `am_puck`, `am_santa`
+- British: `bf_alice`, `bf_emma`, `bf_isabella`, `bf_lily`, `bm_daniel`, `bm_fable`, `bm_george`,
+  `bm_lewis`
+
+**How text is read.** sherpa-onnx speaks only words in its lexicons and skips the rest, so the tool
+rewrites those first. Numbers become words ("3.5%" is "three point five percent", a version's
+"1.0.2" is "one point zero point two"). A word in no lexicon is split where its case changes
+("GitHub" is "Git Hub"), and any part still unknown is spelled letter by letter ("gofmt" is "g o f m
+t"). Symbols other than sentence punctuation become spaces.
+
+## Fetch the model
 
 ```sh
 lever voice fetch kokoro-multi-lang-v1_0
 lever voice fetch                  # the whisper tool's model, and the tts tool's
 ```
 
-sherpa-onnx publishes each model as one archive among the assets of its
-[`tts-models` release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models): the ONNX
-model, its tokens, Kokoro's voice file and lexicons (the archives still carry espeak-ng's data,
-which 2.x does not use). The English lexicon both models use, `lexicon-en-us.txt`, is a separate
-asset of the same release. Lever pins the URL, size and sha256 of the archive and of that file (as
-GitHub records them for the asset) and downloads them only from `github.com` and GitHub's
-release-asset hosts. It keeps a download only if its size and sha256 match, and then unpacks the
-archive into `<models>/<model>/`: directories (`0700`) and regular files (`0600`) only, from below
-the archive's top directory, and places the lexicon beside it (`0600`). A link, a device or a path
-outside that directory refuses the whole archive, and so does one without the files sherpa-onnx
-needs. Lever writes a manifest there with the size and sha256 of every file, and deletes the
-archive.
+The download is sherpa-onnx's archive of the model and its English lexicon, from
+[GitHub](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models). Lever keeps them only if
+their size and sha256 match its table, unpacks the archive into `<models>/<model>/`, writes a manifest
+of every file there, and deletes the archive. If sherpa-onnx uploads an archive again, `lever voice
+fetch` refuses it until a lever release pins the new one; a model already fetched keeps working. With
+no tts tool configured, it downloads into `.lever-state/voice-models/`; point `-models` at that
+absolute path.
 
-If sherpa-onnx uploads a model's archive again, its sha256 changes and `lever voice fetch` refuses
-it until a lever release pins the new one; a model already fetched keeps working.
+Neither the tool nor the proxy ever downloads a model. Before every run the tool checks the program
+and the model, and refuses a file in the model's directory that changed or was added. That guards
+against a damaged, partial or changed model, not against a program running as you, which could
+rewrite the manifest too. A model fetched later is picked up at the next request.
 
-Neither the tool nor the proxy ever downloads a model. Before every run the tool checks the
-program and the model: every file in the model's directory must be one the manifest lists, of
-its size and sha256, so a file changed or added there is refused. The manifest itself is trusted
-as lever wrote it: it guards against a damaged, partial or changed model, not against a program
-running as you, which could rewrite the manifest too (as it could replace the engine itself). It hashes the files again whenever the metadata (inode, size, times, owner, mode) of
-anything in that directory changed since its last full check, so a model fetched later, or
-replaced, is checked at the next request. With no tts tool configured, `lever voice fetch` downloads into
-`.lever-state/voice-models/`; point `-models` at that absolute path.
+Then run `lever reload` and `lever doctor`. Beside the tool's own row:
 
-Then run `lever reload` and check `lever doctor`: the tool's own row, and the `tts tool` and
-`tts model` rows. `tts tool` asks the speech socket for its health (not running, not ready, or
-ready with the model, voice and limits); `tts model` checks every file of the `-model` in
-`-models` against the manifest of its verified archive, and that no other file is there. With `read_aloud: server` they check the tool
-that serves `remote.voice.speak_socket`; otherwise the first tts tool in `broker.tools`. The `voice`
-row says which read-aloud the chat page uses.
+| Row | What it checks |
+|---|---|
+| `tts tool` | asks the speech socket: not running, not ready, or ready with the model, voice and limits |
+| `tts model` | every file of the `-model` in `-models` against its manifest, and that no other file is there |
+| `voice` | says which read-aloud the chat page uses |
+
+Without `read_aloud: server`, the first two are about the first tts tool in `broker.tools`.
 
 ## How a request runs
 
-1. The page cleans the message for speech (markdown removed, a code block read as "code block
-   skipped", a link as its text or host name), splits it into parts of whole sentences, the first
-   one short so the voice starts soon, and asks for one part at a time, the next while one plays.
-2. The proxy checks the login, the request and the limits ([below](#limits)), then posts the text to
-   the socket.
+1. The page cleans the message (no markdown, no code blocks), splits it into parts of whole sentences
+   and asks for one part at a time.
+2. The proxy checks the login, the request and the [limits](#limits), then posts the text to the
+   socket.
 3. The tool cleans the text again: control and format characters and angle brackets become spaces,
-   and no part starts with `-`. The text also goes to the engine after `--`, which ends its
-   options, so it is never read as one. It refuses an empty text,
-   one over `-max-chars` and a voice the model lacks.
-4. It runs `sherpa-onnx-offline-tts` once, with a private output directory under `-models`, reads
-   the WAV it wrote (16-bit PCM, mono, at the model's rate), deletes the directory, and answers a
-   WAV it writes itself from those samples. Nothing else of the engine's file goes on.
+   and no part can be read as an option of the engine. It refuses an empty text, one over
+   `-max-chars`, one that grows past four times `-max-chars` once numbers and unknown words are
+   written out, and a voice the model lacks.
+4. It runs the engine once, with a private output directory under `-models`, deletes the directory,
+   and answers a WAV it writes itself from the samples.
 
-One run at a time. A run gets 2 minutes; a request whose page went away kills its run. On Linux
-the run also dies with the tool when the tool is killed; on macOS a run left behind by a tool killed
-hard ends by itself when its one text is spoken, and a later start removes its output directory
-once it is ten minutes old.
+One run at a time, of at most 2 minutes. A request whose page went away kills its run. On Linux the
+run also dies with a tool that is killed; on macOS it ends by itself when its text is spoken.
 
-The tool writes one line per request to `tool-logs/tts.log`: the length, the voice, the outcome and
+The tool writes one line per request to `.lever-state/tool-logs/tts.log`: the length, the voice, the outcome and
 the latency. Never the text.
 
 ## Limits
@@ -226,7 +199,7 @@ read-aloud at all.
 
 | Who | Reaches | Why |
 |---|---|---|
-| The remote proxy | the speech socket | It runs as your user. It checks, before each request, that the socket's directory is private and yours. |
+| The remote proxy | the speech socket | It runs as your user; the socket is `0600`. It checks, before each request, that the socket's directory is private and yours. |
 | Agents | the tool's MCP backend, through the broker only | The broker forwards `/mcp/tts/` with the tool secret. The tool offers only `voices`, read-only, and only with a capability. |
 | Agents | not the socket, not the engine | The jail reaches no host Unix socket, config load refuses the socket path inside the tree, and the engine has no port. |
 | Agent text | the engine, as plain text | Bounded, cleaned, never markup, never an option. The engine gets no path in the tree (its files are outside it) and is not expected to use the network, but it is not sandboxed: it runs as your user. Install a sherpa-onnx you trust. |

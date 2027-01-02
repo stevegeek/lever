@@ -8,9 +8,9 @@ hero:
     src: /assets/logo.png
     alt: Lever
   tagline: >-
-    Lever seals your agents inside a jail with no path to your host, your
-    secrets, or your network. A host-side broker then grants and gates every
-    capability they get: which tools, which operations, which credentials.
+    Lever seals your agents inside a jail with no path to your secrets or your
+    local network. A broker on the host then grants and gates what they get:
+    which tools, and which operations.
   actions:
     - theme: brand
       text: Get started
@@ -21,14 +21,14 @@ hero:
 features:
   - title: Containment, not trust
     details: >-
-      The container runtime and every agent run inside one isolated
-      machine with rootless podman and an egress allowlist. Host secrets and the
-      LAN simply aren't reachable; the broker stays host-side, outside the jail.
+      The container runtime and every agent run inside one VM. Host secrets and
+      the LAN are not reachable from it, and of the host's ports only those you
+      allow. The broker stays outside the jail.
   - title: The key never lands in the container
     details: >-
-      By default the broker holds the real model key and injects it host-side;
-      agents carry only a scoped, identity-bound, revocable capability token. A
-      compromised agent leaks nothing reusable.
+      The broker holds the real model key and adds it to each call on the host.
+      An agent carries only a token bound to its own identity, which you can
+      revoke and nobody else can use.
   - title: Per-agent capability gating
     details: >-
       Each agent reaches MCP tools through a broker that enforces, per verified
@@ -36,30 +36,19 @@ features:
       pinned at mint time.
 ---
 
-Lever runs fleets of coding agents under containment. Every agent is a
-rootless podman container inside one isolated VM with no host filesystem
-access beyond the project tree, no ambient authority, and an egress allowlist.
-A **capability broker** stays on the host, outside the jail, and mediates
-everything that crosses it (the agents' credentials, their tool calls and
-their messages), so the real model key never lands in a container;
-`egress: closed` seals the jail to the broker alone.
+Lever runs coding agents under containment. Each is a rootless podman container
+inside one VM that sees only your project tree of the host's files. A
+**capability broker** on the host, outside the jail, mediates the agents'
+credentials, tool calls and messages. The public internet is open to agents by
+default; `egress: closed` leaves them only the broker.
 
-A fleet is a **manager** agent with the whole project tree as its workspace and
-broker-granted authority to orchestrate the others, plus **worker** agents each
-confined to a subtree with narrower tool grants.
-
-You talk to them in **rooms**, with other people too, from a web page that also
-shows each agent's live output, a terminal, and buttons to start and stop
-agents; see [what Lever is](/introduction/#what-you-can-do-from-the-web-page).
+You talk mainly to a **manager** agent, which works in the whole project tree and
+dispatches **workers**, each confined to one subdirectory and to its own tool
+grants. A web page gives you rooms with all of them and with other people, each
+agent's live output, a terminal, and buttons to start and stop agents; see
+[what Lever is](/introduction/#what-you-can-do-from-the-web-page).
 
 **Platforms:** macOS on Apple Silicon with [OrbStack](https://orbstack.dev), or
-Lima (macOS `vz`, Linux QEMU/KVM; Lima >= 2.0.0, checked at bring-up). The
-Linux/Lima path is validated end-to-end. `lever stop` -> `lever start` resumes the manager conversation; if the resume fails, lever keeps the record, and `lever start --fresh` is how you start a new one.
-`remote:` loads on both backends; on Lima it is not yet live-validated (see the
-[remote access guide](/remote-access/#lima)).
-
-Prebuilt `lever`, `lever-tool-github`, `lever-tool-whisper` and `lever-tool-tts` binaries ship per release
-(darwin/linux, amd64/arm64). The agent image is built
-with Docker, on the host or on a build machine that ships it as a `docker save`
-archive (`image_tar`), in which case the deploy host needs no Docker. See
+macOS and Linux with [Lima](https://lima-vm.io) 2.0.0 or later. Start with
+[what you need](/getting-started/#prerequisites), then
 [install](/getting-started/install/).

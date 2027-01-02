@@ -22,32 +22,38 @@ Validated (by hand or by an automated gate):
   against Lever's runtime (OrbStack).
 - Container boot enrols the agent and registers the broker tools over mTLS.
 - Mid-session leaf rotation: the agent's leaf is renewed every 12h and every long-lived broker
-  client re-reads it per handshake ([§6.3](/security-model/credentials/), [agent identity](/agent-identity/)).
-- `lima` backend (`make test-lima-e2e`): the six `lever acceptance` checks under both egress
-  postures, guest port-forward suppression, idempotent closed re-bring-up, and teardown on a real VM;
-  and the manager read-only guard's guest-side live check against rootless keep-id containers
-  (namespace ownership as the check reads it and `lsns` as root reports it, a nested first process
-  refused, the tree mount's pins matched by mount root and inode, a directory moved in the guest
-  reported, one replaced on the host reported or followed by its mount (followed on 9p, read-only
-  kept)), on a Linux host (QEMU, 9p) so far; not yet run under vz/virtiofs; and every line of the
-  broker's and the tools' logs is in lever's log shape, with the test API key in none of them
-  ([§5.5](/security-model/config-trust/)).
+  client re-reads it per handshake ([§6.3](/security-model/credentials/), [agent
+  identity](/agent-identity/)).
+- The `lima` backend (`make test-lima-e2e`), on a real VM on a Linux host (QEMU, 9p) so far; not yet
+  run under vz/virtiofs:
+  - the six `lever acceptance` checks under both egress postures, guest port-forward suppression,
+    idempotent closed re-bring-up, and teardown;
+  - the manager read-only guard's guest-side live check against rootless keep-id containers:
+    namespace ownership, a nested first process refused, the tree mount's pins matched by mount root
+    and inode, a directory moved in the guest reported, and one replaced on the host reported or
+    followed by its mount (followed on 9p, read-only kept);
+  - every line of the broker's and the tools' logs is in lever's log shape, with the test API key in
+    none of them.
 
 Not validated:
 
-- `templates[].egress: closed` and a spawn's `--input` in a VM: the stack e2e (`tools/test/lima-stack-e2e.sh`) checks
-  them. Its checks of the seal, of `/llm`, of suspend and resume, of failing rules and of the read-only
-  input have passed in a Lima VM; those of the container's capabilities, raw packets, `AF_VSOCK`, the input's
-  modes and a running agent whose template closes have not been run. The ruleset itself is loaded and read back with the real
-  iptables in a throwaway network namespace by the unit tests.
-- `workers[].egress: closed` in a VM. A closed worker's container is made and sealed by the same code as a closed
-  template's agent; the unit tests check that each start and resume of one goes through it.
+- Parts of `templates[].egress: closed` and of a spawn's `--input` in a VM. The stack e2e
+  (`tools/test/lima-stack-e2e.sh`) checks them. Its checks of the seal, of `/llm`, of suspend and
+  resume, of failing rules and of the read-only input have passed in a Lima VM; those of the
+  container's capabilities, raw packets, `AF_VSOCK`, the input's modes and a running agent whose
+  template closes have not been run. The unit tests load the ruleset and read it back with the real
+  iptables in a throwaway network namespace.
+- `workers[].egress: closed` in a VM. A closed worker's container is made and sealed by the same code
+  as a closed template's agent; the unit tests check that each start and resume of one goes through
+  it.
+- An agent started by the broker after a guest reboot, before the next `lever start`: nothing checks
+  the jail's egress chain there ([§2.2](/security-model/jail/)).
 - The in-container claude driving a first-party tool (`/mcp/db/`) end-to-end.
 - A running session's pickup of a rotated LLM bearer token (`ANTHROPIC_AUTH_TOKEN`):
   `renewOnce` rewrites `settings.json`, but Claude reads it once at startup.
 - A live acceptance check for the §4 isolation guarantee against a real agent start (sibling
-  subdirectories, a stray ancestor `.git`). The mechanism is
-  implemented; `lever acceptance` does not exercise it.
+  subdirectories, a stray ancestor `.git`). The mechanism is implemented; `lever acceptance` does
+  not exercise it.
 - The project-tree mount's allow side (exactly the chosen tree is present and nothing else), and
   the manager's MCP reachability.
 
@@ -68,8 +74,7 @@ Validated by hand on macOS + OrbStack (Apple Silicon). What was demonstrated:
   both IPv4 and IPv6); an egress allowlist then permitted one tool port and dropped the rest, and
   the rule also held for a rootless `--network=host` container; agents run under pasta, whose
   egress re-emerges on the same `OUTPUT` chain ([§4.3](/security-model/worker-isolation/)).
-- **The runtime runs inside the jail.** Rootless podman runs containers (native `overlayfs`); a rootless host-networked container obeys the egress allowlist.
-
+- **The runtime runs inside the jail.** Rootless podman runs containers (native `overlayfs`).
 
 > Validation was performed by checking reachability and file presence by size/permission, never by
 > printing secret contents.

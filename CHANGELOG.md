@@ -7,6 +7,13 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-beta.7] - 2027-01-02
+
+### Upgrade
+
+- Restart each instance (`lever stop && lever start`) and each hub's service. The agent images need no rebuild: the jail
+  ABI is still 45.
+
 ### Added
 
 - **One template's agents can run VMs.** `templates[].nested_virt: true` gives `/dev/kvm` to that template's agents and to

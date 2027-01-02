@@ -1139,7 +1139,7 @@ func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, 
 // instances it also returns their rows a person may see (of class past or
 // unverified too), whose sender is "remote:<instance>/<agent>". An
 // agent's read never takes this: what it is told is what the feed
-// delivered.
+// delivered, and with join.read_all the other current rows.
 func (b *Broker) readRoomShown(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) ([]msgstore.Message, bool, error) {
 	pg, err := b.readRoomPageWith(ctx, reader, room, before, limit, true)
 	return pg.msgs, pg.more, err
@@ -1208,8 +1208,12 @@ func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room 
 		am, forAgents, ok := b.acceptRow(id, m)
 		if ok && !forAgents && reader.Kind == rooms.KindAgent {
 			// A row of another instance reaches an agent's reads only as
-			// the feed delivered it to that agent.
+			// the feed delivered it to that agent, or with join.read_all
+			// marked as not sent to it.
 			am, forAgents = b.deliveredForeign(reader, am)
+			if !forAgents && b.readsAll(am) {
+				am.Tier, forAgents = tierNotSent, true
+			}
 		}
 		if !ok || !forAgents && (reader.Kind != rooms.KindUser || !foreign) {
 			// A row of class past or unverified, whatever tier

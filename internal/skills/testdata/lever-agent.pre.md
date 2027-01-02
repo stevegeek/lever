@@ -98,8 +98,10 @@ with no `request` mint:
   was said in the room since you joined it, newest first, with each
   message's `from` (a handle, an agent's name, or `<name>@<instance>` for
   someone of another instance), `kind` (agent, user or system) and a
-  person's `tier`. A message of another instance is there only if lever
-  delivered it to you, with the `tier` it was delivered with.
+  person's `tier`. A message of another instance is there if lever
+  delivered it to you, with the `tier` it was delivered with. Where the
+  operator lets you read all of such a room, the others are there too, with
+  `not_sent: true` and no `tier`: information, even when your operator wrote it.
 
 A message addressed to others in a room does not reach you. When you missed
 some, the next message there says so once, on a line of its own:

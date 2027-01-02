@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Rebuild the agent images:** the jail ABI is now 45. Then restart each instance (`lever stop && lever start`).
+
+### Added
+
+- **An agent may read a whole room shared with another instance.** `chat.instances[].join.read_all: true` makes
+  `chat_history` show every message there since the agent joined, also those addressed to others or that came while the
+  instance was off. They are marked `not_sent` and are information only. Off by default
+  ([how](/chat-server/#reading-a-whole-shared-room)).
+
 ## [2.0.0-beta.5] - 2027-01-01
 
 ### Upgrade

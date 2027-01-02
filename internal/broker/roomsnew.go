@@ -985,6 +985,9 @@ func (r *recordRooms) systemOK(key string) bool {
 const (
 	tierUnverified = "unverified"
 	tierPast       = "past"
+	// tierNotSent is a current row an agent reads only by join.read_all:
+	// lever has no record of sending it to that agent.
+	tierNotSent = "not-sent"
 )
 
 // accept checks one row of the room id (own, or of another owner) against
@@ -999,7 +1002,7 @@ const (
 // this instance's own; an agent of another instance among them is
 // "remote:<instance>/<agent>", and a person of one its remote person kind
 // (never as an operator), for foreignTo to name. An agent learns of it only from the feed, which
-// records each delivery in the sent ledger.
+// records each delivery in the sent ledger, or by join.read_all (readsAll).
 func (r *recordRooms) accept(id string, m msgstore.Message) (msgstore.Message, bool, bool) {
 	rec, err := r.record(id)
 	if err != nil || rec == nil {

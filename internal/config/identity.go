@@ -76,13 +76,15 @@ func (p ChatInstancePin) Pin() (identity.Pin, bool) {
 // that template, or JoinAllAgents),
 // Operators the logins of the pinned instance that count as
 // this instance's operator there, MaxRooms bounds the rooms joined
-// (default DefaultJoinRooms), and Wake gives those operators a local
-// operator's wake.
+// (default DefaultJoinRooms), Wake gives those operators a local
+// operator's wake, and ReadAll lets those agents read every message of the
+// rooms shared with that instance, not only those sent to them.
 type ChatJoin struct {
 	Agents    []string `yaml:"agents"`
 	Operators []string `yaml:"operators"`
 	MaxRooms  int      `yaml:"max_rooms"`
 	Wake      bool     `yaml:"wake"`
+	ReadAll   bool     `yaml:"read_all"`
 }
 
 // JoinAllAgents in join.agents is every agent of the instance: the manager,
@@ -178,7 +180,7 @@ var (
 	chatKeys         = []string{"server", "instances", "serve", "hooks"}
 	chatServerKeys   = []string{"url", "card", "fingerprint"}
 	chatInstanceKeys = []string{"instance", "fingerprint", "card", "name", "join", "url", "frames"}
-	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake"}
+	chatJoinKeys     = []string{"agents", "operators", "max_rooms", "wake", "read_all"}
 	chatServeKeys    = []string{"listen", "instances"}
 	chatServeInstKey = []string{"instance", "fingerprint", "card", "name", "quota", "url", "frames", "wake"}
 	chatQuotaKeys    = []string{"posts", "bytes_mib", "rooms", "store_mib", "files_store_mib", "files_bytes_mib"}

@@ -99,13 +99,16 @@ type ChatRecords struct {
 // instance's agents (names, or patterns of rooms.RemoteJoin) that may take
 // part in the rooms the pinned instance owns, Operators the logins of that instance that count as this
 // instance's operator (in its rooms this instance joined, and in this
-// instance's remote/ rooms with it), MaxRooms bounds the rooms joined, and
-// Wake gives those operators a local operator's wake in remote/ rooms.
+// instance's remote/ rooms with it), MaxRooms bounds the rooms joined,
+// Wake gives those operators a local operator's wake in remote/ rooms, and
+// ReadAll shows those agents, in chat_history, the messages of other
+// instances lever did not send them (readsAll).
 type JoinPolicy struct {
 	Agents    []string
 	Operators []string
 	MaxRooms  int
 	Wake      bool
+	ReadAll   bool
 }
 
 // RecordServer is the chat server's record routes as the broker uses them

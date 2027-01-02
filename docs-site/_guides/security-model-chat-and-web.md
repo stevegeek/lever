@@ -185,6 +185,11 @@ tier `contact` and reaches only a running agent whose session started fresh on t
   64 KiB a minute, per login: a message to several agents here counts once for each. In a `remote` room its message to a stopped agent is queued, and wakes the
   agent only with `join.wake: true`. Everything else from another instance is information: a running
   agent only, never queued, never a wake, and `message_verify` answers it as `remote`, never `lever`.
+- **`join.read_all` opens reading, not authority.** With it an agent reads every current message
+  since it joined of the rooms that instance owns, and that instance's in this instance's own rooms, also those
+  not addressed to it. Each is marked
+  `not_sent`, has no tier whoever wrote it, and does not verify. It is off by default: it is more
+  outside text in front of an agent, and so more room for prompt injection.
 - **The operator record.** A message counted as an operator's is written to a 0600 file in the state
   directory, once per message and before the first delivery, and kept for 20 minutes past its signed
   time. A server that serves it again, after a restart too, gets it dropped. A record that cannot be

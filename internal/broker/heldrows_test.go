@@ -29,7 +29,11 @@ type heldFx struct {
 }
 
 func newHeldFx(t *testing.T, fail ...error) *heldFx {
-	x := &heldFx{joinFx: newJoinFx(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16}), fail: fail}
+	return newHeldFxWith(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16}, fail...)
+}
+
+func newHeldFxWith(t *testing.T, policy JoinPolicy, fail ...error) *heldFx {
+	x := &heldFx{joinFx: newJoinFx(t, policy), fail: fail}
 	dir := filepath.Join(t.TempDir(), "sent")
 	start := x.start
 	x.start = func(opts ...configOpt) *chatFixture {
@@ -158,6 +162,33 @@ func TestHeldRowsGivenUp(t *testing.T) {
 	const line = "\n[lever: 1 earlier message to you in this room could not be delivered; ask for it again]\n"
 	if !strings.Contains(s[n].Body, line) || strings.Contains(s[n+1].Body, "could not be delivered") {
 		t.Fatalf("told of the lost message:\n%s\n%s", s[n].Body, s[n+1].Body)
+	}
+}
+
+// With join.read_all the agent can read a message given up: it is told so
+// once, and not to ask for it again.
+func TestHeldRowsGivenUpReadAll(t *testing.T) {
+	never := make([]error, 100)
+	for i := range never {
+		never[i] = agentrt.ErrNotReady
+	}
+	x := newHeldFxWith(t, JoinPolicy{Agents: []string{"worker"}, Operators: []string{opLogin}, MaxRooms: 16, ReadAll: true}, never...)
+	x.post(t, opLogin, x.joint, "one", "k1")
+	x.pass(0)
+	if !x.a.b.shared.holds("worker", x.row(t, x.joint, "one").ID) {
+		t.Fatal("the row does not wait")
+	}
+	for range 30 {
+		x.pass(sharedNotReadyFor)
+	}
+	x.state(t, "one", msgstore.StateFailed)
+	n := len(x.texts())
+	x.fail, x.now, x.a.b.shared.notReady = nil, time.Now(), nil
+	x.post(t, opLogin, x.joint, "two", "k2")
+	x.pass(0)
+	s := x.a.rt.sends()
+	if len(s) != n+1 || !strings.Contains(s[n].Body, missedWords("1 earlier message")) || strings.Contains(s[n].Body, "could not be delivered") {
+		t.Fatalf("told: %+v", s[n:])
 	}
 }
 

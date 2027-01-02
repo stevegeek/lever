@@ -369,6 +369,7 @@ chat:
   #       operators: [you@example.com]
   #       max_rooms: 16
   #       wake: false
+  #       read_all: false
 ```
 
 | Key | Type | Required | Default | Meaning |
@@ -389,6 +390,7 @@ chat:
 | `instances[].join.operators` | list | no | `[]` | Logins of that instance whose messages count here as an operator's: in rooms it owns and this instance joined, and in this instance's `remote` rooms with it, while its key matches the pin. At most 32. Every other person of that instance is information. |
 | `instances[].join.max_rooms` | int | no | `16` | The most rooms of that instance joined, counting by room id; 1 to 64. At most 64 live rooms of one owner are kept, and at most 32 are shown to people. |
 | `instances[].join.wake` | bool | no | `false` | `true` gives `join.operators` a local operator's wake: their message to a stopped agent in a `remote` room starts it. Off, it is queued until the agent runs. |
+| `instances[].join.read_all` | bool | no | `false` | `true` lets this instance's agents read, with `chat_history`, every message, since they joined, of the rooms that instance owns, and that instance's messages in this instance's own rooms: also those addressed to others and those that came too late to be delivered ([what it opens](/chat-server/#reading-a-whole-shared-room)). Off, they read only what Lever delivered to them. |
 | `serve` | object | hub only | - | This hub runs the central chat server ([a hub](/hub/)). Refused without `hub:` ("config: chat.serve needs hub: (an instance with agents never listens for chat)"); a hub sets exactly one of `serve` and a central `server`. |
 | `serve.listen` | string | **yes**, with `serve` | - | One literal IP address of this host and a port. An unspecified address in any form, an empty host, a host name, or the hub page's own address is refused. |
 | `serve.instances` | list | **yes** | - | The instances served: at least 1 and at most 64 entries, each `{instance, card, fingerprint, name, url, frames, quota}`; an empty or missing list fails the load. The only way in: a key no entry pins fails the handshake. `card` is that instance's card (`lever identity card` on it) and is required. |

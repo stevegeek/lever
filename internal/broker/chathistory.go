@@ -133,8 +133,12 @@ func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
 	if kind, name, ok := b.foreignName(m.From); ok {
 		// Another instance's row the feed delivered to this agent
 		// (deliveredForeign): its sender by name and the local name of its
-		// instance; the tier is the one the delivery used.
+		// instance; the tier is the one the delivery used. One it was not
+		// sent (join.read_all) has no tier, whoever wrote it.
 		v.Kind, v.From = kind, name
+		if m.Tier == tierNotSent {
+			v.Tier, v.NotSent = "", true
+		}
 		for _, t := range m.To {
 			if p, ok := parseLocal(t); ok {
 				if n := b.partyName(p); n != "" {
@@ -360,11 +364,13 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 			// This instance's signed times rise with sequence numbers: a
 			// broker signs a post just before the server numbers it, and
 			// rows carried over from 1.x, the only old times, are numbered
-			// before any post. Another instance may date a row back;
-			// it then ends the read early, which only shortens it: the
-			// read fails closed and shows nothing it should not. So the
-			// first message at or before the bound ends the read.
+			// before any post. So the first of them at or before the bound
+			// ends the read. Another instance may date a row back as far as
+			// it likes: that one is left out, and ends nothing.
 			if !m.Time.After(bound) {
+				if _, _, foreign := b.foreignName(m.From); foreign {
+					continue
+				}
 				more = false
 				break
 			}

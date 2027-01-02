@@ -28,6 +28,9 @@ const (
 	// missedLook is how many messages before the one delivered are looked
 	// at.
 	missedLook = 50
+	// feedReadWithin is how old a row of another instance is when the feed,
+	// which reads every room each few seconds, has surely read it.
+	feedReadWithin = 30 * time.Second
 	// missedWait bounds the look: a slow chat server costs the line, never
 	// the delivery.
 	missedWait = 2 * time.Second
@@ -89,7 +92,14 @@ func (b *Broker) missed(ctx context.Context, room string, to rooms.Party, before
 	more = pg.more && !pg.cut
 	for i := len(pg.msgs) - 1; i >= 0; i-- {
 		m := pg.msgs[i]
-		if !m.Time.After(bound) || b.sentTo(m, to) {
+		if !m.Time.After(bound) {
+			if _, _, foreign := b.foreignName(m.From); foreign {
+				continue // its time is its sender's word: it ends nothing
+			}
+			more = false
+			break
+		}
+		if b.sentTo(m, to) {
 			more = false
 			break
 		}
@@ -120,14 +130,20 @@ func (b *Broker) missed(ctx context.Context, room string, to rooms.Party, before
 
 // sentTo reports whether m was sent to the agent to, or is on its way to
 // it: not a post whose store failed here, which nothing delivers though the
-// server may hold it as pending. A row of another instance is in an agent's
-// read only when it was delivered to that agent (deliveredForeign).
+// server may hold it as pending. A row of another instance was sent to it
+// unless it is marked tierNotSent.
 func (b *Broker) sentTo(m msgstore.Message, to rooms.Party) bool {
-	if _, _, foreign := b.foreignName(m.From); foreign {
+	if _, _, foreign := b.foreignName(m.From); foreign && m.Tier != tierNotSent {
 		return true
 	}
 	if b.lostPosts.has(m.ID) {
 		return false
+	}
+	if m.Tier == tierNotSent && m.States[to.String()] == msgstore.StatePending {
+		// The feed writes no state for some rows it drops (over a rate):
+		// pending is on its way only while it waits, or is too new for the
+		// feed to have read it.
+		return b.shared.holds(to.Name, m.ID) || b.now().Sub(m.Time) < feedReadWithin
 	}
 	switch m.States[to.String()] {
 	case msgstore.StateDelivered, msgstore.StatePending, msgstore.StateQueued:

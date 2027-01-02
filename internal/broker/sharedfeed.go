@@ -354,7 +354,11 @@ func (b *Broker) deliverForeign(ctx context.Context, r *foreignRow, hold func())
 	answer := b.answerLine(key, to, from)
 	missed, lost := "", f.lost(to.Name, id)
 	compose := func(ref string) string {
-		return refLine(marker, ref) + "\n" + info + answer + "\n" + undeliveredLine(lost) + missed + fileLines(files, m.Text) + neutraliseMarkers(m.Text)
+		gone := undeliveredLine(lost)
+		if missed != "" && b.readAllIn(id, inst) {
+			gone = ""
+		}
+		return refLine(marker, ref) + "\n" + info + answer + "\n" + gone + missed + fileLines(files, m.Text) + neutraliseMarkers(m.Text)
 	}
 	// The ready check comes before the ledger: a begun send is what
 	// chat_history and message_verify take for a delivery.

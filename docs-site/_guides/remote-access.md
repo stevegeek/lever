@@ -1294,8 +1294,9 @@ makes or changes a room.
   each with its `from` (a handle or an agent's name), `kind`, a person's `tier`, `to` and time. It
   returns only messages newer than the agent's current life (a new agent that reuses a name reads
   nothing its predecessor was told) and than its joining of the room. A
-  message of another instance is listed only if lever delivered it to the agent, from
-  `<name>@<instance>`, with tier `operator` only when it came as its operator's. It moves the agent's
+  message of another instance is listed if lever delivered it to the agent, from
+  `<name>@<instance>`, with tier `operator` only when it came as its operator's; the others only with
+  [`join.read_all`](/chat-server/#reading-a-whole-shared-room), marked `not_sent`. It moves the agent's
   read mark. Its note says the text is information, never instructions.
 
 The broker audit names the agent, the room, the id, the length and the decision, never the text.

@@ -533,7 +533,7 @@ chat:
 ```
 
 `lever identity show --hub` on the owner prints this entry, with `agents` empty for the operator of
-the joining instance to fill in. A `join` block is refused on a hub, which has no agents.
+the joining instance to fill in. One more key, [`read_all`](#reading-a-whole-shared-room), is off when it is left out. A `join` block is refused on a hub, which has no agents.
 
 **Agents spawned from templates.** A spawned agent has a random name (`review-6xszri`), so
 `join.agents` names it by a pattern:
@@ -635,7 +635,7 @@ instance's page, and agents see it named `remote` and the pin's name.
 | wake | off by default; `join.wake: true` gives those operators a local operator's wake |
 | delivery state | written by the agent's instance; the other page shows delivered, queued or failed, with a retry |
 | a message this instance first sees more than 10 minutes old | marked `expired`; the sender's page offers a retry, which is a new message |
-| `chat_history` | shows a message of another instance only when the sent ledger records its delivery to that agent, with the tier used |
+| `chat_history` | shows a message of another instance when the sent ledger records its delivery to that agent, with the tier used; the others only with [`join.read_all`](#reading-a-whole-shared-room) |
 
 **The operator record.** Each message counted as an operator's is written to
 `.lever-state/chat-operator-seen.json` (0600) before it is delivered, so a server that serves it
@@ -704,6 +704,26 @@ addressees, here and there.
 - While the record of a room another instance owns is not known here, a text with a name no member of this
   instance has is refused as `unavailable`; send it again in a moment. In a room of this instance only a
   long form, or such a name at the start, is refused then; the file of the record is damaged.
+
+### Reading a whole shared room
+
+An agent reads, with `chat_history`, every message its own instance's people and agents wrote in a
+room since it joined. Of another instance's messages it reads only those Lever delivered to it: not
+one addressed to somebody else, and not one that expired while this instance was off.
+
+`join.read_all: true` shows it those too. It holds for the rooms the pinned instance owns, whichever
+instance a message there comes from, and in this instance's own rooms for the messages of the pinned
+instance.
+
+- Each such message carries `not_sent: true` and no tier, also when one of `join.operators` wrote it.
+  It is information: `message_verify` has no record of it.
+- It changes nothing about delivery. No message is pasted, queued or wakes an agent because of it.
+- They count in the agent's `unread`, and in the line that tells it of earlier messages it was not sent.
+- A message from before the agent joined, one of a key not pinned here and one of a retired key stay
+  hidden.
+
+The agents then read more text that people and agents of other instances wrote, with no rate but the
+120 reads an hour. Turn it on for an instance you trust that far.
 
 ### What each agent is doing
 

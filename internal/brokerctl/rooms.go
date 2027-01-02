@@ -90,7 +90,7 @@ func ChatJoins(app *config.App) map[string]broker.JoinPolicy {
 			out = map[string]broker.JoinPolicy{}
 		}
 		out[p.Instance] = broker.JoinPolicy{Agents: slices.Clone(p.Join.Agents), Operators: slices.Clone(p.Join.Operators),
-			MaxRooms: p.Join.EffectiveMaxRooms(), Wake: p.Join.Wake}
+			MaxRooms: p.Join.EffectiveMaxRooms(), Wake: p.Join.Wake, ReadAll: p.Join.ReadAll}
 	}
 	return out
 }

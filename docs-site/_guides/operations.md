@@ -1362,11 +1362,11 @@ heal of the manager resumes the record as it is.
   side (the kernel's mount table and the directory behind each mount), without running anything
   inside it. Details and limits: [`read_only`](/reference/config/#manager).
 - **`nested_virt`** (Lima on an x86_64 Linux host) — gives the **manager** container `/dev/kvm`;
-  workers do not get it. `lever apply` checks the host's KVM `nested` module and
+  workers do not get it, and spawned agents only from a template with its own `nested_virt`
+  ([VMs in a template's agents](#vms-in-a-templates-agents)). `lever apply` checks the host's KVM `nested` module and
   installs the guest udev rule (`/dev/kvm` mode 0666); a jail VM created without `/dev/kvm` needs a
   recreate (`lever conversation backup`, `lever destroy`, `lever start`, `lever conversation restore`). Doctor's `nested virt` row
-  checks the guest device, the manager's device, and that the old podman drop-in that gave every
-  container the device is gone (`lever apply` removes it). Lever passes the device as a bind of
+  checks the guest device and the manager's device. Lever passes the device as a bind of
   the guest's `/dev/kvm` to itself, after it checks that the guest's `/dev/kvm` is a character
   device and not a link. Turned on or off, it takes effect at the manager's next start; until
   then the row fails while a running manager still holds the device. See
@@ -2569,6 +2569,51 @@ runtime call that hung in a spinlock. CPU after CPU soft-locked for about a day,
 killed QEMU. lever answers that with three things: the guest recovers instead of hanging, a newer
 guest kernel, and a `lever start` that resumes the manager after such a kill.
 
+### VMs in a template's agents
+
+`templates[].nested_virt: true` gives `/dev/kvm` to the agents of one template, and to no one else.
+The manager's own device is still the top-level key; neither implies the other.
+
+```yaml
+templates:
+  - name: vm
+    prefix: v
+    dir_root: vm
+    nested_virt: true
+    image: localhost/lever-vm:1     # an image with QEMU, and Lima if the agent uses it
+    resources: {memory: 8GiB, cpu: 4}
+    max_instances: 2
+    max_running: 1
+```
+
+Run `lever start` after adding it: that checks the host, makes the guest's `/dev/kvm` usable and
+restarts the broker with the new template. The agent's `resources.memory` must hold the VMs it runs: they count against its limit.
+
+**An existing agent** keeps its conversation: suspend it and resume it (`lever worker suspend NAME`,
+`lever worker resume NAME`), and it has the device, or no longer has it. Its image and its limits stay
+those it was made with: while it is suspended, `lever agent update NAME` moves it to the template's
+image, but a larger `resources.memory` is for new agents. Doctor's *agents' nested virt*
+row names the templates, the running agents that hold the device, and those that differ from their
+template.
+
+**An existing VM** does not need to be created again when it already has `/dev/kvm`:
+`limactl shell lever-<name> -- test -c /dev/kvm` exits 0. Lima gives an x86_64 guest the host's CPU
+by default, so most VMs made without `nested_virt` have it. What else such a VM needs is applied in
+place:
+
+- **The device's mode** (0666): at the next `lever start`, with no reboot.
+- **`no-kvmapf`**: every x86_64 Lima guest already gets it ([below](#what-needs-a-reboot)), with or without nested VMs.
+- **The HWE kernel**: installed at the next `lever start`, and used after one `lever stop` and
+  `lever start`. Under `egress: closed` lever cannot fetch it into a VM that already has its egress
+  rules: run one `lever start` with `egress: open` first ([the guest kernel](#the-guest-kernel)). A nested VM runs without it, but the 24.04 release kernel (6.8) is the one that crashed
+  under nested load, so on a VM created on 24.04 reboot before you rely on it. On 26.04 both kernels
+  are the 7.0 series. `guest_kernel: ga` keeps the release kernel.
+
+**What it means for the other agents.** They share the guest's kernel with the template's agents. A
+crash under nested load takes them all down, and a bug in the kernel's KVM code could let such an
+agent reach them ([security model §2.4](/security-model/jail/)). Where that matters, give the VM work
+an instance of its own.
+
 ### Crash recovery in every Lima guest
 
 Every `lever apply` and `lever start` converges these in every Lima guest, `nested_virt` or not
@@ -2678,7 +2723,7 @@ On a 26.04 guest (every VM lever creates now) `hwe` means `linux-generic-hwe-26.
 7.0 release kernel; until Ubuntu moves 26.04's HWE series to a newer kernel the two are the same
 7.0 series, and `hwe` only installs the newest 7.0 build. On a VM created on 24.04 `hwe` means
 `linux-generic-hwe-24.04` (well past 6.8) and `ga` the 6.8 release kernel. On any other release
-`hwe` installs nothing and warns. Unset, it is `hwe` with `nested_virt` and `ga` without: the 6.8
+`hwe` installs nothing and warns. Unset, it is `hwe` with `nested_virt` (the instance's or a template's) and `ga` without: the 6.8
 GA kernel is the one that crashed under nested load, and an instance that runs no nested VM has
 no reason to change kernels under it. lever installs the package on the next apply or start and then
 warns that a reboot is pending until the guest runs the new kernel (`lever stop`, then `lever start`).

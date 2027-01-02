@@ -356,6 +356,24 @@ const (
 	GuestKernelGA  = "ga"  // the release kernel the cloud image ships
 )
 
+// AnyNestedVirt reports whether any agent of the instance is to have
+// /dev/kvm: the manager, or a template's agents. The guest is set up for
+// nested VMs then; which container gets the device is decided per agent.
+func (a *App) AnyNestedVirt() bool {
+	return a.NestedVirt || len(a.NestedVirtTemplates()) > 0
+}
+
+// NestedVirtTemplates are the names of the templates with nested_virt.
+func (a *App) NestedVirtTemplates() []string {
+	var out []string
+	for _, t := range a.Templates {
+		if t.NestedVirt {
+			out = append(out, t.Name)
+		}
+	}
+	return out
+}
+
 // EffectiveGuestKernel defaults to hwe with nested_virt because a nested VM
 // crashed on the 6.8 GA kernel, while an instance that runs no nested VM has
 // no reason to change kernels. "" off Lima.
@@ -366,7 +384,7 @@ func (a *App) EffectiveGuestKernel() string {
 	if a.GuestKernel != "" {
 		return a.GuestKernel
 	}
-	if a.NestedVirt {
+	if a.AnyNestedVirt() {
 		return GuestKernelHWE
 	}
 	return GuestKernelGA

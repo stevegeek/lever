@@ -259,6 +259,8 @@ type Shape struct {
 	EgressClosed bool
 	// Input: Record.Input is set. InputDir is already in the workspace.
 	Input bool
+	// NestedVirt: Record.NestedVirt is set (a spawned agent's only).
+	NestedVirt bool
 	// Conversation, when set, is a gzip tar for the agent's
 	// .claude/projects: its first start continues it.
 	Conversation io.Reader
@@ -273,7 +275,7 @@ func (r *Runtime) StartShaped(ctx context.Context, o agentrt.StartOpts, kind str
 	if sh.EgressClosed {
 		rec.Egress = EgressClosed
 	}
-	rec.Input = sh.Input
+	rec.Input, rec.NestedVirt = sh.Input, sh.NestedVirt
 	if err := r.checkStartable(rec); err != nil {
 		return err
 	}
@@ -362,6 +364,30 @@ func (r *Runtime) create(ctx context.Context, rec Record, start func() error) er
 		return undo(err)
 	}
 	return nil
+}
+
+// SetNestedVirt has agent's next start give it /dev/kvm, or not. A running
+// container keeps what it was started with. Only a spawned agent's record
+// may be given it here: the manager's follows the config (Reshape).
+func (r *Runtime) SetNestedVirt(agent string, on bool) error {
+	rec, ok, err := r.Record(agent)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w for agent %q", ErrNoRecord, agent)
+	}
+	if rec.Kind != KindSpawned {
+		return fmt.Errorf("podmanrt: agent %q is not a spawned agent: its nested virtualization is not set here", agent)
+	}
+	if rec.NestedVirt == on {
+		return nil
+	}
+	_, err = r.c.Store.Change(agent, func(rec *Record) error {
+		rec.NestedVirt = on
+		return nil
+	})
+	return err
 }
 
 // Resume starts agent's record again, in the mode its NextStart says.
@@ -467,6 +493,9 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err := r.checkManagerPaths(ctx, rec, ws); err != nil {
 		return err
 	}
+	if err := r.checkKVM(ctx, rec); err != nil {
+		return err
+	}
 	home, err := jail.EnsureAgentHome(ctx, r.c.Runner, homesRoot(r.c), rec.Name)
 	if err != nil {
 		return fmt.Errorf("podmanrt: %w", err)
@@ -538,9 +567,8 @@ var ErrTreeMountMoved = errors.New("podmanrt: a tree mount of the manager resolv
 // checkManagerPaths is the guest-side half of the manager's mount checks,
 // before podman binds anything: its workspace must resolve to the tree's
 // mount point itself, each tree mount to exactly
-// <tree>/<rel>, so each is a real directory reached through no link, and under
-// nested virtualization /dev/kvm must be a character device reached
-// through no link. A worker's record has none of these (Record.check).
+// <tree>/<rel>, so each is a real directory reached through no link. No other
+// record has these (Record.check).
 func (r *Runtime) checkManagerPaths(ctx context.Context, rec Record, ws string) error {
 	if rec.Kind != KindManager {
 		return nil
@@ -557,10 +585,23 @@ func (r *Runtime) checkManagerPaths(ctx context.Context, rec Record, ws string) 
 			return fmt.Errorf("%w: %q", ErrTreeMountMoved, t.Rel)
 		}
 	}
-	if rec.NestedVirt {
-		if err := jail.CheckCharDevice(ctx, r.c.Runner, KVMDevice); err != nil {
-			return fmt.Errorf("podmanrt: nested virtualization for %q: %w", rec.Name, err)
-		}
+	return nil
+}
+
+// checkKVM refuses a start under nested virtualization unless the guest's
+// /dev/kvm is a character device reached through no link. A spawned agent
+// starts outside `lever start`, which sets the guest up, so for one the run
+// user must be able to open it too.
+func (r *Runtime) checkKVM(ctx context.Context, rec Record) error {
+	if !rec.NestedVirt {
+		return nil
+	}
+	check, hint := jail.CheckCharDevice, ""
+	if rec.Kind != KindManager {
+		check, hint = jail.CheckUsableCharDevice, " (`lever start` sets the jail VM up for nested_virt)"
+	}
+	if err := check(ctx, r.c.Runner, KVMDevice); err != nil {
+		return fmt.Errorf("podmanrt: nested virtualization for %q: %w%s", rec.Name, err, hint)
 	}
 	return nil
 }

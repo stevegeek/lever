@@ -140,6 +140,18 @@ func TestBringUpBackendPassesWarn(t *testing.T) {
 	}
 }
 
+// The guest is set up for nested VMs when only a template has nested_virt.
+func TestBackendConfigNestedVirt(t *testing.T) {
+	app := &config.App{Backend: config.BackendLima, Templates: []config.Template{{Name: "vm"}}}
+	if c := backendConfigFor(app, "m"); c.NestedVirt || c.GuestKernel != config.GuestKernelGA {
+		t.Fatalf("off: %+v", c)
+	}
+	app.Templates[0].NestedVirt = true
+	if c := backendConfigFor(app, "m"); !c.NestedVirt || c.GuestKernel != config.GuestKernelHWE {
+		t.Fatalf("on: %+v", c)
+	}
+}
+
 // TestBringUpBackendGuestLogDir: console logs are saved only where the
 // agents cannot reach them.
 func TestBringUpBackendGuestLogDir(t *testing.T) {

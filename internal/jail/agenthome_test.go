@@ -384,3 +384,26 @@ func TestCheckCharDeviceChecks(t *testing.T) {
 		t.Fatalf("a character device refused: %v", err)
 	}
 }
+
+func TestCheckUsableDeviceScriptWithRealShell(t *testing.T) {
+	if res, err := runScript(t, nil, checkUsableDeviceScript, "/dev/null"); err != nil {
+		t.Fatalf("/dev/null: %v (exit %d)", err, res.Code)
+	}
+	f := filepath.Join(realDir(t), "file")
+	if err := os.WriteFile(f, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := runScript(t, nil, checkUsableDeviceScript, f); res.Code != homeExitNotChar {
+		t.Errorf("a file: exit %d", res.Code)
+	}
+	// /dev/mem is root's alone; root reads and writes anything.
+	if fi, err := os.Stat("/dev/mem"); err == nil && fi.Mode().Perm()&0o006 == 0 && os.Getuid() != 0 {
+		if res, _ := runScript(t, nil, checkUsableDeviceScript, "/dev/mem"); res.Code != homeExitNoAccess {
+			t.Errorf("/dev/mem: exit %d", res.Code)
+		}
+	}
+	r := codeRunner{res: proc.Result{Code: homeExitNoAccess}, calls: new([]string)}
+	if err := CheckUsableCharDevice(context.Background(), r, "/dev/kvm"); err == nil || !strings.Contains(err.Error(), "may not read and write") {
+		t.Fatalf("exit 27 = %v", err)
+	}
+}

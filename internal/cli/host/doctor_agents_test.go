@@ -9,6 +9,7 @@ import (
 	"github.com/stevegeek/lever/v2/internal/agentrt"
 	"github.com/stevegeek/lever/v2/internal/broker"
 	"github.com/stevegeek/lever/v2/internal/config"
+	"github.com/stevegeek/lever/v2/internal/proc"
 )
 
 func TestCheckSpawnedAgents(t *testing.T) {
@@ -67,5 +68,67 @@ func TestCheckWorkerEgress(t *testing.T) {
 	}
 	if r := checkWorkerEgress(context.Background(), "p", app, nil, nil); !strings.Contains(r.detail, "not checked") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestCheckAgentNestedVirt(t *testing.T) {
+	app := &config.App{Backend: config.BackendLima, Templates: []config.Template{{Name: "plain"}, {Name: "vm", NestedVirt: true}}}
+	st := broker.AgentsState{Agents: []broker.AgentRecord{
+		{Name: "p-aaaaaa", Template: "plain", State: broker.AgentActive},
+		{Name: "v-aaaaaa", Template: "vm", State: broker.AgentActive},
+		{Name: "v-bbbbbb", Template: "vm", State: broker.AgentActive}, // not running
+		{Name: "v-cccccc", Template: "vm", State: broker.AgentDestroyed},
+	}}
+	holds := map[string]bool{"v-aaaaaa": true}
+	var probeErr, loadErr error
+	mode := "666"
+	check := func() checkResult {
+		jr := proc.NewFakeRunner()
+		jr.Script("stat -c %F %a /dev/kvm", proc.Result{Stdout: "character special file " + mode + "\n"})
+		return checkAgentNestedVirt(context.Background(), "p", app, jr, st, loadErr,
+			func(context.Context, string) ([]agentrt.Agent, error) {
+				return []agentrt.Agent{{Slug: "p-aaaaaa", ContainerStatus: "Up 1 minute"}, {Slug: "v-aaaaaa", ContainerStatus: "Up 1 minute"}, {Slug: "v-bbbbbb"}}, nil
+			},
+			func(_ context.Context, ref, _ string) (bool, error) {
+				return holds[strings.TrimPrefix(ref, "p--")], probeErr
+			})
+	}
+	if r := check(); !r.ok || r.fix != "" || !strings.Contains(r.detail, "nested_virt: vm") || !strings.HasSuffix(r.detail, "have /dev/kvm: v-aaaaaa") {
+		t.Fatalf("%+v", r)
+	}
+	holds["v-aaaaaa"] = false
+	if r := check(); !r.ok || !strings.Contains(r.detail, "started without it: v-aaaaaa") || !strings.Contains(r.fix, "lever worker suspend") {
+		t.Fatalf("lacks it: %+v", r)
+	}
+	holds["p-aaaaaa"] = true
+	if r := check(); r.ok || !strings.Contains(r.detail, "no longer gives: p-aaaaaa") {
+		t.Fatalf("a plain agent holds it: %+v", r)
+	}
+	probeErr = errors.New("x")
+	if r := check(); !r.ok || !strings.Contains(r.detail, "not checked: p-aaaaaa, v-aaaaaa") {
+		t.Fatalf("no answer: %+v", r)
+	}
+	// The guest's device is not usable: the agents are still named.
+	probeErr, mode = nil, "660"
+	if r := check(); r.ok || !strings.Contains(r.detail, "660") || !strings.Contains(r.detail, "p-aaaaaa") {
+		t.Fatalf("mode: %+v", r)
+	}
+	mode, loadErr = "666", errors.New("parse")
+	if r := check(); r.fix == "" || !strings.Contains(r.detail, "not checked: parse") {
+		t.Fatalf("an unreadable registry: %+v", r)
+	}
+	loadErr = nil
+	// No template has it: no row, unless an agent still holds it.
+	app.Templates[1].NestedVirt = false
+	if r := check(); r.ok || !strings.Contains(r.detail, "no template has nested_virt") || !strings.Contains(r.detail, "p-aaaaaa") {
+		t.Fatalf("off, still held: %+v", r)
+	}
+	app.Templates = app.Templates[1:]
+	if r := check(); r.ok || !strings.Contains(r.fix, "lever agent destroy NAME --stop") {
+		t.Fatalf("its template is gone: %+v", r)
+	}
+	holds = nil
+	if r := check(); r.name != "" {
+		t.Fatalf("off: %+v", r)
 	}
 }

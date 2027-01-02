@@ -23,6 +23,9 @@ type shapedRuntime struct {
 	sealed   map[string]string
 	shapes   []SpawnShape
 	closeErr error
+	// nested is each agent's last SetNestedVirt.
+	nested    map[string]bool
+	nestedErr error
 }
 
 func (s *shapedRuntime) StartSpawnedShaped(ctx context.Context, o agentrt.StartOpts, sh SpawnShape) error {
@@ -44,6 +47,14 @@ func (s *shapedRuntime) CloseEgress(agent string) error {
 		s.closed[agent] = true
 	}
 	return s.closeErr
+}
+
+func (s *shapedRuntime) SetNestedVirt(agent string, on bool) error {
+	if s.nested == nil {
+		s.nested = map[string]bool{}
+	}
+	s.nested[agent] = on
+	return s.nestedErr
 }
 
 func (s *shapedRuntime) EgressState(agent, containerID string) (bool, bool, error) {
@@ -237,7 +248,8 @@ func (p phasesClosed) StartSpawnedShaped(ctx context.Context, o agentrt.StartOpt
 func (p phasesClosed) StartWorkerClosed(ctx context.Context, o agentrt.StartOpts) error {
 	return p.sr.StartWorkerClosed(ctx, o)
 }
-func (p phasesClosed) CloseEgress(a string) error { return p.sr.CloseEgress(a) }
+func (p phasesClosed) CloseEgress(a string) error            { return p.sr.CloseEgress(a) }
+func (p phasesClosed) SetNestedVirt(a string, on bool) error { return p.sr.SetNestedVirt(a, on) }
 func (p phasesClosed) EgressState(a, id string) (bool, bool, error) {
 	return p.sr.EgressState(a, id)
 }
@@ -383,5 +395,45 @@ func TestAClosedWorkerRunningOrReopened(t *testing.T) {
 	b.workers.put(spec)
 	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerRecycle, `{"worker":"worker","task":"job"}`); rec.Code != http.StatusOK || len(sr.calls) != 0 || len(rt.started) != 1 {
 		t.Fatalf("recycle: %d %s, calls %q", rec.Code, rec.Body, sr.calls)
+	}
+}
+
+// A spawned agent has /dev/kvm by its template's word: in the shape of its
+// start, and set again, on or off, before each resume. A failure to set it
+// resumes nothing.
+func TestSpawnedNestedVirtFollowsTheTemplate(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		e := newSpawnEnv(t, AgentsState{}, func(ts *TemplateSpec) { ts.NestedVirt = on })
+		sr := shape(e)
+		got := e.spawn(t, `{"template":"session"}`)
+		if shaped := len(sr.shapes) == 1 && sr.shapes[0].NestedVirt; shaped != on {
+			t.Fatalf("nested_virt %v: shapes %+v", on, sr.shapes)
+		}
+		body := `{"worker":"` + got.Name + `"}`
+		resume := func() int {
+			if rec := callOperator(t, e.b, http.MethodPost, PathOperatorWorkerSuspend, body); rec.Code != http.StatusOK {
+				t.Fatalf("suspend: %d %s", rec.Code, rec.Body)
+			}
+			e.rt.mu.Lock()
+			e.rt.listFirst = [][]agentrt.Agent{{{Slug: got.Name, Phase: "suspended"}}}
+			e.rt.mu.Unlock()
+			sr.calls = nil
+			return callOperator(t, e.b, http.MethodPost, PathOperatorWorkerResume, body).Code
+		}
+		if code := resume(); code != http.StatusOK {
+			t.Fatalf("resume: %d", code)
+		}
+		if v, set := sr.nested[got.Name]; !set || v != on {
+			t.Fatalf("nested_virt %v: the resume set %v (%v)", on, v, set)
+		}
+		sr.nestedErr = errors.New("no")
+		if code := resume(); code == http.StatusOK || len(sr.calls) != 0 {
+			t.Fatalf("a failed set: %d, calls %q", code, sr.calls)
+		}
+	}
+	// A runtime that cannot give the device starts nothing.
+	e := newSpawnEnv(t, AgentsState{}, func(ts *TemplateSpec) { ts.NestedVirt = true })
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session"}`); rec.Code == http.StatusOK || len(e.rt.started) != 0 {
+		t.Fatalf("%d, started %d", rec.Code, len(e.rt.started))
 	}
 }

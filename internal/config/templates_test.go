@@ -1,6 +1,8 @@
 package config
 
 import (
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -283,5 +285,33 @@ func TestWorkerEgress(t *testing.T) {
 		"unknown value":         {with(templateBase, "sealed"), "want closed|open"},
 	} {
 		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
+	}
+}
+
+func TestTemplateNestedVirt(t *testing.T) {
+	lima := strings.Replace(templateBase, "backend: orbstack", "backend: lima", 1)
+	tmpl := sessionTmpl + "    nested_virt: true\n"
+	if app := loadTemplates(t, lima+sessionTmpl); app.AnyNestedVirt() || app.EffectiveGuestKernel() != GuestKernelGA {
+		t.Fatal("nested_virt is not off by default")
+	}
+	if runtime.GOOS == "linux" {
+		app := loadTemplates(t, lima+tmpl)
+		if app.NestedVirt || !app.AnyNestedVirt() || !slices.Equal(app.NestedVirtTemplates(), []string{"session"}) || app.EffectiveGuestKernel() != GuestKernelHWE {
+			t.Fatalf("nested %v, any %v, templates %v, kernel %s", app.NestedVirt, app.AnyNestedVirt(), app.NestedVirtTemplates(), app.EffectiveGuestKernel())
+		}
+		loadTemplates(t, "nested_virt: true\n"+lima+tmpl+"    spawners: [manager]\n")
+	}
+	for name, c := range map[string]struct{ body, want string }{
+		"orbstack":        {templateBase + tmpl, "nested_virt is Lima-only"},
+		"manager may":     {lima + tmpl + "    spawners: [manager]\n", "wider than itself"},
+		"a command's run": {lima + tmpl + "    kind: command\n    command: [/bin/true]\n    max_runtime: 1h\n", "only a Claude agent has"},
+		"not on a worker": {strings.Replace(lima, "dir: workers/scratch}", "dir: workers/scratch, nested_virt: true}", 1), "nested_virt"},
+	} {
+		if _, err := LoadNoHostChecks(writeConfig(t, c.body)); err == nil || (!strings.Contains(err.Error(), c.want) && runtime.GOOS == "linux") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := validateLimaKeys(&App{Backend: BackendLima, Templates: []Template{{Name: "a", NestedVirt: true}}}, "darwin"); err == nil || !strings.Contains(err.Error(), "qemu driver") {
+		t.Errorf("darwin: %v", err)
 	}
 }

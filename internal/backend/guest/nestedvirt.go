@@ -6,9 +6,10 @@ import (
 )
 
 // KVMUdevRulePath makes /dev/kvm usable by the rootless run user in the
-// guest. Only the manager container holds the device (apply bind-mounts it
-// at create); a worker has no /dev/kvm node and cannot make one in its user
-// namespace. A kvm group would need --group-add plumbing in the runtime.
+// guest. Only the containers lever binds it into hold the device: the
+// manager's and a template's agents', each under its own nested_virt. Any
+// other has no /dev/kvm node and cannot make one in its user namespace, so
+// the mode gives it nothing. A kvm group would need --group-add plumbing in the runtime.
 const KVMUdevRulePath = "/etc/udev/rules.d/65-lever-kvm.rules"
 
 // static_node makes udevd apply the mode to the static /dev/kvm node each

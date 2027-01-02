@@ -295,6 +295,8 @@ function reasonText(reason, verb, a) {
     case 'template-busy':
     case 'memory-busy':
       return `Too many agents are running to start ${n} now (${reason}).`;
+    case 'jail-rules-missing':
+      return `${n} was not started: the jail's VM has restarted. Run lever start on its host.`;
     case 'past-deadline':
       return `${n} is past its template's longest run time.`;
     case 'busy':

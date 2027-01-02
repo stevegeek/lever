@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 )
 
 // ErrAgentRunning is a Reimage of an agent whose container runs: its image
@@ -101,6 +102,11 @@ func (r *Runtime) Reimage(ctx context.Context, agent, image string) (agentrt.Rei
 		return res, err
 	}
 	return agentrt.ReimageResult{Was: old.Image, WasID: old.ImageID, Now: image, NowID: id}, nil
+}
+
+// CheckJailRules is the check each start makes before it creates a container.
+func (r *Runtime) CheckJailRules(ctx context.Context) error {
+	return guest.CheckEgressStamp(ctx, r.c.Runner)
 }
 
 // ImageLabel is label of image in the guest's store, "" when the image has

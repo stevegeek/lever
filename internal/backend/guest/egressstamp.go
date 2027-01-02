@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/stevegeek/lever/v2/internal/egress"
 	"github.com/stevegeek/lever/v2/internal/jail"
 	"github.com/stevegeek/lever/v2/internal/proc"
 )
@@ -17,14 +18,26 @@ import (
 // only while the stamp names the running boot (CheckEgressStamp).
 const EgressStampPath = "/run/lever-egress.stamp"
 
-const writeEgressStampScript = BootKeyScript + `set -e
+// The script stamps only rules that it finds in place itself, and else removes
+// the stamp: a reboot between the rules' commit and this call leaves the new
+// boot unstamped.
+const writeEgressStampScript = BootKeyScript + probeIptables + `set -e
 umask 022
 b=$(bootkey)
+in_place() {
+	"$1" -S OUTPUT | grep -qxF -- '` + egress.JumpRule + `' && "$1" -S ` + egress.Chain + ` | grep -q '^-A '
+}
+if ! in_place "$IPT" || ! in_place "$IP6T"; then
+	rm -f ` + EgressStampPath + `
+	echo "the ` + egress.Chain + ` rules are not in place" >&2
+	exit 3
+fi
 printf '%s\n' "$b" > ` + EgressStampPath + `.tmp
 mv -f ` + EgressStampPath + `.tmp ` + EgressStampPath + `
 `
 
-// WriteEgressStamp records that the egress rules are in place in this boot.
+// WriteEgressStamp records that the egress rules are in place in this boot, or
+// removes the record and fails when they are not.
 func (g Guest) WriteEgressStamp(ctx context.Context) error {
 	if _, err := g.RootRun(ctx, "/bin/bash", "-c", writeEgressStampScript, "lever-egress-stamp"); err != nil {
 		return fmt.Errorf("egress: recording that the rules are in place: %w", err)
@@ -66,7 +79,7 @@ func CheckEgressStamp(ctx context.Context, r proc.Runner) error {
 	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, 4<<10), egressStampTimeout)
 	defer cancel()
 	if _, err := jail.RunGuestBounded(ctx, r, "sh", "-c", checkEgressStampScript, "lever-egress-check"); err != nil {
-		return ErrNoEgressRules
+		return fmt.Errorf("%w (%v)", ErrNoEgressRules, err)
 	}
 	return nil
 }

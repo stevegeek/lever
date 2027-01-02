@@ -1,11 +1,14 @@
 package guest
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stevegeek/lever/v2/internal/egress"
 )
 
 // The stamp the write script leaves passes the check script in the same boot,
@@ -15,13 +18,25 @@ func TestEgressStampScripts(t *testing.T) {
 	if _, err := os.Stat("/proc/sys/kernel/random/boot_id"); err != nil {
 		t.Skip("no /proc boot id here")
 	}
-	stamp := filepath.Join(t.TempDir(), "egress.stamp")
+	dir := t.TempDir()
+	stamp := filepath.Join(dir, "egress.stamp")
+	// iptables answers -S OUTPUT and -S LEVER_EGRESS from two files.
+	ipt := filepath.Join(dir, "iptables")
+	output, chain := filepath.Join(dir, "OUTPUT"), filepath.Join(dir, egress.Chain)
+	put := func(path, body string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(ipt, "#!/bin/sh\nexec cat '"+dir+"'/\"$2\"\n", 0o755)
 	uid, err := exec.Command("id", "-u").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	at := func(script, owner string) string {
 		out := strings.ReplaceAll(script, EgressStampPath, stamp)
+		out = strings.ReplaceAll(out, probeIptables, "IPT='"+ipt+"'; IP6T='"+ipt+"'\n")
 		if owner != "" {
 			was := out
 			if out = strings.Replace(out, `"$s")" = 0 ]`, `"$s")" = `+owner+` ]`, 1); out == was {
@@ -37,8 +52,35 @@ func TestEgressStampScripts(t *testing.T) {
 	if check(mine) == nil {
 		t.Fatal("a guest without a stamp passed")
 	}
-	if out, err := exec.Command("/bin/bash", "-c", at(writeEgressStampScript, ""), "lever-egress-stamp").CombinedOutput(); err != nil {
-		t.Fatalf("write script: %v: %s", err, out)
+	write := func() error {
+		out, err := exec.Command("/bin/bash", "-c", at(writeEgressStampScript, ""), "lever-egress-stamp").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	}
+	const noJump, emptyChain = "-P OUTPUT ACCEPT\n", "-N " + egress.Chain + "\n"
+	jump, rules := noJump+egress.JumpRule+"\n", emptyChain+"-A "+egress.Chain+" -j DROP\n"
+	put(output, jump, 0o644)
+	put(chain, rules, 0o644)
+	if err := write(); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	// Rules that are not in place are never stamped, and an old stamp goes.
+	for name, lack := range map[string]func(){
+		"no jump":     func() { put(output, noJump, 0o644) },
+		"empty chain": func() { put(chain, emptyChain, 0o644) },
+		"no chain":    func() { _ = os.Remove(chain) },
+	} {
+		lack()
+		if write() == nil || check(mine) == nil {
+			t.Errorf("%s: stamped", name)
+		}
+		put(output, jump, 0o644)
+		put(chain, rules, 0o644)
+		if err := write(); err != nil {
+			t.Fatalf("%s: once back: %v", name, err)
+		}
 	}
 	if err := check(mine); err != nil {
 		t.Fatalf("this boot's stamp was refused: %v", err)

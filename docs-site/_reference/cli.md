@@ -425,7 +425,7 @@ broker's `reason`. Reason names are stable: new ones may be added, none is renam
 | Code | Reasons | Meaning |
 |---|---|---|
 | `0` | | Done, or it already was. |
-| `3` | `not-live`, `runtime-error`, `backup-failed`, `jail-rules-missing` | It ran but failed: the agent did not come live, or a runtime step failed. The record is kept. Try again, then `lever doctor`. For `jail-rules-missing` the VM has restarted: run `lever start`. |
+| `3` | `not-live`, `runtime-error`, `backup-failed`, `jail-rules-missing` | It ran but failed: the agent did not come live, or a runtime step failed. The record is kept. Try again, then `lever doctor`. For `jail-rules-missing` the VM has restarted: run `lever start`. A first start or spawn leaves no record. |
 | `4` | `hub-refused` | The agent was already running, so the task was not given to it. Send the task as a message. |
 | `8` | `no-record` | The worker has no record: `lever worker start NAME`. For `watch`: its record is gone or was replaced. |
 | `9` | `not-running`, `no-record`, `queue-full` | `lever msg send` only: nothing was sent or queued. |

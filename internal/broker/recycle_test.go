@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 )
 
 // recycleBroker builds a broker with one declared worker "worker" in phase
@@ -416,5 +417,33 @@ func TestManagerStartAndRecycleRefuseARevokedWorker(t *testing.T) {
 	}
 	if !strings.Contains(audit.String(), "revoked") {
 		t.Fatalf("audit:\n%s", audit)
+	}
+}
+
+// With the jail's network rules missing the start would be refused, so a
+// recycle deletes nothing, and a new session stops nothing.
+func TestNoRecycleOrNewSessionWithoutTheJailsRules(t *testing.T) {
+	b, rt, _, _ := recycleBroker(t, agentrt.PhaseError, true)
+	rt.jailRulesErr = guest.ErrNoEgressRules
+	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(ReasonHeader) != ReasonJailRules {
+		t.Fatalf("recycle: %d %q %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
+	}
+	if len(rt.purged)+len(rt.started)+len(rt.resumed) != 0 {
+		t.Fatalf("recycle: purged %v, started %v, resumed %v", rt.purged, rt.started, rt.resumed)
+	}
+	rt.jailRulesErr = nil
+	if rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager"); rec.Code != http.StatusOK {
+		t.Fatalf("recycle once the rules are back: %d %s", rec.Code, rec.Body)
+	}
+
+	b, rt, _, _ = newSessionBroker(t, agentrt.PhaseRunning, "")
+	rt.jailRulesErr = guest.ErrNoEgressRules
+	rec = callOperator(t, b, http.MethodPost, PathOperatorWorkerNewSession, `{"worker":"worker","task":"job 7"}`)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(ReasonHeader) != ReasonJailRules {
+		t.Fatalf("new session: %d %q %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
+	}
+	if len(rt.stopped)+len(rt.resumed) != 0 {
+		t.Fatalf("new session: stopped %v, resumed %v", rt.stopped, rt.resumed)
 	}
 }

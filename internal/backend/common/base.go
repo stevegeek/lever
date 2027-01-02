@@ -223,6 +223,8 @@ func (b *Base) probeSpec(cfg backend.Config) guest.ProbeSpec {
 // in which case those steps must take it too.
 func (b *Base) WarmSnapshot() *guest.Snapshot { return b.warm }
 
+const egressRestampTimeout = 20 * time.Second
+
 // ApplyEgress applies the LEVER_EGRESS ruleset through the guest, stamps the
 // guest's boot with it (without the stamp no agent starts) and records the
 // resolved host alias, preserving the I2 no-reopen property. Only the IPv4
@@ -230,6 +232,11 @@ func (b *Base) WarmSnapshot() *guest.Snapshot { return b.warm }
 func (b *Base) ApplyEgress(ctx context.Context, allowedPorts []int, closedInternet bool) error {
 	v4, _, _, err := b.Guest().ApplyEgress(ctx, b.hooks.ResolveHostAlias, b.hooks.DNSForward, allowedPorts, closedInternet)
 	if err != nil {
+		// The old rules may stay in force, or none may: the stamp follows
+		// what is there, so a guest without rules starts no agent.
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), egressRestampTimeout)
+		defer cancel()
+		_ = b.Guest().WriteEgressStamp(sctx)
 		return err
 	}
 	b.aliasV4 = v4

@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/stevegeek/lever/v2/internal/agentrt"
+	"github.com/stevegeek/lever/v2/internal/backend/guest"
 	"github.com/stevegeek/lever/v2/internal/wire"
 )
 
@@ -195,6 +196,12 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 		b.recycleRate.refund(spec.Name, counted)
 		b.audit("worker", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(spec.Name, err)+". Nothing was deleted.", http.StatusForbidden)
+		return
+	}
+	if err := b.jailRulesMissing(ctx); err != nil {
+		b.recycleRate.refund(spec.Name, counted)
+		b.audit("worker", actor, "deny", verb+": "+err.Error())
+		refuse(w, ReasonJailRules, "not started: "+guest.ErrNoEgressRules.Error()+". Nothing was deleted.", http.StatusServiceUnavailable)
 		return
 	}
 	if phase == "" {
